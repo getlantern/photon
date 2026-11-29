@@ -39,9 +39,11 @@ type Outbound struct {
 // socket owner must additionally enforce its deployment's admission rate limit.
 type ServerEndpoint struct {
 	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
-	publicationWake        chan<- struct{}
-	foreignWriters         map[*Conn]map[netip.AddrPort]foreignPacketRoute
-	foreignWriterCount     int
+	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
+	onRemove           func(*Conn)
+	publicationWake    chan<- struct{}
+	foreignWriters     map[*Conn]map[netip.AddrPort]foreignPacketRoute
+	foreignWriterCount int
 	// GenerateConnectionID is endpoint-wide, fixed before socket ownership.
 	GenerateConnectionID func() ([]byte, error)
 	// ConnContext is an incoming admission hook fixed before socket ownership.
@@ -412,6 +414,12 @@ func (e *ServerEndpoint) Deadline() time.Time {
 	return earliest
 }
 func (e *ServerEndpoint) HandleTimeout(now time.Time) error {
+	return e.handleTimeoutTouching(now, nil)
+}
+
+// handleTimeoutTouching is HandleTimeout reporting each connection whose
+// timer was due, whose state the timeout may have changed.
+func (e *ServerEndpoint) handleTimeoutTouching(now time.Time, touch func(*Conn)) error {
 	if e.closed {
 		return ErrEndpointClosed
 	}
@@ -419,6 +427,9 @@ func (e *ServerEndpoint) HandleTimeout(now time.Time) error {
 	for _, c := range append([]*Conn(nil), e.conns...) {
 		if at := c.RecoveryDeadline(); !at.IsZero() && !now.Before(at) {
 			result = errors.Join(result, c.HandleTimeout(now))
+			if touch != nil {
+				touch(c)
+			}
 		}
 		result = errors.Join(result, e.syncAt(c, now))
 	}
@@ -429,6 +440,9 @@ func (e *ServerEndpoint) HandleTimeout(now time.Time) error {
 func (e *ServerEndpoint) Remove(c *Conn) {
 	if _, ok := e.router.entries[c]; !ok {
 		return
+	}
+	if e.onRemove != nil {
+		e.onRemove(c)
 	}
 	for local := range e.foreignWriters[c] {
 		e.removeForeignWriter(c, local)
