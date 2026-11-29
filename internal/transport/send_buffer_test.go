@@ -101,8 +101,28 @@ func TestSendBufferCacheBoundAndRelease(t *testing.T) {
 	c = &Conn{}
 	small := make([]byte, 16)
 	c.putSendBuffer(small)
-	if c.takeSendBuffer(17) != nil || len(c.sendBuffers) != 1 {
+	if got := c.takeSendBuffer(17); cap(got) < 17 || len(c.sendBuffers) != 1 || &c.sendBuffers[0][:1][0] != &small[:1][0] {
 		t.Fatal("undersized buffer consumed")
+	}
+}
+
+// Buffers retired past the per-connection cache go to the shared pool,
+// cleared first, so a connection's plaintext doesn't sit in memory another
+// connection may draw; a write that misses the cache still gets a full-size
+// buffer.
+func TestSendBufferOverflowIsClearedAndShared(t *testing.T) {
+	c := &Conn{}
+	for range maxCachedSendBufferBytes / maxCachedSendBufferSize {
+		c.putSendBuffer(make([]byte, maxCachedSendBufferSize))
+	}
+	overflow := bytes.Repeat([]byte{0x41}, maxCachedSendBufferSize)
+	c.putSendBuffer(overflow)
+	if !bytes.Equal(overflow, make([]byte, maxCachedSendBufferSize)) {
+		t.Fatal("overflow entered the shared pool uncleared")
+	}
+	empty := &Conn{}
+	if got := empty.takeSendBuffer(1200); len(got) != 0 || cap(got) != maxCachedSendBufferSize {
+		t.Fatalf("a cache miss gave len %d cap %d, want an empty %d-byte buffer", len(got), cap(got), maxCachedSendBufferSize)
 	}
 }
 
