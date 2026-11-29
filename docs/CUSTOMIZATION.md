@@ -131,7 +131,7 @@ Exactly one source:
       "frame": { "crypto": { "offset": 60000, "content": { "random": 64 } } } },
     { "datagram": 0, "at": "first", "frame": { "ack": "empty" } },
     { "datagram": 0, "at": "before_crypto",
-      "frame": { "crypto": { "offset": "after_end", "content": "clienthello_without_sni" } } }
+      "frame": { "crypto": { "offset": { "after_end": { "gap": { "uniform": [1, 512] } } }, "content": "clienthello_without_sni" } } }
   ],
   "coalesce": ["initial"]             // later: ["initial", "0rtt"]
 }
@@ -142,7 +142,11 @@ Exactly one source:
 - **Cuts:** a `crypto` frame may have a `cut: {...}` distribution, so a fixed range is split into a random number of frames per connection. That's the "fixed structure, varying cut points" real clients show.
 - **Rejected at compile time:** ranges that leave the CRYPTO stream uncovered, budgets that don't fit `packet_size`, and a `pn_len` too short for `pn_start` (uQUIC's November finding).
 - **Decoys only for strategies, never for a browser parrot.** Their effect on servers is listed in §5.2.
-- **A decoy may never overlap the real CRYPTO stream.** The server's TLS consumes contiguous CRYPTO bytes as soon as they arrive, so it can't later choose between two versions of offset 0. A decoy at an overlapping offset would either be a CRYPTO conflict, which is fatal on a compliant server, photon included, or split the client's and server's transcripts. So a decoy ClientHello (CircumVolve's "dual ClientHellos") goes at `after_end`, an offset at or past the end of the real ClientHello. A censor that parses frames in order sees it, while the server buffers it beyond the stream's end and never hands it to TLS. A decoy whose offset could overlap is rejected at compile time.
+- **A decoy may never overlap the real CRYPTO stream.** The server's TLS consumes contiguous CRYPTO bytes as soon as they arrive, so it can't later choose between two versions of offset 0. A decoy at an overlapping offset would either be a CRYPTO conflict, which is fatal on a compliant server, photon included, or split the client's and server's transcripts. So a decoy ClientHello (CircumVolve's "dual ClientHellos") goes at `after_end` with a gap of at least one byte past the real ClientHello's end. The gap is load-bearing:
+- A decoy that starts exactly at the end would be contiguous, so the reassembler would hand it to TLS with the real bytes (`reassembler.pop` drains everything contiguous).
+- A client's Initial CRYPTO stream carries only its ClientHello, so nothing ever fills the gap.
+
+A censor that parses frames in order sees the decoy, while the server buffers it past the gap and never hands it to TLS. A decoy whose offset could overlap the real stream or touch its end is rejected at compile time.
 
 ### 4.3 `transport_parameters`
 
@@ -181,7 +185,7 @@ With several captures, structure that differs between them (cut points, frame or
 ```jsonc
 "behaviour": {
   "client": {
-    "source_ports": [1024, 2048],          // GFW: inspects only src ≤ dst
+    "source_ports": [1024, 2048],          // GFW: inspects only src ≤ dst (§5.0)
     "initial_gap_ms": 0,                   // delay between Initial datagrams
     "version_fallback": ["v2", "v1"]
   },
@@ -197,6 +201,12 @@ With several captures, structure that differs between them (cut points, frame or
   }
 }
 ```
+
+### 5.0 Source ports
+
+`source_ports` can be honoured only where photon binds the socket:
+- **`DialAddr`** binds a random port from the allowed range, retrying on collisions within a bound.
+- **`Transport.Dial`** uses a socket that is already bound and shared with other connections (`transport_dial.go`: per-dial local-address settings don't apply). So it checks the Transport's existing port against the profile and fails closed if the port is outside the allowed range. An application that needs per-connection ports there gives each one its own Transport.
 
 ### 5.1 Answering probes
 
@@ -215,7 +225,7 @@ Each anomaly in §4.2's `decoys` needs the server to accept it. photon's current
 | Reserved bits set | `ErrReservedBits` after AEAD (`internal/packet/protection.go`) | Ignored on client Initials |
 | ACK frame in a client Initial | The frame type is allowed, but an ACK of a packet the server never sent fails with `recovery.ErrACK` | An ACK acknowledging nothing the server sent is ignored |
 | CRYPTO decoy at a high offset | Accepted within a 64 KiB window, fatal past it (`ErrCryptoBuffer`) | `crypto_window` sets the bound, and a decoy beyond it is dropped rather than fatal |
-| A decoy ClientHello past the real one's end | Buffered within the 64 KiB window and never reaches TLS, since the stream ends first (`CryptoWindow`) | Nothing more needed. `crypto_window` must cover the decoy's offset and length. An overlapping decoy can't be accepted (§4.2) |
+| A decoy ClientHello past the real one's end | Bytes past an unfilled gap stay buffered and never reach TLS, because the reassembler only hands TLS contiguous bytes. `CryptoWindow` (64 KiB) only bounds how much can be buffered | Nothing more needed, given §4.2's gap. `crypto_window` must cover the decoy's offset and length. A decoy that overlaps or touches the real stream can't be accepted (§4.2) |
 
 Leniency is off by default and per listener, so standards-strict deployments keep today's behaviour.
 
@@ -239,12 +249,24 @@ type FlightBuilder interface {   // L1's flight plan and decoys, or a module's
 }
 type PacketTransformer interface { // L3 and L4 transform; batch-shaped (§9.3)
     Encode(dst [][]byte, src [][]byte, segSize int, peer netip.AddrPort) (out [][]byte, outSeg int, err error)
-    Decode(in [][]byte, peers []netip.AddrPort) (out [][]byte, outPeers []netip.AddrPort, err error)
+    Decode(in [][]byte, peers []netip.AddrPort) (out []Decoded, err error)
+}
+type Decoded struct {
+    Data      []byte
+    Peer      netip.AddrPort
+    WireBytes int // bytes received on the wire that this datagram accounts for
 }
 type TLSClient interface { /* §9.1 */ }
 ```
 
-`Decode` returns its own batch, because one received datagram may carry several QUIC datagrams (an unwrapped container) and fragment reassembly turns several into one. `MaxOverhead()` and `MaxExpansion()` on the transformer let the engine account for shaped sizes before it commits a send (§9.3).
+`Decode` returns its own batch, because one received datagram may carry several QUIC datagrams (an unwrapped container) and fragment reassembly turns several into one.
+
+Anti-amplification credit must count wire bytes, not the decoded QUIC bytes the engine credits today (`HandleDatagramECN` credits `len(data)`). So each `Decoded` carries `WireBytes`, and the engine credits that instead. Every received byte is credited at most once:
+- A reassembled datagram carries the sum of its fragments.
+- A container's bytes go to the first datagram it yields, and zero to the rest.
+- Bytes a transform consumes without yielding anything, such as a prelude, a lost fragment or a discarded probe, are credited to no connection.
+
+That last rule only ever lowers the budget, which is the safe direction for amplification. Buffered fragments carry their counts with them through reassembly and forwarding. `MaxOverhead()` and `MaxExpansion()` on the transformer let the engine account for shaped sizes before it commits a send (§9.3).
 
 ## 8. Delivery, identity and levels
 
