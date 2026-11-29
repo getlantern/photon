@@ -3,6 +3,8 @@ package transport
 import (
 	"errors"
 	"net"
+
+	"github.com/getlantern/photon/internal/token"
 )
 
 // serverShards is a listener's set of owner runtimes behind one socket reader
@@ -37,69 +39,71 @@ func (s *endpointShard) generator(length int) func() ([]byte, error) {
 	return func() ([]byte, error) { return s.router.generateShardCID(length, s.index, nil) }
 }
 
-// NewShardedUDPServer runs a listener as one owner per endpoint behind a
-// single reader of socket. The endpoints must be freshly constructed by
-// NewServerEndpoint with identical configuration, holding no connections; they
-// come to share the first one's admission limits and accept queue. Each shard
-// issues connection IDs that route back to it, so a connection's packets
-// always reach its owner.
+// NewShardedUDPServer runs a listener as shards owner runtimes behind a single
+// reader of socket. It builds every shard's endpoint itself, from one config,
+// one set of Retry tokens and one capacity, so the shards cannot disagree on
+// anything a client may meet on two of them: a Retry's new ID or a NEW_TOKEN
+// token can bring a client back on another shard. The shards share the
+// listener's admission limits and accept queue, and each issues connection
+// IDs that route back to it, so a connection's packets always reach its owner.
 //
 // Sharding covers the plain listener case: one socket, photon's own
 // connection ID generator, no preferred addresses and no multipath. Peer
 // address changes on that socket still work, since routing follows IDs, not
 // addresses. Stateless resets the peer sends to a server connection reach
-// only the shard their random ID hashes to. Use one endpoint otherwise.
+// only the shard their random ID hashes to. Use NewServerEndpoint and
+// NewUDPServer otherwise.
 //
 // It returns the reader's runtime, which accepts for every shard
 // (AcceptOwned names each connection's owner) and closes them all. On error,
-// the socket and endpoints remain with the caller.
-func NewShardedUDPServer(socket *net.UDPConn, endpoints []*ServerEndpoint) (*UDPServer, error) {
-	if len(endpoints) == 1 {
-		return NewUDPServer(socket, endpoints[0])
-	}
-	if len(endpoints) == 0 || len(endpoints) > maxRequestedShards {
+// the socket remains with the caller.
+func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.RetryTokens, capacity, shards int) (*UDPServer, error) {
+	if shards < 1 || shards > maxRequestedShards {
 		return nil, errors.New("quic: invalid shard count")
 	}
-	first := endpoints[0]
-	if first == nil {
-		return nil, errors.New("quic: invalid UDP server")
+	if shards > 1 {
+		switch {
+		case config.GenerateConnectionID != nil:
+			return nil, errors.New("quic: sharding requires photon's connection ID generator")
+		case len(config.PreferredAddresses) != 0 || config.EnableMultipath || config.multipathCapacity > 0:
+			return nil, errors.New("quic: sharding does not support preferred addresses or multipath")
+		}
 	}
+	endpoints := make([]*ServerEndpoint, shards)
+	closeEndpoints := func() {
+		for _, e := range endpoints {
+			if e != nil {
+				e.Close()
+			}
+		}
+	}
+	for i := range endpoints {
+		e, err := NewServerEndpoint(config, tokens, capacity)
+		if err != nil {
+			closeEndpoints()
+			return nil, err
+		}
+		endpoints[i] = e
+	}
+	if shards == 1 {
+		s, err := NewUDPServer(socket, endpoints[0])
+		if err != nil {
+			closeEndpoints()
+		}
+		return s, err
+	}
+	first := endpoints[0]
 	cidLength := first.router.cidLength
 	if cidLength < minShardedCIDLength {
+		closeEndpoints()
 		return nil, errors.New("quic: sharding requires connection IDs of at least two bytes")
-	}
-	seen := make(map[*ServerEndpoint]bool, len(endpoints))
-	for _, e := range endpoints {
-		switch {
-		case e == nil || e.closed || seen[e]:
-			return nil, errors.New("quic: invalid UDP server")
-		case e.clientOnly || e.runtime != nil || e.shard != nil || e.listenerClosed || e.listenerGeneration != 1 ||
-			len(e.conns) != 0 || e.router.limits.routes.Load() != 0 || e.accepts.len() != 0:
-			// Only an unattached endpoint on its first, open listener: a running
-			// one would gain a second owner, and a closed one would close the
-			// shared accept queue.
-			return nil, errors.New("quic: shards must be fresh listener endpoints")
-		case e.GenerateConnectionID != nil || e.config.GenerateConnectionID != nil:
-			return nil, errors.New("quic: sharding requires photon's connection ID generator")
-		case len(e.config.PreferredAddresses) != 0 || e.config.EnableMultipath || e.config.multipathCapacity > 0:
-			return nil, errors.New("quic: sharding does not support preferred addresses or multipath")
-		case e.router.cidLength != cidLength || e.router.capacity() != first.router.capacity():
-			return nil, errors.New("quic: shards must share one configuration")
-		case e.tokens != first.tokens || e.config.AddressTokens != first.config.AddressTokens || e.ResetKey != first.ResetKey:
-			// A Retry's new ID, or a NEW_TOKEN token, can bring the client back
-			// on another shard, which must accept what the first one issued.
-			return nil, errors.New("quic: shards must share Retry, address-token and reset keys")
-		}
-		seen[e] = true
 	}
 	router := newShardRouter(len(endpoints), cidLength)
 	servers := make([]*UDPServer, len(endpoints))
 	for i, e := range endpoints {
 		s, err := buildPacketServer([]net.PacketConn{socket}, e, false)
 		if err != nil {
-			for _, built := range servers[:i] {
-				built.endpoint.runtime = nil
-			}
+			closeEndpoints()
 			return nil, err
 		}
 		servers[i] = s

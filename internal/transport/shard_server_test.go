@@ -72,70 +72,39 @@ func TestShardEndpointIssuesOwnIDs(t *testing.T) {
 	}
 }
 
-func TestShardedServerRejectsUnsupportedEndpoints(t *testing.T) {
+func TestShardedServerRejectsUnsupportedConfigs(t *testing.T) {
 	_, unused := testPair(t, wire.Version1)
 	codec, _ := token.NewRetryTokens([32]byte{5}, nil, time.Minute)
-	fresh := func(t *testing.T, mutate func(*Config)) *ServerEndpoint {
-		cfg := Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}
-		if mutate != nil {
-			mutate(&cfg)
-		}
-		e, err := NewServerEndpoint(cfg, codec, 4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(e.Close)
-		return e
+	base := Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}
+	with := func(mutate func(*Config)) Config {
+		c := base
+		mutate(&c)
+		return c
 	}
-	short := fresh(t, func(c *Config) { c.AdmissionCIDLength = 1 })
-	custom := fresh(t, nil)
-	custom.GenerateConnectionID = func() ([]byte, error) { return make([]byte, 8), nil }
-	busy := fresh(t, nil)
-	busy.accepts.push(new(Conn), busy)
-	same := fresh(t, nil)
-	closed := fresh(t, nil)
-	closed.CloseListener(time.Unix(1, 0))
-	attached := fresh(t, nil)
-	attached.runtime = new(UDPServer)
-	otherCodec, _ := token.NewRetryTokens([32]byte{6}, nil, time.Minute)
-	otherTokens, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, otherCodec, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(otherTokens.Close)
-	addressTokens, _ := token.NewAddressTokens([32]byte{7}, nil, time.Hour)
-	otherAddress := fresh(t, func(c *Config) { c.AddressTokens = addressTokens })
-	otherReset := fresh(t, nil)
-	otherReset.ResetKey = new(ResetKey)
-	for name, set := range map[string][]*ServerEndpoint{
-		"closed listener":   {closed, fresh(t, nil)},
-		"already attached":  {fresh(t, nil), attached},
-		"other Retry key":   {fresh(t, nil), otherTokens},
-		"other address key": {fresh(t, nil), otherAddress},
-		"other reset key":   {fresh(t, nil), otherReset},
-		"none":              nil,
-		"short IDs":         {short, fresh(t, func(c *Config) { c.AdmissionCIDLength = 1 })},
-		"custom generator":  {fresh(t, nil), custom},
-		"not fresh":         {fresh(t, nil), busy},
-		"duplicate":         {same, same},
-		"mixed lengths":     {fresh(t, nil), fresh(t, func(c *Config) { c.AdmissionCIDLength = 12 })},
+	for name, tc := range map[string]struct {
+		config Config
+		shards int
+	}{
+		"no shards":       {base, 0},
+		"too many shards": {base, maxRequestedShards + 1},
+		"short IDs":       {with(func(c *Config) { c.AdmissionCIDLength = 1 }), 2},
+		"custom generator": {with(func(c *Config) {
+			c.AdmissionCIDLength = 8 // So only the generator, not the ID length, disqualifies it.
+			c.GenerateConnectionID = func() ([]byte, error) { return make([]byte, 8), nil }
+		}), 2},
+		"multipath": {with(func(c *Config) { c.EnableMultipath = true }), 2},
 	} {
 		// A socket per case, so one wrongly accepted case can't break the rest.
 		socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := NewShardedUDPServer(socket, set)
-		socket.Close()
+		s, err := NewShardedUDPServer(socket, tc.config, codec, 4, tc.shards)
 		if err == nil {
 			s.Close()
 			t.Fatal("accepted", name)
 		}
-	}
-	for _, e := range []*ServerEndpoint{short, custom, busy, same, closed, otherTokens, otherAddress, otherReset} {
-		if e.runtime != nil || e.shard != nil {
-			t.Fatal("rejected endpoint was modified")
-		}
+		socket.Close()
 	}
 }
 
@@ -144,23 +113,16 @@ func TestShardedServerRejectsUnsupportedEndpoints(t *testing.T) {
 func TestShardedServerSharesStateAndClosesTogether(t *testing.T) {
 	_, unused := testPair(t, wire.Version1)
 	codec, _ := token.NewRetryTokens([32]byte{5}, nil, time.Minute)
-	endpoints := make([]*ServerEndpoint, 3)
-	for i := range endpoints {
-		e, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, codec, 4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		endpoints[i] = e
-	}
 	socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewShardedUDPServer(socket, endpoints)
+	s, err := NewShardedUDPServer(socket, Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, codec, 4, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shards := s.group()
+	first := shards[0].endpoint
 	if len(shards) != 3 || shards[0] != s {
 		t.Fatal("reader's runtime is not the first of three shards")
 	}
@@ -169,8 +131,12 @@ func TestShardedServerSharesStateAndClosesTogether(t *testing.T) {
 		if e.runtime != shard || e.shard == nil || e.shard.index != i || shard.shardIndex != i {
 			t.Fatal("shard identity not linked", i)
 		}
-		if e.router.limits != endpoints[0].router.limits || e.accepts != s.accepts || shard.accepts != s.accepts {
+		if e.router.limits != first.router.limits || e.accepts != s.accepts || shard.accepts != s.accepts {
 			t.Fatal("shard does not share the listener's limits and accept queue", i)
+		}
+		// Built from one config, so everything a client can meet twice matches.
+		if e.tokens != codec || e.config.Version != first.config.Version || e.config.AddressTokens != first.config.AddressTokens || e.router.capacity() != 4 {
+			t.Fatal("shard configuration differs", i)
 		}
 	}
 	if err := s.Close(); err != nil {

@@ -234,29 +234,20 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 	if len(sockets) == 1 && len(preferred) == 0 && !cfg.EnableMultipath {
 		shards = transport.ListenerShardCount(listenShards)
 	}
-	endpoints := make([]*transport.ServerEndpoint, shards)
-	closeEndpoints := func() {
-		for _, endpoint := range endpoints {
-			if endpoint != nil {
-				endpoint.Close()
-			}
-		}
-	}
-	for i := range endpoints {
-		endpoints[i], err = transport.NewServerEndpoint(engineConfig, tokens, cfg.MaxConnections)
-		if err != nil {
-			closeEndpoints()
-			return nil, err
-		}
-	}
 	var server *transport.UDPServer
 	if shards > 1 {
-		server, err = transport.NewShardedUDPServer(sockets[0], endpoints)
+		server, err = transport.NewShardedUDPServer(sockets[0], engineConfig, tokens, cfg.MaxConnections, shards)
 	} else {
-		server, err = transport.NewUDPServerWithSockets(sockets, endpoints[0])
+		var endpoint *transport.ServerEndpoint
+		endpoint, err = transport.NewServerEndpoint(engineConfig, tokens, cfg.MaxConnections)
+		if err != nil {
+			return nil, err
+		}
+		if server, err = transport.NewUDPServerWithSockets(sockets, endpoint); err != nil {
+			endpoint.Close()
+		}
 	}
 	if err != nil {
-		closeEndpoints()
 		return nil, err
 	}
 	transferred = true
