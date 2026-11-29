@@ -121,7 +121,7 @@ func TestForwardCIDSocketDispatch(t *testing.T) {
 		if !got.forwarded || got.route != route || string(got.data) != string(packet) || got.local != socket.LocalAddr().(*net.UDPAddr).AddrPort() || got.peer != sender.LocalAddr().(*net.UDPAddr).AddrPort() {
 			t.Error("handoff lost source tuple or payload")
 		}
-		udpReadBuffers.Put(got.buffer)
+		releaseReadBuffer(got.buffer)
 	case <-ctx.Done():
 		t.Fatal("socket did not forward", ctx.Err())
 	}
@@ -153,7 +153,7 @@ func TestForwardCIDFailureDoesNotFallThrough(t *testing.T) {
 	for range 64 {
 		p := handoffPacket(3)
 		if !h.offer(p) {
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 			t.Fatal("inbox unexpectedly full")
 		}
 	}

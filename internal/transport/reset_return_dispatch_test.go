@@ -129,12 +129,12 @@ func TestForeignCIDResetReturn(t *testing.T) {
 					}
 					if mode == "handoff-full" {
 						for i := 0; i < cap(first.target.packets); i++ {
-							if !first.target.offer(receivedUDP{buffer: udpReadBuffers.Get().(*[65535]byte)}) {
+							if !first.target.offer(receivedUDP{buffer: udpReadBuffers.Get().(*readBuffer)}) {
 								t.Fatal("fill handoff")
 							}
 						}
 					}
-					buffer := udpReadBuffers.Get().(*[65535]byte)
+					buffer := udpReadBuffers.Get().(*readBuffer)
 					copy(buffer[:], raw)
 					packet := receivedUDP{buffer: buffer, data: buffer[:len(raw)], local: local, peer: remote, marking: ECNUnknown}
 					if !source.handleReceived(context.Background(), packet) {
@@ -221,7 +221,7 @@ func TestForeignCIDResetReturn(t *testing.T) {
 						}
 					case "final-full":
 						for i := 0; i < cap(final.target.packets); i++ {
-							if !final.target.offer(receivedUDP{buffer: udpReadBuffers.Get().(*[65535]byte)}) {
+							if !final.target.offer(receivedUDP{buffer: udpReadBuffers.Get().(*readBuffer)}) {
 								t.Fatal("fill final queue")
 							}
 						}

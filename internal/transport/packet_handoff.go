@@ -59,7 +59,7 @@ func (h *packetHandoff) close() {
 			if p.resetReturn != nil {
 				p.resetReturn.cancel()
 			}
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 		default:
 			return
 		}

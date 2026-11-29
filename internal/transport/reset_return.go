@@ -99,7 +99,7 @@ func (m *resetReturnMailbox) close() {
 	for {
 		select {
 		case result := <-m.packets:
-			udpReadBuffers.Put(result.packet.buffer)
+			releaseReadBuffer(result.packet.buffer)
 		default:
 			return
 		}

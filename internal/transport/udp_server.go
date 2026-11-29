@@ -25,7 +25,22 @@ type serverResult struct {
 
 // A buffer belongs to exactly one reader or queued datagram until the owner
 // finishes HandleDatagram. Deferred packets and application data own copies.
-var udpReadBuffers = sync.Pool{New: func() any { return new([65535]byte) }}
+// readBuffer holds one received datagram. Each socket reader reads into its
+// own 64 KiB scratch array, so datagrams up to the largest UDP payload are
+// accepted, then copies what arrived into a readBuffer, or into an exact
+// allocation when it's larger (rare: QUIC datagrams are at most a path MTU).
+// The pool then churns small buffers, not 64 KiB ones, and GC emptying it
+// costs little.
+type readBuffer [2048]byte
+
+var udpReadBuffers = sync.Pool{New: func() any { return new(readBuffer) }}
+
+// releaseReadBuffer returns a datagram's pooled buffer, if it has one.
+func releaseReadBuffer(b *readBuffer) {
+	if b != nil {
+		udpReadBuffers.Put(b)
+	}
+}
 
 type receivedUDP struct {
 	resetReturn   *resetReturnTicket // optional bounded reply to the original socket owner
@@ -34,7 +49,7 @@ type receivedUDP struct {
 	forwarded     bool               // No CID redispatch; optional return then one final reset handoff.
 	marking       ECN
 	local         netip.AddrPort
-	buffer        *[65535]byte
+	buffer        *readBuffer // nil when the datagram didn't fit one
 	data          []byte
 	peer          netip.AddrPort
 	err           error
@@ -228,10 +243,11 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 	}()
 	var oob [128]byte
+	scratch := new([65535]byte)
 	udp, _ := socket.(*net.UDPConn)
 	controlSocket, _ := socket.(OOBCapablePacketConn)
 	for {
-		buffer := udpReadBuffers.Get().(*[65535]byte)
+		buffer := scratch
 		var n, oobn, flags int
 		var peer netip.AddrPort
 		var err error
@@ -253,7 +269,6 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 					var addressErr error
 					peer, addressErr = packetAddrPort(address)
 					if addressErr != nil {
-						udpReadBuffers.Put(buffer)
 						continue
 					}
 				}
@@ -267,14 +282,22 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			n = 0
 		}
 		marking := receivedECN(oob[:oobn], flags)
-		received := receivedUDP{marking: marking, local: local, buffer: buffer, data: buffer[:n], peer: peer, err: err}
+		var owned *readBuffer
+		var data []byte
+		if n <= len(readBuffer{}) {
+			owned = udpReadBuffers.Get().(*readBuffer)
+			data = owned[:copy(owned[:], buffer[:n])]
+		} else {
+			data = append([]byte(nil), buffer[:n]...)
+		}
+		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
 		select {
 		case packets <- received:
 		case <-s.stop:
-			udpReadBuffers.Put(buffer)
+			releaseReadBuffer(owned)
 			return
 		case <-s.done:
-			udpReadBuffers.Put(buffer)
+			releaseReadBuffer(owned)
 			return
 		}
 		if err != nil {
@@ -302,7 +325,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		// No producers remain; release buffers queued before shutdown.
 		for len(s.packets) > 0 {
 			packet := <-s.packets
-			udpReadBuffers.Put(packet.buffer)
+			releaseReadBuffer(packet.buffer)
 		}
 		s.nonQUIC = nil
 		if s.borrowedSocket != nil {
@@ -458,7 +481,7 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 					// ownership domains before either can consume a reset token.
 					candidate, ambiguous := s.resetSelection(p, time.Now())
 					if ambiguous {
-						udpReadBuffers.Put(p.buffer)
+						releaseReadBuffer(p.buffer)
 						return true
 					}
 					route = candidate.route
@@ -482,14 +505,14 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 			}
 			// A reserved foreign CID never falls through to raw delivery, new
 			// connection admission or a stateless reset when forwarding fails.
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 			return true
 		}
 	}
 	release := true
 	defer func() {
 		if release {
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 		}
 	}()
 	if p.err != nil {
