@@ -20,7 +20,7 @@ type Flight struct {
 	Data   []byte
 }
 
-// TLS owns a Go QUICConn and CRYPTO offsets. A single connection goroutine must
+// TLS owns a QUICTLS (crypto/tls's QUICConn by default) and CRYPTO offsets. A single connection goroutine must
 // serialize calls. It validates parameter encoding, ranges, and sender role.
 // The connection must additionally validate observed connection IDs using
 // wire.TransportParameters.ValidateConnectionIDs. This adapter does not provide
@@ -34,7 +34,7 @@ type TLS struct {
 	localVersions                              *wire.VersionInformation
 	pendingParams                              []byte
 	versionSelected                            bool
-	conn                                       *tls.QUICConn
+	conn                                       QUICTLS
 	version                                    wire.Version
 	originalVersion                            wire.Version
 	server                                     bool
@@ -96,12 +96,7 @@ func newTLSWithEarlyData(server bool, v wire.Version, config *tls.Config, localP
 		c.ClientSessionCache = resumeCache{ClientSessionCache: c.ClientSessionCache, version: v, allowEarly: allowEarly}
 	}
 	qconfig := &tls.QUICConfig{TLSConfig: c, EnableSessionEvents: true}
-	var conn *tls.QUICConn
-	if server {
-		conn = tls.QUICServer(qconfig)
-	} else {
-		conn = tls.QUICClient(qconfig)
-	}
+	conn := newQUICTLS(server, qconfig)
 	// A non-nil empty slice marks parameters as supplied in crypto/tls.
 	params := make([]byte, len(localParams))
 	copy(params, localParams)
@@ -235,7 +230,7 @@ func (h *TLS) events() error {
 					h.fatal = err
 					return err
 				}
-				if err := h.conn.SendSessionTicket(tls.QUICSessionTicketOptions{EarlyData: h.allowEarly, Extra: [][]byte{record}}); err != nil {
+				if err := h.conn.SendSessionTicket(h.allowEarly, [][]byte{record}); err != nil {
 					h.fatal = err
 					return err
 				}
@@ -243,14 +238,14 @@ func (h *TLS) events() error {
 		case tls.QUICResumeSession:
 			// Offered tickets belong to the original first flight, even if the
 			// server selected a compatible version before this event arrived.
-			h.resumedTransport, h.haveResumedTransport = restoredTicketTransport(e.SessionState.Extra, h.originalVersion)
+			h.resumedTransport, h.haveResumedTransport = restoredTicketTransport(e.Session.Extra(), h.originalVersion)
 			// Never upgrade a ticket that did not authorize early data. Missing or
 			// incompatible remembered limits reject 0-RTT without rejecting PSK.
 			enabled := h.allowEarly && h.haveResumedTransport
 			if h.server {
 				enabled = enabled && h.localTransport.Supports(h.resumedTransport)
 			}
-			e.SessionState.EarlyData = e.SessionState.EarlyData && enabled
+			e.Session.SetEarlyData(e.Session.EarlyData() && enabled)
 		case tls.QUICStoreSession:
 			if !h.gotParams {
 				h.fatal = errors.New("quic: session ticket before peer transport parameters")
@@ -263,9 +258,9 @@ func (h *TLS) events() error {
 			}
 			// This client-local Extra is separate from the opaque server ticket.
 			// Snapshot the issuing connection, never a previous cached session.
-			e.SessionState.Extra = append(e.SessionState.Extra, record)
-			e.SessionState.EarlyData = e.SessionState.EarlyData && h.allowEarly
-			if err := h.conn.StoreSession(e.SessionState); err != nil {
+			e.Session.SetExtra(append(e.Session.Extra(), record))
+			e.Session.SetEarlyData(e.Session.EarlyData() && h.allowEarly)
+			if err := h.conn.StoreSession(e.Session); err != nil {
 				h.fatal = err
 				return err
 			}
