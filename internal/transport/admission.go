@@ -39,7 +39,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 	}
 
 	if template.AdmissionCIDLength == 0 && template.GenerateConnectionID == nil {
-		template.AdmissionCIDLength = 8
+		template.AdmissionCIDLength = defaultAdmissionCIDLength
 	}
 	if template.AdmissionCIDLength < 0 || template.AdmissionCIDLength > 20 {
 		return nil, nil, errors.New("quic: invalid admission CID length")

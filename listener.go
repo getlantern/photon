@@ -230,13 +230,33 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 	}()
 	engineConfig.PreferredAddresses = preferred
 
-	endpoint, err := transport.NewServerEndpoint(engineConfig, tokens, cfg.MaxConnections)
-	if err != nil {
-		return nil, err
+	shards := 1
+	if len(sockets) == 1 && len(preferred) == 0 && !cfg.EnableMultipath {
+		shards = transport.ListenerShardCount(listenShards)
 	}
-	server, err := transport.NewUDPServerWithSockets(sockets, endpoint)
+	endpoints := make([]*transport.ServerEndpoint, shards)
+	closeEndpoints := func() {
+		for _, endpoint := range endpoints {
+			if endpoint != nil {
+				endpoint.Close()
+			}
+		}
+	}
+	for i := range endpoints {
+		endpoints[i], err = transport.NewServerEndpoint(engineConfig, tokens, cfg.MaxConnections)
+		if err != nil {
+			closeEndpoints()
+			return nil, err
+		}
+	}
+	var server *transport.UDPServer
+	if shards > 1 {
+		server, err = transport.NewShardedUDPServer(sockets[0], endpoints)
+	} else {
+		server, err = transport.NewUDPServerWithSockets(sockets, endpoints[0])
+	}
 	if err != nil {
-		endpoint.Close()
+		closeEndpoints()
 		return nil, err
 	}
 	transferred = true
@@ -299,14 +319,17 @@ func (l *Listener) Close() error {
 	return err
 }
 func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
-	var raw *transport.Conn
-	var peer netip.AddrPort
-	var err error
+	// A shared listener accepts only for its own generation; otherwise any.
+	generation := uint64(0)
 	if l.shared {
-		raw, peer, err = l.server.AcceptListener(ctx, l.generation)
-	} else {
-		raw, peer, err = l.server.Accept(ctx)
+		generation = l.generation
+		if generation == 0 {
+			return nil, ErrServerClosed
+		}
 	}
+	// With sharded owners the connection may belong to another runtime than
+	// l.server, so its handle and setup go through its owner.
+	raw, peer, owner, err := l.server.AcceptOwned(ctx, generation)
 	if errors.Is(err, transport.ErrListenerClosed) || errors.Is(err, transport.ErrEndpointClosed) {
 		return nil, ErrServerClosed
 	}
@@ -315,12 +338,12 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 	}
 	// Acceptance has consumed the queue entry. Finish constructing its handle
 	// even if the caller cancels now, so cancellation cannot lose a connection.
-	lifetime, err := l.server.ConnectionContext(context.Background(), raw)
+	lifetime, err := owner.ConnectionContext(context.Background(), raw)
 	if err != nil {
 		return nil, err
 	}
-	c := &Conn{server: l.server, raw: raw, ctx: lifetime, local: l.Addr(), remote: net.UDPAddrFromAddrPort(peer), datagrams: l.datagrams}
-	if err := l.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	c := &Conn{server: owner, raw: raw, ctx: lifetime, local: l.Addr(), remote: net.UDPAddrFromAddrPort(peer), datagrams: l.datagrams}
+	if err := owner.Do(context.Background(), func(*transport.ServerEndpoint) error {
 		if err := raw.Err(); err != nil {
 			return err
 		}

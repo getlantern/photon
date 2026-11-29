@@ -71,6 +71,8 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
 	accepts                *acceptQueue
+	shards                 *serverShards // nil unless one of several owners behind a reader
+	shardIndex             int
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -141,6 +143,17 @@ func NewPacketServerBorrowed(socket net.PacketConn, endpoint *ServerEndpoint) (*
 }
 
 func newPacketServerWithOwnership(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (*UDPServer, error) {
+	s, err := buildPacketServer(sockets, endpoint, borrowed)
+	if err != nil {
+		return nil, err
+	}
+	s.start()
+	return s, nil
+}
+
+// buildPacketServer validates and prepares a runtime without starting its
+// goroutines, so sharded owners can be linked before any of them runs.
+func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (*UDPServer, error) {
 	if len(sockets) == 0 || len(sockets) > 64 {
 		return nil, errors.New("quic: invalid socket count")
 	}
@@ -212,14 +225,18 @@ func newPacketServerWithOwnership(sockets []net.PacketConn, endpoint *ServerEndp
 			delete(s.watches, c)
 		}
 	}
-	packets := make(chan receivedUDP, 64)
-	s.packets = packets
+	s.packets = make(chan receivedUDP, 64)
 	s.readers.Store(int32(len(sockets)))
-	for local, sock := range s.sockets {
-		go s.readSocket(sock, local, packets)
-	}
-	go s.run(packets)
+	endpoint.runtime = s
 	return s, nil
+}
+
+// start launches the socket readers and the owner goroutine.
+func (s *UDPServer) start() {
+	for local, sock := range s.sockets {
+		go s.readSocket(sock, local, s.packets)
+	}
+	go s.run(s.packets)
 }
 
 // maxReceiveBurst bounds how many waiting datagrams the owner handles before
@@ -236,10 +253,14 @@ func (s *UDPServer) Close() error {
 	// beyond one pass is ahead of it. The no-op wakes no waiters, and an owner
 	// stuck elsewhere is not waited for beyond a moment: Close must not hang.
 	flush, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	_, _ = s.invoke(flush, func(*ServerEndpoint) error { return nil }, false)
+	for _, shard := range s.group() {
+		_, _ = shard.invoke(flush, func(*ServerEndpoint) error { return nil }, false)
+	}
 	cancel()
 	s.stopRuntime()
-	<-s.done
+	for _, shard := range s.group() {
+		<-shard.done
+	}
 	<-s.readerDone
 	return nil
 }
@@ -300,14 +321,23 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			data = append([]byte(nil), buffer[:n]...)
 		}
 		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
+		target, targetDone := packets, s.done
+		if s.shards != nil && err == nil {
+			if shard := s.shards.owner(data); shard != s {
+				target, targetDone = shard.packets, shard.done
+			}
+		}
 		select {
-		case packets <- received:
+		case target <- received:
 		case <-s.stop:
 			releaseReadBuffer(owned)
 			return
 		case <-s.done:
 			releaseReadBuffer(owned)
 			return
+		case <-targetDone:
+			releaseReadBuffer(owned) // A stopped shard drops what it would have owned.
+			continue
 		}
 		if err != nil {
 			return
@@ -753,7 +783,8 @@ func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpo
 	}
 }
 func (s *UDPServer) Accept(ctx context.Context) (*Conn, netip.AddrPort, error) {
-	return s.acceptListener(ctx, 0)
+	c, peer, _, err := s.acceptListener(ctx, 0)
+	return c, peer, err
 }
 
 // AcceptListener waits only for the listener identified by generation. A close
@@ -762,47 +793,62 @@ func (s *UDPServer) AcceptListener(ctx context.Context, generation uint64) (*Con
 	if generation == 0 {
 		return nil, netip.AddrPort{}, ErrListenerClosed
 	}
+	c, peer, _, err := s.acceptListener(ctx, generation)
+	return c, peer, err
+}
+
+// AcceptOwned is Accept for the listener identified by generation, or the
+// current one when generation is zero, that also returns the runtime owning
+// the connection. With sharded owners that is not always s, and every later
+// operation on the connection must go through its owner.
+func (s *UDPServer) AcceptOwned(ctx context.Context, generation uint64) (*Conn, netip.AddrPort, *UDPServer, error) {
 	return s.acceptListener(ctx, generation)
 }
 
-func (s *UDPServer) acceptListener(ctx context.Context, generation uint64) (*Conn, netip.AddrPort, error) {
+func (s *UDPServer) acceptListener(ctx context.Context, generation uint64) (*Conn, netip.AddrPort, *UDPServer, error) {
 	for {
 		select {
 		case <-s.done:
-			return nil, netip.AddrPort{}, ErrEndpointClosed
+			return nil, netip.AddrPort{}, nil, ErrEndpointClosed
 		default:
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, netip.AddrPort{}, err
+			return nil, netip.AddrPort{}, nil, err
 		}
-		c, wake, err := s.accepts.pop(generation)
+		entry, wake, err := s.accepts.pop(generation)
 		if err != nil {
-			return nil, netip.AddrPort{}, err
+			return nil, netip.AddrPort{}, nil, err
 		}
-		if c == nil {
+		if entry.conn == nil {
 			select {
 			case <-ctx.Done():
-				return nil, netip.AddrPort{}, ctx.Err()
+				return nil, netip.AddrPort{}, nil, ctx.Err()
 			case <-s.done:
-				return nil, netip.AddrPort{}, ErrEndpointClosed
+				return nil, netip.AddrPort{}, nil, ErrEndpointClosed
 			case <-wake:
 			}
 			continue
 		}
-		// The pop claimed c, so validate it even if ctx is canceled meanwhile:
-		// giving up here would lose a connection no other Accept can return.
+		// Only the connection's owner may validate the claim.
+		owner := s
+		if entry.owner != nil && entry.owner.runtime != nil {
+			owner = entry.owner.runtime
+		}
+		// The pop claimed the connection, so validate it even if ctx is canceled
+		// meanwhile: giving up here would lose a connection no other Accept can
+		// return.
 		var peer netip.AddrPort
 		var ok bool
-		_, err = s.invoke(context.Background(), func(e *ServerEndpoint) error {
+		_, err = owner.invoke(context.Background(), func(e *ServerEndpoint) error {
 			var err error
-			peer, ok, err = e.acceptPopped(c, generation)
+			peer, ok, err = e.acceptPopped(entry.conn, generation)
 			return err
 		}, false)
 		if err != nil {
-			return nil, netip.AddrPort{}, err
+			return nil, netip.AddrPort{}, nil, err
 		}
 		if ok {
-			return c, peer, nil
+			return entry.conn, peer, owner, nil
 		}
 	}
 }
@@ -844,8 +890,20 @@ func (s *UDPServer) ConnectionContext(ctx context.Context, c *Conn) (context.Con
 // Done is closed after endpoint disposal, reader shutdown and borrowed socket release.
 func (s *UDPServer) Done() <-chan struct{} { return s.done }
 
+// stopRuntime stops this owner and, when sharded, every shard sharing its
+// socket: the socket and its reader are shared, so one cannot outlive the rest.
 func (s *UDPServer) stopRuntime() {
-	s.once.Do(func() { close(s.stop); s.closeSockets() })
+	for _, shard := range s.group() {
+		shard.once.Do(func() { close(shard.stop); shard.closeSockets() })
+	}
+}
+
+// group returns every owner behind this runtime's reader, this one included.
+func (s *UDPServer) group() []*UDPServer {
+	if s.shards == nil {
+		return []*UDPServer{s}
+	}
+	return s.shards.servers
 }
 
 func (s *UDPServer) closeSockets() {

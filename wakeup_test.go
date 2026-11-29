@@ -17,6 +17,9 @@ import (
 // listener socket, barely reruns a wait keyed to A. When every event woke
 // every waiter, a server's cost per event grew with its connection count.
 func TestWaitIgnoresOtherConnections(t *testing.T) {
+	if listenShards > 1 {
+		t.Skip("needs both connections on one owner; sharded listeners spread them")
+	}
 	clientTLS, serverTLS := dialTLS(t)
 	l, err := ListenAddr("127.0.0.1:0", serverTLS, nil)
 	if err != nil {

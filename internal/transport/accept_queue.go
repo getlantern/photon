@@ -5,6 +5,12 @@ import (
 	"sync"
 )
 
+// acceptEntry is a queued connection and the endpoint that owns it.
+type acceptEntry struct {
+	conn  *Conn
+	owner *ServerEndpoint
+}
+
 // acceptQueue is a listener's queue of connections ready for Accept, in
 // readiness order. Endpoint owners push and remove connections; acceptors pop
 // and wait without a round trip through an owner. With sharded owners
@@ -38,12 +44,13 @@ func (q *acceptQueue) notifyLocked() {
 	}
 }
 
-// push appends a newly ready connection. A connection is pushed at most once.
-func (q *acceptQueue) push(c *Conn) {
+// push appends a newly ready connection owned by owner. A connection is pushed
+// at most once.
+func (q *acceptQueue) push(c *Conn, owner *ServerEndpoint) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.nodes[c] == nil {
-		q.nodes[c] = q.ready.PushBack(c)
+		q.nodes[c] = q.ready.PushBack(acceptEntry{conn: c, owner: owner})
 		q.notifyLocked()
 	}
 }
@@ -81,22 +88,23 @@ func (q *acceptQueue) setState(generation uint64, closed bool) {
 }
 
 // pop claims the oldest queued connection for the listener generation, or for
-// whichever listener is current when generation is zero. It returns
-// ErrListenerClosed once that listener has closed or been replaced. With
-// nothing queued it returns a channel closed on the queue's next change.
-func (q *acceptQueue) pop(generation uint64) (*Conn, <-chan struct{}, error) {
+// whichever listener is current when generation is zero, with the endpoint
+// that must validate the claim. It returns ErrListenerClosed once that
+// listener has closed or been replaced. With nothing queued it returns a
+// channel closed on the queue's next change.
+func (q *acceptQueue) pop(generation uint64) (acceptEntry, <-chan struct{}, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || (generation != 0 && generation != q.generation) {
-		return nil, nil, ErrListenerClosed
+		return acceptEntry{}, nil, ErrListenerClosed
 	}
 	if front := q.ready.Front(); front != nil {
-		c := q.ready.Remove(front).(*Conn)
-		delete(q.nodes, c)
-		return c, nil, nil
+		entry := q.ready.Remove(front).(acceptEntry)
+		delete(q.nodes, entry.conn)
+		return entry, nil, nil
 	}
 	if q.wake == nil {
 		q.wake = make(chan struct{})
 	}
-	return nil, q.wake, nil
+	return acceptEntry{}, q.wake, nil
 }
