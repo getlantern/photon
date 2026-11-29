@@ -158,6 +158,28 @@ func TestStreamExtensionLimits(t *testing.T) {
 			t.Fatal("a write that fits exactly did not grow the tail")
 		}
 	})
+	t.Run("tail buffer too small to grow in place", func(t *testing.T) {
+		// Queued payloads come from 2 KiB pooled buffers, so this is defensive:
+		// a tail without spare capacity moves to a bigger buffer, keeping its
+		// bytes, and the old one goes back to the cache.
+		c, _, id := setup(t)
+		q := c.spaces[applicationSpace].queue
+		item := q[len(q)-1]
+		f := item.frame.(wire.StreamFrame)
+		f.Data = append(make([]byte, 0, len(f.Data)), f.Data...)
+		item.frame = f
+		if n, err := c.WriteStream(id, []byte("more"), true); n != 4 || err != nil {
+			t.Fatal(n, err)
+		}
+		items := streamItems(c.spaces[applicationSpace].queue, id)
+		if len(items) != 1 {
+			t.Fatal("did not grow", len(items))
+		}
+		grown := items[0].frame.(wire.StreamFrame)
+		if string(grown.Data) != "tailmore" || !grown.Fin || cap(grown.Data) < 8 {
+			t.Fatal("moved frame", string(grown.Data), grown.Fin)
+		}
+	})
 	t.Run("split frame at the tail", func(t *testing.T) {
 		c, _, id := setup(t)
 		q := c.spaces[applicationSpace].queue
