@@ -400,9 +400,10 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			if out == nil {
 				break
 			}
-			// Sending can free send-buffer space a writer waits for. No unkeyed
-			// waiter waits on a send, so this wakes keyed ones only.
-			touchKeyed(out.Conn)
+			// Sending can free send-buffer space a writer waits for, and can
+			// make an unkeyed wait ready too (OpenPath waits for its path's
+			// connection-ID advertisement to be sent).
+			touch(out.Conn)
 			if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())
 				broadcast()
@@ -413,7 +414,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				more = true
 			}
 		}
-		if len(dirty) != 0 {
+		if len(dirty) != 0 || activity {
 			signal()
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
