@@ -217,7 +217,7 @@ func (s *ReceiveStream) ReleaseStreamCredit() {
 	if s.rejected.Load() {
 		return
 	}
-	_ = s.conn.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		return s.conn.raw.ReleaseStreamCredit(s.id)
 	})
 }
@@ -291,7 +291,7 @@ func (s *SendStream) TryWriteAll(p []byte) error {
 	if s.closed {
 		return ErrStreamClosed
 	}
-	err := s.conn.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	err := s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		if s.released {
 			if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
 				return s.sendTerminal
@@ -339,7 +339,7 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 	err := s.deadline.run(func(ctx context.Context) error {
 		for total < len(p) {
 			var n int
-			err := s.conn.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+			err := s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 				var err error
 				if s.released {
 					if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
@@ -427,7 +427,7 @@ func (s *SendStream) Close() error {
 		return nil
 	}
 	err := s.deadline.run(func(ctx context.Context) error {
-		return s.conn.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+		return s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 			if s.released {
 				if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
 					return true, s.sendTerminal
@@ -456,7 +456,7 @@ func (s *SendStream) WaitAcknowledged(ctx context.Context) error {
 	if s.rejected.Load() {
 		return Err0RTTRejected
 	}
-	err := s.conn.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+	err := s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 		if s.released {
 			if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
 				return true, s.sendTerminal
@@ -494,7 +494,7 @@ func (s *SendStream) SetWriteDeadline(t time.Time) error { s.deadline.set(t); re
 // The default is urgency 3 and incremental true. Retransmissions precede new
 // stream data. Changes affect queued and future data, not sealed packets.
 func (s *SendStream) SetPriority(urgency int8, incremental bool) {
-	_ = s.conn.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		if !s.released && !s.rejected.Load() {
 			s.conn.raw.SetStreamPriority(s.id, urgency, incremental)
 		}
@@ -506,7 +506,7 @@ func (s *SendStream) SetPriority(urgency int8, incremental bool) {
 // later CancelWrite uses partial reset. Repeated calls advance the boundary.
 // It has no effect when the peer does not support partial stream reset.
 func (s *SendStream) SetReliableBoundary() {
-	_ = s.conn.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		if s.released || s.rejected.Load() {
 			return nil
 		}
@@ -515,7 +515,7 @@ func (s *SendStream) SetReliableBoundary() {
 }
 
 func (s *SendStream) CancelWrite(code StreamErrorCode) {
-	_ = s.conn.server.Do(context.Background(), func(*transport.ServerEndpoint) error {
+	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		if s.released {
 			return nil
 		}
@@ -621,9 +621,9 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 	}
 	var err error
 	if wait {
-		err = c.server.Wait(ctx, operation)
+		err = c.server.WaitConn(ctx, c.raw, operation)
 	} else {
-		err = c.server.Do(ctx, func(e *transport.ServerEndpoint) error { _, err := operation(e); return err })
+		err = c.server.DoConn(ctx, c.raw, func(e *transport.ServerEndpoint) error { _, err := operation(e); return err })
 	}
 	if err != nil {
 		return nil, c.connectionError(err)
@@ -682,7 +682,7 @@ func (s *SendStream) Context() context.Context { return s.sendContext }
 // after Done closes, which joins all endpoint cleanup. Serialize all such reads,
 // cancellation and release callbacks across streams on the same connection.
 func (c *Conn) waitReceive(ctx context.Context, run func() (bool, error)) error {
-	err := c.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) { return run() })
+	err := c.server.WaitConn(ctx, c.raw, func(*transport.ServerEndpoint) (bool, error) { return run() })
 	if !errors.Is(err, transport.ErrEndpointClosed) {
 		return err
 	}

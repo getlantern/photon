@@ -16,7 +16,11 @@ type serverCommand struct {
 	ctx    context.Context
 	run    func(*ServerEndpoint) error
 	notify bool
-	reply  chan serverResult
+	// conn, when set, keys the command to one connection: a blocked retry waits
+	// for that connection's activity only, and a notifying command wakes only
+	// that connection's waiters (and unkeyed ones).
+	conn  *Conn
+	reply chan serverResult
 }
 type serverResult struct {
 	err     error
@@ -314,14 +318,63 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	defer cancel()
 	// Only blocked operations need a notification channel. Registration and
 	// signaling both happen on this goroutine, so a wakeup cannot race registration.
+	//
+	// Unkeyed waiters (accepts, dials, migrations) share changed and wake on any
+	// activity. A waiter keyed to a connection (stream, datagram and handshake
+	// waits) parks on that connection's channel in connChanged and wakes only
+	// when the connection had activity: a datagram it processed or sent, a due
+	// timer, or a command keyed to it. Events this loop can't attribute to one
+	// connection wake everyone, as all events once did. Without the keying, one
+	// packet woke every blocked goroutine on every connection, so a server's
+	// cost per event grew with its connection count.
 	var changed chan struct{}
+	connChanged := make(map[*Conn]chan struct{})
+	dirty := make(map[*Conn]struct{})
+	// activity records a change unkeyed waiters might care about since the last
+	// signal, so a datagram that changed nothing wakes no one at all.
+	wakeAll, activity := false, false
+	touchKeyed := func(c *Conn) {
+		if c != nil {
+			if _, waiting := connChanged[c]; waiting {
+				dirty[c] = struct{}{}
+			}
+		}
+	}
+	touch := func(c *Conn) {
+		activity = true
+		touchKeyed(c)
+	}
 	signal := func() {
-		if changed != nil {
+		if changed != nil && (activity || wakeAll) {
 			close(changed)
 			changed = nil
 		}
+		activity = false
+		if wakeAll {
+			for c, ch := range connChanged {
+				close(ch)
+				delete(connChanged, c)
+			}
+			clear(dirty)
+			wakeAll = false
+			return
+		}
+		for c := range dirty {
+			close(connChanged[c])
+			delete(connChanged, c)
+			delete(dirty, c)
+		}
 	}
-	defer signal()
+	broadcast := func() { wakeAll = true; signal() }
+	defer broadcast()
+	// A removed connection's waiters must see its end, whatever removed it.
+	s.endpoint.onRemove = func(c *Conn) {
+		if ch := connChanged[c]; ch != nil {
+			close(ch)
+			delete(connChanged, c)
+		}
+		delete(dirty, c)
+	}
 	var outbound Outbound
 	var baseStorage outboundBaseLarge
 	// Typical MTU packets reuse this storage; larger packets allocate in SealInto.
@@ -341,21 +394,28 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				if i == 63 {
 					more = true
 				}
-				signal()
+				broadcast()
 				continue
 			} // Failed connections are removed by endpoint.
 			if out == nil {
 				break
 			}
+			// Sending can free send-buffer space a writer waits for, and can
+			// make an unkeyed wait ready too (OpenPath waits for its path's
+			// connection-ID advertisement to be sent).
+			touch(out.Conn)
 			if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())
-				signal()
+				broadcast()
 			}
 			outbound = Outbound{} // Release packet/connection references before waiting.
 			baseStorage = outboundBaseLarge{}
 			if i == 63 {
 				more = true
 			}
+		}
+		if len(dirty) != 0 || activity {
+			signal()
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
@@ -379,7 +439,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		case <-s.stop:
 			return
 		case p := <-packets:
-			if !s.handleReceived(lifetime, p) {
+			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 				return
 			}
 			// Handle the rest of a burst before the next send pass, so one ACK
@@ -393,7 +453,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				case <-s.stop:
 					return
 				case p := <-packets:
-					if !s.handleReceived(lifetime, p) {
+					if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 						return
 					}
 				default:
@@ -402,15 +462,19 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			}
 			signal()
 		case p := <-s.forwarded:
-			if !s.handleReceived(lifetime, p) {
+			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 				return
 			}
 			signal()
 		case result := <-s.returned:
-			s.handleResetReturn(result, time.Now())
+			// Only a local connection the return changed is woken; a discarded
+			// or forwarded return changed nothing here.
+			if c := s.handleResetReturn(result, time.Now()); c != nil {
+				touch(c)
+			}
 			signal()
 		case <-s.publicationChanged:
-			signal()
+			broadcast()
 		case request := <-s.foreignWrites:
 			s.foreignWriter.capacityAvailable()
 			n, err := s.writeForeignPacket(request)
@@ -421,25 +485,40 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				s.foreignWriter.pruneReservations()
 			}
 			s.endpoint.router.applyForwardUpdates()
-			signal()
+			broadcast()
 		case cmd := <-s.commands:
 			err := cmd.ctx.Err()
 			if err == nil {
 				err = cmd.run(s.endpoint)
 				if cmd.notify && !errors.Is(err, errOperationWouldBlock) {
-					signal()
+					if cmd.conn != nil {
+						touch(cmd.conn)
+						signal()
+					} else {
+						broadcast()
+					}
 				}
 			}
 			var wait <-chan struct{}
 			if errors.Is(err, errOperationWouldBlock) || errors.Is(err, ErrAcceptWouldBlock) {
-				if changed == nil {
-					changed = make(chan struct{})
+				if cmd.conn != nil && !cmd.conn.closed && cmd.conn.err == nil {
+					ch := connChanged[cmd.conn]
+					if ch == nil {
+						ch = make(chan struct{})
+						connChanged[cmd.conn] = ch
+					}
+					wait = ch
+				} else {
+					if changed == nil {
+						changed = make(chan struct{})
+					}
+					wait = changed
 				}
-				wait = changed
 			}
 			cmd.reply <- serverResult{err: err, changed: wait}
 		case now := <-wake:
-			_ = s.endpoint.HandleTimeout(now)
+			activity = true
+			_ = s.endpoint.handleTimeoutTouching(now, touch)
 			signal()
 		}
 	}
@@ -448,6 +527,14 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 // handleReceived consumes one owned buffer, whether read locally or handed off.
 // Datagram parsing, authentication and side effects remain on this owner.
 func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
+	var wakeAll bool
+	return s.handleReceivedTouching(ctx, p, func(*Conn) {}, &wakeAll)
+}
+
+// handleReceivedTouching is handleReceived reporting the connection whose state
+// the datagram changed through touch, or setting wakeAll when the change can't
+// be attributed to one connection.
+func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, touch func(*Conn), wakeAll *bool) bool {
 	if p.err == nil && !p.forwarded {
 		route := s.endpoint.router.forwardRoute(p.data)
 		cidSelected := route != nil
@@ -498,11 +585,17 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 				s.endpoint.router.removeForwardRoute(route)
 			}
 		}
+		*wakeAll = true
 		s.endpoint.failLocalSocket(p.local, p.err)
 		return len(s.endpoint.locals) != 0
 	}
 	if p.forwarded {
-		stopFallback := s.endpoint.handleForwardedDatagram(p, time.Now())
+		// Only authenticated progress on the one connection the source matched
+		// wakes anyone: junk carrying a known CID wakes no one.
+		conn, stopFallback := s.endpoint.handleForwardedDatagramConn(p, time.Now())
+		if stopFallback {
+			touch(conn)
+		}
 		if ticket := p.resetReturn; ticket != nil {
 			p.resetReturn = nil
 			if ticket.complete(p, stopFallback) {
@@ -512,10 +605,22 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 		return true
 	}
 	if s.captureNonQUIC(p.data, p.local, p.peer) {
+		touch(nil) // a raw reader may be waiting
 		return true
 	}
-	before := s.endpoint.authenticatedDatagrams
-	_, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
+	before, admitted := s.endpoint.authenticatedDatagrams, len(s.endpoint.conns)
+	conn, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
+	// The endpoint returns the connection a datagram routed to whether or not
+	// it authenticated. Only progress counts: an authenticated packet, a
+	// stateless reset, or a newly admitted connection.
+	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
+	if conn != nil && progressed {
+		touch(conn)
+	} else if conn == nil && s.endpoint.authenticatedDatagrams != before {
+		// Authenticated progress this loop can't attribute. Unauthenticated
+		// datagrams change no connection, so junk never wakes anyone.
+		*wakeAll = true
+	}
 	if s.endpoint.authenticatedDatagrams == before && !errors.Is(receiveErr, ErrStatelessReset) {
 		if route := s.endpoint.router.foreignResetMatch(p.data, p.local, p.peer); route != nil {
 			p.forwarded, p.resetFallback, p.route = true, true, route
@@ -569,13 +674,29 @@ func (s *UDPServer) Do(ctx context.Context, run func(*ServerEndpoint) error) err
 	return err
 }
 
+// DoConn is Do for an operation on one connection: it wakes that connection's
+// waiters and unkeyed ones, not every connection's.
+func (s *UDPServer) DoConn(ctx context.Context, c *Conn, run func(*ServerEndpoint) error) error {
+	_, err := s.submit(serverCommand{ctx: ctx, run: run, notify: true, conn: c, reply: make(chan serverResult, 1)})
+	return err
+}
+
 // Wait retries a nonblocking operation when endpoint activity might allow it
 // to progress. The callback runs on the owner goroutine and returns ready=false
 // only if it made no progress and needs another event. It must not retain caller
 // buffers for later use. Failed readiness checks do not wake other waiters,
 // preventing blocked operations from repeatedly waking each other.
 func (s *UDPServer) Wait(ctx context.Context, run func(*ServerEndpoint) (ready bool, err error)) error {
-	cmd := serverCommand{ctx: ctx, notify: true, reply: make(chan serverResult, 1),
+	return s.WaitConn(ctx, nil, run)
+}
+
+// WaitConn is Wait for an operation that only activity on c can unblock: a
+// stream, datagram or handshake wait. It retries when c receives, sends, has a
+// due timer, is removed or is the target of a keyed command, or when the owner
+// sees activity it can't attribute; not on every other connection's activity.
+// A nil c is Wait.
+func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpoint) (ready bool, err error)) error {
+	cmd := serverCommand{ctx: ctx, notify: true, conn: c, reply: make(chan serverResult, 1),
 		run: func(e *ServerEndpoint) error {
 			ready, err := run(e)
 			if err != nil {

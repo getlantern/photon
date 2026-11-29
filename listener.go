@@ -423,7 +423,7 @@ func (c *Conn) publishConnectionState() {
 	c.state.Store(state)
 }
 func (c *Conn) CloseWithError(code ApplicationErrorCode, reason string) error {
-	return c.server.Do(context.Background(), func(*transport.ServerEndpoint) error { return c.raw.CloseWithError(uint64(code), reason, time.Now()) })
+	return c.server.DoConn(context.Background(), c.raw, func(*transport.ServerEndpoint) error { return c.raw.CloseWithError(uint64(code), reason, time.Now()) })
 }
 func (c *Conn) SendDatagram(data []byte) error {
 	return c.SendDatagramContext(context.Background(), data)
@@ -432,7 +432,7 @@ func (c *Conn) SendDatagram(data []byte) error {
 // SendDatagramContext waits for send-queue capacity until ctx is canceled.
 // Success means queued for transmission, not acknowledged delivery.
 func (c *Conn) SendDatagramContext(ctx context.Context, data []byte) error {
-	err := c.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+	err := c.server.WaitConn(ctx, c.raw, func(*transport.ServerEndpoint) (bool, error) {
 		err := c.raw.SendDatagram(data)
 		if errors.Is(err, stream.ErrWouldBlock) {
 			return false, nil
@@ -449,7 +449,7 @@ func (c *Conn) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 		return nil, ErrDatagramsDisabled
 	}
 	var data []byte
-	err := c.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+	err := c.server.WaitConn(ctx, c.raw, func(*transport.ServerEndpoint) (bool, error) {
 		var err error
 		data, err = c.raw.ReceiveDatagram()
 		if errors.Is(err, stream.ErrWouldBlock) {

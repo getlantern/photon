@@ -13,7 +13,7 @@ import (
 // invalid, and applications must explicitly decide whether to resend their data.
 // Cancellation before completion leaves the stream rejection gate in place.
 func (c *Conn) NextConnection(ctx context.Context) (*Conn, error) {
-	err := c.server.Wait(ctx, func(*transport.ServerEndpoint) (bool, error) {
+	err := c.server.WaitConn(ctx, c.raw, func(*transport.ServerEndpoint) (bool, error) {
 		if err := c.raw.Err(); err != nil {
 			return true, err
 		}
