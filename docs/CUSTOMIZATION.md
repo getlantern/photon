@@ -131,7 +131,7 @@ Exactly one source:
       "frame": { "crypto": { "offset": 60000, "content": { "random": 64 } } } },
     { "datagram": 0, "at": "first", "frame": { "ack": "empty" } },
     { "datagram": 0, "at": "before_crypto",
-      "frame": { "crypto": { "offset": { "after_end": { "gap": { "uniform": [1, 512] } } }, "content": "clienthello_without_sni" } } }
+      "frame": { "crypto": { "offset": { "after_end": { "reserve": 16384, "gap": { "uniform": [1, 512] } } }, "content": "clienthello_without_sni" } } }
   ],
   "coalesce": ["initial"]             // later: ["initial", "0rtt"]
 }
@@ -144,7 +144,7 @@ Exactly one source:
 - **Decoys only for strategies, never for a browser parrot.** Their effect on servers is listed in §5.2.
 - **A decoy may never overlap the real CRYPTO stream.** The server's TLS consumes contiguous CRYPTO bytes as soon as they arrive, so it can't later choose between two versions of offset 0. A decoy at an overlapping offset would either be a CRYPTO conflict, which is fatal on a compliant server, photon included, or split the client's and server's transcripts. So a decoy ClientHello (CircumVolve's "dual ClientHellos") goes at `after_end` with a gap of at least one byte past the real ClientHello's end. The gap is load-bearing:
 - A decoy that starts exactly at the end would be contiguous, so the reassembler would hand it to TLS with the real bytes (`reassembler.pop` drains everything contiguous).
-- A client's Initial CRYPTO stream carries only its ClientHello, so nothing ever fills the gap.
+- A client's Initial CRYPTO stream carries only its ClientHello, with one exception. After a HelloRetryRequest, the second ClientHello continues at the next Initial CRYPTO offset (`internal/handshake/tls.go`, `QUICWriteData`), so it would run into the gap. So the decoy also sits `reserve` bytes further out (default 16 KiB, past any second ClientHello photon sends), and the client checks when it writes a second ClientHello. If that ClientHello would reach the decoy's offset, the connection fails closed before sending it, rather than delivering decoy bytes to the server's TLS or colliding with them.
 
 A censor that parses frames in order sees the decoy, while the server buffers it past the gap and never hands it to TLS. A decoy whose offset could overlap the real stream or touch its end is rejected at compile time.
 
@@ -225,7 +225,7 @@ Each anomaly in §4.2's `decoys` needs the server to accept it. photon's current
 | Reserved bits set | `ErrReservedBits` after AEAD (`internal/packet/protection.go`) | Ignored on client Initials |
 | ACK frame in a client Initial | The frame type is allowed, but an ACK of a packet the server never sent fails with `recovery.ErrACK` | An ACK acknowledging nothing the server sent is ignored |
 | CRYPTO decoy at a high offset | Accepted within a 64 KiB window, fatal past it (`ErrCryptoBuffer`) | `crypto_window` sets the bound, and a decoy beyond it is dropped rather than fatal |
-| A decoy ClientHello past the real one's end | Bytes past an unfilled gap stay buffered and never reach TLS, because the reassembler only hands TLS contiguous bytes. `CryptoWindow` (64 KiB) only bounds how much can be buffered | Nothing more needed, given §4.2's gap. `crypto_window` must cover the decoy's offset and length. A decoy that overlaps or touches the real stream can't be accepted (§4.2) |
+| A decoy ClientHello past the real one's end | Bytes past an unfilled gap stay buffered and never reach TLS, because the reassembler only hands TLS contiguous bytes. `CryptoWindow` (64 KiB) bounds how far past the next undelivered byte any byte may lie, gaps included, so the decoy's end must be within 64 KiB of the real ClientHello's start | Nothing more needed, given §4.2's gap and its HelloRetryRequest reserve. `crypto_window` must cover the decoy's offset and length, reserve included. A decoy that overlaps or touches the real stream can't be accepted (§4.2) |
 
 Leniency is off by default and per listener, so standards-strict deployments keep today's behaviour.
 
