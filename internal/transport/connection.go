@@ -233,6 +233,7 @@ type deferredPacket struct {
 // Conn is the serialized transport engine. Except for explicit atomic snapshot
 // accessors, its methods and fields require the endpoint owner's goroutine.
 type Conn struct {
+	ackScratch                            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	carefulResume                         carefulResumeState
 	forwardingBlocked                     bool // CID advertisements await foreign reservations.
 	lifetimeContext                       context.Context
@@ -1208,7 +1209,8 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 		exponent = uint8(c.peerParams.AckDelayExponent)
 		maxDelay = time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	}
-	events, err := c.recovery.OnACK(recovery.Space(space), f, now, recovery.DecodeACKDelay(f.Delay, exponent), maxDelay, c.confirmed)
+	events, err := c.recovery.OnACKInto(c.ackScratch, recovery.Space(space), f, now, recovery.DecodeACKDelay(f.Delay, exponent), maxDelay, c.confirmed)
+	c.ackScratch = events.Acked // consumed below, before this connection's next ACK
 	if err != nil {
 		return c.fail(&TransportError{Code: 0xa, FrameType: f.Type(), Reason: err.Error()})
 	}

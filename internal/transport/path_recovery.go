@@ -13,8 +13,9 @@ import (
 // TLS keys and AEAD usage limits remain shared across paths. The owner maps
 // reliable frames to (path ID, packet number), including cross-path retransmits.
 type pathApplication struct {
-	routeBlocked     bool // source publication/capacity wakeup, not a pacing deadline
-	lastSentDatagram bool // latest committed packet; no payload retained
+	ackScratch       []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
+	routeBlocked     bool              // source publication/capacity wakeup, not a pacing deadline
+	lastSentDatagram bool              // latest committed packet; no payload retained
 
 	candidateChallenges  *Received
 	candidateCIDControls *Received
@@ -120,7 +121,8 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 		return recovery.Events{}, pathCIDViolation(frame.Type(), "ACK for path without sent packets")
 	}
 	a := s.application
-	events, err := a.sent.OnACK(recovery.Application, ack, now, recovery.DecodeACKDelay(ack.Delay, exponent), maxDelay, true)
+	events, err := a.sent.OnACKInto(a.ackScratch, recovery.Application, ack, now, recovery.DecodeACKDelay(ack.Delay, exponent), maxDelay, true)
+	a.ackScratch = events.Acked // consumed by this ACK's handling, before the path's next
 	if err != nil {
 		return recovery.Events{}, pathCIDViolation(frame.Type(), err.Error())
 	}

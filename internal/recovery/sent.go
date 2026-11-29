@@ -305,7 +305,15 @@ func (r *Sent) remove(s *packetSpace, p Packet) {
 // only when some newly acknowledged packet was ack-eliciting (RFC 9002 5.1).
 // It returns newly acknowledged and newly lost transmissions exactly once.
 func (r *Sent) OnACK(space Space, f wire.AckFrame, now time.Time, delay, maxDelay time.Duration, confirmed bool) (Events, error) {
-	var events Events
+	return r.OnACKInto(nil, space, f, now, delay, maxDelay, confirmed)
+}
+
+// OnACKInto is OnACK appending newly acknowledged packets to acked[:0], so a
+// caller that consumes them before its next ACK can reuse one buffer: an ACK
+// during a bulk transfer acknowledges many packets, and a new slice each time
+// was most of a sender's allocation. The returned Acked aliases acked.
+func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.Time, delay, maxDelay time.Duration, confirmed bool) (Events, error) {
+	events := Events{Acked: acked[:0]}
 	if space > Application || !validACK(f) {
 		return events, ErrACK
 	}
