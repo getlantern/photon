@@ -16,19 +16,19 @@ import (
 func TestAcceptQueueOrderAndRemoval(t *testing.T) {
 	q := newAcceptQueue(1)
 	a, b, c := new(Conn), new(Conn), new(Conn)
-	q.push(a)
-	q.push(b)
-	q.push(a) // A connection is queued at most once.
-	q.push(c)
+	q.push(a, nil)
+	q.push(b, nil)
+	q.push(a, nil) // A connection is queued at most once.
+	q.push(c, nil)
 	q.remove(b)
 	q.remove(b)
 	for _, want := range []*Conn{a, c} {
 		got, _, err := q.pop(1)
-		if err != nil || got != want {
+		if err != nil || got.conn != want {
 			t.Fatal("pop out of readiness order", got, err)
 		}
 	}
-	if got, wake, err := q.pop(0); got != nil || wake == nil || err != nil {
+	if got, wake, err := q.pop(0); got.conn != nil || wake == nil || err != nil {
 		t.Fatal("empty queue did not return a wake channel", got, err)
 	}
 	if q.len() != 0 || len(q.nodes) != 0 {
@@ -44,7 +44,7 @@ func TestAcceptQueueOrderAndRemoval(t *testing.T) {
 func TestAcceptQueueListenerState(t *testing.T) {
 	q := newAcceptQueue(1)
 	c := new(Conn)
-	q.push(c)
+	q.push(c, nil)
 	if _, _, err := q.pop(2); !errors.Is(err, ErrListenerClosed) {
 		t.Fatal("another generation's handle popped", err)
 	}
@@ -58,7 +58,7 @@ func TestAcceptQueueListenerState(t *testing.T) {
 	if _, _, err := q.pop(1); !errors.Is(err, ErrListenerClosed) {
 		t.Fatal("replaced listener's handle popped", err)
 	}
-	if got, _, err := q.pop(2); got != c || err != nil {
+	if got, _, err := q.pop(2); got.conn != c || err != nil {
 		t.Fatal("current listener could not pop", got, err)
 	}
 }
@@ -66,11 +66,11 @@ func TestAcceptQueueListenerState(t *testing.T) {
 func TestAcceptQueueWakes(t *testing.T) {
 	q := newAcceptQueue(1)
 	for name, change := range map[string]func(){
-		"push":  func() { q.push(new(Conn)) },
+		"push":  func() { q.push(new(Conn), nil) },
 		"state": func() { q.setState(1, false) },
 	} {
 		for {
-			if c, _, _ := q.pop(1); c == nil {
+			if entry, _, _ := q.pop(1); entry.conn == nil {
 				break
 			}
 		}
@@ -89,7 +89,7 @@ func TestAcceptQueueWakes(t *testing.T) {
 	}
 	// Removal can only make the queue emptier, so it wakes nobody.
 	c := new(Conn)
-	q.push(c)
+	q.push(c, nil)
 	q.remove(c)
 	_, wake, _ := q.pop(1)
 	q.remove(c)
@@ -111,7 +111,7 @@ func TestAcceptQueueConcurrentPopsClaimOnce(t *testing.T) {
 		go func() {
 			defer produced.Done()
 			for range perProducer {
-				q.push(new(Conn))
+				q.push(new(Conn), nil)
 			}
 		}()
 	}
@@ -122,12 +122,12 @@ func TestAcceptQueueConcurrentPopsClaimOnce(t *testing.T) {
 			defer consumed.Done()
 			n := 0
 			for {
-				c, wake, err := q.pop(1)
+				entry, wake, err := q.pop(1)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				if c != nil {
+				if c := entry.conn; c != nil {
 					if _, dup := claimed.LoadOrStore(c, true); dup {
 						t.Error("connection claimed twice")
 					}
@@ -212,7 +212,7 @@ func TestAcceptPoppedRevalidatesOnOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	popped, _, err := e.accepts.pop(1)
-	if popped != c || err != nil {
+	if popped.conn != c || popped.owner != e || err != nil {
 		t.Fatal("ready connection not queued", err)
 	}
 	e.CloseListener(time.Unix(300, 0))

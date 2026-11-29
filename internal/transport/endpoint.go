@@ -64,7 +64,9 @@ type ServerEndpoint struct {
 	accepted            map[*Conn]bool
 	closeWhenIdle       bool
 	onTerminal          func(*Conn, error)
-	accepts             *acceptQueue // shared with acceptors; see acceptQueue
+	accepts             *acceptQueue   // shared with acceptors; see acceptQueue
+	runtime             *UDPServer     // the owner running this endpoint, once built
+	shard               *endpointShard // nil unless one of several shards
 	announced           map[*Conn]bool
 	config              Config
 	tokens              *token.RetryTokens
@@ -90,7 +92,7 @@ func NewServerEndpoint(config Config, tokens *token.RetryTokens, capacity int) (
 	config.PreferredAddresses = append([]netip.AddrPort(nil), config.PreferredAddresses...)
 	config.preferredSocketsReady = false
 	if config.AdmissionCIDLength == 0 && config.GenerateConnectionID == nil {
-		config.AdmissionCIDLength = 8
+		config.AdmissionCIDLength = defaultAdmissionCIDLength
 	}
 	if config.AdmissionCIDLength < 0 || config.AdmissionCIDLength > 20 {
 		return nil, errors.New("quic: invalid admission CID length")
@@ -179,6 +181,8 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 	config := e.config
 	if e.GenerateConnectionID != nil {
 		config.GenerateConnectionID = e.GenerateConnectionID
+	} else if e.shard != nil {
+		config.GenerateConnectionID = e.shard.generator(e.router.cidLength)
 	}
 	if e.ResetKey != nil {
 		config.ResetKey = e.ResetKey
@@ -249,7 +253,7 @@ func (e *ServerEndpoint) sync(c *Conn) error {
 		e.removeReady(c)
 	} else if !e.listenerClosed && c.config.Server && (c.confirmed || (c.config.AcceptEarly && c.serverApplicationReady())) && !e.announced[c] {
 		e.announced[c] = true
-		e.acceptQueue().push(c)
+		e.acceptQueue().push(c, e)
 	}
 
 	return nil
@@ -507,15 +511,16 @@ func (e *ServerEndpoint) acceptGeneration(generation uint64) (*Conn, netip.AddrP
 		return nil, netip.AddrPort{}, ErrEndpointClosed
 	}
 	for {
-		c, _, err := e.acceptQueue().pop(generation)
+		entry, _, err := e.acceptQueue().pop(generation)
 		if err != nil {
 			return nil, netip.AddrPort{}, err
 		}
-		if c == nil {
+		if entry.conn == nil {
 			return nil, netip.AddrPort{}, ErrAcceptWouldBlock
 		}
-		if peer, ok, err := e.acceptPopped(c, generation); err != nil || ok {
-			return c, peer, err
+		// Only one endpoint pushes onto an unsharded queue, so the claim is ours.
+		if peer, ok, err := e.acceptPopped(entry.conn, generation); err != nil || ok {
+			return entry.conn, peer, err
 		}
 	}
 }
