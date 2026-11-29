@@ -17,6 +17,10 @@ type resetTokenIndex struct {
 	scratch     map[[sha256.Size]byte]struct{}
 	tokens      map[[sha256.Size]byte]map[*Conn]struct{}
 	connections map[*Conn]map[[sha256.Size]byte]struct{}
+	// shared, when set, learns every key this index gains or loses, as shard's,
+	// so other shards of a listener can find which one holds a token.
+	shared *shardResetIndex
+	shard  int
 }
 
 func newResetTokenIndex() (*resetTokenIndex, error) {
@@ -24,6 +28,12 @@ func newResetTokenIndex() (*resetTokenIndex, error) {
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, err
 	}
+	return newResetTokenIndexKey(key), nil
+}
+
+// newResetTokenIndexKey uses key for the token MAC. Shards of a listener share
+// one key, so their indexes agree on every token's key.
+func newResetTokenIndexKey(key [32]byte) *resetTokenIndex {
 	index := &resetTokenIndex{
 		mac:         hmac.New(sha256.New, key[:]),
 		scratch:     make(map[[sha256.Size]byte]struct{}),
@@ -31,7 +41,19 @@ func newResetTokenIndex() (*resetTokenIndex, error) {
 		connections: make(map[*Conn]map[[sha256.Size]byte]struct{}),
 	}
 	index.mac.Reset() // Precompute reusable keyed states outside packet lookup.
-	return index, nil
+	return index
+}
+
+// forget drops c from key's holders, telling the shared index when the last
+// one goes.
+func (index *resetTokenIndex) forget(key [sha256.Size]byte, c *Conn) {
+	delete(index.tokens[key], c)
+	if len(index.tokens[key]) == 0 {
+		delete(index.tokens, key)
+	}
+	if index.shared != nil {
+		index.shared.remove(key, index.shard)
+	}
 }
 
 func (index *resetTokenIndex) key(token []byte) [sha256.Size]byte {
@@ -50,10 +72,7 @@ func (index *resetTokenIndex) candidates(data []byte) map[*Conn]struct{} {
 
 func (index *resetTokenIndex) remove(c *Conn) {
 	for key := range index.connections[c] {
-		delete(index.tokens[key], c)
-		if len(index.tokens[key]) == 0 {
-			delete(index.tokens, key)
-		}
+		index.forget(key, c)
 	}
 	delete(index.connections, c)
 }
@@ -88,10 +107,7 @@ func (index *resetTokenIndex) sync(c *Conn) {
 	old := index.connections[c]
 	for key := range old {
 		if _, ok := index.scratch[key]; !ok {
-			delete(index.tokens[key], c)
-			if len(index.tokens[key]) == 0 {
-				delete(index.tokens, key)
-			}
+			index.forget(key, c)
 			delete(old, key)
 		}
 	}
@@ -108,6 +124,9 @@ func (index *resetTokenIndex) sync(c *Conn) {
 		}
 		old[key] = struct{}{}
 		index.tokens[key][c] = struct{}{}
+		if index.shared != nil {
+			index.shared.add(key, index.shard)
+		}
 	}
 	if len(old) == 0 {
 		delete(index.connections, c)
