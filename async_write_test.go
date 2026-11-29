@@ -550,7 +550,8 @@ func TestIdleTimeoutReleasesStaging(t *testing.T) {
 	wait, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	start := time.Now()
-	if err := tx.WaitAcknowledged(wait); err == nil || errors.Is(err, context.DeadlineExceeded) {
+	var idle *IdleTimeoutError
+	if err := tx.WaitAcknowledged(wait); !errors.As(err, &idle) {
 		t.Fatal("WaitAcknowledged after the idle timeout", err, time.Since(start))
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; {
@@ -634,5 +635,33 @@ func TestRuntimeShutdownReleasesStaging(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		})
+	}
+}
+
+// A writer that checked the stream before the connection's last drain, and
+// stages after it, would leave bytes nothing discards. Once that drain has
+// run, Write and Close stage nothing and report the end. (The flag is set by
+// hand: the real interleaving is a narrow race.)
+func TestNoStagingAfterLastDrain(t *testing.T) {
+	c, _ := asyncPair(t, 4, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.staging.mu.Lock()
+	c.staging.ended = true
+	c.staging.mu.Unlock()
+	if n, err := tx.Write([]byte("late")); n != 0 || err == nil {
+		t.Fatal("Write after the last drain", n, err)
+	}
+	if err := tx.Close(); err == nil {
+		t.Fatal("Close after the last drain succeeded")
+	}
+	c.staging.mu.Lock()
+	defer c.staging.mu.Unlock()
+	if tx.st.buf != nil || tx.st.finRequested || len(c.staging.dirty) != 0 {
+		t.Fatal("staged after the last drain")
 	}
 }

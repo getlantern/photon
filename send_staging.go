@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	engineStream "github.com/getlantern/photon/internal/stream"
+	"github.com/getlantern/photon/internal/transport"
 )
 
 // Staged writes (docs/ASYNC_WRITES.md, phase 1b). Write copies into a
@@ -49,6 +50,10 @@ type connStaging struct {
 	dirty      []*SendStream // runnable, in the order marked
 	parked     []*SendStream // waiting on credit or send-queue room
 	registered bool          // owner only: drainStaged is registered
+	// ended is set by the drain that finds the connection ended. Writers
+	// check it in the same critical section that stages, so nothing is staged
+	// after that last drain, which nothing would ever discard.
+	ended bool
 }
 
 // streamStaging is one stream's staged writes, guarded by connStaging.mu.
@@ -118,6 +123,7 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 		// The connection has ended: nothing staged can be sent. Release it
 		// all and wake its writers, so a retained Conn holds no buffers.
 		st.mu.Lock()
+		st.ended = true
 		for _, list := range [][]*SendStream{st.dirty, st.parked} {
 			for _, s := range list {
 				s.st.dirty, s.st.parked = false, false
@@ -255,6 +261,10 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 				return err
 			}
 			st.mu.Lock()
+			if st.ended {
+				st.mu.Unlock()
+				return s.connectionEnded()
+			}
 			room := streamStagingCap - len(s.st.buf)
 			added := 0
 			if room > 0 {
@@ -319,6 +329,10 @@ func (s *SendStream) closeStaged() error {
 	}
 	st := &s.conn.staging
 	st.mu.Lock()
+	if st.ended {
+		st.mu.Unlock()
+		return s.connectionEnded()
+	}
 	s.st.finRequested = true
 	st.markDirtyLocked(s)
 	st.mu.Unlock()
@@ -328,4 +342,14 @@ func (s *SendStream) closeStaged() error {
 		s.cancelSend(ErrStreamClosed)
 	}
 	return nil
+}
+
+// connectionEnded reports why sending ended once the connection's last drain
+// has run: the stream's own cause if its send context has ended, else the
+// connection's.
+func (s *SendStream) connectionEnded() error {
+	if err := s.sendEnded(); err != nil {
+		return err
+	}
+	return s.conn.connectionError(transport.ErrEndpointClosed)
 }
