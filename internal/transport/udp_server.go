@@ -330,19 +330,26 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	var changed chan struct{}
 	connChanged := make(map[*Conn]chan struct{})
 	dirty := make(map[*Conn]struct{})
-	wakeAll := false
-	touch := func(c *Conn) {
+	// activity records a change unkeyed waiters might care about since the last
+	// signal, so a datagram that changed nothing wakes no one at all.
+	wakeAll, activity := false, false
+	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if _, waiting := connChanged[c]; waiting {
 				dirty[c] = struct{}{}
 			}
 		}
 	}
+	touch := func(c *Conn) {
+		activity = true
+		touchKeyed(c)
+	}
 	signal := func() {
-		if changed != nil {
+		if changed != nil && (activity || wakeAll) {
 			close(changed)
 			changed = nil
 		}
+		activity = false
 		if wakeAll {
 			for c, ch := range connChanged {
 				close(ch)
@@ -393,8 +400,9 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			if out == nil {
 				break
 			}
-			// Sending can free send-buffer space a writer waits for.
-			touch(out.Conn)
+			// Sending can free send-buffer space a writer waits for. No unkeyed
+			// waiter waits on a send, so this wakes keyed ones only.
+			touchKeyed(out.Conn)
 			if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())
 				broadcast()
@@ -504,6 +512,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			}
 			cmd.reply <- serverResult{err: err, changed: wait}
 		case now := <-wake:
+			activity = true
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
 			signal()
 		}
@@ -591,13 +600,18 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		return true
 	}
 	if s.captureNonQUIC(p.data, p.local, p.peer) {
+		touch(nil) // a raw reader may be waiting
 		return true
 	}
-	before := s.endpoint.authenticatedDatagrams
+	before, admitted := s.endpoint.authenticatedDatagrams, len(s.endpoint.conns)
 	conn, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
-	if conn != nil {
+	// The endpoint returns the connection a datagram routed to whether or not
+	// it authenticated. Only progress counts: an authenticated packet, a
+	// stateless reset, or a newly admitted connection.
+	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
+	if conn != nil && progressed {
 		touch(conn)
-	} else if s.endpoint.authenticatedDatagrams != before {
+	} else if conn == nil && s.endpoint.authenticatedDatagrams != before {
 		// Authenticated progress this loop can't attribute. Unauthenticated
 		// datagrams change no connection, so junk never wakes anyone.
 		*wakeAll = true
