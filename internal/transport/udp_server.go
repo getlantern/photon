@@ -456,7 +456,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 				return
 			}
-			broadcast()
+			signal()
 		case result := <-s.returned:
 			s.handleResetReturn(result, time.Now())
 			broadcast()
@@ -576,8 +576,12 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		return len(s.endpoint.locals) != 0
 	}
 	if p.forwarded {
-		*wakeAll = true
-		stopFallback := s.endpoint.handleForwardedDatagram(p, time.Now())
+		// Only authenticated progress on the one connection the source matched
+		// wakes anyone: junk carrying a known CID wakes no one.
+		conn, stopFallback := s.endpoint.handleForwardedDatagramConn(p, time.Now())
+		if stopFallback {
+			touch(conn)
+		}
 		if ticket := p.resetReturn; ticket != nil {
 			p.resetReturn = nil
 			if ticket.complete(p, stopFallback) {
