@@ -93,13 +93,32 @@ func TestShardedServerRejectsUnsupportedEndpoints(t *testing.T) {
 	busy := fresh(t, nil)
 	busy.accepts.push(new(Conn), busy)
 	same := fresh(t, nil)
+	closed := fresh(t, nil)
+	closed.CloseListener(time.Unix(1, 0))
+	attached := fresh(t, nil)
+	attached.runtime = new(UDPServer)
+	otherCodec, _ := token.NewRetryTokens([32]byte{6}, nil, time.Minute)
+	otherTokens, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, otherCodec, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(otherTokens.Close)
+	addressTokens, _ := token.NewAddressTokens([32]byte{7}, nil, time.Hour)
+	otherAddress := fresh(t, func(c *Config) { c.AddressTokens = addressTokens })
+	otherReset := fresh(t, nil)
+	otherReset.ResetKey = new(ResetKey)
 	for name, set := range map[string][]*ServerEndpoint{
-		"none":             nil,
-		"short IDs":        {short, fresh(t, func(c *Config) { c.AdmissionCIDLength = 1 })},
-		"custom generator": {fresh(t, nil), custom},
-		"not fresh":        {fresh(t, nil), busy},
-		"duplicate":        {same, same},
-		"mixed lengths":    {fresh(t, nil), fresh(t, func(c *Config) { c.AdmissionCIDLength = 12 })},
+		"closed listener":   {closed, fresh(t, nil)},
+		"already attached":  {fresh(t, nil), attached},
+		"other Retry key":   {fresh(t, nil), otherTokens},
+		"other address key": {fresh(t, nil), otherAddress},
+		"other reset key":   {fresh(t, nil), otherReset},
+		"none":              nil,
+		"short IDs":         {short, fresh(t, func(c *Config) { c.AdmissionCIDLength = 1 })},
+		"custom generator":  {fresh(t, nil), custom},
+		"not fresh":         {fresh(t, nil), busy},
+		"duplicate":         {same, same},
+		"mixed lengths":     {fresh(t, nil), fresh(t, func(c *Config) { c.AdmissionCIDLength = 12 })},
 	} {
 		// A socket per case, so one wrongly accepted case can't break the rest.
 		socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -113,7 +132,7 @@ func TestShardedServerRejectsUnsupportedEndpoints(t *testing.T) {
 			t.Fatal("accepted", name)
 		}
 	}
-	for _, e := range []*ServerEndpoint{short, custom, busy, same} {
+	for _, e := range []*ServerEndpoint{short, custom, busy, same, closed, otherTokens, otherAddress, otherReset} {
 		if e.runtime != nil || e.shard != nil {
 			t.Fatal("rejected endpoint was modified")
 		}

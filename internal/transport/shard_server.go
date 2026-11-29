@@ -73,7 +73,11 @@ func NewShardedUDPServer(socket *net.UDPConn, endpoints []*ServerEndpoint) (*UDP
 		switch {
 		case e == nil || e.closed || seen[e]:
 			return nil, errors.New("quic: invalid UDP server")
-		case e.clientOnly || len(e.conns) != 0 || e.router.limits.routes.Load() != 0 || e.accepts.len() != 0:
+		case e.clientOnly || e.runtime != nil || e.shard != nil || e.listenerClosed || e.listenerGeneration != 1 ||
+			len(e.conns) != 0 || e.router.limits.routes.Load() != 0 || e.accepts.len() != 0:
+			// Only an unattached endpoint on its first, open listener: a running
+			// one would gain a second owner, and a closed one would close the
+			// shared accept queue.
 			return nil, errors.New("quic: shards must be fresh listener endpoints")
 		case e.GenerateConnectionID != nil || e.config.GenerateConnectionID != nil:
 			return nil, errors.New("quic: sharding requires photon's connection ID generator")
@@ -81,6 +85,10 @@ func NewShardedUDPServer(socket *net.UDPConn, endpoints []*ServerEndpoint) (*UDP
 			return nil, errors.New("quic: sharding does not support preferred addresses or multipath")
 		case e.router.cidLength != cidLength || e.router.capacity() != first.router.capacity():
 			return nil, errors.New("quic: shards must share one configuration")
+		case e.tokens != first.tokens || e.config.AddressTokens != first.config.AddressTokens || e.ResetKey != first.ResetKey:
+			// A Retry's new ID, or a NEW_TOKEN token, can bring the client back
+			// on another shard, which must accept what the first one issued.
+			return nil, errors.New("quic: shards must share Retry, address-token and reset keys")
 		}
 		seen[e] = true
 	}
