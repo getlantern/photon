@@ -467,8 +467,12 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			}
 			signal()
 		case result := <-s.returned:
-			s.handleResetReturn(result, time.Now())
-			broadcast()
+			// Only a local connection the return changed is woken; a discarded
+			// or forwarded return changed nothing here.
+			if c := s.handleResetReturn(result, time.Now()); c != nil {
+				touch(c)
+			}
+			signal()
 		case <-s.publicationChanged:
 			broadcast()
 		case request := <-s.foreignWrites:
