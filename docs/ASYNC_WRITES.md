@@ -1,0 +1,125 @@
+# Asynchronous stream writes and multi-frame packets: design
+
+Status: proposal, for review before code. Written 2026-11-29.
+
+## Problem
+
+On the scoreboard's RPC row (`docs/benchmarks/SCOREBOARD.md`: one stream per call, a 16-byte header and a 1 KiB request each way), photon uses about 270 µs of CPU per call where quic-go uses about 90 µs. photon also takes about 270 allocations per call against quic-go's 90. Profiles of both, normalised per call, show where the difference is:
+
+| Per RPC | photon | quic-go |
+|---|---|---|
+| Time in `sendmsg` | ~95 µs | ~39 µs |
+| Scheduler time: parking and waking goroutines (`findRunnable`, `pthread_cond_*`) | ~156 µs | ~32 µs |
+| Datagrams client → server | 4.0 | 2.0 |
+| Datagrams server → client | 4.0 | 2.0 |
+| Bytes on the wire per call (both directions) | ~2,400 | ~2,170 |
+
+photon's own code barely appears in the profile. It sends the same bytes in twice as many datagrams, and it hands control between goroutines about five times as often. A relay counting datagrams shows what each one carries:
+
+```
+photon, per RPC:  > 41 ACK   > 61 header (16 B)   > 1059 body (1024 B)   > 35 FIN
+                  < 44 ACK   < 39 ACK + control   < 1058 response        < 35 FIN
+quic-go, per RPC: > 29 ACK   > 1066 header + body + FIN
+                  < 30 ACK   < 1046 response + FIN
+```
+
+Two design choices produce this, and they compound.
+
+1. **Writes are synchronous round trips to the owner.** `SendStream.Write` and `Close` each run a `WaitConn` command on the connection's owner goroutine. The owner commits the bytes to the engine, replies, and sends at the top of its next loop iteration. That send happens before the caller's next `Write` or `Close` can arrive, so a header, a body and a FIN written in quick succession leave as three packets. Each call also costs two goroutine switches: a park for the reply and a wake for it. `Read` works the same way.
+2. **The engine puts one frame in each packet.** `Conn.NextDatagram` takes one queued item, or an ACK, per packet and bundles at most an ACK with it (`bundleACK`). The sent-packet ledger maps each packet number to one item (`numberSpace.sent`). Separate items never share a packet, even when they would fit, so control frames and ACKs that miss a data packet go out alone.
+
+An experiment confirmed both causes. Holding the owner's send pass for 20–200 µs after a write, so the following write and the FIN arrive first, still sent three packets, because the engine packs one item per packet. Adding a tail extension (below) brought the client down to 2 packets per call, like quic-go. But latency rose from 160 to 190–255 µs per call, because every write now waits out the window. A timer can't be the answer: a write has to be able to return before the owner sends.
+
+## Design
+
+### Phase 1: asynchronous writes
+
+`Write` copies into a per-stream **staging buffer** and returns, without waiting for the owner. The owner moves staged bytes into the engine when it next runs. When the application writes faster than the owner runs, its writes pile up in staging and leave together. The batching comes from the scheduler, with no timer.
+
+quic-go is close to this (`SendStream.write` in the pinned version). A write that fits its pending STREAM frame (`nextFrame`, at most a packet's payload) is copied into that frame, and `Write` returns at once. A larger write returns once all but about a packet's worth has been packed. Its sender goroutine then sends what is waiting. Consecutive small writes and a FIN therefore grow one frame, which is what tail extension does here. Staging allows more than quic-go: up to its cap, where quic-go returns only once the excess has been packed.
+
+```
+app goroutine                         owner goroutine (connection's shard)
+─────────────                         ────────────────────────────────────
+Write(p):  lock stream staging
+           wait while staging is full  (deadline applies)
+           append copy of p
+           mark stream dirty, nudge ──►  wake: for each dirty stream,
+           return len(p), nil              move staged bytes into the engine
+Close():   lock, set FIN requested,        (WriteStream, tail extension, credit)
+           nudge, return nil               then the usual send pass
+```
+
+**Staging.** Each `SendStream` gets a mutex-protected list of pooled buffers, a "FIN requested" flag and a byte count.
+
+- **Capacity.** Staging holds up to a fixed cap, proposed at 64 KiB per stream. A `Write` that would exceed it copies what fits, then waits until the owner drains some.
+- **Deadlines and backpressure.** The write deadline applies only to that wait. This is the only place an asynchronous `Write` blocks, and it's where backpressure from flow control, congestion control and the send queue reaches the application.
+- **Flow control.** Bytes stay in staging while stream or connection flow control blocks them, as they wait in quic-go's send buffer.
+
+**Nudging the owner.** A write adds its stream to the connection's dirty set, protected by a mutex, and does a non-blocking send on a one-slot `nudge` channel on the owner's `UDPServer`. The owner's run loop gains a `case <-s.nudge:` branch. It drains the dirty streams in the order they were marked, then runs its usual send pass.
+
+- **No reply.** The writer never waits for a reply, so an uncontended `Write` costs one lock and at most one wakeup of the owner.
+- **Sharding.** Sharded listeners are unaffected: the nudge goes to the connection's own `c.server`.
+
+**Draining.** For each dirty stream, the owner takes staged bytes in order and calls the existing `WriteStream`, with tail extension, until staging is empty or the engine reports `ErrWouldBlock`.
+
+- **When the engine blocks:** the remainder stays staged. The owner retries it when credit arrives (`MAX_STREAM_DATA`, `MAX_DATA`), when an ACK frees queue space, and on every wake while the stream stays dirty.
+- **FIN:** a requested FIN is committed with the last staged byte, or alone once staging is empty.
+- **Waking writers:** draining wakes writers waiting for room, through a per-stream channel closed and replaced on each drain.
+
+**Tail extension.** When a commit finds the stream's last queued STREAM frame still unsent, still ending where the stream's output ends, and with room under one portable packet's payload, it grows that frame instead of queueing another. A FIN becomes that frame's FIN bit. Draining a header, a body and a FIN together then produces one frame and one packet.
+
+- **What it changes:** the stream layer keeps no per-frame state. ACKs are counted per stream through `outstandingData`, which counts items, so a grown frame is still one item.
+- **What it leaves alone:** the one-item-per-packet ledger.
+- **Status:** prototyped (`Conn.extendQueuedStream`) and measured above.
+
+**When errors surface.** This is the visible change, and it matches quic-go.
+
+- **Before the owner has run, `Write` still sees every terminal error.** It reads the stream's send context (`sendEnded`) without the owner, so `Err0RTTRejected`, an earlier `CancelWrite`, a peer's `STOP_SENDING` the owner has already processed, and a closed connection all fail the call as they do today.
+- **A failure after `Write` returned is reported on the next call.** Examples are a `STOP_SENDING` processed after the write, or the connection closing first. That error comes from the next `Write`, `Close` or `WaitAcknowledged`, and from the send context. The bytes that were in staging are discarded.
+- **A successful `Write` means only that the stream owns the bytes,** not that the engine has committed them. `WaitAcknowledged` remains the way to learn that the peer has them.
+
+**Other `SendStream` methods.**
+
+| Method | Behaviour |
+|---|---|
+| `Close` | Requests FIN after staged bytes and returns. It no longer waits for the owner, so a deadline only matters if staging is full of credit-blocked data, which it doesn't wait for. A repeated `Close` stays nil. |
+| `CancelWrite` | Discards staging, then resets as today. It stays synchronous, so the reset's final size includes only bytes the owner has committed. |
+| `WriteWithLimit` | Stays synchronous: its limiter runs per frame on the owner and decides the returned prefix. It first drains the stream's staging on the owner, so bytes stay in order. |
+| `TryWriteAll` | Queues all of `p` into staging if it fits, and returns `ErrWouldBlock` otherwise. It doesn't wait. |
+| `WaitAcknowledged` | Drains staging first, then waits as today. |
+| `SetReliableBoundary` | Marks the end of staging, not the engine's committed offset. It runs on the owner after a drain. |
+| `SetPriority` | Unchanged: priorities apply when packets are built. |
+| 0-RTT | Staged early data is dropped on rejection, which `Err0RTTRejected` already reports. |
+
+**Memory.** Staging uses pooled 2 KiB buffers and costs nothing while it is empty. An idle stream holds no buffer, and per-connection idle memory is unchanged.
+
+### Phase 2: several frames per packet
+
+Phase 1 merges one stream's writes. Phase 2 removes the one-frame limit itself. ACKs, flow-control updates, `MAX_STREAMS`, other streams' frames and DATAGRAMs then share packets when they fit, which benefits every workload with more than one thing to send.
+
+- **Packing.** The packer keeps appending queued items while the packet has room. It respects pacing, congestion and the AEAD limits as now, and keeps priority order. It still bundles the ACK first.
+- **The ledger.** It maps a packet number to the items it carried (`sent map[uint64][]*sendItem`, or a small inline array). Every consumer then handles a list: ACKs (`ackStreamFrame` and friends), loss and requeueing, `untracked`, path abandonment, the reset-return and forward-write machinery, and `reclaimSent`.
+- **Multipath.** The multipath packer (`path_send.go`) gets the same change.
+
+That breadth is why it's a separate phase. It touches recovery invariants that the existing loss, migration and multipath suites guard, so it lands after phase 1 with its own measurements.
+
+### Later: asynchronous reads
+
+`Read` is also a round trip to the owner. Once phase 1 has shown the pattern works, the receive side can follow quic-go: the owner delivers into a per-stream buffer and signals a waiting reader, and `Read` copies out without the owner. It's listed here because it accounts for part of the scheduler time above, but it isn't proposed yet.
+
+## Phases
+
+| Phase | Delivers | Verified by |
+|---|---|---|
+| 1a | Tail extension in the engine (`extendQueuedStream`) | Unit tests that extension happens only for the unsent tail frame of the same stream, never past the portable payload, never for split or multipath items, and with FIN and accounting (`outstandingData`, `queuedBytes`, reset reservations) correct. Loss and retransmission of an extended frame. |
+| 1b | Staging, nudge and drain; `Write`, `Close` and `TryWriteAll` asynchronous; the other methods as in the table | Existing root, http3 and interop suites under `-race`, unsharded and sharded. New tests for deadlines on full staging, errors after a returned `Write`, `CancelWrite` discarding staging, ordering against `WriteWithLimit`, 0-RTT rejection. Scoreboard RPC (datagrams per call, CPU, allocations) with no loss on bulk, handshake or idle rows. |
+| 2 | Several frames per packet, in the main and multipath packers | Full suites, including loss, migration, multipath and partial-reset suites. Datagram and CPU counts on every scoreboard row. |
+
+**Success.** The RPC row sends 2 datagrams each way per call. Its CPU per call comes within 1.5× of quic-go's, from about 3× today. The bulk, handshake and idle rows don't get worse.
+
+## Open questions
+
+1. **Staging cap.** 64 KiB per stream is a guess. It bounds memory per writing stream, and decides how much a fast writer gets ahead before backpressure. quic-go buffers up to its stream frame limit. Should the cap follow the stream's send window instead?
+2. **API docs.** `Write`'s docs should state the new error timing. Should anything else be exposed, for example a way to wait until staged bytes are committed short of `WaitAcknowledged`?
+3. **Order across streams.** Draining dirty streams in the order they were marked is roughly how quic-go's send queue works. Is that acceptable, or should draining follow stream priority?
