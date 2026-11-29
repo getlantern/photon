@@ -84,9 +84,10 @@ type streamHandle struct {
 	readTerminal   error           // owner goroutine only
 	receiveContext context.Context // immutable after construction
 	sendContext    context.Context // immutable after construction
-	sendTerminal   error           // owner goroutine only
-	sendAbandoned  error           // owner goroutine only
-	finalSize      uint64          // owner / stoppedReadsMu only
+	cancelSend     context.CancelCauseFunc
+	sendTerminal   error  // owner goroutine only
+	sendAbandoned  error  // owner goroutine only
+	finalSize      uint64 // owner / stoppedReadsMu only
 	finalKnown     bool
 	finalCallback  func(int64)
 }
@@ -229,6 +230,11 @@ type SendStream struct {
 	gate     streamGate
 	deadline streamDeadline
 	closed   bool
+	st       streamStaging // guarded by conn.staging.mu
+	// syncWrites keeps Write and Close synchronous once SetReliableBoundary has
+	// been used, until reliable boundaries over staged bytes land (phase 1b-ii
+	// of docs/ASYNC_WRITES.md).
+	syncWrites atomic.Bool
 }
 
 // streamGate is a mutex whose waiters can give up: a blocked Write holds it
@@ -263,8 +269,21 @@ func newSendStream(h *streamHandle) *SendStream {
 	return &SendStream{streamHandle: h, gate: make(streamGate, 1)}
 }
 
+// Write stages p and returns once the stream owns it, without waiting for the
+// connection to send it (docs/ASYNC_WRITES.md). It blocks only while the
+// stream's or the connection's staging is full. An error that ends sending
+// after Write returned is reported by the next Write or Close, or after Close
+// by WaitAcknowledged, which is how to learn the peer has the bytes.
 func (s *SendStream) Write(p []byte) (int, error) {
-	return s.WriteWithLimit(p, nil)
+	if len(p) == 0 {
+		return 0, s.sendEnded()
+	}
+	// A large write already fills whole packets, so staging would only add a
+	// copy: commit it directly, behind anything staged, as before.
+	if s.syncWrites.Load() || len(p) >= largeWrite {
+		return s.WriteWithLimit(p, nil)
+	}
+	return s.writeStaged(p)
 }
 
 // TryWriteAll queues all of p or returns ErrWouldBlock without queuing any of it,
@@ -297,6 +316,11 @@ func (s *SendStream) TryWriteAll(p []byte) error {
 				return s.sendTerminal
 			}
 			return ErrStreamClosed
+		}
+		// Staged bytes go first, or p would overtake them.
+		s.conn.drainStream(s, streamStagingCap)
+		if s.stagedPending() {
+			return engineStream.ErrWouldBlock
 		}
 		return s.conn.raw.TryWriteStreamAll(s.id, p)
 	})
@@ -346,6 +370,14 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 						return true, s.sendTerminal
 					}
 					return true, ErrStreamClosed
+				}
+				// Staged bytes go first, or p would overtake them; with some
+				// still staged, wait for the owner to drain them.
+				if n == 0 {
+					s.conn.drainStream(s, drainStreamTurn)
+					if s.stagedPending() {
+						return false, nil
+					}
 				}
 				// Bound each owner turn so packet processing, cancellation and
 				// other streams can run between batches. Report any committed
@@ -411,6 +443,9 @@ func (s *SendStream) preferEnded(err error) error {
 // rejected early data (Err0RTTRejected). Past the write deadline it
 // reports, as a write does, why sending ended if it has.
 func (s *SendStream) Close() error {
+	if !s.syncWrites.Load() {
+		return s.closeStaged()
+	}
 	if err := s.deadline.run(s.gate.acquire); err != nil {
 		// Sending that ended normally ended with this stream's own FIN, so a
 		// Close has already succeeded.
@@ -463,6 +498,11 @@ func (s *SendStream) WaitAcknowledged(ctx context.Context) error {
 			}
 			return true, nil
 		}
+		// Staged bytes and a staged FIN aren't committed yet, so the engine's
+		// check alone could report them delivered.
+		if s.stagedPending() {
+			return false, nil
+		}
 		err := s.conn.raw.StreamAcknowledged(s.id)
 		return !errors.Is(err, engineStream.ErrWouldBlock), errUnlessBlocked(err)
 	})
@@ -506,16 +546,28 @@ func (s *SendStream) SetPriority(urgency int8, incremental bool) {
 // later CancelWrite uses partial reset. Repeated calls advance the boundary.
 // It has no effect when the peer does not support partial stream reset.
 func (s *SendStream) SetReliableBoundary() {
-	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
+	// Until reliable boundaries over staged bytes land (phase 1b-ii of
+	// docs/ASYNC_WRITES.md), a stream that uses them writes synchronously, and
+	// the boundary waits for what is already staged to be committed.
+	s.syncWrites.Store(true)
+	_ = s.conn.server.WaitConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 		if s.released || s.rejected.Load() {
-			return nil
+			return true, nil
 		}
-		return s.conn.raw.SetReliableBoundary(s.id)
+		s.conn.drainStream(s, drainStreamTurn)
+		if s.stagedPending() {
+			return false, nil
+		}
+		return true, s.conn.raw.SetReliableBoundary(s.id)
 	})
 }
 
 func (s *SendStream) CancelWrite(code StreamErrorCode) {
 	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
+		st := &s.conn.staging
+		st.mu.Lock()
+		st.discardStagedLocked(s)
+		st.mu.Unlock()
 		if s.released {
 			return nil
 		}
@@ -588,8 +640,10 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 					return true, err
 				}
 			}
+			c.registerDrain()
 			if !uni || !accept {
 				handle.sendContext, cancel = context.WithCancelCause(c.ctx)
+				handle.cancelSend = cancel
 				err = c.raw.WatchSendClose(id, func(cause error) {
 					handle.sendTerminal = cause
 					// The handle keeps the engine's normal-close marker; the

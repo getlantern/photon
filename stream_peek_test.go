@@ -61,11 +61,11 @@ func TestPublicPeekPreservesCredit(t *testing.T) {
 						t.Fatal(n, err, string(b))
 					}
 				}
-				tx.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
-				if n, err := tx.Write([]byte("e")); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-					t.Fatal("peek granted credit", n, err)
+				// Write stages and returns without waiting for credit, so ask
+				// TryWriteAll, which commits only against credit available now.
+				if err := tx.TryWriteAll([]byte("e")); !errors.Is(err, ErrWouldBlock) {
+					t.Fatal("peek granted credit", err)
 				}
-				tx.SetWriteDeadline(time.Now().Add(time.Second))
 				if err := tx.Close(); err != nil {
 					t.Fatal(err)
 				}

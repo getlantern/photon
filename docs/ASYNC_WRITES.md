@@ -64,6 +64,7 @@ Close():   take the write gate,            (WriteStream, tail extension, credit)
   - **Empty writes** keep their exemption: they wait for nothing and report only why sending ended.
   - **The only place `Write` blocks.** Waiting for room is where backpressure from flow control, congestion control and the send queue reaches the application.
 - **Flow control.** Bytes stay in staging while stream or connection credit blocks them, as they wait in quic-go's send buffer.
+- **Large writes.** A write of 32 KiB or more (`largeWrite`) skips staging and commits directly, as before, behind anything already staged. Such a write fills whole packets on its own, so staging would only add a copy. Measured on the scoreboard's 100-connection row, staging every write raised allocation from about 1.4 to 2.0–2.3 bytes per byte sent, and CPU from 40 to 46–50 ns per byte. Committing large writes directly brought both back. Like quic-go's, a large write therefore returns once its bytes are committed, waiting for credit if it must.
 
 **Nudging the owner.** Each `UDPServer` keeps a mutex-protected list of connections with dirty streams, and each connection keeps its dirty streams in the order they were marked.
 
@@ -143,7 +144,8 @@ That breadth is why it's a separate phase. It touches recovery invariants that t
 | Phase | Delivers | Verified by |
 |---|---|---|
 | 1a | Tail extension in the engine (`extendQueuedStream`) | Unit tests that extension happens only for the unsent tail frame of the same stream, never past the portable payload, never for split or multipath items, and with FIN and accounting (`outstandingData`, `queuedBytes`, reset reservations) correct. Loss and retransmission of an extended frame. |
-| 1b | Staging, nudge and drain; `Write` and `Close` asynchronous (`TryWriteAll` stays synchronous); the other methods as in the table | Existing root, http3 and interop suites under `-race`, unsharded and sharded. New tests for:
+| 1b-i | Staging, nudge and drain; `Write` and `Close` asynchronous (`TryWriteAll` stays synchronous); the other methods as in the table | Existing root, http3 and interop suites under `-race`, unsharded and sharded. New tests for:
+| 1b-ii | Pending reliable boundaries over staged bytes, reset-pending `CancelWrite` with its 3 × PTO wakeup. Until it lands, a stream that calls `SetReliableBoundary` writes synchronously, and the boundary waits for what is already staged to be committed. | Partial-reset suites; the boundary, reset-pending and timeout tests listed for 1b |
   - deadlines on full staging;
   - errors after a returned `Write`;
   - `Write` after `Close`, and `Close` behind a waiting `Write`;
@@ -161,9 +163,9 @@ That breadth is why it's a separate phase. It touches recovery invariants that t
 
 ## Open questions
 
-1. **Staging caps.** 64 KiB per stream and 1 MiB per connection are guesses. It bounds memory per writing stream, and decides how much a fast writer gets ahead before backpressure. quic-go buffers up to its stream frame limit. Should the cap follow the stream's send window instead?
-2. **API docs.** `Write`'s docs should state the new error timing. Should anything else be exposed, for example a way to wait until staged bytes are committed short of `WaitAcknowledged`?
-3. **Order across streams.** Draining dirty streams in the order they were marked is roughly how quic-go's send queue works. Is that acceptable, or should draining follow stream priority?
+1. **Staging caps: decided** (maintainer, 2026-11-29). 64 KiB per stream and 1 MiB per connection.
+2. **API docs: decided** (maintainer, 2026-11-29). `Write`'s docs state the error timing: a returned `Write` means the stream owns the bytes. A failure after that is reported by the next `Write` or `Close`, or after `Close` by `WaitAcknowledged`, which is how to learn the peer has them. No new API.
+3. **Order across streams: decided** (maintainer, 2026-11-29). Dirty streams drain in the order they were marked, and packet-level priority still applies when frames are sent.
 4. **Starved reset-pending streams: decided** (maintainer, 2026-11-29). Option (a): a reset whose prefix drain has been blocked on the peer's flow-control credit for 3 × PTO gives up, and sends `RESET_STREAM_AT` with the committed offset, as described under `CancelWrite`. Local send-queue pressure doesn't count toward that time.
    - **Why it's needed.** Otherwise reset-pending prefixes, which count against the connection's staging cap, could fill it and block writes on unrelated streams that have credit, for as long as the peer withheld credit. Sixteen streams holding 64 KiB each fill a 1 MiB cap.
    - **What was rejected.** A separate quota for reset-pending bytes was not adopted.

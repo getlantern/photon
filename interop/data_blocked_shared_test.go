@@ -1,11 +1,10 @@
 package interop
 
 import (
+	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"testing"
 	"time"
 
@@ -73,6 +72,10 @@ func TestDataBlockedSharedRecoveryUpstream(t *testing.T) {
 					}
 					var tx [2]sender
 					var rx [2]receiver
+					// Writes stage and return without waiting for connection
+					// credit, so every byte written is eventually delivered: track
+					// what each stream has yet to deliver after its first byte.
+					var expected [2][]byte
 					for i := range tx {
 						var err error
 						if uni {
@@ -104,15 +107,16 @@ func TestDataBlockedSharedRecoveryUpstream(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					// blockBoth stages a byte on each stream while connection credit is
+					// exhausted. Write returns at once; the owner's attempt to commit the
+					// bytes hits the limit and sends DATA_BLOCKED, which observe waits for.
 					blockBoth := func() {
 						t.Helper()
-						for _, s := range tx {
-							if err := s.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-								t.Fatal(err)
-							}
-							if n, err := s.Write([]byte{9}); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+						for i, s := range tx {
+							if n, err := s.Write([]byte{9}); n != 1 || err != nil {
 								t.Fatal("shared blocked write", n, err)
 							}
+							expected[i] = append(expected[i], 9)
 						}
 					}
 					observe := func(want uint64) {
@@ -148,11 +152,13 @@ func TestDataBlockedSharedRecoveryUpstream(t *testing.T) {
 						if n, err := s.Write([]byte{byte(i + 3)}); n != 1 || err != nil {
 							t.Fatal("write after shared grant", n, err)
 						}
+						expected[i] = append(expected[i], byte(i+3))
 					}
 					blockBoth()
 					observe(4)
-					// FIN does not need additional connection credit. Check exact delivery and
-					// EOF after closing both senders while connection credit is exhausted.
+					// Close both senders while connection credit is exhausted. The staged
+					// bytes ahead of each FIN still need credit, which reading grants:
+					// check exact, in-order delivery and EOF.
 					for _, s := range tx {
 						if err := s.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 							t.Fatal(err)
@@ -161,10 +167,24 @@ func TestDataBlockedSharedRecoveryUpstream(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					// Read both streams at once: the staged bytes share 2 bytes of
+					// connection credit, which a sender may spend on either stream, so a
+					// reader draining one stream at a time could wait on credit only the
+					// other stream's unread bytes would release.
+					var reads [2]chan error
 					for i, s := range rx {
-						b, err := io.ReadAll(s)
-						if err != nil || len(b) != 1 || b[0] != byte(i+3) {
-							t.Fatal("final data", b, err)
+						reads[i] = make(chan error, 1)
+						go func() {
+							b, err := io.ReadAll(s)
+							if err == nil && !bytes.Equal(b, expected[i]) {
+								err = fmt.Errorf("final data %v, want %v", b, expected[i])
+							}
+							reads[i] <- err
+						}()
+					}
+					for _, read := range reads {
+						if err := <-read; err != nil {
+							t.Fatal(err)
 						}
 					}
 				})

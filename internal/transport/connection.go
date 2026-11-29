@@ -233,6 +233,8 @@ type deferredPacket struct {
 // Conn is the serialized transport engine. Except for explicit atomic snapshot
 // accessors, its methods and fields require the endpoint owner's goroutine.
 type Conn struct {
+	drain                                 DrainFunc         // owner only: moves staged application writes in (SetDrain)
+	drainParked                           bool              // owner only: staged writes wait on credit or queue room
 	ackScratch                            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	carefulResume                         carefulResumeState
 	forwardingBlocked                     bool // CID advertisements await foreign reservations.

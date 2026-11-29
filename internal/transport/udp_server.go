@@ -74,6 +74,9 @@ type UDPServer struct {
 	shards                 *serverShards // nil unless one of several owners behind a reader
 	shardIndex             int
 	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
+	nudgeMu                sync.Mutex
+	nudged                 []*Conn       // connections writers asked to drain (Nudge)
+	nudge                  chan struct{} // one slot: wakes the owner for nudged
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -227,6 +230,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		}
 	}
 	s.packets = make(chan receivedUDP, 64)
+	s.nudge = make(chan struct{}, 1)
 	s.readers.Store(int32(len(sockets)))
 	endpoint.runtime = s
 	return s, nil
@@ -396,10 +400,18 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	// activity records a change unkeyed waiters might care about since the last
 	// signal, so a datagram that changed nothing wakes no one at all.
 	wakeAll, activity := false, false
+	// drains holds connections whose staged writes the owner should move into
+	// the engine before its next send pass.
+	var drains drainQueue
 	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if _, waiting := connChanged[c]; waiting {
 				dirty[c] = struct{}{}
+			}
+			// Activity can free what parked staged writes wait for (credit,
+			// queue room), more ways than a list of events would cover.
+			if c.drainParked {
+				drains.add(c)
 			}
 		}
 	}
@@ -449,8 +461,10 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 			return
 		}
+		s.takeNudged(&drains)
+		drainMore := drains.runDrains(touch)
 		// Bound each send batch so a busy connection cannot starve commands/input.
-		more := false
+		more := drainMore
 		for i := 0; i < 64; i++ {
 			out, err := s.endpoint.nextDatagramInto(time.Now(), &outbound, packetStorage[:], &baseStorage)
 			if err != nil {
@@ -529,6 +543,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				return
 			}
 			signal()
+		case <-s.nudge:
+			// Writers staged bytes: the next iteration drains them, then sends.
 		case p := <-s.resetHandoffs:
 			if c := s.handleShardReset(p); c != nil {
 				touch(c)

@@ -93,7 +93,7 @@ func writeSetup(ctx context.Context, stream SendStream, data []byte) error {
 	// context. Join an already-running callback before clearing the setup deadline.
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { defer close(done); stream.SetWriteDeadline(time.Now()) })
-	n, err := stream.Write(data)
+	n, err := writeCommitted(stream, data)
 	if !stop() {
 		<-done
 	}
@@ -117,4 +117,20 @@ func (t QUICTransport) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 
 func (t QUICTransport) SendDatagramContext(ctx context.Context, data []byte) error {
 	return t.Conn.SendDatagramContext(ctx, data)
+}
+
+// writeCommitted writes data and returns only once the connection has
+// committed it, not merely staged it (photon's Write returns once the stream
+// owns the bytes; docs/ASYNC_WRITES.md). Setup must not finish, and DialEarly
+// must not expose a ClientConn, until the critical streams' prefixes and SETTINGS
+// are committed, so that a 0-RTT rejection during setup is seen here and
+// recovered internally. Photon's WriteWithLimit with no limiter is that
+// committed write; other streams fall back to Write.
+func writeCommitted(stream SendStream, data []byte) (int, error) {
+	if committed, ok := stream.(interface {
+		WriteWithLimit([]byte, func(int) int) (int, error)
+	}); ok {
+		return committed.WriteWithLimit(data, nil)
+	}
+	return stream.Write(data)
 }
