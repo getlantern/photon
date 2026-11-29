@@ -38,7 +38,9 @@ type Config struct {
 	// GetConfigForClient selects settings after Initial/token checks and before TLS.
 	// ClientInfo.AddrVerified reports whether token evidence validated the source.
 	// An error refuses the connection. A nil result selects default settings.
-	// It runs on the listener owner and must not block or call listener methods.
+	// It runs on the goroutine that owns the connection being admitted and must
+	// not block or call listener methods. A listener can admit on several such
+	// goroutines at once, so it must be safe for concurrent use.
 	// Returned settings must not be modified concurrently. Nested selectors are
 	// ignored. Rejected attempts can invoke it again on subsequent Initials.
 	// Versions and compatible version policy, preferred sockets and
