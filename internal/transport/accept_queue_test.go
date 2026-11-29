@@ -334,6 +334,10 @@ func TestUDPAcceptKeepsClaimAcrossCancellation(t *testing.T) {
 
 	// Hold the owner so validation of the next claim must wait for it.
 	entered, release := make(chan struct{}), make(chan struct{})
+	// Deferred after s.Close, so it runs first: a failing check below must not
+	// leave Close waiting on an owner that is still parked here.
+	releaseOwner := sync.OnceFunc(func() { close(release) })
+	defer releaseOwner()
 	go s.Do(context.Background(), func(*ServerEndpoint) error {
 		close(entered)
 		<-release
@@ -357,7 +361,7 @@ func TestUDPAcceptKeepsClaimAcrossCancellation(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
-	close(release)
+	releaseOwner()
 	got := <-result
 	if got.err != nil || got.c != c {
 		t.Fatal("cancellation after the claim lost the connection", got.err)
