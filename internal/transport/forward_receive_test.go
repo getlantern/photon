@@ -158,7 +158,7 @@ func TestForwardReceiveSourceSocketScope(t *testing.T) {
 		if got.route != route || got.local != local || !got.forwarded {
 			t.Error("missing provenance")
 		}
-		udpReadBuffers.Put(got.buffer)
+		releaseReadBuffer(got.buffer)
 	default:
 		t.Fatal("matching socket did not forward")
 	}

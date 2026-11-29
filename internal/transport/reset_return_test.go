@@ -23,7 +23,7 @@ func TestResetReturnCapacity(t *testing.T) {
 	// Converting reservations into returns must not create capacity. In
 	// particular, a channel-only capacity check would admit another producer.
 	for _, ticket := range tickets[:len(tickets)/2] {
-		buffer := udpReadBuffers.Get().(*[65535]byte)
+		buffer := udpReadBuffers.Get().(*readBuffer)
 		if !ticket.complete(receivedUDP{buffer: buffer, data: buffer[:21]}, false) {
 			t.Fatal("reserved return rejected")
 		}
@@ -32,7 +32,7 @@ func TestResetReturnCapacity(t *testing.T) {
 		}
 	}
 	result := <-m.packets
-	udpReadBuffers.Put(result.packet.buffer)
+	releaseReadBuffer(result.packet.buffer)
 	replacement := m.reserve(target)
 	if replacement == nil || m.reserve(target) != nil {
 		t.Fatal("dequeue did not release exactly one slot")
@@ -63,11 +63,11 @@ func TestResetReturnOwnership(t *testing.T) {
 			expected := target
 			ticket := m.reserve(target)
 			target = resetReturnTarget{} // Selection is copied, never reselected.
-			buffer := udpReadBuffers.Get().(*[65535]byte)
+			buffer := udpReadBuffers.Get().(*readBuffer)
 			buffer[0] = 0x40
 			packet := receivedUDP{buffer: buffer, data: buffer[:21], forwarded: true, route: new(handoffRoute)}
 			if !ticket.complete(packet, false) {
-				udpReadBuffers.Put(buffer)
+				releaseReadBuffer(buffer)
 				t.Fatal("unauthenticated packet did not transfer")
 			}
 			// A consumed ticket cannot enqueue another packet or release a slot.
@@ -76,7 +76,7 @@ func TestResetReturnOwnership(t *testing.T) {
 				t.Fatal("ticket was not single use")
 			}
 			result := <-m.packets
-			defer udpReadBuffers.Put(result.packet.buffer)
+			defer releaseReadBuffer(result.packet.buffer)
 			if result.target != expected || result.packet.buffer != buffer ||
 				len(result.packet.data) != 21 || &result.packet.data[0] != &buffer[0] ||
 				result.packet.route != packet.route || !result.packet.forwarded {
@@ -92,14 +92,16 @@ func TestResetReturnSuppression(t *testing.T) {
 			m := newResetReturnMailbox()
 			defer m.close()
 			ticket := m.reserve(resetReturnTarget{conn: new(Conn)})
-			buffer := udpReadBuffers.Get().(*[65535]byte)
-			defer udpReadBuffers.Put(buffer) // Suppression keeps caller ownership.
+			buffer := udpReadBuffers.Get().(*readBuffer)
+			defer releaseReadBuffer(buffer) // Suppression keeps caller ownership.
 			packet := receivedUDP{buffer: buffer, data: buffer[:21]}
 			switch mode {
 			case "socket-error":
 				packet.err = errors.New("read failed")
 			case "missing-buffer":
-				packet.buffer = nil
+				// No datagram at all. A nil buffer with data of its own is an
+				// oversized datagram, which returns (TestResetReturnOversized).
+				packet.buffer, packet.data = nil, nil
 			case "cancelled":
 				ticket.cancel()
 			case "closed":
@@ -122,7 +124,7 @@ func TestResetReturnClose(t *testing.T) {
 		t.Fatal("accepted missing or ambiguous target identity")
 	}
 	queued, pending := m.reserve(target), m.reserve(target)
-	buffer := udpReadBuffers.Get().(*[65535]byte)
+	buffer := udpReadBuffers.Get().(*readBuffer)
 	if !queued.complete(receivedUDP{buffer: buffer}, false) {
 		t.Fatal("return rejected")
 	}
@@ -154,13 +156,13 @@ func TestResetReturnConcurrentShutdown(t *testing.T) {
 		var workers sync.WaitGroup
 		for i := 0; i < cap(m.packets); i++ {
 			ticket := m.reserve(resetReturnTarget{conn: new(Conn)})
-			buffer := udpReadBuffers.Get().(*[65535]byte)
+			buffer := udpReadBuffers.Get().(*readBuffer)
 			workers.Add(2)
 			go func() {
 				defer workers.Done()
 				<-start
 				if !ticket.complete(receivedUDP{buffer: buffer, data: buffer[:21]}, false) {
-					udpReadBuffers.Put(buffer)
+					releaseReadBuffer(buffer)
 				}
 			}()
 			go func() {
@@ -180,5 +182,21 @@ func TestResetReturnConcurrentShutdown(t *testing.T) {
 		if m.reserved != 0 || len(m.packets) != 0 {
 			t.Fatalf("shutdown leaked work: reserved=%d queued=%d", m.reserved, len(m.packets))
 		}
+	}
+}
+
+// A returned reset too large for a pooled read buffer, which carries its own
+// allocation, is returned like any other.
+func TestResetReturnOversized(t *testing.T) {
+	m := newResetReturnMailbox()
+	defer m.close()
+	ticket := m.reserve(resetReturnTarget{conn: new(Conn)})
+	data := make([]byte, 3000)
+	data[2999] = 9
+	if !ticket.complete(receivedUDP{data: data}, false) {
+		t.Fatal("oversized return refused")
+	}
+	if got := <-m.packets; got.packet.buffer != nil || len(got.packet.data) != 3000 || got.packet.data[2999] != 9 {
+		t.Fatal("oversized return changed")
 	}
 }

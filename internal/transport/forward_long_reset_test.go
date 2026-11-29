@@ -26,7 +26,7 @@ func TestForeignLongHeaderResetHint(t *testing.T) {
 			}
 			defer source.Close()
 			source.router = router
-			buffer := udpReadBuffers.Get().(*[65535]byte)
+			buffer := udpReadBuffers.Get().(*readBuffer)
 			copy(buffer[:], raw)
 			(&UDPServer{endpoint: source}).handleReceived(context.Background(), receivedUDP{buffer: buffer, data: buffer[:len(raw)], local: route.local, peer: peer, marking: ECNUnknown})
 			var forwarded receivedUDP

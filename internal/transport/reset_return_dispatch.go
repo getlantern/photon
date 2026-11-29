@@ -45,7 +45,7 @@ func (s *UDPServer) handleResetReturn(result resetReturnResult, now time.Time) *
 	release := true
 	defer func() {
 		if release {
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 		}
 	}()
 	if s.endpoint.closed || result.target == (resetReturnTarget{}) || s.resetReturnSelection(p, now) != result.target {

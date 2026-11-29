@@ -11,7 +11,7 @@ import (
 )
 
 func handoffPacket(value byte) receivedUDP {
-	b := udpReadBuffers.Get().(*[65535]byte)
+	b := udpReadBuffers.Get().(*readBuffer)
 	b[0] = value
 	return receivedUDP{buffer: b, data: b[:1], marking: ECNECT0, local: netip.MustParseAddrPort("127.0.0.1:443"), peer: netip.MustParseAddrPort("127.0.0.1:444")}
 }
@@ -22,7 +22,7 @@ func TestPacketHandoffBoundsAndOwnership(t *testing.T) {
 	for i := 0; i < 64; i++ {
 		p := handoffPacket(byte(i))
 		if !h.offer(p) {
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 			t.Fatal("premature overflow")
 		}
 	}
@@ -33,20 +33,20 @@ func TestPacketHandoffBoundsAndOwnership(t *testing.T) {
 	if overflow.data[0] != 255 {
 		t.Fatal("failed offer consumed caller buffer")
 	}
-	udpReadBuffers.Put(overflow.buffer)
+	releaseReadBuffer(overflow.buffer)
 	for i := 0; i < 64; i++ {
 		p := <-h.packets
 		if p.data[0] != byte(i) || p.marking != ECNECT0 || p.local.Port() != 443 || p.peer.Port() != 444 {
 			t.Fatal("lost order or metadata")
 		}
-		udpReadBuffers.Put(p.buffer)
+		releaseReadBuffer(p.buffer)
 	}
 	rejected := handoffPacket(1)
 	rejected.err = errors.New("socket reader failure")
 	if h.offer(rejected) {
 		t.Fatal("forwarded source socket failure")
 	}
-	udpReadBuffers.Put(rejected.buffer)
+	releaseReadBuffer(rejected.buffer)
 	if h.offer(receivedUDP{}) {
 		t.Fatal("accepted unowned buffer")
 	}
@@ -56,7 +56,7 @@ func TestPacketHandoffBoundsAndOwnership(t *testing.T) {
 	if h.offer(p) {
 		t.Fatal("accepted after close")
 	}
-	udpReadBuffers.Put(p.buffer)
+	releaseReadBuffer(p.buffer)
 }
 
 func TestPacketHandoffConcurrentClose(t *testing.T) {
@@ -67,7 +67,7 @@ func TestPacketHandoffConcurrentClose(t *testing.T) {
 			for range 1000 {
 				p := handoffPacket(3)
 				if !h.offer(p) {
-					udpReadBuffers.Put(p.buffer)
+					releaseReadBuffer(p.buffer)
 				}
 			}
 		})
@@ -117,7 +117,7 @@ func TestRuntimeHandoffDeliveryAndShutdown(t *testing.T) {
 	p := handoffPacket(1)
 	wantPeer := p.peer
 	if !h.offer(p) {
-		udpReadBuffers.Put(p.buffer)
+		releaseReadBuffer(p.buffer)
 		t.Fatal("rejected live inbox")
 	}
 	var data [10]byte
@@ -132,8 +132,26 @@ func TestRuntimeHandoffDeliveryAndShutdown(t *testing.T) {
 	if h.offer(p) {
 		t.Fatal("late sender accepted")
 	}
-	udpReadBuffers.Put(p.buffer)
+	releaseReadBuffer(p.buffer)
 	if _, err := s.handoffTarget(ctx); err == nil {
 		t.Fatal("closed runtime created target")
+	}
+}
+
+// A datagram too large for a pooled read buffer carries its own allocation and
+// no pooled buffer; it forwards like any other, intact.
+func TestPacketHandoffOversized(t *testing.T) {
+	h := newPacketHandoff()
+	defer h.close()
+	data := make([]byte, 3000)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	if !h.offer(receivedUDP{data: data, local: netip.MustParseAddrPort("127.0.0.1:443"), peer: netip.MustParseAddrPort("127.0.0.1:444")}) {
+		t.Fatal("oversized datagram refused")
+	}
+	got := <-h.packets
+	if got.buffer != nil || len(got.data) != len(data) || got.data[2999] != data[2999] {
+		t.Fatal("oversized datagram changed in hand-off")
 	}
 }

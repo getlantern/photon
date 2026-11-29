@@ -57,7 +57,7 @@ func TestUnknownCIDResetAcrossOwners(t *testing.T) {
 						t.Fatal("fixture selected a foreign CID")
 					}
 					runtime := &UDPServer{endpoint: endpoint}
-					buffer := udpReadBuffers.Get().(*[65535]byte)
+					buffer := udpReadBuffers.Get().(*readBuffer)
 					copy(buffer[:], raw)
 					if !runtime.handleReceived(context.Background(), receivedUDP{buffer: buffer, data: buffer[:len(raw)], local: route.local, peer: remote, marking: ECNUnknown}) {
 						t.Fatal("source stopped")

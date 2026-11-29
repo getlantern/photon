@@ -25,7 +25,7 @@ func newPacketHandoff() *packetHandoff {
 // offer transfers the buffer only on success. The caller must release or retain
 // it on failure. Local reader errors cannot be forwarded as remote socket errors.
 func (h *packetHandoff) offer(p receivedUDP) bool {
-	if p.err != nil || p.buffer == nil {
+	if p.err != nil || !p.owned() {
 		return false
 	}
 	h.mu.Lock()
@@ -59,7 +59,7 @@ func (h *packetHandoff) close() {
 			if p.resetReturn != nil {
 				p.resetReturn.cancel()
 			}
-			udpReadBuffers.Put(p.buffer)
+			releaseReadBuffer(p.buffer)
 		default:
 			return
 		}

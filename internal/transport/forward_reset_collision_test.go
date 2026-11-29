@@ -71,7 +71,7 @@ func TestOwnedCIDForeignResetHandoff(t *testing.T) {
 				if !authenticated {
 					raw[1+len(a.config.LocalCID)] ^= 1
 				}
-				buffer := udpReadBuffers.Get().(*[65535]byte)
+				buffer := udpReadBuffers.Get().(*readBuffer)
 				copy(buffer[:], raw)
 				sourceRuntime := &UDPServer{endpoint: endpoint}
 				if !sourceRuntime.handleReceived(context.Background(), receivedUDP{buffer: buffer, data: buffer[:len(raw)], local: route.local, peer: remote, marking: ECNUnknown}) {

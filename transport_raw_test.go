@@ -163,3 +163,44 @@ func TestTransportRawReadPreservesGreasedQUIC(t *testing.T) {
 		})
 	}
 }
+
+// Datagrams of any size arrive whole: those that fit a pooled read buffer
+// and those larger than it, which a reader copies into an exact allocation.
+func TestTransportRawDatagramSizes(t *testing.T) {
+	for _, kind := range []string{"udp", "plain", "oob"} {
+		t.Run(kind, func(t *testing.T) {
+			socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer socket.Close()
+			tr := &Transport{Conn: transportTestWrapSocket(socket, kind)}
+			defer tr.Close()
+			peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			buffer := make([]byte, 65535)
+			arm, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			tr.ReadNonQUICPacket(arm, buffer) // arms capture
+			stop()
+			for _, size := range []int{1500, 2048, 2049, 8000} {
+				sent := make([]byte, size)
+				for i := range sent {
+					sent[i] = byte(i*13 + size)
+				}
+				sent[0] = 0x3f // not QUIC: both leading bits clear
+				if _, err := peer.WriteToUDP(sent, socket.LocalAddr().(*net.UDPAddr)); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				n, _, err := tr.ReadNonQUICPacket(ctx, buffer)
+				cancel()
+				if err != nil || !bytes.Equal(buffer[:n], sent) {
+					t.Fatalf("%d-byte datagram: read %d bytes, %v; contents match %v", size, n, err, bytes.Equal(buffer[:n], sent))
+				}
+			}
+		})
+	}
+}
