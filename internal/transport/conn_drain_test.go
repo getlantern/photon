@@ -54,3 +54,26 @@ func TestDrainQueueTurnBudget(t *testing.T) {
 		t.Fatal("budget-limited connection not requeued", len(q.order))
 	}
 }
+
+// A burst of nudges for one connection lists it once; after the owner takes
+// the list, a later nudge lists it again.
+func TestNudgeListsConnectionOnce(t *testing.T) {
+	s := &UDPServer{nudge: make(chan struct{}, 1)}
+	c := &Conn{}
+	c.SetDrain(func(int) (int, bool, bool) { return 0, false, false })
+	for range 1000 {
+		s.Nudge(c)
+	}
+	if len(s.nudged) != 1 {
+		t.Fatal("a burst of nudges listed the connection", len(s.nudged), "times")
+	}
+	var q drainQueue
+	s.takeNudged(&q)
+	if len(q.order) != 1 || len(s.nudged) != 0 {
+		t.Fatal("nudges not taken", len(q.order), len(s.nudged))
+	}
+	s.Nudge(c)
+	if len(s.nudged) != 1 {
+		t.Fatal("a nudge after the owner took the list was lost")
+	}
+}

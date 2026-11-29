@@ -75,8 +75,9 @@ type UDPServer struct {
 	shardIndex             int
 	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
 	nudgeMu                sync.Mutex
-	nudged                 []*Conn       // connections writers asked to drain (Nudge)
-	nudge                  chan struct{} // one slot: wakes the owner for nudged
+	nudged                 []*Conn        // connections writers asked to drain (Nudge)
+	nudgedSet              map[*Conn]bool // members of nudged, so a burst of writes lists a connection once
+	nudge                  chan struct{}  // one slot: wakes the owner for nudged
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -493,6 +494,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			if i == 63 {
 				more = true
 			}
+		}
+		// The send pass can re-queue a parked drain (sending frees queue
+		// room): go round again for it now rather than at the next wake.
+		if len(drains.order) != 0 {
+			more = true
 		}
 		if len(dirty) != 0 || activity {
 			signal()

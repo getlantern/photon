@@ -271,9 +271,12 @@ func newSendStream(h *streamHandle) *SendStream {
 
 // Write stages p and returns once the stream owns it, without waiting for the
 // connection to send it (docs/ASYNC_WRITES.md). It blocks only while the
-// stream's or the connection's staging is full. An error that ends sending
-// after Write returned is reported by the next Write or Close, or after Close
-// by WaitAcknowledged, which is how to learn the peer has the bytes.
+// stream's staging (64 KiB) is full. Two kinds of write are committed directly
+// instead, as before, and can wait for the peer's credit: a write of 32 KiB or
+// more, which fills packets on its own, and any write on a stream that has used
+// SetReliableBoundary. An error that ends sending after Write returned is
+// reported by the next Write or Close, or after Close by WaitAcknowledged,
+// which is how to learn the peer has the bytes.
 func (s *SendStream) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, s.sendEnded()

@@ -122,7 +122,7 @@ What happens to the stream next depends on why it stopped:
 
 **Its own owner wakeup.** A credit-blocked stream is parked and revisited only on connection activity, and on an idle connection with nothing in flight the recovery timer may be unarmed (`internal/recovery/timer.go`). Elapsed time checked only on later turns could then leave the prefix in staging until the idle timeout. Instead, each reset-pending stream accumulates its credit-blocked time, which pauses while queue room blocks it and is kept across the pause. While its clock runs, the stream's expiry (when that time reaches 3 × PTO) is one of the deadlines the owner's run loop already takes the earliest of before it sleeps. When the owner wakes for it, it handles the expiry even though the stream is parked.
 
-**Memory.** Staging uses pooled 2 KiB buffers and costs nothing while it is empty. An idle stream holds no buffer, and per-connection idle memory is unchanged. What staging can hold is bounded per stream, as above.
+**Memory.** Each stream with bytes staged holds one pooled 64 KiB staging buffer (`streamStagingCap`), returned to the pool when its bytes have all been drained, so staging costs nothing while it is empty. An idle stream holds no buffer, and per-connection idle memory is unchanged. What staging can hold is bounded per stream, as above.
 
 ### Phase 2: several frames per packet
 

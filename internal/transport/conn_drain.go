@@ -21,7 +21,13 @@ func (c *Conn) SetDrain(f DrainFunc) { c.drain = f }
 // safe from any goroutine, never blocks, and is cheap to repeat.
 func (s *UDPServer) Nudge(c *Conn) {
 	s.nudgeMu.Lock()
-	s.nudged = append(s.nudged, c)
+	if !s.nudgedSet[c] {
+		if s.nudgedSet == nil {
+			s.nudgedSet = make(map[*Conn]bool)
+		}
+		s.nudgedSet[c] = true
+		s.nudged = append(s.nudged, c)
+	}
 	s.nudgeMu.Unlock()
 	select {
 	case s.nudge <- struct{}{}:
@@ -52,6 +58,7 @@ func (s *UDPServer) takeNudged(q *drainQueue) {
 	s.nudgeMu.Lock()
 	nudged := s.nudged
 	s.nudged = nil
+	clear(s.nudgedSet) // A later write lists the connection again.
 	s.nudgeMu.Unlock()
 	for _, c := range nudged {
 		q.add(c)
