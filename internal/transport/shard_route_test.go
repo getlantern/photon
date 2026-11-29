@@ -157,7 +157,7 @@ func TestShardCount(t *testing.T) {
 // Datagrams too short for their header's ID don't route, and nothing panics.
 func TestShardRouteRejectsTruncated(t *testing.T) {
 	r := newShardRouter(4, 8)
-	for _, b := range [][]byte{nil, {0x40}, {0x40, 1, 2}, {0xc0, 0, 0, 0, 1}, {0xc0, 0, 0, 0, 1, 21}, {0xc0, 0, 0, 0, 1, 8, 1, 2}} {
+	for _, b := range [][]byte{nil, {0x40}, {0x40, 1, 2}, {0xc0, 0, 0, 0, 1}, {0xc0, 0, 0, 0, 1, 21}, {0xc0, 0, 0, 0, 1, 8, 1, 2}, {0xc0, 0xff, 0, 0, 1, 255, 1}} {
 		if _, ok := r.route(b); ok {
 			t.Fatalf("%x routed", b)
 		}
@@ -178,4 +178,43 @@ func FuzzShardRoute(f *testing.F) {
 			t.Fatal("routing isn't deterministic")
 		}
 	})
+}
+
+// Routing reads RFC 8999's version-independent long header, so a datagram of
+// any version routes the same way, including an unknown version with a
+// destination ID longer than 20 bytes, which a shard answers with Version
+// Negotiation. Packets coalesced in one datagram share a destination ID
+// (RFC 9000 §12.2), so routing on the first is enough.
+func TestShardRouteAnyVersion(t *testing.T) {
+	r := newShardRouter(8, 8)
+	dcid := randomCID(t, 8)
+	want := r.shardOf(dcid)
+	for _, version := range [][4]byte{{0, 0, 0, 1}, {0x6b, 0x33, 0x43, 0xcf}, {0x1a, 0x2a, 0x3a, 0x4a}} {
+		b := longHeader(dcid, randomCID(t, 8))
+		copy(b[1:5], version[:])
+		if s, ok := r.route(b); !ok || s != want {
+			t.Fatalf("version %x routed to %d, %v; want %d", version, s, ok, want)
+		}
+	}
+	long := randomCID(t, 255)
+	b := append([]byte{0xc0, 0x1a, 0x2a, 0x3a, 0x4a, 255}, long...)
+	b = append(b, make([]byte, 1200)...)
+	if s, ok := r.route(b); !ok || s != r.shardOf(long) {
+		t.Fatal("a 255-byte destination ID from another version didn't route")
+	}
+	coalesced := append(longHeader(dcid, nil), longHeader(randomCID(t, 8), nil)...)
+	if s, _ := r.route(coalesced); s != want {
+		t.Fatal("coalesced datagram routed by a later packet")
+	}
+}
+
+// The router enforces one shard for zero-length IDs itself, and an explicit
+// shard count is capped.
+func TestShardRouterZeroLengthAndCap(t *testing.T) {
+	if r := newShardRouter(8, 0); r.n != 1 {
+		t.Fatalf("zero-length router has %d shards", r.n)
+	}
+	if shardCount(100000, 8) != maxRequestedShards {
+		t.Fatal("explicit shard count not capped")
+	}
 }

@@ -14,8 +14,9 @@ import (
 // every ID the server issues is drawn until it hashes back to that shard. No
 // bits are reserved, so issued IDs stay fully random at any length.
 
-// maxShards bounds the default shard count.
-const maxShards = 16
+// maxShards bounds the default shard count, and maxRequestedShards an
+// explicit one (ID generation costs about one draw per shard).
+const maxShards, maxRequestedShards = 16, 256
 
 // errShardDraws reports a generator whose IDs didn't reach the wanted shard
 // within the draw bound, such as one returning too few distinct IDs. The
@@ -31,7 +32,7 @@ func shardCount(requested, cidLength int) int {
 		return 1
 	}
 	if requested > 0 {
-		return requested
+		return min(requested, maxRequestedShards)
 	}
 	return max(1, min(runtime.GOMAXPROCS(0), maxShards))
 }
@@ -46,6 +47,9 @@ type shardRouter struct {
 }
 
 func newShardRouter(n, cidLength int) shardRouter {
+	if cidLength == 0 {
+		n = 1 // see shardCount
+	}
 	return shardRouter{n: max(n, 1), cidLength: cidLength, seed: maphash.MakeSeed()}
 }
 
@@ -60,8 +64,10 @@ func (r shardRouter) shardOf(cid []byte) int {
 // route reads a datagram's destination connection ID and returns its shard.
 // ok is false for a datagram too short to hold its header's ID, which the
 // caller treats as it does today (a dropped or unknown datagram). A long
-// header carries the ID's length. A short header's ID has the listener's
-// fixed length.
+// header carries the ID's length, read under RFC 8999's version-independent
+// layout, so IDs up to 255 bytes from other versions route too: such a
+// datagram reaches a shard, which answers it with Version Negotiation as
+// today. A short header's ID has the listener's fixed length.
 func (r shardRouter) route(datagram []byte) (shard int, ok bool) {
 	if len(datagram) == 0 {
 		return 0, false
@@ -73,7 +79,7 @@ func (r shardRouter) route(datagram []byte) (shard int, ok bool) {
 			return 0, false
 		}
 		n := int(datagram[5])
-		if n > 20 || len(datagram) < 6+n {
+		if len(datagram) < 6+n {
 			return 0, false
 		}
 		cid = datagram[6 : 6+n]
@@ -94,6 +100,9 @@ const shardDrawBound = 64
 // generateShardCID draws connection IDs (from generate, or cryptographic
 // randomness when nil) until one hashes to shard, so every packet carrying it
 // routes to the shard that issued it. Each draw is a full, unmodified ID.
+// Draws that miss are discarded, about n-1 per issued ID, so a generator that
+// keeps state per ID (a counter, a fixed pool, an external routing table)
+// should use the shared registry instead (docs/SHARDING.md).
 func (r shardRouter) generateShardCID(length, shard int, generate func() ([]byte, error)) ([]byte, error) {
 	if shard < 0 || shard >= r.n {
 		return nil, errors.New("quic: shard out of range")
