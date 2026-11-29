@@ -66,6 +66,18 @@ func (x *shardResetIndex) other(key [sha256.Size]byte, self int) (shard int, ok,
 	return shard, ok, selfHolds
 }
 
+// heldByOthers reports whether any shard other than self holds key.
+func (x *shardResetIndex) heldByOthers(key [sha256.Size]byte, self int) bool {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	for holder := range x.owners[key] {
+		if holder != self {
+			return true
+		}
+	}
+	return false
+}
+
 // shardResetQueue bounds reset handoffs waiting for a shard. A full queue drops
 // the handoff, which costs the connection a timeout instead of a prompt reset,
 // rather than letting one shard block another.

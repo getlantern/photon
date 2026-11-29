@@ -70,6 +70,18 @@ func (index *resetTokenIndex) candidates(data []byte) map[*Conn]struct{} {
 	return index.tokens[index.key(data[len(data)-16:])]
 }
 
+// heldElsewhere reports whether another shard of the listener also holds the
+// token data ends with. A local match is then ambiguous listener-wide, as two
+// matches within one owner are, whichever shard the reset happened to reach.
+// It errs toward ambiguity: the other holder's address is not checked, so a
+// peer reusing one token across connections loses prompt resets for them.
+func (index *resetTokenIndex) heldElsewhere(data []byte) bool {
+	if index == nil || index.shared == nil || len(data) < 21 {
+		return false
+	}
+	return index.shared.heldByOthers(index.key(data[len(data)-16:]), index.shard)
+}
+
 func (index *resetTokenIndex) remove(c *Conn) {
 	for key := range index.connections[c] {
 		index.forget(key, c)

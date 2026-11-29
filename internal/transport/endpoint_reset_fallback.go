@@ -84,5 +84,8 @@ func (e *ServerEndpoint) localResetMatch(data []byte, local, peer netip.AddrPort
 			}
 		}
 	}
+	if found != nil && e.router.resetIndex.heldElsewhere(data) {
+		return nil, true // ambiguous listener-wide; see heldElsewhere
+	}
 	return found, false
 }

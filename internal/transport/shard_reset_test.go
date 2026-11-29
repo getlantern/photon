@@ -268,3 +268,67 @@ func TestHandOffShardResetRespectsLocalAmbiguity(t *testing.T) {
 		t.Fatal("a token no eligible local connection holds was not handed off")
 	}
 }
+
+// A token two shards' connections hold is ambiguous listener-wide, wherever
+// the reset lands: on either holder, its own match defers to the other, and on
+// a third shard no handoff picks one. With one holder, the match stands.
+func TestShardResetAmbiguityIndependentOfLandingShard(t *testing.T) {
+	var token [16]byte
+	token[0] = 6
+	peer := netip.MustParseAddrPort("192.0.2.11:443")
+	datagram := make([]byte, 40)
+	datagram[0] = 0x40
+	datagram[1] = 0xee // An ID no router knows.
+	copy(datagram[len(datagram)-16:], token[:])
+	build := func(t *testing.T, holders ...int) ([]*UDPServer, map[int]*Conn) {
+		shared := newShardResetIndex()
+		servers := make([]*UDPServer, 3)
+		conns := make(map[int]*Conn)
+		for i := range servers {
+			e, err := NewClientOnlyEndpoint(8, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e.Close)
+			e.router.resetIndex = newResetTokenIndexKey([32]byte{4})
+			e.router.resetIndex.shared, e.router.resetIndex.shard = shared, i
+			servers[i] = &UDPServer{endpoint: e, shardIndex: i, resetHandoffs: make(chan receivedUDP, 4)}
+		}
+		group := &serverShards{router: newShardRouter(3, 8), servers: servers}
+		for _, s := range servers {
+			s.shards = group
+		}
+		for _, i := range holders {
+			c := routeConn(t, "holder0"+string(rune('0'+i)))
+			c.peerIDs = &peerIDs{active: map[uint64]peerID{1: {used: true, hasToken: true, token: token}}}
+			if err := servers[i].endpoint.router.Add(c, peer); err != nil {
+				t.Fatal(err)
+			}
+			conns[i] = c
+		}
+		return servers, conns
+	}
+	now := time.Unix(10, 0)
+
+	servers, _ := build(t, 0, 1)
+	for _, landing := range []int{0, 1} {
+		e := servers[landing].endpoint
+		if c, known := e.router.Route(datagram, peer); c != nil || !known {
+			t.Fatal("holder shard routed a reset other shards also match", landing, c != nil, known)
+		}
+		if c, ambiguous := e.localResetMatch(datagram, netip.AddrPort{}, peer, now, nil); c != nil || !ambiguous {
+			t.Fatal("holder shard's fallback matched a token held elsewhere", landing)
+		}
+	}
+	if servers[2].handOffShardReset(receivedUDP{data: datagram, peer: peer}) {
+		t.Fatal("a third shard handed off a token two shards hold")
+	}
+
+	servers, conns := build(t, 0)
+	if c, known := servers[0].endpoint.router.Route(datagram, peer); c != conns[0] || !known {
+		t.Fatal("sole holder did not route its reset")
+	}
+	if !servers[2].handOffShardReset(receivedUDP{data: datagram, peer: peer}) || len(servers[0].resetHandoffs) != 1 {
+		t.Fatal("a token one shard holds was not handed to it")
+	}
+}
