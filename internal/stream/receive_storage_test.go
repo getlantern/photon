@@ -100,7 +100,11 @@ func TestReceiveStorageFitsSmallMessages(t *testing.T) {
 	for _, tc := range []struct{ n, ring int }{{100, 512}, {1024, 1024}, {1500, 2048}} {
 		flow, _ := NewFlow(4 << 20)
 		r, _ := NewReceive(flow, 512<<10, 512<<10)
-		if err := r.Push(0, bytes.Repeat([]byte{1}, tc.n), true); err != nil {
+		want := make([]byte, tc.n)
+		for i := range want {
+			want[i] = byte(i*7 + 3) // distinct bytes, so a misplaced or zeroed one shows
+		}
+		if err := r.Push(0, want, true); err != nil {
 			t.Fatal(err)
 		}
 		if len(r.data) != tc.ring || len(r.present) != (tc.ring+63)/64 {
@@ -109,6 +113,9 @@ func TestReceiveStorageFitsSmallMessages(t *testing.T) {
 		got := make([]byte, tc.n)
 		if n, err := r.Read(got); n != tc.n || (err != nil && err.Error() != "EOF") {
 			t.Fatal(n, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%d-byte message read back differently", tc.n)
 		}
 	}
 }
