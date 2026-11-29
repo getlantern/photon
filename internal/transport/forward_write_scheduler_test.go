@@ -165,7 +165,7 @@ func TestForeignWriteDuplicateBeginReleasesTicket(t *testing.T) {
 func TestForeignWriteSchedulerOtherConnection(t *testing.T) {
 	e, c, peer, out := ownedOutboundFixture(t, wire.Version1, "base-stream")
 	p, request := scheduleForeignWrite(t, out)
-	e.router.capacity = 2 // The client endpoint fixture normally admits one connection.
+	e.router.setCapacity(2) // The client endpoint fixture normally admits one connection.
 	if err := e.router.Add(peer, out.Peer); err != nil {
 		t.Fatal(err)
 	}

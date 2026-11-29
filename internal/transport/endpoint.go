@@ -52,9 +52,7 @@ type ServerEndpoint struct {
 	// Configure it before the socket owner starts; listener restarts retain it.
 	DisableVersionNegotiationPackets bool
 	// ResetKey enables responses to unknown short-header CIDs. Set before use.
-	ResetKey    *ResetKey
-	resetWindow time.Time
-	resetCount  uint32
+	ResetKey *ResetKey
 	// VerifySourceAddress overrides listener Retry policy when non-nil.
 	// Configure before starting the socket owner; retained across restarts.
 	VerifySourceAddress func(netip.AddrPort) bool
@@ -177,7 +175,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 		}
 		return nil, response, err
 	}
-	if len(e.conns) >= e.router.capacity {
+	if e.router.limits.full() {
 		return nil, nil, ErrRouterCapacity
 	}
 	config := e.config
