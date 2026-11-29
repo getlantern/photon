@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"crypto/rand"
 	"errors"
 	"net"
 
@@ -50,9 +51,11 @@ func (s *endpointShard) generator(length int) func() ([]byte, error) {
 // Sharding covers the plain listener case: one socket, photon's own
 // connection ID generator, no preferred addresses and no multipath. Peer
 // address changes on that socket still work, since routing follows IDs, not
-// addresses. Stateless resets the peer sends to a server connection reach
-// only the shard their random ID hashes to. Use NewServerEndpoint and
-// NewUDPServer otherwise.
+// addresses. A stateless reset the peer sends carries a random ID that can
+// hash to any shard; a shard that can neither authenticate a datagram nor
+// match it to a reset token of its own hands it to the one shard holding its
+// token, if any (shardResetIndex). Use NewServerEndpoint and NewUDPServer
+// otherwise.
 //
 // It returns the reader's runtime, which accepts for every shard
 // (AcceptOwned names each connection's owner) and closes them all. On error,
@@ -110,9 +113,18 @@ func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.Retry
 	}
 	// Nothing runs yet, so linking cannot race any owner.
 	group := &serverShards{router: router, servers: servers}
+	resets := newShardResetIndex()
+	var resetKey [32]byte
+	if _, err := rand.Read(resetKey[:]); err != nil {
+		closeEndpoints()
+		return nil, err
+	}
 	for i, s := range servers {
 		e := s.endpoint
 		e.shard = &endpointShard{router: router, index: i}
+		e.router.resetIndex = newResetTokenIndexKey(resetKey)
+		e.router.resetIndex.shared, e.router.resetIndex.shard = resets, i
+		s.resetHandoffs = make(chan receivedUDP, shardResetQueue)
 		e.router.limits = first.router.limits
 		e.accepts = first.accepts
 		s.accepts = first.accepts

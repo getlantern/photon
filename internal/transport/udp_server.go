@@ -73,6 +73,7 @@ type UDPServer struct {
 	accepts                *acceptQueue
 	shards                 *serverShards // nil unless one of several owners behind a reader
 	shardIndex             int
+	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -366,6 +367,10 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			packet := <-s.packets
 			releaseReadBuffer(packet.buffer)
 		}
+		for len(s.resetHandoffs) > 0 {
+			packet := <-s.resetHandoffs
+			releaseReadBuffer(packet.buffer)
+		}
 		s.nonQUIC = nil
 		if s.borrowedSocket != nil {
 			_ = s.borrowedSocket.SetDeadline(time.Time{})
@@ -522,6 +527,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		case p := <-s.forwarded:
 			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 				return
+			}
+			signal()
+		case p := <-s.resetHandoffs:
+			if c := s.handleShardReset(p); c != nil {
+				touch(c)
 			}
 			signal()
 		case result := <-s.returned:
@@ -686,6 +696,16 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 				release = false
 			}
 			// Matched reset hints never fall through to stateless reset output.
+			return true
+		}
+		// Neither a connection here nor a reset token of one took it. A
+		// stateless reset's random ID can hash to any shard, so let the shard
+		// holding its token, if any, check it. A handed-off datagram gets no
+		// stateless reset from us even if that shard rejects it: sending one
+		// is optional (RFC 9000 section 10.3), and answering what may be the
+		// peer's own reset is the case to avoid.
+		if !progressed && s.handOffShardReset(p) {
+			release = false
 			return true
 		}
 	}

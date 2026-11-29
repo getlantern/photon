@@ -317,6 +317,9 @@ func (r *Router) routeDatagram(data []byte, tuple pathTuple, network bool) (*Con
 			}
 		}
 	}
+	if found != nil && r.resetIndex.heldElsewhere(data) {
+		return nil, true // ambiguous listener-wide; see heldElsewhere
+	}
 	return found, found != nil
 }
 
