@@ -65,3 +65,30 @@ func TestACKBatchRetainedOwnership(t *testing.T) {
 		}
 	}
 }
+
+// OnACKInto appends into the caller's buffer, so a caller that consumes each
+// ACK before the next can reuse one buffer instead of allocating per ACK,
+// with the same packets OnACK returns.
+func TestACKIntoReusesCallerBuffer(t *testing.T) {
+	r, _ := NewSent(128)
+	at := time.Unix(100, 0)
+	for pn := uint64(0); pn < 64; pn++ {
+		if err := r.OnSent(Application, Packet{Number: pn, SentAt: at, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer := make([]Packet, 0, 64)
+	events, err := r.OnACKInto(buffer, Application, ack(0, 31), at.Add(time.Millisecond), 0, 0, true)
+	if err != nil || len(events.Acked) != 32 || &events.Acked[0] != &buffer[:1][0] {
+		t.Fatal("first ACK didn't fill the caller's buffer", len(events.Acked), err)
+	}
+	for i, p := range events.Acked {
+		if p.Number != uint64(i) {
+			t.Fatal("wrong packet", p.Number, i)
+		}
+	}
+	events, err = r.OnACKInto(events.Acked, Application, ack(0, 63), at.Add(2*time.Millisecond), 0, 0, true)
+	if err != nil || len(events.Acked) != 32 || events.Acked[0].Number != 32 || &events.Acked[0] != &buffer[:1][0] {
+		t.Fatal("second ACK didn't reuse the buffer from its start", len(events.Acked), err)
+	}
+}
