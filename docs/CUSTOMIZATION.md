@@ -15,13 +15,27 @@ These are drawn from what circumvention work needs today, with the evidence for 
 
 | # | Requirement | Evidence |
 |---|---|---|
-| R1 | **The client's Initial flight byte-identical to a target browser's**: the ClientHello, transport parameters and their order, GREASE, connection ID lengths, packet numbers and their lengths, token shape, how CRYPTO is cut and which datagram carries which range, PADDING placement, datagram sizes | Jackson Sippe's 2026 uQUIC work (`refraction-networking/uquic`, `QUICSpec`). Real Chrome sends the ClientHello's *tail* in its first Initial datagram, and varies cut points per connection within a fixed structure. Fingerprinters (`clienthellod`, `pyquicfp`, `retina-quic-fp`) are held to a shared corpus by `quic-fingerprint-conformance` |
+| R1 | **The client's Initial flight indistinguishable from a target browser's** (§1.1): the ClientHello, transport parameters and their order, GREASE, connection ID lengths, packet numbers and their lengths, token shape, how CRYPTO is cut and which datagram carries which range, PADDING placement, datagram sizes | Jackson Sippe's 2026 uQUIC work (`refraction-networking/uquic`, `QUICSpec`). Real Chrome sends the ClientHello's *tail* in its first Initial datagram, and varies cut points per connection within a fixed structure. Fingerprinters (`clienthellod`, `pyquicfp`, `retina-quic-fp`) are held to a shared corpus by `quic-fingerprint-conformance` |
 | R2 | **A deliberately anomalous Initial** to break censors' parsers | CircumVolve (CCS '26) Table 3: a decoy CRYPTO frame at a high offset, an ACK frame before CRYPTO, dual ClientHellos, `xn--` hex SNI, reserved bits `11`, a split ClientHello. USENIX Security '25: the GFW doesn't reassemble across datagrams or CRYPTO frames |
 | R3 | **Per-censor choice**, since what beats one censor fails against another | FOCI '26: Russia's TSPU blocks QUICv1 but not v2, and a PING/PADDING-before-CRYPTO layout that beats the GFW fails there. Pakistan reassembles split ClientHellos, China doesn't (CircumVolve §4.3) |
 | R4 | **Datagram-level shaping**: preludes, headers, keystreams, padding, fragmentation, so QUIC doesn't look like QUIC at all | glamour (`getlantern/glamour`) and its versioned JSON spec. The GFW exempts a flow after a non-QUIC first datagram, and inspects only flows whose source port is at most the destination port |
 | R5 | **Server behaviour under the client's control**: never answer probes with Version Negotiation or stateless resets on shaped listeners, and accept the anomalies R2 sends | glamour DESIGN §8.2, §15 q6 (needs a sing-quic patch today). CircumVolve: Google's servers reject the ACK-before-CRYPTO Initial, Cloudflare's accept it |
 | R6 | **Shaping must not cost the server's batched I/O**, and must never be silently bypassed | glamour DESIGN §9: in the quic-go fork, a wrapper that exposes `syscall.Conn` gets its packets sent unshaped, and wrapping costs about 40% of loopback throughput through lost `recvmmsg`/GSO |
 | R7 | **Change everything at runtime**: profiles delivered through config (lantern-cloud's `/config-new`), identified by hash for the bandit, and gated by a capability level | glamour DESIGN §8.3–8.4, §14 |
+
+### 1.1 What "identical" means
+
+A new connection can't be byte-identical to a capture. Some bytes must differ on every connection, and a browser's own connections differ from each other in exactly these:
+- the ClientHello random and key shares;
+- GREASE draws: cipher, extension, group and transport-parameter IDs and values;
+- connection IDs, the token's random tail, and PSK identities and binders;
+- AEAD output and header protection.
+
+"Identical" therefore means two things:
+- **Structure:** every byte outside those fields matches the target.
+- **Distribution:** each per-connection field is drawn as the target draws it, with the same lengths and the same GREASE value set.
+
+The conformance check (§2, principle 5) compares structure byte for byte after normalizing those fields, plus their lengths and positions. It doesn't rely on fingerprint hashes alone: equal fingerprints only show that the fields a fingerprinter extracts agree.
 
 ## 2. Principles
 
@@ -76,9 +90,11 @@ Exactly one source:
 | `source` | Meaning |
 |---|---|
 | `"go"` | Go's `crypto/tls`, today's behaviour |
-| `{"raw": "<hex>"}` | A captured ClientHello, replayed field for field. photon parses it, extension 57 included (§4.3), and regenerates per-connection values: random, key shares, GREASE values, PSK binders |
+| `{"raw": "<hex>"}` | A captured ClientHello, replayed field for field. photon parses it, extension 57 included (§4.3), and regenerates per-connection values: random, key shares, GREASE values (§1.1) |
 | `{"json": {...}}` | tlsfingerprint.io-style JSON, as uTLS reads |
 | `{"builtin": "chrome-146"}` | A named profile shipped with photon. It is itself just a raw or JSON profile in `profiles/` |
+
+**Resumption.** A capture whose ClientHello carries `pre_shared_key` was a resumed connection, and its binder needs that session's secret, which no capture holds. So photon imports such a capture as the profile's *resumed* variant. That variant is used only when the client holds a real session ticket for the server, and its identity and binder are computed from that ticket, as a browser would. A first connection uses the non-PSK variant: the same profile without `pre_shared_key` and `early_data`. That's also what the browser sends when it has no ticket, so a capture should come in both forms. A profile with only a resumed variant fails to compile. Captures without PSK work as they are.
 
 `raw` and `json` need a TLS stack that can emit an arbitrary ClientHello. That is uTLS's `UQUICConn`, behind the TLS seam (§9.1), in a separate module (`photon/tls/utls`). A profile whose source needs that module fails to compile in a build without it (fail closed).
 
@@ -115,7 +131,7 @@ Exactly one source:
       "frame": { "crypto": { "offset": 60000, "content": { "random": 64 } } } },
     { "datagram": 0, "at": "first", "frame": { "ack": "empty" } },
     { "datagram": 0, "at": "before_crypto",
-      "frame": { "crypto": { "offset": 0, "content": "clienthello_without_sni" } } }
+      "frame": { "crypto": { "offset": "after_end", "content": "clienthello_without_sni" } } }
   ],
   "coalesce": ["initial"]             // later: ["initial", "0rtt"]
 }
@@ -126,6 +142,7 @@ Exactly one source:
 - **Cuts:** a `crypto` frame may have a `cut: {...}` distribution, so a fixed range is split into a random number of frames per connection. That's the "fixed structure, varying cut points" real clients show.
 - **Rejected at compile time:** ranges that leave the CRYPTO stream uncovered, budgets that don't fit `packet_size`, and a `pn_len` too short for `pn_start` (uQUIC's November finding).
 - **Decoys only for strategies, never for a browser parrot.** Their effect on servers is listed in §5.2.
+- **A decoy may never overlap the real CRYPTO stream.** The server's TLS consumes contiguous CRYPTO bytes as soon as they arrive, so it can't later choose between two versions of offset 0. A decoy at an overlapping offset would either be a CRYPTO conflict, which is fatal on a compliant server, photon included, or split the client's and server's transcripts. So a decoy ClientHello (CircumVolve's "dual ClientHellos") goes at `after_end`, an offset at or past the end of the real ClientHello. A censor that parses frames in order sees it, while the server buffers it beyond the stream's end and never hands it to TLS. A decoy whose offset could overlap is rejected at compile time.
 
 ### 4.3 `transport_parameters`
 
@@ -175,8 +192,7 @@ With several captures, structure that differs between them (cut points, frame or
     "accept": {                            // §5.2
       "reserved_bits": true,
       "client_initial_ack": true,
-      "crypto_window": 65536,
-      "duplicate_clienthello": "ignore"
+      "crypto_window": 65536
     }
   }
 }
@@ -199,7 +215,7 @@ Each anomaly in §4.2's `decoys` needs the server to accept it. photon's current
 | Reserved bits set | `ErrReservedBits` after AEAD (`internal/packet/protection.go`) | Ignored on client Initials |
 | ACK frame in a client Initial | The frame type is allowed, but an ACK of a packet the server never sent fails with `recovery.ErrACK` | An ACK acknowledging nothing the server sent is ignored |
 | CRYPTO decoy at a high offset | Accepted within a 64 KiB window, fatal past it (`ErrCryptoBuffer`) | `crypto_window` sets the bound, and a decoy beyond it is dropped rather than fatal |
-| A second ClientHello | The reassembled stream reaches `crypto/tls`, which would reject it | Needs reassembly-level handling: keep the first complete ClientHello, drop the rest. Designed in phase 2 with tests |
+| A decoy ClientHello past the real one's end | Buffered within the 64 KiB window and never reaches TLS, since the stream ends first (`CryptoWindow`) | Nothing more needed. `crypto_window` must cover the decoy's offset and length. An overlapping decoy can't be accepted (§4.2) |
 
 Leniency is off by default and per listener, so standards-strict deployments keep today's behaviour.
 
@@ -223,10 +239,12 @@ type FlightBuilder interface {   // L1's flight plan and decoys, or a module's
 }
 type PacketTransformer interface { // L3 and L4 transform; batch-shaped (§9.3)
     Encode(dst [][]byte, src [][]byte, segSize int, peer netip.AddrPort) (out [][]byte, outSeg int, err error)
-    Decode(batch [][]byte, peers []netip.AddrPort) (kept int, err error)
+    Decode(in [][]byte, peers []netip.AddrPort) (out [][]byte, outPeers []netip.AddrPort, err error)
 }
 type TLSClient interface { /* §9.1 */ }
 ```
+
+`Decode` returns its own batch, because one received datagram may carry several QUIC datagrams (an unwrapped container) and fragment reassembly turns several into one. `MaxOverhead()` and `MaxExpansion()` on the transformer let the engine account for shaped sizes before it commits a send (§9.3).
 
 ## 8. Delivery, identity and levels
 
@@ -251,7 +269,7 @@ These are the places photon hard-codes its wire image today (survey of main, 202
 | CRYPTO cut into fixed 900-byte frames (`internal/transport/connection.go`, `Drain` loop) | A `FlightBuilder` cuts the client's first flight. Later flights and servers keep the current cutter |
 | One frame per Initial and Handshake packet, PADDING always last (`nextBaseDatagram`) | Each packet may hold several frames, ordered as the plan says. PADDING is placed by the plan |
 | 4-byte packet numbers always | The plan sets per-packet lengths, validated against RFC 9000 §17.1 |
-| Initial packet numbers start at 0 | The plan sets the starting number |
+| Initial packet numbers start at 0, and `recovery.Sent.OnSent` requires contiguous numbering from 0 | The plan sets the starting number. The Initial space's send counter *and* its recovery ledger both start there, the numbers below it are recorded as never sent, and an ACK of any of them is rejected as an ACK of an unsent packet |
 | 8-byte client DCID (`dialAttempt`) | The plan sets the length |
 | Transport parameters in a fixed order, no GREASE (`TransportParameters.Marshal`) | The order comes from the profile's list. GREASE and raw parameters are added |
 | No coalescing | Initial-only first; then Initial + 0-RTT, as browsers send it |
@@ -261,8 +279,11 @@ Retransmission keeps working. A PTO probe or lost Initial is resent through the 
 ### 9.3 I/O hook and batching (phases 2 and 5)
 
 - **Today:** photon has **no batched I/O**. There's no `recvmmsg`, `sendmmsg` or GSO, and each datagram is its own syscall. That's both a server-performance gap against quic-go and a chance to design the hook correctly from the start.
-- **Single choke points:** every outgoing datagram passes `UDPServer.writeOutbound`, `writeForeignDatagram` (forwarded routes) or `non_quic.go`'s raw writes. Every incoming one passes `readSocket` before `receivedUDP`.
-- **Phase 2:** the `PacketTransformer` runs at exactly those points. A test asserts that no path writes to a socket around it, which covers glamour's §9.2 trap.
+- **Choke points:** every outgoing QUIC datagram passes `UDPServer.writeOutbound` or `writeForeignDatagram` (forwarded routes), and every incoming one passes `readSocket` before `receivedUDP`.
+- **Raw traffic stays raw.** `Transport.WriteTo` promises to send exactly the bytes supplied (`non_quic.go`), and `ReadNonQUICPacket` traffic can share a socket with QUIC. The transformer applies only to datagrams of connections and listeners using its profile. Raw writes and non-QUIC reads pass through byte for byte, and the no-bypass test covers profile-owned traffic only.
+- **Accounting before commit.** `NextDatagram` commits a send when it returns: it consumes packet numbers and anti-amplification credit (`connection.go`). So the packer asks the transformer for the shaped size of what it's about to commit and charges *that* against the amplification budget and congestion window. It shrinks the QUIC packet if the shaped result wouldn't fit. Glamour's specs give a fixed overhead or a bounded size distribution, so the bound is known before sealing.
+- **Fail closed on transform errors.** A transform that fails on a committed packet drops it, and the packet is treated as lost, so recovery retransmits through the same transform. Repeated failures close the connection rather than ever sending unshaped bytes. A short write of shaped output counts as a failed send.
+- **Phase 2:** the `PacketTransformer` runs at those points, with the accounting above. A test asserts that no profile-owned path writes to a socket around it, which covers glamour's §9.2 trap.
 - **Phase 5:** batched reads and GSO writes are added *under* the hook. The transformer is already batch-shaped: fixed-overhead transforms keep GSO, variable-size ones fall back to `sendmmsg`, as glamour §9.3 proposes for quic-go. Shaped listeners then cost a transform rather than a syscall regime.
 
 ### 9.4 Endpoint policy (phase 2)
@@ -284,12 +305,14 @@ Retransmission keeps working. A PTO probe or lost Initial is resent through the 
 
 ## 11. Open questions for review
 
-1. **uTLS module.** A separate Go module (`photon/tls/utls`) keeps the root dependency-free, but means two versions to keep in step. Alternatively it could be a build tag in the root module.
-2. **glamour's place.** photon embeds a glamour spec and calls a registered shaper, but the adapter could live in glamour or in a photon contrib module. Should glamour's `transport` section eventually defer to photon profiles entirely?
-3. **WASM runtime.** wazero is pure Go and dependency-free, but adds about 3 MB to binaries that use it. Is that acceptable on mobile, or should modules be server-side and desktop only at first?
-4. **A shared profile format with uQUIC.** uQUIC's parrots are Go code. Proposing this JSON format upstream, perhaps with Jackson, would let one parrot run on both stacks and on the fingerprinters' corpus. Worth raising with them?
-5. **Server-side mimicry.** This design shapes the client's Initial. A server's Initial and Handshake (its transport parameters, certificate chain size, coalescing) are also fingerprintable when a censor probes. Is that in scope for phase 2, or later?
-6. **Post-handshake traffic.** Packet sizes, ACK frequency and timing after the handshake are left to L3 shaping and congestion control. Should profiles also set ACK frequency and packet sizing for 1-RTT, as a browser's HTTP/3 stack shows?
+Each has a default that phase 1 assumes unless review decides otherwise.
+
+1. **uTLS module.** A separate Go module (`photon/tls/utls`) keeps the root dependency-free, but means two versions to keep in step. Alternatively it could be a build tag in the root module. *Default: a separate module, as `interop/` already is.*
+2. **glamour's place.** photon embeds a glamour spec and calls a registered shaper, but the adapter could live in glamour or in a photon contrib module. Should glamour's `transport` section eventually defer to photon profiles entirely? *Default: the adapter lives in glamour, which already owns its spec; photon defines only the interface.*
+3. **WASM runtime.** wazero is pure Go and dependency-free, but adds about 3 MB to binaries that use it. Is that acceptable on mobile, or should modules be server-side and desktop only at first? *Default: decided at phase 4; nothing earlier depends on it.*
+4. **A shared profile format with uQUIC.** uQUIC's parrots are Go code. Proposing this JSON format upstream, perhaps with Jackson, would let one parrot run on both stacks and on the fingerprinters' corpus. Worth raising with them? *Default: yes, once phase 1's format has run against the conformance corpus.*
+5. **Server-side mimicry.** This design shapes the client's Initial. A server's Initial and Handshake (its transport parameters, certificate chain size, coalescing) are also fingerprintable when a censor probes. Is that in scope for phase 2, or later? *Default: later; phases 1–2 shape the client's first flight and the server's answers to probes.*
+6. **Post-handshake traffic.** Packet sizes, ACK frequency and timing after the handshake are left to L3 shaping and congestion control. Should profiles also set ACK frequency and packet sizing for 1-RTT, as a browser's HTTP/3 stack shows? *Default: later.*
 
 ## References
 
