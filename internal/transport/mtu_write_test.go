@@ -2,7 +2,6 @@ package transport
 
 import (
 	"bytes"
-	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -43,7 +42,7 @@ func mtuWriteEndpointPair(t *testing.T, version wire.Version, ceiling int) (*Ser
 	if err := c.startPathMTUSearch(1, ceiling); err != nil {
 		t.Fatal(err)
 	}
-	return &ServerEndpoint{router: r, conns: []*Conn{c}, local: local, locals: map[netip.AddrPort]bool{local: true}, networks: map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{local: local, remote: peer}, activationChecked: true}}, readyNodes: make(map[*Conn]*list.Element), announced: make(map[*Conn]bool)}, c, remote
+	return &ServerEndpoint{router: r, conns: []*Conn{c}, local: local, locals: map[netip.AddrPort]bool{local: true}, networks: map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{local: local, remote: peer}, activationChecked: true}}, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}, c, remote
 }
 
 func TestMTUWriteRejection(t *testing.T) {

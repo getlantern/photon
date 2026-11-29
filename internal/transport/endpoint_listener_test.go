@@ -61,7 +61,7 @@ func TestEndpointCloseListener(t *testing.T) {
 				if _, _, err := e.Accept(); !errors.Is(err, ErrListenerClosed) {
 					t.Fatal("accept after close", err)
 				}
-				if e.ready.Len() != 0 || len(e.readyNodes) != 0 {
+				if e.accepts.len() != 0 {
 					t.Fatal("accept queue retained")
 				}
 				if stage == "accepted" {

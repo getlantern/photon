@@ -17,6 +17,7 @@ func (e *ServerEndpoint) CloseListener(now time.Time) {
 		return
 	}
 	e.listenerClosed = true
+	e.acceptQueue().setState(e.listenerGeneration, true)
 	// syncAt can remove failed connections, so keep iteration independent from
 	// the endpoint's compacted live slice.
 	for _, c := range append([]*Conn(nil), e.conns...) {
@@ -91,6 +92,7 @@ func (e *ServerEndpoint) StartListenerWithCapacity(config Config, tokens *token.
 	e.router.setCapacity(capacity)
 	e.clientOnly, e.listenerClosed = false, false
 	e.listenerGeneration++
+	e.acceptQueue().setState(e.listenerGeneration, false)
 	return e.listenerGeneration, nil
 }
 
@@ -103,7 +105,7 @@ func (e *ServerEndpoint) AcceptListener(generation uint64) (*Conn, netip.AddrPor
 	if generation == 0 || generation != e.listenerGeneration || e.listenerClosed {
 		return nil, netip.AddrPort{}, ErrListenerClosed
 	}
-	return e.Accept()
+	return e.acceptGeneration(generation)
 }
 
 // CloseListenerGeneration is idempotent, including after a replacement starts.

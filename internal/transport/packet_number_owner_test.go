@@ -41,7 +41,7 @@ func TestPacketNumberExhaustionOwners(t *testing.T) {
 					if out != nil || !errors.Is(err, wire.ErrPacketNumber) || !errors.Is(terminal, wire.ErrPacketNumber) {
 						t.Fatal("endpoint exhaustion", out, err, terminal)
 					}
-					if len(endpoint.conns) != 0 || len(endpoint.router.entries) != 0 || endpoint.ready.Len() != 0 {
+					if len(endpoint.conns) != 0 || len(endpoint.router.entries) != 0 || endpoint.accepts.len() != 0 {
 						t.Fatal("terminal connection retained")
 					}
 					if out, err := endpoint.NextDatagram(now); out != nil || err != nil {

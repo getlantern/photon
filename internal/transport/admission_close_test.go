@@ -66,7 +66,7 @@ func TestExpiredRetryStatelessClose(t *testing.T) {
 			if err != nil || accepted != nil || out == nil || out.Peer != address || out.Conn != nil || !bytes.Equal(out.Data, response) {
 				t.Fatal("endpoint stateless response", err)
 			}
-			if len(endpoint.conns) != 0 || len(endpoint.router.entries) != 0 || endpoint.ready.Len() != 0 {
+			if len(endpoint.conns) != 0 || len(endpoint.router.entries) != 0 || endpoint.accepts.len() != 0 {
 				t.Fatal("invalid token consumed endpoint capacity")
 			}
 			// The client must observe the actual wire error instead of timing out.
