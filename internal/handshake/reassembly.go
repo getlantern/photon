@@ -13,16 +13,46 @@ var (
 )
 
 // reassembler uses a bounded circular window. Memory is independent of offsets,
-// duplication, fragmentation, or attacker-controlled gaps. Delivered bytes are
-// discarded; retransmissions entirely before next are ignored.
+// duplication, fragmentation, or attacker-controlled gaps, and bounded by
+// limit. Delivered bytes are discarded; retransmissions entirely before next
+// are ignored. The ring starts empty and doubles, up to limit, to cover the
+// span from next to the end of the data received: a handshake's CRYPTO
+// stream is a few KB, so most connections never allocate the whole window.
 type reassembler struct {
 	data    []byte
 	present []bool
 	next    uint64
+	limit   int
 }
 
+// minReassemblyRing is the ring's first size.
+const minReassemblyRing = 1024
+
 func newReassembler(limit int) *reassembler {
-	return &reassembler{data: make([]byte, limit), present: make([]bool, limit)}
+	return &reassembler{limit: limit}
+}
+
+// ensure grows the ring to cover span bytes from next, keeping every buffered
+// byte at its offset. Buffered bytes lie within [next, next+len(data)).
+func (r *reassembler) ensure(span int) {
+	old := len(r.data)
+	if span <= old {
+		return
+	}
+	size := max(minReassemblyRing, old)
+	for size < span {
+		size *= 2
+	}
+	size = min(size, r.limit)
+	data, present := make([]byte, size), make([]bool, size)
+	for k := range old {
+		offset := r.next + uint64(k)
+		if i := offset % uint64(old); r.present[i] {
+			j := offset % uint64(size)
+			data[j], present[j] = r.data[i], true
+		}
+	}
+	r.data, r.present = data, present
 }
 
 func (r *reassembler) push(offset uint64, b []byte) error {
@@ -36,9 +66,10 @@ func (r *reassembler) push(offset uint64, b []byte) error {
 	if end <= r.next {
 		return nil
 	}
-	if end-r.next > uint64(len(r.data)) {
+	if end-r.next > uint64(r.limit) {
 		return ErrCryptoBuffer
 	}
+	r.ensure(int(end - r.next))
 	if offset < r.next {
 		b = b[r.next-offset:]
 		offset = r.next
