@@ -1,6 +1,6 @@
 # Wire customization: design
 
-Status: proposal, for review before any code. Written 2026-11-28.
+Status: agreed design, **deferred**. On 2026-11-28 the owner set the order: first make photon a feature-complete QUIC implementation that leads on throughput, memory and CPU, with multipath and connection migration; then build this layer. The TLS seam (§9.1) is already in main (#48).
 
 photon's goal is a standalone QUIC library that is at least as good as quic-go, and also built to be customized by the circumvention community, Lantern among them. This note designs the customization layer.
 
@@ -263,7 +263,7 @@ type TLSClient interface { /* §9.1 */ }
 
 Anti-amplification credit must count wire bytes, not the decoded QUIC bytes the engine credits today (`HandleDatagramECN` credits `len(data)`). So each `Decoded` carries `WireBytes`, and the engine credits that instead. Every received byte is credited at most once:
 - A reassembled datagram carries the sum of its fragments.
-- A container's bytes go to the first datagram it yields, and zero to the rest.
+- A container's bytes are split across the datagrams it yields, in proportion to their decoded sizes, rounded so the shares sum to the container's wire bytes exactly. Every yielded datagram has the container's peer address, so all the credit stays with that address even when the datagrams belong to several connections.
 - Bytes a transform consumes without yielding anything, such as a prelude, a lost fragment or a discarded probe, are credited to no connection.
 
 That last rule only ever lowers the budget, which is the safe direction for amplification. Buffered fragments carry their counts with them through reassembly and forwarding. `MaxOverhead()` and `MaxExpansion()` on the transformer let the engine account for shaped sizes before it commits a send (§9.3).
@@ -302,7 +302,12 @@ Retransmission keeps working. A PTO probe or lost Initial is resent through the 
 
 - **Today:** photon has **no batched I/O**. There's no `recvmmsg`, `sendmmsg` or GSO, and each datagram is its own syscall. That's both a server-performance gap against quic-go and a chance to design the hook correctly from the start.
 - **Choke points:** every outgoing QUIC datagram passes `UDPServer.writeOutbound` or `writeForeignDatagram` (forwarded routes), and every incoming one passes `readSocket` before `receivedUDP`.
-- **Raw traffic stays raw.** `Transport.WriteTo` promises to send exactly the bytes supplied (`non_quic.go`), and `ReadNonQUICPacket` traffic can share a socket with QUIC. The transformer applies only to datagrams of connections and listeners using its profile. Raw writes and non-QUIC reads pass through byte for byte, and the no-bypass test covers profile-owned traffic only.
+- **A profile owns its socket.** A shaped datagram can't be recognised as profile traffic before it's decoded, so the profile is a property of the socket, not of a connection on a shared one:
+  - `DialAddr` with a profile owns its socket.
+  - A `Transport` takes a profile at construction. Every connection and listener on it then uses that profile, and its raw APIs (`WriteTo`, `ReadNonQUICPacket`) are unavailable, returning an error.
+  - Transports without a profile keep today's raw, byte-for-byte behaviour, unchanged.
+- **Receive failures drop.** On a profile-owned socket, `Decode` runs on every datagram. A datagram it can't decode is dropped and credited to nobody, as an undecryptable QUIC packet is, so a probe never reaches the QUIC parser.
+- **No bypass.** A test asserts that every write on a profile-owned socket passes the transformer.
 - **Accounting before commit.** `NextDatagram` commits a send when it returns: it consumes packet numbers and anti-amplification credit (`connection.go`). So the packer asks the transformer for the shaped size of what it's about to commit and charges *that* against the amplification budget and congestion window. It shrinks the QUIC packet if the shaped result wouldn't fit. Glamour's specs give a fixed overhead or a bounded size distribution, so the bound is known before sealing.
 - **Fail closed on transform errors.** A transform that fails on a committed packet drops it, and the packet is treated as lost, so recovery retransmits through the same transform. Repeated failures close the connection rather than ever sending unshaped bytes. A short write of shaped output counts as a failed send.
 - **Phase 2:** the `PacketTransformer` runs at those points, with the accounting above. A test asserts that no profile-owned path writes to a socket around it, which covers glamour's §9.2 trap.
