@@ -70,6 +70,7 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // finish promptly and must not call back into UDPServer. This is an internal
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
+	accepts                *acceptQueue
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -199,7 +200,7 @@ func newPacketServerWithOwnership(sockets []net.PacketConn, endpoint *ServerEndp
 		c.config.enablePathMTUDiscovery = endpoint.config.enablePathMTUDiscovery
 		c.config.enableECN = endpoint.config.enableECN
 	}
-	s := &UDPServer{sockets: socketMap, packetConn: socket, primaryAddress: addresses[0], endpoint: endpoint, commands: make(chan serverCommand), stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
+	s := &UDPServer{accepts: endpoint.acceptQueue(), sockets: socketMap, packetConn: socket, primaryAddress: addresses[0], endpoint: endpoint, commands: make(chan serverCommand), stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
 	s.socket, _ = socket.(*net.UDPConn)
 	if borrowed {
 		s.borrowedSocket = socket
@@ -766,26 +767,42 @@ func (s *UDPServer) AcceptListener(ctx context.Context, generation uint64) (*Con
 
 func (s *UDPServer) acceptListener(ctx context.Context, generation uint64) (*Conn, netip.AddrPort, error) {
 	for {
-		var c *Conn
-		var peer netip.AddrPort
-		result, err := s.invoke(ctx, func(e *ServerEndpoint) error {
-			var err error
-			if generation == 0 {
-				c, peer, err = e.Accept()
-			} else {
-				c, peer, err = e.AcceptListener(generation)
-			}
-			return err
-		}, false)
-		if !errors.Is(err, ErrAcceptWouldBlock) {
-			return c, peer, err
-		}
 		select {
-		case <-ctx.Done():
-			return nil, netip.AddrPort{}, ctx.Err()
 		case <-s.done:
 			return nil, netip.AddrPort{}, ErrEndpointClosed
-		case <-result.changed:
+		default:
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, netip.AddrPort{}, err
+		}
+		c, wake, err := s.accepts.pop(generation)
+		if err != nil {
+			return nil, netip.AddrPort{}, err
+		}
+		if c == nil {
+			select {
+			case <-ctx.Done():
+				return nil, netip.AddrPort{}, ctx.Err()
+			case <-s.done:
+				return nil, netip.AddrPort{}, ErrEndpointClosed
+			case <-wake:
+			}
+			continue
+		}
+		// The pop claimed c, so validate it even if ctx is canceled meanwhile:
+		// giving up here would lose a connection no other Accept can return.
+		var peer netip.AddrPort
+		var ok bool
+		_, err = s.invoke(context.Background(), func(e *ServerEndpoint) error {
+			var err error
+			peer, ok, err = e.acceptPopped(c, generation)
+			return err
+		}, false)
+		if err != nil {
+			return nil, netip.AddrPort{}, err
+		}
+		if ok {
+			return c, peer, nil
 		}
 	}
 }

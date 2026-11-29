@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"container/list"
 	"context"
 	"fmt"
 	"net"
@@ -51,7 +50,7 @@ func TestPreferredCandidateSocketFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			endpoint := &ServerEndpoint{router: router, readyNodes: make(map[*Conn]*list.Element), announced: make(map[*Conn]bool)}
+			endpoint := &ServerEndpoint{router: router, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}
 			if err := endpoint.router.Add(server, local); err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +133,7 @@ func TestPreferredCandidateUDPReaderFailure(t *testing.T) {
 				if err := router.Add(server, local); err != nil {
 					t.Fatal(err)
 				}
-				endpoint := &ServerEndpoint{config: server.config, router: router, conns: []*Conn{server}, readyNodes: make(map[*Conn]*list.Element), announced: make(map[*Conn]bool)}
+				endpoint := &ServerEndpoint{config: server.config, router: router, conns: []*Conn{server}, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}
 				runtime, err := newMultiUDPServer([]*net.UDPConn{originalSocket, preferredSocket}, endpoint)
 				if err != nil {
 					t.Fatal(err)

@@ -226,7 +226,7 @@ func TestEndpointDropsClosedUnacceptedConnections(t *testing.T) {
 		if err := e.sync(c); err != nil {
 			t.Fatal(err)
 		}
-		if e.ready.Len() != 1 {
+		if e.accepts.len() != 1 {
 			t.Fatal("confirmed connection not queued")
 		}
 		if draining {
@@ -238,7 +238,7 @@ func TestEndpointDropsClosedUnacceptedConnections(t *testing.T) {
 		if got, _, err := e.Accept(); got != nil || !errors.Is(err, ErrAcceptWouldBlock) {
 			t.Fatal("accepted terminated connection", err)
 		}
-		if e.ready.Len() != 0 || len(e.readyNodes) != 0 {
+		if e.accepts.len() != 0 {
 			t.Fatal("queue retained dead connection")
 		}
 		if draining && len(e.router.entries) != 1 {

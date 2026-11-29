@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"container/list"
 	"context"
 	"errors"
 	"net/netip"
@@ -65,8 +64,7 @@ type ServerEndpoint struct {
 	accepted            map[*Conn]bool
 	closeWhenIdle       bool
 	onTerminal          func(*Conn, error)
-	ready               list.List
-	readyNodes          map[*Conn]*list.Element
+	accepts             *acceptQueue // shared with acceptors; see acceptQueue
 	announced           map[*Conn]bool
 	config              Config
 	tokens              *token.RetryTokens
@@ -115,7 +113,7 @@ func NewServerEndpoint(config Config, tokens *token.RetryTokens, capacity int) (
 	if config.TLS.UnwrapSession == nil {
 		config.TLS.UnwrapSession = sourceTLS.DecryptTicket
 	}
-	return &ServerEndpoint{listenerGeneration: 1, config: config, tokens: tokens, router: router, readyNodes: make(map[*Conn]*list.Element), announced: make(map[*Conn]bool)}, nil
+	return &ServerEndpoint{listenerGeneration: 1, config: config, tokens: tokens, router: router, accepts: newAcceptQueue(1), announced: make(map[*Conn]bool)}, nil
 }
 
 // HandleDatagram routes before admission, so repeated Initials cannot allocate
@@ -251,7 +249,7 @@ func (e *ServerEndpoint) sync(c *Conn) error {
 		e.removeReady(c)
 	} else if !e.listenerClosed && c.config.Server && (c.confirmed || (c.config.AcceptEarly && c.serverApplicationReady())) && !e.announced[c] {
 		e.announced[c] = true
-		e.readyNodes[c] = e.ready.PushBack(c)
+		e.acceptQueue().push(c)
 	}
 
 	return nil
@@ -479,11 +477,18 @@ func (e *ServerEndpoint) Close() {
 
 var ErrAcceptWouldBlock = errors.New("quic: no confirmed connection ready for acceptance")
 
-func (e *ServerEndpoint) removeReady(c *Conn) {
-	if node := e.readyNodes[c]; node != nil {
-		e.ready.Remove(node)
-		delete(e.readyNodes, c)
+func (e *ServerEndpoint) removeReady(c *Conn) { e.accepts.remove(c) }
+
+// acceptQueue returns the endpoint's accept queue, creating it for an endpoint
+// built without a constructor. Call it on the owner, or before the owner starts.
+func (e *ServerEndpoint) acceptQueue() *acceptQueue {
+	if e.accepts == nil {
+		e.accepts = newAcceptQueue(e.listenerGeneration)
+		if e.listenerClosed {
+			e.accepts.setState(e.listenerGeneration, true)
+		}
 	}
+	return e.accepts
 }
 
 // Accept returns each ready connection exactly once, in readiness order.
@@ -492,29 +497,53 @@ func (e *ServerEndpoint) removeReady(c *Conn) {
 // It is nonblocking; the future socket owner can wait on its event loop when
 // ErrAcceptWouldBlock is returned. Acceptance does not transfer endpoint ownership.
 func (e *ServerEndpoint) Accept() (*Conn, netip.AddrPort, error) {
+	return e.acceptGeneration(0)
+}
+
+// acceptGeneration pops and validates on the owner, for the listener
+// generation or, given zero, the current listener.
+func (e *ServerEndpoint) acceptGeneration(generation uint64) (*Conn, netip.AddrPort, error) {
 	if e.closed {
 		return nil, netip.AddrPort{}, ErrEndpointClosed
 	}
-	if e.listenerClosed {
-		return nil, netip.AddrPort{}, ErrListenerClosed
+	for {
+		c, _, err := e.acceptQueue().pop(generation)
+		if err != nil {
+			return nil, netip.AddrPort{}, err
+		}
+		if c == nil {
+			return nil, netip.AddrPort{}, ErrAcceptWouldBlock
+		}
+		if peer, ok, err := e.acceptPopped(c, generation); err != nil || ok {
+			return c, peer, err
+		}
 	}
-	for e.ready.Len() > 0 {
-		c := e.ready.Front().Value.(*Conn)
-		e.removeReady(c)
-		if c.closed {
-			e.Remove(c)
-			continue
-		}
-		if c.err != nil {
-			continue
-		}
-		if e.accepted == nil {
-			e.accepted = make(map[*Conn]bool)
-		}
-		e.accepted[c] = true
-		return c, e.router.entries[c].peer, nil
+}
+
+// acceptPopped validates on the owner a connection popped from the accept
+// queue, marking it accepted. It reports false for a connection that failed
+// after it became ready, which Accept skips, and an error when the endpoint or
+// listener closed after the pop; the listener's close already refused the
+// connection, so nothing is lost.
+func (e *ServerEndpoint) acceptPopped(c *Conn, generation uint64) (netip.AddrPort, bool, error) {
+	if e.closed {
+		return netip.AddrPort{}, false, ErrEndpointClosed
 	}
-	return nil, netip.AddrPort{}, ErrAcceptWouldBlock
+	if e.listenerClosed || (generation != 0 && generation != e.listenerGeneration) {
+		return netip.AddrPort{}, false, ErrListenerClosed
+	}
+	if c.closed {
+		e.Remove(c)
+		return netip.AddrPort{}, false, nil
+	}
+	if c.err != nil {
+		return netip.AddrPort{}, false, nil
+	}
+	if e.accepted == nil {
+		e.accepted = make(map[*Conn]bool)
+	}
+	e.accepted[c] = true
+	return e.router.entries[c].peer, true, nil
 }
 
 // NewClientEndpoint owns a single already-started client. Unknown datagrams
@@ -542,7 +571,7 @@ func NewClientOnlyEndpoint(cidLength, capacity int) (*ServerEndpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ServerEndpoint{clientOnly: true, router: router, readyNodes: make(map[*Conn]*list.Element), announced: make(map[*Conn]bool)}, nil
+	return &ServerEndpoint{clientOnly: true, router: router, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}, nil
 }
 
 // AddClient transfers an already-started client to this endpoint on success.
