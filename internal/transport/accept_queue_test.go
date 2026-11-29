@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"testing"
@@ -275,5 +276,103 @@ func TestAcceptPoppedSkipsConnectionFailedAfterPop(t *testing.T) {
 	}
 	if e.accepted[c] || len(e.router.entries) != 1 {
 		t.Fatal("skipping a failed claim accepted it or released its draining route")
+	}
+}
+
+// readyServerEndpoint returns a server endpoint holding one confirmed
+// connection, queued for Accept, routed to peer.
+func readyServerEndpoint(t *testing.T, peer netip.AddrPort) (*ServerEndpoint, *Conn) {
+	t.Helper()
+	client, c := testPair(t, wire.Version1)
+	drivePair(t, client, c, false, false)
+	codec, _ := token.NewRetryTokens([32]byte{8}, nil, time.Minute)
+	e, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: c.config.TLS}, codec, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.router.Add(c, peer); err != nil {
+		t.Fatal(err)
+	}
+	e.conns = append(e.conns, c)
+	if err := e.sync(c); err != nil {
+		t.Fatal(err)
+	}
+	if e.accepts.len() != 1 {
+		t.Fatal("confirmed connection not queued")
+	}
+	return e, c
+}
+
+// Cancellation must never lose a ready connection: a caller cancelled before
+// its pop leaves the entry for another acceptor, and one cancelled after its
+// pop, while the owner is busy, still receives the connection it claimed.
+func TestUDPAcceptKeepsClaimAcrossCancellation(t *testing.T) {
+	sink, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, c := readyServerEndpoint(t, sink.LocalAddr().(*net.UDPAddr).AddrPort())
+	s, err := NewUDPServer(socket, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := s.AcceptListener(cancelled, 1); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled caller", err)
+	}
+	if s.accepts.len() != 1 {
+		t.Fatal("cancelled caller consumed the ready connection")
+	}
+
+	// Hold the owner so validation of the next claim must wait for it.
+	entered, release := make(chan struct{}), make(chan struct{})
+	go s.Do(context.Background(), func(*ServerEndpoint) error {
+		close(entered)
+		<-release
+		return nil
+	})
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	type acceptResult struct {
+		c   *Conn
+		err error
+	}
+	result := make(chan acceptResult, 1)
+	go func() {
+		got, _, err := s.AcceptListener(ctx, 1)
+		result <- acceptResult{got, err}
+	}()
+	for deadline := time.Now().Add(5 * time.Second); s.accepts.len() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("acceptor never claimed the ready connection")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	close(release)
+	got := <-result
+	if got.err != nil || got.c != c {
+		t.Fatal("cancellation after the claim lost the connection", got.err)
+	}
+
+	again, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stop()
+	if extra, _, err := s.AcceptListener(again, 1); extra != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("connection returned twice", err)
+	}
+	var accepted bool
+	if err := s.Do(context.Background(), func(e *ServerEndpoint) error {
+		accepted = e.accepted[c]
+		return nil
+	}); err != nil || !accepted {
+		t.Fatal("claimed connection not marked accepted", err)
 	}
 }
