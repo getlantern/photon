@@ -74,6 +74,10 @@ type UDPServer struct {
 	shards                 *serverShards // nil unless one of several owners behind a reader
 	shardIndex             int
 	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
+	nudgeMu                sync.Mutex
+	nudged                 []*Conn        // connections writers asked to drain (Nudge)
+	nudgedSet              map[*Conn]bool // members of nudged, so a burst of writes lists a connection once
+	nudge                  chan struct{}  // one slot: wakes the owner for nudged
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -227,6 +231,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		}
 	}
 	s.packets = make(chan receivedUDP, 64)
+	s.nudge = make(chan struct{}, 1)
 	s.readers.Store(int32(len(sockets)))
 	endpoint.runtime = s
 	return s, nil
@@ -376,6 +381,17 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			_ = s.borrowedSocket.SetDeadline(time.Time{})
 		}
 	}()
+	// drains holds connections whose staged writes the owner should move into
+	// the engine before its next send pass.
+	var drains drainQueue
+	// Deferred before endpoint.Close, so it runs after: connections removed as
+	// the loop exits, or by the teardown itself, get their last drain, which
+	// releases what they staged and wakes their writers.
+	defer func() {
+		s.takeNudged(&drains)
+		for drains.runDrains(func(*Conn) {}) {
+		}
+	}()
 	defer s.endpoint.Close()
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -400,6 +416,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		if c != nil {
 			if _, waiting := connChanged[c]; waiting {
 				dirty[c] = struct{}{}
+			}
+			// Activity can free what parked staged writes wait for (credit,
+			// queue room), more ways than a list of events would cover.
+			if c.drainParked {
+				drains.add(c)
 			}
 		}
 	}
@@ -437,6 +458,9 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			delete(connChanged, c)
 		}
 		delete(dirty, c)
+		// One last drain lets the connection discard what is still staged
+		// and wake its writers: nothing else will drain it again.
+		drains.add(c)
 	}
 	var outbound Outbound
 	var baseStorage outboundBaseLarge
@@ -449,8 +473,10 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 			return
 		}
+		s.takeNudged(&drains)
+		drainMore := drains.runDrains(touch)
 		// Bound each send batch so a busy connection cannot starve commands/input.
-		more := false
+		more := drainMore
 		for i := 0; i < 64; i++ {
 			out, err := s.endpoint.nextDatagramInto(time.Now(), &outbound, packetStorage[:], &baseStorage)
 			if err != nil {
@@ -476,6 +502,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			if i == 63 {
 				more = true
 			}
+		}
+		// The send pass can re-queue a parked drain (sending frees queue
+		// room): go round again for it now rather than at the next wake.
+		if len(drains.order) != 0 {
+			more = true
 		}
 		if len(dirty) != 0 || activity {
 			signal()
@@ -529,6 +560,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				return
 			}
 			signal()
+		case <-s.nudge:
+			// Writers staged bytes: the next iteration drains them, then sends.
 		case p := <-s.resetHandoffs:
 			if c := s.handleShardReset(p); c != nil {
 				touch(c)

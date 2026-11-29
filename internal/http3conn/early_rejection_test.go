@@ -102,3 +102,25 @@ func TestOpenLocalRejectionDoesNotAbort(t *testing.T) {
 		}
 	}
 }
+
+// stagingRejectedStream models a photon stream out of credit during 0-RTT: a
+// plain Write stages and succeeds, while a committed write meets the rejection.
+type stagingRejectedStream struct{ fakeStream }
+
+func (s *stagingRejectedStream) WriteWithLimit([]byte, func(int) int) (int, error) {
+	return 0, quic.Err0RTTRejected
+}
+
+func TestEarlyEncoderSetupCommitsCapacity(t *testing.T) {
+	remembered := []h3.Setting{{ID: h3.QPACKMaxTableCapacity, Value: 128}}
+	transport := &dispatchTransport{streams: make(chan ReceiveStream)}
+	encoder := &stagingRejectedStream{fakeStream{interrupt: make(chan struct{})}}
+	local := &LocalStreams{Control: &fakeStream{interrupt: make(chan struct{})}, Encoder: encoder, Decoder: &fakeStream{interrupt: make(chan struct{})}}
+	session, err := StartSession(context.Background(), transport, local, earlySessionConfig(&remembered))
+	if session != nil || !errors.Is(err, quic.Err0RTTRejected) {
+		t.Fatal("a staged capacity instruction hid the rejection", session, err)
+	}
+	if transport.aborts != 0 {
+		t.Fatal("setup rejection aborted QUIC")
+	}
+}

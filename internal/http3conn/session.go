@@ -159,7 +159,10 @@ func StartSession(parent context.Context, transport IncomingTransport, local *Lo
 	interrupted := make(chan struct{})
 	stopInterrupt := context.AfterFunc(ctx, func() { defer close(interrupted); interrupt() })
 	if config.EarlyPeerSettings != nil {
-		encoder, err := NewEarlyFieldEncoder(earlySettings, config.Encoder, local.Encoder)
+		// The remembered capacity's Set Dynamic Table Capacity instruction is
+		// setup: it must be committed, not staged, before StartSession returns,
+		// so a 0-RTT rejection it meets reaches DialEarly's recovery.
+		encoder, err := NewEarlyFieldEncoder(earlySettings, config.Encoder, committedWriter{local.Encoder})
 		if err != nil {
 			cancel(err)
 			if !stopInterrupt() {

@@ -2,13 +2,11 @@ package interop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	quic "github.com/getlantern/photon"
 	upstream "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
-	"os"
 	"testing"
 	"time"
 )
@@ -98,8 +96,10 @@ func TestStreamDataBlockedUpstream(t *testing.T) {
 					if err := tx.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 						t.Fatal(err)
 					}
+					// Write stages both bytes and returns without waiting for credit; the
+					// owner commits the first, hits the limit on the second and signals it.
 					n, err := tx.Write([]byte{1, 2})
-					if n != 1 || !errors.Is(err, os.ErrDeadlineExceeded) {
+					if n != 2 || err != nil {
 						t.Fatal("blocked public write", n, err)
 					}
 					select {

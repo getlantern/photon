@@ -387,6 +387,7 @@ type Conn struct {
 	state                 atomic.Pointer[ConnectionState]
 	handshakeComplete     chan struct{}
 	datagrams             bool
+	staging               connStaging // staged stream writes (send_staging.go)
 }
 type ConnectionState struct {
 	Used0RTT                           bool
