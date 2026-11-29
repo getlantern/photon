@@ -42,10 +42,11 @@ quic-go is close to this (`SendStream.write` in the pinned version). A write tha
 app goroutine                         owner goroutine (connection's shard)
 ─────────────                         ────────────────────────────────────
 Write(p):  take the write gate          (deadline applies, as today)
-           lock staging, append copy of p,
-           waiting while staging is full
+           lock staging, append what fits,
            mark stream dirty, nudge ──►  wake: for each dirty stream,
-           return len(p), nil              move staged bytes into the engine
+           if p isn't all staged: wait       move staged bytes into the engine
+           for room, then repeat
+           return len(p), nil
 Close():   take the write gate,            (WriteStream, tail extension, credit),
            set FIN requested, nudge,       stopping at a pending reliable boundary
            return nil                      then the usual send pass
@@ -65,15 +66,15 @@ Close():   take the write gate,            (WriteStream, tail extension, credit)
 
 **Nudging the owner.** Each `UDPServer` keeps a mutex-protected list of connections with dirty streams, and each connection keeps its dirty streams in the order they were marked.
 
-- **What a `Write` does.** Under the stream's staging lock, `Write` appends its bytes. If the stream isn't already marked dirty, it marks it and adds it (and its connection, if not already listed) to those lists. It then does a non-blocking send on a one-slot `nudge` channel. The owner's run loop gains a `case <-s.nudge:` branch, which drains and then runs the usual send pass.
+- **What a `Write` does.** Under the stream's staging lock, `Write` appends what fits. If the stream isn't already marked dirty, it marks it and adds it (and its connection, if not already listed) to those lists. It then does a non-blocking send on a one-slot `nudge` channel. It nudges every time it stages bytes, and only then waits for room, if `p` didn't all fit. That order matters. A first write larger than the cap fills staging, and if it waited before nudging, the owner would never learn there was anything to drain, so the write would wait forever. The owner's run loop gains a `case <-s.nudge:` branch, which drains and then runs the usual send pass.
 - **No lost wakeups.** The owner clears a stream's dirty mark under the same staging lock, before it reads the staged bytes. A `Write` that lands after the owner's read therefore finds the stream clean and marks and nudges it again. Bytes can't be stranded behind a mark the owner has already consumed.
 - **No reply.** The writer never waits for a reply, so an uncontended `Write` costs one lock and at most one wakeup of the owner.
 - **Sharding.** Sharded listeners are unaffected: the nudge goes to the connection's own `c.server`.
 
 **Draining.** The owner takes dirty connections and their dirty streams in order. For each stream it commits staged bytes in order through the existing `WriteStream`, with tail extension. It stops at the first of:
 
-1. **Staging is empty.** A requested FIN is then committed, with the last staged byte or alone.
-2. **The pending reliable boundary** (see `SetReliableBoundary`). The owner commits exactly up to it, calls the engine's setter, and continues past it in the same turn if the budget allows.
+1. **The pending reliable boundary** (see `SetReliableBoundary`). The owner commits exactly up to it, calls the engine's setter, and continues past it in the same turn if the budget allows. The boundary check comes before the empty check. A boundary at the very end of staging is reached by the same commit that empties staging, and it must be applied before the owner treats staging as empty and stops. Otherwise a later reliable reset could leave out the protected prefix.
+2. **Staging is empty.** A requested FIN is then committed, with the last staged byte or alone.
 3. **The turn's budget** is reached: 32 KiB from one stream, 256 KiB in all. That bounds a turn the way sends already are (64 datagrams per send pass, 32 KiB per write turn today).
 4. **The engine reports `ErrWouldBlock`.** That happens when stream or connection credit, or send-queue room, has run out.
 
@@ -82,7 +83,7 @@ What happens to the stream next depends on why it stopped:
 - **Budget.** A stream the budget cut short is still runnable. It stays marked dirty and listed, and the owner nudges itself, so it's served on the next turn, after packets, timers and commands have had theirs.
 - **Blocked.** A stream stopped by `ErrWouldBlock` is **parked**: it's unmarked and unlisted, and doesn't trigger a self-nudge. Otherwise a peer withholding credit would make each nudge drain nothing and queue another, spinning the owner.
 - **Re-checking parked streams.** Room in the send queue (`availableStreamBytes`) grows in more ways than any short list covers: ACKs, the owner's own sends, another stream's reset dropping its queued frames, a released reset reservation, a new multipath path. So parked streams aren't woken by a list of events. Whenever the owner records activity on a connection, the same point where today's keyed waiters are woken (`touchKeyed` and `connChanged` in the run loop), it re-marks that connection's parked streams. A parked stream with nothing changed then just parks again on the next turn: one cheap check per active connection per turn.
-- **Waking writers.** Draining wakes writers waiting for room, through a per-stream channel closed and replaced on each drain, and a per-connection one for the connection cap. A waiting writer also wakes when sending ends: `CancelWrite`, the peer's `STOP_SENDING`, a reset, 0-RTT rejection or the connection closing. It selects on the stream's send context as well as on those channels, rechecks the terminal error, and returns it. A writer blocked on full staging with no deadline therefore never outlives the stream.
+- **Waking writers.** Writers waiting for room wake through a per-stream channel and a per-connection one (for the connection cap), each closed and replaced whenever room appears. Draining isn't the only way room appears. The owner also signals both channels whenever it releases staged bytes for any other reason: `CancelWrite` discarding staging, a reset or the peer's `STOP_SENDING`, 0-RTT rejection, and cleanup when a stream or the connection ends. Otherwise a writer on stream B waiting for the connection cap, with nothing of its own staged, would have no drain to wait for when stream A's cancellation freed the room. On an otherwise idle connection, it would wait for the connection's lifetime. A waiting writer also wakes when sending ends: `CancelWrite`, the peer's `STOP_SENDING`, a reset, 0-RTT rejection or the connection closing. It selects on the stream's send context as well as on those channels, rechecks the terminal error, and returns it. A writer blocked on full staging with no deadline therefore never outlives the stream.
 
 **Tail extension.** When a commit finds the stream's last queued STREAM frame still unsent, still ending where the stream's output ends, and with room under one portable packet's payload, it grows that frame instead of queueing another. A FIN becomes that frame's FIN bit. Draining a header, a body and a FIN together then produces one frame and one packet.
 
@@ -133,7 +134,7 @@ That breadth is why it's a separate phase. It touches recovery invariants that t
 | Phase | Delivers | Verified by |
 |---|---|---|
 | 1a | Tail extension in the engine (`extendQueuedStream`) | Unit tests that extension happens only for the unsent tail frame of the same stream, never past the portable payload, never for split or multipath items, and with FIN and accounting (`outstandingData`, `queuedBytes`, reset reservations) correct. Loss and retransmission of an extended frame. |
-| 1b | Staging, nudge and drain; `Write`, `Close` and `TryWriteAll` asynchronous; the other methods as in the table | Existing root, http3 and interop suites under `-race`, unsharded and sharded. New tests for:
+| 1b | Staging, nudge and drain; `Write` and `Close` asynchronous (`TryWriteAll` stays synchronous); the other methods as in the table | Existing root, http3 and interop suites under `-race`, unsharded and sharded. New tests for:
   - deadlines on full staging;
   - errors after a returned `Write`;
   - `Write` after `Close`, and `Close` behind a waiting `Write`;
