@@ -119,8 +119,8 @@ func TestFINACKWaitsForEarlierData(t *testing.T) {
 	client, server := testPair(t, wire.Version1, streamParameters())
 	drivePair(t, client, server, false, false)
 	id, _ := client.OpenStream(false)
-	client.WriteStream(id, []byte("first"), false)
-	client.WriteStream(id, []byte("last"), true)
+	client.writeStreamFrame(id, []byte("first"), false)
+	client.writeStreamFrame(id, []byte("last"), true)
 	first := client.spaces[applicationSpace].nextPN
 	now := time.Unix(200, 0)
 	if packets := drain(t, client, now); len(packets) != 2 {
