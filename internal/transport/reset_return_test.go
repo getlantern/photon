@@ -99,7 +99,9 @@ func TestResetReturnSuppression(t *testing.T) {
 			case "socket-error":
 				packet.err = errors.New("read failed")
 			case "missing-buffer":
-				packet.buffer = nil
+				// No datagram at all. A nil buffer with data of its own is an
+				// oversized datagram, which returns (TestResetReturnOversized).
+				packet.buffer, packet.data = nil, nil
 			case "cancelled":
 				ticket.cancel()
 			case "closed":
@@ -180,5 +182,21 @@ func TestResetReturnConcurrentShutdown(t *testing.T) {
 		if m.reserved != 0 || len(m.packets) != 0 {
 			t.Fatalf("shutdown leaked work: reserved=%d queued=%d", m.reserved, len(m.packets))
 		}
+	}
+}
+
+// A returned reset too large for a pooled read buffer, which carries its own
+// allocation, is returned like any other.
+func TestResetReturnOversized(t *testing.T) {
+	m := newResetReturnMailbox()
+	defer m.close()
+	ticket := m.reserve(resetReturnTarget{conn: new(Conn)})
+	data := make([]byte, 3000)
+	data[2999] = 9
+	if !ticket.complete(receivedUDP{data: data}, false) {
+		t.Fatal("oversized return refused")
+	}
+	if got := <-m.packets; got.packet.buffer != nil || len(got.packet.data) != 3000 || got.packet.data[2999] != 9 {
+		t.Fatal("oversized return changed")
 	}
 }

@@ -35,6 +35,10 @@ type readBuffer [2048]byte
 
 var udpReadBuffers = sync.Pool{New: func() any { return new(readBuffer) }}
 
+// owned reports whether p carries a datagram: a pooled buffer, or its own
+// allocation when the datagram didn't fit one (buffer is then nil).
+func (p receivedUDP) owned() bool { return p.buffer != nil || p.data != nil }
+
 // releaseReadBuffer returns a datagram's pooled buffer, if it has one.
 func releaseReadBuffer(b *readBuffer) {
 	if b != nil {

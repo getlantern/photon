@@ -137,3 +137,21 @@ func TestRuntimeHandoffDeliveryAndShutdown(t *testing.T) {
 		t.Fatal("closed runtime created target")
 	}
 }
+
+// A datagram too large for a pooled read buffer carries its own allocation and
+// no pooled buffer; it forwards like any other, intact.
+func TestPacketHandoffOversized(t *testing.T) {
+	h := newPacketHandoff()
+	defer h.close()
+	data := make([]byte, 3000)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	if !h.offer(receivedUDP{data: data, local: netip.MustParseAddrPort("127.0.0.1:443"), peer: netip.MustParseAddrPort("127.0.0.1:444")}) {
+		t.Fatal("oversized datagram refused")
+	}
+	got := <-h.packets
+	if got.buffer != nil || len(got.data) != len(data) || got.data[2999] != data[2999] {
+		t.Fatal("oversized datagram changed in hand-off")
+	}
+}

@@ -68,7 +68,7 @@ func (t *resetReturnTicket) complete(p receivedUDP, authenticated bool) bool {
 	}
 	t.done = true
 	m.reserved--
-	if authenticated || m.closed || p.buffer == nil || p.err != nil {
+	if authenticated || m.closed || !p.owned() || p.err != nil {
 		return false
 	}
 	// The reservation guarantees capacity; other producers cannot consume it.
