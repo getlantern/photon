@@ -23,12 +23,18 @@ const maxShards, maxRequestedShards = 16, 256
 // caller falls back to a shared ID registry or one shard.
 var errShardDraws = errors.New("quic: connection ID generator did not reach the shard")
 
-// shardCount is the number of shards for a listener: requested if positive,
-// otherwise GOMAXPROCS capped at maxShards. Zero-length connection IDs can't
-// be routed by ID, so they always get one shard (connections are told apart
-// by peer tuple, inside one owner).
+// minShardedCIDLength is the shortest connection ID that can be sharded.
+// Zero-length IDs can't be routed by ID at all: connections are told apart by
+// peer tuple, inside one owner. One-byte IDs have only 256 values, so under a
+// fixed seed some shard may hash from none of them and could never issue an
+// ID. Two bytes give at least 256 values per shard even at maxRequestedShards.
+const minShardedCIDLength = 2
+
+// shardCount is the number of shards for a listener: requested if positive
+// (capped at maxRequestedShards), otherwise GOMAXPROCS capped at maxShards,
+// and one for connection IDs shorter than minShardedCIDLength.
 func shardCount(requested, cidLength int) int {
-	if cidLength == 0 {
+	if cidLength < minShardedCIDLength {
 		return 1
 	}
 	if requested > 0 {
@@ -47,7 +53,7 @@ type shardRouter struct {
 }
 
 func newShardRouter(n, cidLength int) shardRouter {
-	if cidLength == 0 {
+	if cidLength < minShardedCIDLength {
 		n = 1 // see shardCount
 	}
 	return shardRouter{n: max(n, 1), cidLength: cidLength, seed: maphash.MakeSeed()}
@@ -93,8 +99,9 @@ func (r shardRouter) route(datagram []byte) (shard int, ok bool) {
 }
 
 // shardDrawBound is how many IDs generateShardCID draws per shard before
-// giving up. A uniform generator reaches a given one of n shards within 64n
-// draws except with probability (1-1/n)^(64n) < e^-64.
+// giving up. With IDs of at least minShardedCIDLength bytes from a uniform
+// generator, each shard hashes from about 1/n of the ID space, so drawing
+// within 64n fails except with probability about (1-1/n)^(64n) < e^-64.
 const shardDrawBound = 64
 
 // generateShardCID draws connection IDs (from generate, or cryptographic

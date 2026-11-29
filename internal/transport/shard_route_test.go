@@ -32,7 +32,7 @@ func randomCID(t testing.TB, n int) []byte {
 // packets by the server's SCID, which the admitting shard drew to hash back
 // to itself (RFC 9000 §7.2 has the client switch to it).
 func TestShardRouteKeepsConnectionOnOneShard(t *testing.T) {
-	for _, cidLen := range []int{1, 4, 8, 20} {
+	for _, cidLen := range []int{2, 4, 8, 20} {
 		r := newShardRouter(8, cidLen)
 		for range 200 {
 			clientDCID := randomCID(t, 8+cidLen%4)
@@ -139,8 +139,8 @@ func TestGenerateShardCIDCustomGenerator(t *testing.T) {
 // Zero-length IDs can't route by ID, so they always get one shard; otherwise
 // a request is honoured and the default is GOMAXPROCS capped at maxShards.
 func TestShardCount(t *testing.T) {
-	if shardCount(8, 0) != 1 {
-		t.Fatal("zero-length IDs got more than one shard")
+	if shardCount(8, 0) != 1 || shardCount(8, 1) != 1 {
+		t.Fatal("IDs shorter than two bytes got more than one shard")
 	}
 	if shardCount(5, 8) != 5 {
 		t.Fatal("explicit shard count ignored")
@@ -208,11 +208,28 @@ func TestShardRouteAnyVersion(t *testing.T) {
 	}
 }
 
-// The router enforces one shard for zero-length IDs itself, and an explicit
-// shard count is capped.
-func TestShardRouterZeroLengthAndCap(t *testing.T) {
-	if r := newShardRouter(8, 0); r.n != 1 {
-		t.Fatalf("zero-length router has %d shards", r.n)
+// IDs shorter than two bytes get one shard, in shardCount and in the router
+// itself (with 1-byte IDs and many shards, a shard could hash from none of
+// the 256 values); every shard is reachable from 2-byte IDs even at the cap;
+// and an explicit shard count is capped.
+func TestShardRouterShortIDsAndCap(t *testing.T) {
+	for _, length := range []int{0, 1} {
+		if r := newShardRouter(8, length); r.n != 1 {
+			t.Fatalf("%d-byte router has %d shards", length, r.n)
+		}
+		if n := shardCount(8, length); n != 1 {
+			t.Fatalf("%d-byte IDs got %d shards", length, n)
+		}
+		r := newShardRouter(8, length)
+		if _, err := r.generateShardCID(length, 0, nil); err != nil {
+			t.Fatalf("%d-byte ID generation: %v", length, err)
+		}
+	}
+	r := newShardRouter(maxRequestedShards, 2)
+	for shard := range maxRequestedShards {
+		if _, err := r.generateShardCID(2, shard, nil); err != nil {
+			t.Fatalf("shard %d unreachable from 2-byte IDs: %v", shard, err)
+		}
 	}
 	if shardCount(100000, 8) != maxRequestedShards {
 		t.Fatal("explicit shard count not capped")
