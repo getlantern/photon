@@ -539,7 +539,9 @@ func (c *Conn) extendQueuedStreamIf(extend bool, id uint64, s *streamState, data
 // new frame would give, and reports whether it did. Multipath connections
 // and frames that would outgrow one portable packet keep the normal path.
 func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bool, payloadLimit int) (int, bool, error) {
-	if c.multipath != nil {
+	// An empty write without FIN adds nothing to a frame; the normal path gives
+	// it its usual result (ErrWouldBlock) without touching the connection.
+	if c.multipath != nil || len(data) == 0 && !fin {
 		return 0, false, nil
 	}
 	space := &c.spaces[applicationSpace]

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -231,6 +232,21 @@ func TestStreamExtensionLimits(t *testing.T) {
 			if f := item.frame.(wire.StreamFrame); f.Offset == 0 && len(f.Data) != 4 {
 				t.Fatal("bytes at offset 8 joined the frame at offset 0")
 			}
+		}
+	})
+	t.Run("empty write without FIN", func(t *testing.T) {
+		c, _, id := setup(t)
+		if n, err := c.WriteStream(id, nil, false); n != 0 || !errors.Is(err, stream.ErrWouldBlock) {
+			t.Fatal("empty write", n, err)
+		}
+		if err := c.check(); err != nil {
+			t.Fatal("an empty write failed the connection", err)
+		}
+		if n, err := c.WriteStream(id, []byte("more"), true); n != 4 || err != nil {
+			t.Fatal("connection unusable after an empty write", n, err)
+		}
+		if len(streamItems(c.spaces[applicationSpace].queue, id)) != 1 {
+			t.Fatal("a later write did not grow the tail")
 		}
 	})
 	t.Run("FIN after a sent tail", func(t *testing.T) {
