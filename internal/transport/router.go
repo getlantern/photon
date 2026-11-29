@@ -38,7 +38,8 @@ type connectionRoute struct {
 // so a CID match is not source-address validation.
 type Router struct {
 	resetIndex           *resetTokenIndex
-	cidLength, capacity  int
+	cidLength            int
+	limits               *listenerLimits
 	ids                  map[string]*Conn
 	foreignIDs           map[string]*handoffRoute
 	forwardRegistrations map[*handoffRoute]struct{}
@@ -53,8 +54,21 @@ func NewRouter(cidLength, capacity int) (*Router, error) {
 	if cidLength < 0 || cidLength > 20 || capacity < 1 || capacity > 65536 {
 		return nil, errors.New("quic: invalid router limits")
 	}
-	return &Router{cidLength: cidLength, capacity: capacity, ids: make(map[string]*Conn), peers: make(map[netip.AddrPort]map[*Conn]struct{}), entries: make(map[*Conn]connectionRoute)}, nil
+	return newRouterWithLimits(cidLength, newListenerLimits(capacity)), nil
 }
+
+// newRouterWithLimits returns a router charging its routes to limits, which
+// other routers of the same listener may share.
+func newRouterWithLimits(cidLength int, limits *listenerLimits) *Router {
+	return &Router{cidLength: cidLength, limits: limits, ids: make(map[string]*Conn), peers: make(map[netip.AddrPort]map[*Conn]struct{}), entries: make(map[*Conn]connectionRoute)}
+}
+
+// capacity returns the route capacity, shared with any routers sharing limits.
+func (r *Router) capacity() int { return int(r.limits.capacity.Load()) }
+
+// setCapacity replaces the shared route capacity. Routes above a reduced
+// capacity survive; Add succeeds again once enough are removed.
+func (r *Router) setCapacity(capacity int) { r.limits.capacity.Store(int64(capacity)) }
 func canonicalPeer(peer netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port())
 }
@@ -67,16 +81,18 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 	if _, ok := r.entries[c]; ok {
 		return ErrRouteCollision
 	}
-	if len(r.entries) >= r.capacity {
+	if !r.limits.reserveRoute() {
 		return ErrRouterCapacity
 	}
 	if len(c.config.LocalCID) != 0 && len(c.config.LocalCID) != r.cidLength {
+		r.limits.releaseRoute()
 		return errors.New("quic: inconsistent local CID length")
 	}
 	peer = canonicalPeer(peer)
 	r.entries[c] = connectionRoute{peer: peer}
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
+		r.limits.releaseRoute()
 		return err
 	}
 	if r.peers[peer] == nil {
@@ -222,6 +238,7 @@ func (r *Router) Remove(c *Conn) {
 		delete(r.peers, route.peer)
 	}
 	delete(r.entries, c)
+	r.limits.releaseRoute()
 }
 
 // Route returns a connection and whether the datagram belongs to a reserved

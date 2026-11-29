@@ -19,13 +19,8 @@ func (e *ServerEndpoint) resetUnknown(data []byte, local, peer netip.AddrPort, n
 	if _, known := e.router.ids[string(cid)]; known {
 		return nil, nil
 	}
-	if !e.resetWindow.IsZero() && now.Before(e.resetWindow.Add(time.Second)) {
-		if e.resetCount >= 100 {
-			return nil, nil
-		}
-	} else {
-		e.resetWindow = now
-		e.resetCount = 0
+	if !e.router.limits.allowReset(now) {
+		return nil, nil
 	}
 	size := min(42, len(data)-1)
 	out := make([]byte, size)
@@ -35,6 +30,5 @@ func (e *ServerEndpoint) resetUnknown(data []byte, local, peer netip.AddrPort, n
 	out[0] = (out[0] & 0x3f) | 0x40
 	token := e.ResetKey.token(cid)
 	copy(out[size-16:], token[:])
-	e.resetCount++
 	return &Outbound{Local: local, Peer: peer, Data: out}, nil
 }

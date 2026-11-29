@@ -45,7 +45,7 @@ func (e *ServerEndpoint) ListenerGeneration() uint64 { return e.listenerGenerati
 // runtime capabilities survive. Capacity belongs to the endpoint, not a listener.
 // The returned generation must accompany subsequent accept and close operations.
 func (e *ServerEndpoint) StartListener(config Config, tokens *token.RetryTokens) (uint64, error) {
-	return e.StartListenerWithCapacity(config, tokens, e.router.capacity)
+	return e.StartListenerWithCapacity(config, tokens, e.router.capacity())
 }
 
 // StartListenerWithCapacity also replaces the endpoint admission capacity. Live
@@ -88,7 +88,7 @@ func (e *ServerEndpoint) StartListenerWithCapacity(config Config, tokens *token.
 	config.enableECN = e.config.enableECN
 	config.enablePathMTUDiscovery = e.config.enablePathMTUDiscovery
 	e.config, e.tokens = config, tokens
-	e.router.capacity = capacity
+	e.router.setCapacity(capacity)
 	e.clientOnly, e.listenerClosed = false, false
 	e.listenerGeneration++
 	return e.listenerGeneration, nil
