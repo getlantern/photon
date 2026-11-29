@@ -1,12 +1,32 @@
 package transport
 
-import "github.com/getlantern/photon/internal/wire"
+import (
+	"sync"
+
+	"github.com/getlantern/photon/internal/wire"
+)
 
 // Bound retained idle payload capacity to 32 KiB per active connection. This cache is
-// owned by the serialized engine; buffers never cross connection boundaries.
+// owned by the serialized engine. A bulk sender has far more than 32 KiB in
+// flight, and an ACK retires many buffers at once, so buffers retired past the
+// cache go to sharedSendBuffers, which writes that miss the cache draw from.
 const maxCachedSendBuffers = 32
 const maxCachedSendBufferBytes = 32 * 1024
 const maxCachedSendBufferSize = 2048
+
+// sharedSendBuffers holds retired stream payload buffers of exactly
+// maxCachedSendBufferSize across connections, bounded by the garbage
+// collector. A buffer is cleared before it enters, so one connection's bytes
+// never sit in memory another connection may hold, and every user overwrites
+// it from the start anyway (WriteBuffer appends to storage[:0]).
+var sharedSendBuffers sendBufferPool = new(sync.Pool)
+
+// sendBufferPool is the part of sync.Pool sharedSendBuffers uses, so a test
+// can swap in a pool that never drops buffers.
+type sendBufferPool interface {
+	Get() any
+	Put(any)
+}
 
 func (c *Conn) takeSendBuffer(size int) []byte {
 	if size == 0 || size > maxCachedSendBufferSize {
@@ -24,11 +44,22 @@ func (c *Conn) takeSendBuffer(size int) []byte {
 		c.cachedSendBufferBytes -= cap(buffer)
 		return buffer[:0]
 	}
-	return nil
+	if shared, ok := sharedSendBuffers.Get().(*[maxCachedSendBufferSize]byte); ok {
+		return shared[:0]
+	}
+	return make([]byte, 0, maxCachedSendBufferSize)
 }
 
 func (c *Conn) putSendBuffer(buffer []byte) {
-	if cap(buffer) == 0 || cap(buffer) > maxCachedSendBufferSize || len(c.sendBuffers) == maxCachedSendBuffers || cap(buffer) > maxCachedSendBufferBytes-c.cachedSendBufferBytes {
+	if cap(buffer) == 0 || cap(buffer) > maxCachedSendBufferSize {
+		return
+	}
+	if len(c.sendBuffers) == maxCachedSendBuffers || cap(buffer) > maxCachedSendBufferBytes-c.cachedSendBufferBytes {
+		if cap(buffer) == maxCachedSendBufferSize {
+			full := buffer[:maxCachedSendBufferSize]
+			clear(full)
+			sharedSendBuffers.Put((*[maxCachedSendBufferSize]byte)(full))
+		}
 		return
 	}
 	c.sendBuffers = append(c.sendBuffers, buffer[:0])
