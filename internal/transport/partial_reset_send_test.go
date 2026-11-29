@@ -20,10 +20,10 @@ func partialResetSendPair(t *testing.T, version wire.Version, fin bool) (*Conn, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := c.WriteStream(id, []byte("abcdefgh"), false); n != 8 || err != nil {
+	if n, err := c.writeStreamFrame(id, []byte("abcdefgh"), false); n != 8 || err != nil {
 		t.Fatal(n, err)
 	}
-	if n, err := c.WriteStream(id, []byte("ijklmnop"), fin); n != 8 || err != nil {
+	if n, err := c.writeStreamFrame(id, []byte("ijklmnop"), fin); n != 8 || err != nil {
 		t.Fatal(n, err)
 	}
 	return c, s, id

@@ -76,11 +76,19 @@ func TestTryWriteAllResetReservation(t *testing.T) {
 					if err := c.TryWriteStreamAll(id, []byte{38}); err != nil {
 						t.Fatal("existing reservation", err)
 					}
-					if c.availableStreamBytes() != 0 || c.reservedResetBytes != partialResetControlCharge || st.outstandingData != 4 {
-						t.Fatal("duplicated reservation")
+					// The byte grows the unsent 1-byte tail frame, charging its byte
+					// alone, except on multipath, which never grows frames.
+					frames, available := 3, 32
+					if mode == "multipath" {
+						frames, available = 4, 0
+					}
+					if c.availableStreamBytes() != available || c.reservedResetBytes != partialResetControlCharge || st.outstandingData != frames {
+						t.Fatal("duplicated reservation", c.availableStreamBytes(), st.outstandingData)
 					}
 					// Remove only the synthetic unrelated charge before packet processing.
-					c.queuedBytes = originalCharge + frameCharge + 33
+					// The last byte cost 33 as a frame of its own, or 1 grown into
+					// the tail frame (when available is 32).
+					c.queuedBytes = originalCharge + frameCharge + 33 - available
 					if _, err := c.WriteStream(id, nil, true); err != nil {
 						t.Fatal(err)
 					}

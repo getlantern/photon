@@ -154,7 +154,7 @@ func (c *Conn) AcceptStream(uni bool) (uint64, error) {
 // WriteStream commits at most one bounded frame to reliable output. Partial
 // writes must be retried by the caller; fin applies only to the final fragment.
 func (c *Conn) WriteStream(id uint64, data []byte, fin bool) (int, error) {
-	return c.writeStream(id, data, fin, nil)
+	return c.writeStream(id, data, fin, nil, true)
 }
 
 var ErrWriteLimitReached = errors.New("write limit reached")
@@ -162,7 +162,7 @@ var ErrWriteLimitReached = errors.New("write limit reached")
 // WriteStreamWithLimit applies external credit only to newly admitted bytes.
 // The callback runs on the owner and must not block or call connection methods.
 func (c *Conn) WriteStreamWithLimit(id uint64, data []byte, limiter func(int) int) (int, error) {
-	return c.writeStream(id, data, false, limiter)
+	return c.writeStream(id, data, false, limiter, true)
 }
 
 // SendError reports why stream id's send side can no longer be written, or nil
@@ -184,7 +184,10 @@ func (c *Conn) SendError(id uint64) error {
 	return nil
 }
 
-func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) int) (int, error) {
+// writeStream commits data to stream id. With extend, a write that fits the
+// stream's unsent tail frame grows it (extendQueuedStream) instead of queueing
+// a frame of its own.
+func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) int, extend bool) (int, error) {
 	if err := c.SendError(id); err != nil {
 		return 0, err
 	}
@@ -252,6 +255,19 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		}
 		data = data[:allowed]
 		offered = allowed
+	}
+	if n, extended, err := c.extendQueuedStreamIf(extend, id, s, data, fin, payloadLimit); extended || err != nil {
+		if err != nil {
+			return n, err
+		}
+		if reserve != 0 {
+			s.resetReserved = true
+			c.reservedResetBytes += reserve
+		}
+		if limited {
+			return n, ErrWriteLimitReached
+		}
+		return n, nil
 	}
 	storage := c.takeSendBuffer(offered)
 	frame, n, err := s.send.WriteBuffer(data, fin, payloadLimit, storage)
@@ -504,4 +520,77 @@ func (c *Conn) retirePathFrames(space *numberSpace, same func(wire.Frame) bool) 
 	}
 	clear(space.queue[len(queue):])
 	space.queue = queue
+}
+
+func (c *Conn) extendQueuedStreamIf(extend bool, id uint64, s *streamState, data []byte, fin bool, payloadLimit int) (int, bool, error) {
+	if !extend {
+		return 0, false, nil
+	}
+	return c.extendQueuedStream(id, s, data, fin, payloadLimit)
+}
+
+// extendQueuedStream appends a whole write to the stream's STREAM frame at the
+// tail of the send queue, when that frame is unsent, ends where the stream's
+// output does and has room for all of it, instead of queueing another frame.
+// The engine sends one queued frame per packet, so without this a small header
+// write, the body after it and a Close's FIN each took a packet of their own
+// once anything held them back from going out one by one (docs/ASYNC_WRITES.md).
+// It takes the write whole or not at all, so callers see the same result as a
+// new frame would give, and reports whether it did. Multipath connections
+// and frames that would outgrow one portable packet keep the normal path.
+func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bool, payloadLimit int) (int, bool, error) {
+	if c.multipath != nil {
+		return 0, false, nil
+	}
+	space := &c.spaces[applicationSpace]
+	if len(space.queue) == 0 {
+		return 0, false, nil
+	}
+	item := space.queue[len(space.queue)-1]
+	tail, ok := item.frame.(wire.StreamFrame)
+	if !ok || tail.StreamID != id || tail.Fin || !item.queued || item.transmitted || item.acked || item.delivery != nil {
+		return 0, false, nil
+	}
+	if tail.Offset+uint64(len(tail.Data)) != s.send.Offset() {
+		return 0, false, nil
+	}
+	need := len(tail.Data) + len(data)
+	if need > min(payloadLimit, portableStreamPayload) {
+		return 0, false, nil
+	}
+	if uint64(len(data)) > min(s.send.Limit()-s.send.Offset(), c.streams.send.Limit()-c.streams.send.Used()) {
+		return 0, false, nil // Credit for part of it only: let the normal path decide.
+	}
+	buffer := tail.Data
+	if cap(buffer) < need {
+		buffer = c.takeSendBuffer(need)
+		if cap(buffer) < need {
+			buffer = make([]byte, 0, need)
+		}
+		buffer = append(buffer[:0], tail.Data...)
+	}
+	added, n, err := s.send.WriteBuffer(data, fin, max(len(data), 1), buffer[len(tail.Data):len(tail.Data)])
+	if err == nil && n != len(data) {
+		err = errors.New("quic: partial stream extension")
+	}
+	if err != nil {
+		// Credit and room were checked above, so this means engine state is
+		// inconsistent: fail the connection rather than send a corrupt frame.
+		return 0, true, c.fail(err)
+	}
+	if cap(tail.Data) < need {
+		c.putSendBuffer(tail.Data)
+	}
+	tail.Data = buffer[:need]
+	tail.Fin = added.Fin
+	item.frame = tail
+	item.bytes += n
+	c.queuedBytes += n
+	s.finQueued = tail.Fin
+	if tail.Fin {
+		c.retireStreamDataBlocked(id)
+		c.releaseConnectionBlocked(s)
+		s.closeSend(context.Canceled)
+	}
+	return n, true, nil
 }

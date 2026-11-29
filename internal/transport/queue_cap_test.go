@@ -19,9 +19,10 @@ func queueCapPair(t *testing.T) *Conn {
 	return client
 }
 
-// Each write is one frame, so tiny writes would otherwise build a queue of
-// tens of thousands that every packet scans: data waits at maxQueuedFrames,
-// though a FIN alone still goes.
+// Tiny writes that can't grow a tail frame (interleaved streams, or a tail
+// already sent) each queue a frame, and would otherwise build a queue of tens
+// of thousands that every packet scans: data waits at maxQueuedFrames, though
+// a FIN alone still goes. writeStreamFrame builds such a queue directly.
 func TestQueuedFramesBoundWrites(t *testing.T) {
 	c := queueCapPair(t)
 	id, err := c.OpenStream(false)
@@ -29,7 +30,7 @@ func TestQueuedFramesBoundWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	for c.queuedFrames() < maxQueuedFrames {
-		if n, err := c.WriteStream(id, []byte{1}, false); n != 1 || err != nil {
+		if n, err := c.writeStreamFrame(id, []byte{1}, false); n != 1 || err != nil {
 			t.Fatal("write", c.queuedFrames(), n, err)
 		}
 	}
@@ -53,7 +54,7 @@ func TestTryWriteAllFrameBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	for c.queuedFrames() < maxQueuedFrames-10 {
-		if n, err := c.WriteStream(id, []byte{1}, false); n != 1 || err != nil {
+		if n, err := c.writeStreamFrame(id, []byte{1}, false); n != 1 || err != nil {
 			t.Fatal(err)
 		}
 	}

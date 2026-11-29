@@ -33,7 +33,7 @@ func TestStreamPriorityPacketOrder(t *testing.T) {
 					}
 					ids = append(ids, id)
 					for j := 0; j < 2; j++ {
-						if _, err := c.WriteStream(id, []byte{byte(i), byte(j)}, j == 1); err != nil {
+						if _, err := c.writeStreamFrame(id, []byte{byte(i), byte(j)}, j == 1); err != nil {
 							t.Fatal(err)
 						}
 					}
