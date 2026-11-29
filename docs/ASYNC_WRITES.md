@@ -53,7 +53,7 @@ Close():   lock, set FIN requested,        (WriteStream, tail extension, credit)
 **Staging.** Each `SendStream` gets a mutex-protected list of pooled buffers, a "FIN requested" flag and a byte count.
 
 - **Capacity.** Staging holds up to a fixed cap, proposed at 64 KiB per stream. A `Write` that would exceed it copies what fits, then waits until the owner drains some.
-- **Deadlines and backpressure.** The write deadline applies only to that wait. This is the only place an asynchronous `Write` blocks, and it's where backpressure from flow control, congestion control and the send queue reaches the application.
+- **Deadlines and backpressure.** A `Write` past its deadline returns `os.ErrDeadlineExceeded` without staging anything, unless sending has already ended (then it reports why), whether or not staging has room. That keeps today's contract. Otherwise the deadline applies to the wait for room. That wait is the only place an asynchronous `Write` blocks, and it's where backpressure from flow control, congestion control and the send queue reaches the application.
 - **Flow control.** Bytes stay in staging while stream or connection flow control blocks them, as they wait in quic-go's send buffer.
 
 **Nudging the owner.** A write adds its stream to the connection's dirty set, protected by a mutex, and does a non-blocking send on a one-slot `nudge` channel on the owner's `UDPServer`. The owner's run loop gains a `case <-s.nudge:` branch. It drains the dirty streams in the order they were marked, then runs its usual send pass.
@@ -65,7 +65,7 @@ Close():   lock, set FIN requested,        (WriteStream, tail extension, credit)
 
 - **When the engine blocks:** the remainder stays staged. The owner retries it when credit arrives (`MAX_STREAM_DATA`, `MAX_DATA`), when an ACK frees queue space, and on every wake while the stream stays dirty.
 - **FIN:** a requested FIN is committed with the last staged byte, or alone once staging is empty.
-- **Waking writers:** draining wakes writers waiting for room, through a per-stream channel closed and replaced on each drain.
+- **Waking writers:** draining wakes writers waiting for room, through a per-stream channel closed and replaced on each drain. A waiting writer also wakes when sending ends: `CancelWrite`, the peer's `STOP_SENDING`, a reset, 0-RTT rejection or the connection closing. It selects on the stream's send context as well as on that channel, rechecks the terminal error, and returns it. A writer blocked on full staging with no deadline therefore never outlives the stream.
 
 **Tail extension.** When a commit finds the stream's last queued STREAM frame still unsent, still ending where the stream's output ends, and with room under one portable packet's payload, it grows that frame instead of queueing another. A FIN becomes that frame's FIN bit. Draining a header, a body and a FIN together then produces one frame and one packet.
 
@@ -76,6 +76,7 @@ Close():   lock, set FIN requested,        (WriteStream, tail extension, credit)
 **When errors surface.** This is the visible change, and it matches quic-go.
 
 - **Before the owner has run, `Write` still sees every terminal error.** It reads the stream's send context (`sendEnded`) without the owner, so `Err0RTTRejected`, an earlier `CancelWrite`, a peer's `STOP_SENDING` the owner has already processed, and a closed connection all fail the call as they do today.
+- **A `Write` after `Close` returns `ErrStreamClosed` at once.** It checks the FIN-requested flag under the staging lock, because the send context ends only after the owner commits the FIN. Without that check, a write racing ahead of the owner could stage bytes after `Close` had returned.
 - **A failure after `Write` returned is reported on the next call.** Examples are a `STOP_SENDING` processed after the write, or the connection closing first. That error comes from the next `Write`, `Close` or `WaitAcknowledged`, and from the send context. The bytes that were in staging are discarded.
 - **A successful `Write` means only that the stream owns the bytes,** not that the engine has committed them. `WaitAcknowledged` remains the way to learn that the peer has them.
 
@@ -83,12 +84,12 @@ Close():   lock, set FIN requested,        (WriteStream, tail extension, credit)
 
 | Method | Behaviour |
 |---|---|
-| `Close` | Requests FIN after staged bytes and returns. It no longer waits for the owner, so a deadline only matters if staging is full of credit-blocked data, which it doesn't wait for. A repeated `Close` stays nil. |
-| `CancelWrite` | Discards staging, then resets as today. It stays synchronous, so the reset's final size includes only bytes the owner has committed. |
+| `Close` | Requests FIN after staged bytes and returns. It no longer waits for the owner, so a deadline only matters if staging is full of credit-blocked data, which it doesn't wait for. A repeated `Close` returns nil, after the same rejection check as today: if the server rejected early data after the first `Close`, a repeated `Close` returns `Err0RTTRejected`. |
+| `CancelWrite` | Stays synchronous. Without a reliable boundary, it discards staging and resets as today, so the reset's final size covers only bytes the owner has committed. With one (see `SetReliableBoundary`), it discards only the staged bytes past the boundary. The bytes up to it stay staged and are committed as credit allows, and the partial reset (`RESET_STREAM_AT`) carries the boundary as its reliable size. The reliable prefix is delivered as it is today, even when some of it was still staged. |
 | `WriteWithLimit` | Stays synchronous: its limiter runs per frame on the owner and decides the returned prefix. It first drains the stream's staging on the owner, so bytes stay in order. |
 | `TryWriteAll` | Queues all of `p` into staging if it fits, and returns `ErrWouldBlock` otherwise. It doesn't wait. |
 | `WaitAcknowledged` | Drains staging first, then waits as today. |
-| `SetReliableBoundary` | Marks the end of staging, not the engine's committed offset. It runs on the owner after a drain. |
+| `SetReliableBoundary` | Marks the end of staging, not the engine's committed offset, so the boundary covers every byte a returned `Write` accepted. It runs on the owner after a drain. Bytes under the boundary that credit still holds in staging are protected from `CancelWrite`'s discard, as above. |
 | `SetPriority` | Unchanged: priorities apply when packets are built. |
 | 0-RTT | Staged early data is dropped on rejection, which `Err0RTTRejected` already reports. |
 
