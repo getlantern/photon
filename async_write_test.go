@@ -569,3 +569,70 @@ func TestIdleTimeoutReleasesStaging(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Ending the runtime itself releases staging: a dedicated client's runtime
+// shut down, and a listener closed, both with streams' bytes still staged.
+func TestRuntimeShutdownReleasesStaging(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		client bool
+	}{{"dedicated client", true}, {"listener", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct, st := dialTLS(t)
+			cfg := &Config{InitialStreamReceiveWindow: 4, MaxStreamReceiveWindow: 4}
+			l, err := ListenAddr("127.0.0.1:0", st, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { l.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c, err := DialAddr(ctx, l.Addr().String(), ct, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.CloseWithError(0, "") })
+			s, err := l.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := s
+			if tc.client {
+				writer = c
+			}
+			var streams []*Stream
+			for range 2 {
+				tx, err := writer.OpenStreamSync(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stageBytes(tx, 10<<10); err != nil {
+					t.Fatal(err)
+				}
+				streams = append(streams, tx)
+			}
+			if tc.client {
+				c.server.Close()
+			} else {
+				l.Close()
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; {
+				writer.staging.mu.Lock()
+				held := len(writer.staging.dirty) + len(writer.staging.parked)
+				for _, tx := range streams {
+					if tx.st.buf != nil || tx.st.finRequested {
+						held++
+					}
+				}
+				writer.staging.mu.Unlock()
+				if held == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("staging retained after the runtime ended", held)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}

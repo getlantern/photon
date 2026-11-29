@@ -381,6 +381,17 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			_ = s.borrowedSocket.SetDeadline(time.Time{})
 		}
 	}()
+	// drains holds connections whose staged writes the owner should move into
+	// the engine before its next send pass.
+	var drains drainQueue
+	// Deferred before endpoint.Close, so it runs after: connections removed as
+	// the loop exits, or by the teardown itself, get their last drain, which
+	// releases what they staged and wakes their writers.
+	defer func() {
+		s.takeNudged(&drains)
+		for drains.runDrains(func(*Conn) {}) {
+		}
+	}()
 	defer s.endpoint.Close()
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -401,9 +412,6 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	// activity records a change unkeyed waiters might care about since the last
 	// signal, so a datagram that changed nothing wakes no one at all.
 	wakeAll, activity := false, false
-	// drains holds connections whose staged writes the owner should move into
-	// the engine before its next send pass.
-	var drains drainQueue
 	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if _, waiting := connChanged[c]; waiting {

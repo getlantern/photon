@@ -134,3 +134,8 @@ func writeCommitted(stream SendStream, data []byte) (int, error) {
 	}
 	return stream.Write(data)
 }
+
+// committedWriter writes through writeCommitted.
+type committedWriter struct{ stream SendStream }
+
+func (w committedWriter) Write(p []byte) (int, error) { return writeCommitted(w.stream, p) }
