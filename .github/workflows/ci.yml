@@ -76,7 +76,9 @@ jobs:
             go.sum
             interop/go.sum
       - name: test
-        run: go test -race -count=1 . ./http3/...
+        # The tag carries PHOTON_LISTEN_SHARDS into every test binary that
+        # imports photon, http3's included (listen_shards_tagged.go).
+        run: go test -race -count=1 -tags photon_shard_tests . ./http3/...
 
   # Type-check platforms the test job does not run on.
   cross-vet:
