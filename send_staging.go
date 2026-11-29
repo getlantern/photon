@@ -114,6 +114,20 @@ func (c *Conn) registerDrain() {
 // order they were marked, and retries parked ones, within budget.
 func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 	st := &c.staging
+	if c.raw.Err() != nil {
+		// The connection has ended: nothing staged can be sent. Release it
+		// all and wake its writers, so a retained Conn holds no buffers.
+		st.mu.Lock()
+		for _, list := range [][]*SendStream{st.dirty, st.parked} {
+			for _, s := range list {
+				s.st.dirty, s.st.parked = false, false
+				st.discardStagedLocked(s)
+			}
+		}
+		st.dirty, st.parked = nil, nil
+		st.mu.Unlock()
+		return 0, false, false
+	}
 	st.mu.Lock()
 	work := make([]*SendStream, 0, len(st.dirty)+len(st.parked))
 	for _, list := range [][]*SendStream{st.dirty, st.parked} {

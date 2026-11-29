@@ -449,6 +449,9 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			delete(connChanged, c)
 		}
 		delete(dirty, c)
+		// One last drain lets the connection discard what is still staged
+		// and wake its writers: nothing else will drain it again.
+		drains.add(c)
 	}
 	var outbound Outbound
 	var baseStorage outboundBaseLarge

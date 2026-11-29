@@ -76,7 +76,9 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 			break
 		}
 		delete(q.queued, c)
-		if c.closed || c.drain == nil {
+		// A closed connection still runs its drain, once, to release what
+		// it has staged; it commits nothing.
+		if c.drain == nil {
 			continue
 		}
 		// Cleared first: a parked connection is re-queued by activity only if

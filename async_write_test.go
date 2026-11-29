@@ -465,3 +465,107 @@ func TestReliableBoundaryWithStagedBytes(t *testing.T) {
 		t.Fatal("Close's FIN went ahead of staged bytes", len(got))
 	}
 }
+
+// When the connection ends with bytes still staged, WaitAcknowledged reports
+// the connection's end at once rather than waiting on staging that can never
+// drain, and the connection releases every staged buffer.
+func TestConnectionEndReleasesStaging(t *testing.T) {
+	c, s := asyncPair(t, 4, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var streams []*Stream
+	for range 3 {
+		tx, err := c.OpenStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stageBytes(tx, 10<<10); err != nil {
+			t.Fatal(err)
+		}
+		streams = append(streams, tx)
+	}
+	if err := streams[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseWithError(9, "bye")
+	wait, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	err := streams[0].WaitAcknowledged(wait)
+	var appErr *ApplicationError
+	if !errors.As(err, &appErr) || appErr.ErrorCode != 9 {
+		t.Fatal("WaitAcknowledged after the connection ended", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		c.staging.mu.Lock()
+		held := len(c.staging.dirty) + len(c.staging.parked)
+		for _, tx := range streams {
+			if tx.st.buf != nil || tx.st.finRequested {
+				held++
+			}
+		}
+		c.staging.mu.Unlock()
+		if held == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("staging retained after the connection ended", held)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The same on a listener's shared runtime when the peer just goes silent: the
+// idle timeout removes the connection with no packet to report it, and the
+// staged bytes are still released and WaitAcknowledged reports the timeout.
+func TestIdleTimeoutReleasesStaging(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, &Config{MaxIdleTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{InitialStreamReceiveWindow: 4, MaxStreamReceiveWindow: 4, MaxIdleTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := server.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageBytes(tx, 10<<10); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Silence the client without a CONNECTION_CLOSE: stop its runtime.
+	time.Sleep(50 * time.Millisecond)
+	client.server.Close()
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	start := time.Now()
+	if err := tx.WaitAcknowledged(wait); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("WaitAcknowledged after the idle timeout", err, time.Since(start))
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		server.staging.mu.Lock()
+		held := len(server.staging.dirty) + len(server.staging.parked)
+		if tx.st.buf != nil || tx.st.finRequested {
+			held++
+		}
+		server.staging.mu.Unlock()
+		if held == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("staging retained after the idle timeout", held)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

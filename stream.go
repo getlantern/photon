@@ -504,12 +504,17 @@ func (s *SendStream) WaitAcknowledged(ctx context.Context) error {
 			}
 			return true, nil
 		}
+		// A terminal error comes first: once the connection or the stream's
+		// sending has ended, staged bytes will never be committed.
+		err := s.conn.raw.StreamAcknowledged(s.id)
+		if err != nil && !errors.Is(err, engineStream.ErrWouldBlock) {
+			return true, err
+		}
 		// Staged bytes and a staged FIN aren't committed yet, so the engine's
 		// check alone could report them delivered.
 		if s.stagedPending() {
 			return false, nil
 		}
-		err := s.conn.raw.StreamAcknowledged(s.id)
 		return !errors.Is(err, engineStream.ErrWouldBlock), errUnlessBlocked(err)
 	})
 	return s.preferAbnormalEnd(s.conn.connectionError(err))
