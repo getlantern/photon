@@ -93,3 +93,22 @@ func BenchmarkReceiveWindowFirstByte(b *testing.B) {
 		})
 	}
 }
+
+// A small message gets a ring sized to it, not a fixed 4 KiB: a 1 KiB
+// request or response allocates 1 KiB plus its bitmap.
+func TestReceiveStorageFitsSmallMessages(t *testing.T) {
+	for _, tc := range []struct{ n, ring int }{{100, 512}, {1024, 1024}, {1500, 2048}} {
+		flow, _ := NewFlow(4 << 20)
+		r, _ := NewReceive(flow, 512<<10, 512<<10)
+		if err := r.Push(0, bytes.Repeat([]byte{1}, tc.n), true); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.data) != tc.ring || len(r.present) != (tc.ring+63)/64 {
+			t.Fatalf("%d-byte message: ring %d and %d bitmap words, want %d and %d", tc.n, len(r.data), len(r.present), tc.ring, (tc.ring+63)/64)
+		}
+		got := make([]byte, tc.n)
+		if n, err := r.Read(got); n != tc.n || (err != nil && err.Error() != "EOF") {
+			t.Fatal(n, err)
+		}
+	}
+}

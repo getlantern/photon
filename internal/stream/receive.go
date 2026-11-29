@@ -108,6 +108,11 @@ func (r *Receive) Grow(capacity int) error {
 	return nil
 }
 
+// minReceiveStorage is a stream's first ring size. Small messages, the common
+// case for request/response streams, then pay for what they carry rather than
+// 4 KiB; larger ones double from here.
+const minReceiveStorage = 512
+
 // ensureStorage covers the incoming span measured from the consumed offset.
 // Existing bytes already fit the old ring; expansion remaps only occupied bits.
 // A sparse far-ahead fragment can still require the entire advertised window.
@@ -116,7 +121,7 @@ func (r *Receive) ensureStorage(span int) {
 	if span <= oldSize {
 		return
 	}
-	size := min(r.capacity, max(4096, oldSize))
+	size := min(r.capacity, max(minReceiveStorage, oldSize))
 	for size < span {
 		size = min(r.capacity, size*2)
 	}
