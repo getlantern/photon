@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,41 +100,43 @@ func TestRouterCapacityChangeKeepsRoutes(t *testing.T) {
 }
 
 func TestListenerLimitsConcurrentReservations(t *testing.T) {
-	const capacity, workers, attempts = 64, 16, 1000
+	// More callers than slots contend in each round, and every winner holds its
+	// route until all callers have tried, so oversubscription would show as more
+	// than capacity successes.
+	const capacity, workers, rounds = 8, 32, 200
 	l := newListenerLimits(capacity)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	held, peak := int64(0), int64(0)
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range attempts {
-				if !l.reserveRoute() {
-					continue
+	for round := range rounds {
+		var attempted, done sync.WaitGroup
+		attempted.Add(workers)
+		done.Add(workers)
+		start := make(chan struct{})
+		release := make(chan struct{})
+		var successes atomic.Int64
+		for range workers {
+			go func() {
+				defer done.Done()
+				<-start
+				ok := l.reserveRoute()
+				if ok {
+					successes.Add(1)
 				}
-				mu.Lock()
-				held++
-				peak = max(peak, held)
-				mu.Unlock()
-				mu.Lock()
-				held--
-				mu.Unlock()
-				l.releaseRoute()
-			}
-		}()
-	}
-	wg.Wait()
-	if peak > capacity || l.routes.Load() != 0 {
-		t.Fatal("concurrent reservations exceeded capacity or leaked", peak, l.routes.Load())
-	}
-	for range capacity {
-		if !l.reserveRoute() {
-			t.Fatal("capacity unavailable after concurrent use")
+				attempted.Done()
+				<-release
+				if ok {
+					l.releaseRoute()
+				}
+			}()
 		}
-	}
-	if l.reserveRoute() {
-		t.Fatal("reserved past capacity")
+		close(start)
+		attempted.Wait()
+		if n := successes.Load(); n != capacity || l.routes.Load() != capacity {
+			t.Fatalf("round %d: %d of %d callers admitted against capacity %d (count %d)", round, n, workers, capacity, l.routes.Load())
+		}
+		close(release)
+		done.Wait()
+		if l.routes.Load() != 0 {
+			t.Fatalf("round %d: %d routes leaked", round, l.routes.Load())
+		}
 	}
 }
 
