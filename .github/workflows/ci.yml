@@ -58,6 +58,26 @@ jobs:
       - name: test
         run: go test -race -count=1 ./...
 
+  # Listeners run unsharded by default; this keeps the sharded path
+  # (docs/SHARDING.md) under test until it is the default. Only the packages
+  # whose tests listen through ListenAddr change with the shard count.
+  sharded:
+    name: test (ubuntu-latest, root, 4 shards)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PHOTON_LISTEN_SHARDS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            interop/go.sum
+      - name: test
+        run: go test -race -count=1 . ./http3/...
+
   # Type-check platforms the test job does not run on.
   cross-vet:
     name: vet (${{ matrix.goos }})
