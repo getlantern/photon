@@ -19,7 +19,14 @@ const maxCachedSendBufferSize = 2048
 // collector. A buffer is cleared before it enters, so one connection's bytes
 // never sit in memory another connection may hold, and every user overwrites
 // it from the start anyway (WriteBuffer appends to storage[:0]).
-var sharedSendBuffers sync.Pool
+var sharedSendBuffers sendBufferPool = new(sync.Pool)
+
+// sendBufferPool is the part of sync.Pool sharedSendBuffers uses, so a test
+// can swap in a pool that never drops buffers.
+type sendBufferPool interface {
+	Get() any
+	Put(any)
+}
 
 func (c *Conn) takeSendBuffer(size int) []byte {
 	if size == 0 || size > maxCachedSendBufferSize {

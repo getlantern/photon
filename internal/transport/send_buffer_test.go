@@ -152,3 +152,45 @@ func acknowledgeFrame(s *numberSpace, ack wire.AckFrame, complete func(*sendItem
 	}
 	return acknowledgeItems(s, ack, acked, complete)
 }
+
+// stackSendBufferPool never drops a buffer, unlike sync.Pool under GC or the
+// race detector, so a test can follow one buffer through the shared pool.
+type stackSendBufferPool struct{ buffers []any }
+
+func (p *stackSendBufferPool) Get() any {
+	if len(p.buffers) == 0 {
+		return nil
+	}
+	b := p.buffers[len(p.buffers)-1]
+	p.buffers = p.buffers[:len(p.buffers)-1]
+	return b
+}
+func (p *stackSendBufferPool) Put(b any) { p.buffers = append(p.buffers, b) }
+
+// A buffer one connection retires past its full cache is the one another
+// connection's cache miss gets back: the same backing array, through the
+// shared pool, not a fresh allocation.
+func TestSendBufferReusedAcrossConnections(t *testing.T) {
+	saved := sharedSendBuffers
+	pool := &stackSendBufferPool{}
+	sharedSendBuffers = pool
+	defer func() { sharedSendBuffers = saved }()
+
+	a := &Conn{}
+	for range maxCachedSendBufferBytes / maxCachedSendBufferSize {
+		a.putSendBuffer(make([]byte, maxCachedSendBufferSize))
+	}
+	retired := make([]byte, maxCachedSendBufferSize)
+	a.putSendBuffer(retired)
+	if len(pool.buffers) != 1 {
+		t.Fatalf("overflow put %d buffers in the shared pool, want 1", len(pool.buffers))
+	}
+	b := &Conn{}
+	got := b.takeSendBuffer(1200)
+	if cap(got) != maxCachedSendBufferSize || &got[:1][0] != &retired[0] {
+		t.Fatal("another connection's cache miss didn't get the retired buffer back")
+	}
+	if len(pool.buffers) != 0 {
+		t.Fatal("the shared pool kept a buffer it handed out")
+	}
+}
