@@ -28,20 +28,29 @@ A listener socket gets **N shards** (default `GOMAXPROCS`, capped at 16, configu
 
 ### Routing a datagram to its shard
 
-The reader parses only the header's destination connection ID. Long headers carry its length. Short headers use the listener's fixed length (`router.cidLength`).
+The reader routes each datagram in this order:
 
-1. **Server-issued connection IDs encode their shard.** photon's default generator reserves the first byte for the shard index and keeps the remaining bytes random, so routing is stateless and needs no table. With the default 8-byte length, a CID has 56 random bits instead of 64, still well beyond what RFC 9000 §5.1 asks for unlinkability. Every server CID photon generates carries it: the first server SCID (`admission.go`), issued CIDs (`local_ids.go`) and preferred-address CIDs.
-2. **Client-chosen connection IDs go by a keyed hash.** A client's first Initial, its 0-RTT and its pre-confirmation Handshake packets carry a destination CID the client chose. The reader maps it with a keyed hash (Go's `hash/maphash` with a per-listener random seed, so a client can't steer its connections onto one shard). Every packet with that DCID lands on the same shard, and that shard admits the connection.
-   - The **Retry SCID**, today 8 random bytes in `admission.go`, is generated for the shard that sent the Retry. The client's next Initial then returns to that shard, which isn't required since tokens are stateless, but keeps a client's handshake on one owner.
-   - The client's original DCID stays registered as an Initial routing alias, as today, inside the owning shard.
-3. **A user-supplied `ConnectionIDGenerator` controls every bit,** so its CIDs can't encode a shard. Such listeners keep a shared CID→shard registry (a sharded concurrent map, written only when a shard issues or retires a CID, read per datagram). A listener whose generator can't be wrapped can also choose `Shards: 1`, today's behaviour.
+1. **Foreign migration routes.** The reader checks the listener's forward routes first (`Router.forwardRoute`). Those are CIDs of client connections owned elsewhere that use this socket as a migration path, with their own lengths (1–20 bytes). They go to their owner exactly as today. The forward-route table is listener-wide, published by owners as it is now, and read by the reader.
+2. **One rule for every CID: `shard = maphash(dcid) mod N`.** The reader parses the destination connection ID: long headers carry its length, short headers use the listener's fixed length (`router.cidLength`). It hashes the ID with `hash/maphash` under a per-listener random seed, so a client can't steer its connections onto one shard. There is no classification step, because client-chosen and server-issued IDs route the same way:
+   - **A client's first Initial and its 0-RTT** carry a destination ID the client chose. It hashes to some shard, which admits the connection. The client's original DCID stays registered as an Initial routing alias inside that shard, as today.
+   - **Every ID the server issues is generated to hash to its own shard.** That covers the first server SCID (`admission.go`), issued IDs (`local_ids.go`), preferred-address IDs and the Retry SCID. The generator draws random IDs until one lands on the shard, about N draws on average, at most a few microseconds per ID. No bits are reserved, so an ID stays fully random at any length: Transport's 4-byte default keeps 32 random bits, as now.
+   - Once the client has the server's Initial it uses the server's SCID (RFC 9000 §7.2). So its Handshake packets, later 0-RTT and 1-RTT packets hash to the owning shard too.
+3. **A user-supplied `ConnectionIDGenerator`** is drawn from the same way, calling it until an ID hashes to the shard. A generator whose IDs can't vary enough to reach every shard fails over after a bounded number of draws to a shared ID→shard registry. That's a sharded concurrent map, written when a shard issues or retires an ID and read only for IDs that miss their hashed shard.
+4. **Zero-length CIDs** can't be routed by ID: today's router tells such connections apart by peer tuple. A listener or Transport whose CID length is zero automatically runs one shard.
 
-A datagram whose CID routes to a shard that doesn't know the connection is treated as that shard's unknown CID. It goes to stateless reset, version negotiation or admission as today. Because every server CID encodes its shard, an unknown CID routed this way is unknown to every shard.
+A datagram whose ID isn't known to its hashed shard is unknown to every shard, except for registry IDs, which the reader checks first. It then goes through the same unknown-datagram path as today, with one listener-wide step, stateless resets, described next.
+
+### Incoming stateless resets
+
+A stateless reset from a peer carries a random DCID, so its hash says nothing about which shard owns the connection. Today `Router.routeDatagram` falls back to a reset-token lookup across the endpoint's connections, with tuple checks and ambiguity handling (`router_reset_ambiguity_test.go`). Sharded, that index becomes listener-wide:
+- A concurrent map from each peer-issued reset token to the shard and connection holding it, written by shards as tokens arrive and retire.
+- A datagram unknown to its hashed shard is checked against it before any stateless reset or admission. Exactly one eligible match hands the datagram to that shard, which applies today's tuple check and authentication precedence. Matches on several connections apply today's ambiguity rule across them, with matches on different shards treated the same as matches on one.
+- The existing reset-return mailbox (`reset_return.go`), which lets two owners resolve a reset without waiting on each other, carries the hand-off.
 
 ### What stays per shard
 
 - the connections, their streams, recovery and congestion state;
-- the Router's CID map, tuple map and reset-token index, for its own connections;
+- the Router's CID map and tuple map for its own connections (reset tokens are also published to the listener-wide index above);
 - timers, pacing and the send pass;
 - the `WaitConn`/`DoConn` wakeups (the targeted-wakeup change keys waits to their connection), so a shard wakes only its own waiters.
 
@@ -62,7 +71,7 @@ Each shard writes its own datagrams with `WriteMsgUDP` on the shared socket. Con
 
 ### Readers
 
-- **Default:** one reader goroutine per socket, as today. Its per-datagram work is a header parse and a channel send, so it isn't the bottleneck. Decryption happens on the shard.
+- **Default:** one reader goroutine per socket, as today. Its per-datagram work is a header parse, a forward-route check, a hash and a channel send, so it isn't the bottleneck. Decryption happens on the shard.
 - **Linux:** a reader can also batch with `recvmmsg` (see the batched-I/O work), handing each shard its datagrams in one channel operation.
 - If one reader ever saturates, a later step adds readers on `SO_REUSEPORT` sockets. Those land packets by 4-tuple, so they would re-route by CID to the owning shard. The existing forward-route machinery does cross-owner hand-over already, though built for client migration.
 
@@ -76,15 +85,15 @@ Each shard writes its own datagrams with `WriteMsgUDP` on the shared socket. Con
 
 | Phase | Delivers | Verified by |
 |---|---|---|
-| 1 | Shard-encoding CID generation, a keyed hash for client CIDs, and a pure routing function with tests | Unit and fuzz tests: every packet type routes to one stable shard; an unknown CID resolves to one shard |
+| 1 | Keyed-hash routing, shard-targeted CID generation (photon's and wrapped custom generators), the zero-length single-shard rule, and a pure routing function | Unit and fuzz tests: every packet type of a connection routes to one stable shard; foreign routes win; zero-length forces one shard |
 | 2 | Listener-level accept queue, atomic connection count and reset limiter, `ServerEndpoint` able to run as one of N | Existing suites with `Shards: 1`, then `Shards: N` |
 | 3 | N run loops behind one reader with concurrent writes, on by default for listeners | Full root and interop suites under `-race` at N = 1, 2 and 8; scoreboard ManyConns and Handshake rows |
-| 4 | Custom-generator registry | Interop and migration suites with a custom `ConnectionIDGenerator` |
+| 4 | Custom-generator fallback registry and the listener-wide reset-token index | Interop and migration suites with a custom `ConnectionIDGenerator`; the reset-ambiguity tests across shards |
 
 Success means the scoreboard's 100-connection row reaches quic-go's throughput or better, with no loss on the bulk, RPC and idle-connection rows.
 
 ## Open questions
 
 1. **Default shard count.** Should it be `GOMAXPROCS` capped at 16, or fewer, such as half the cores, leaving room for the application?
-2. **Shard bits.** One byte allows up to 256 shards and costs 8 bits of randomness per CID. Should the default CID length grow from 8 to 9 bytes to keep 64 random bits?
+2. **Generation cost.** Drawing until an ID hashes to its shard costs about N random draws per issued ID. That's negligible at photon's issue rates, but worth measuring under connection churn.
 3. **Load balance.** Hashing assigns connections evenly by count, not by traffic. A few heavy connections can still land on one shard. Rebalancing would need moving a connection between owners, which this design avoids. Is that acceptable for a first version?
