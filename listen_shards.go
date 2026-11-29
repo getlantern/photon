@@ -1,7 +1,7 @@
 package quic
 
-// listenShards is how many owner shards ListenAddr runs a plain listener on
-// (one socket, no preferred addresses, no multipath). Sharding stays off until
-// cross-shard stateless resets and its default are settled (docs/SHARDING.md,
-// phase 3); tests set it to run whole suites sharded.
-var listenShards = 1
+// listenShards is the shard count for listeners whose Config leaves
+// ListenerShards at zero. Zero picks one per available CPU, up to 16 (see
+// Config.ListenerShards). Tests override it to run whole suites at a chosen
+// count (PHOTON_LISTEN_SHARDS).
+var listenShards = 0

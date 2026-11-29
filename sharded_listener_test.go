@@ -13,15 +13,15 @@ import (
 // A sharded listener spreads its connections over its owners, and every
 // accepted connection works through the owner its handle names.
 func TestShardedListenerSpreadsConnections(t *testing.T) {
-	saved := listenShards
-	listenShards = 4
-	defer func() { listenShards = saved }()
 	clientTLS, serverTLS := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, nil)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	if n := l.server.ShardCount(); n != 4 {
+		t.Fatal("listener runs", n, "shards, want 4")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -97,5 +97,38 @@ func TestShardedListenerSpreadsConnections(t *testing.T) {
 		if owner.Addr().String() != l.Addr().String() {
 			t.Fatal("accepted connection names a runtime off the listener's socket")
 		}
+	}
+}
+
+// ListenerShards picks the shard count; zero is automatic, and listeners that
+// cannot shard run one owner whatever was asked.
+func TestListenerShardsConfig(t *testing.T) {
+	_, serverTLS := dialTLS(t)
+	if _, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: -1}); err == nil {
+		t.Fatal("accepted a negative shard count")
+	}
+	// Only listening reads the count, so a dial ignores even a bad one.
+	if _, _, err := prepareConfig(&Config{ListenerShards: -1}); err != nil {
+		t.Fatal("shared config preparation rejected the listener-only field", err)
+	}
+	automatic := transport.ListenerShardCount(listenShards)
+	for requested, want := range map[int]int{0: automatic, 1: 1, 3: 3, 1000: 256} {
+		l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: requested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := l.server.ShardCount()
+		l.Close()
+		if got != want {
+			t.Fatal("ListenerShards", requested, "ran", got, "shards, want", want)
+		}
+	}
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 4, EnableMultipath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if n := l.server.ShardCount(); n != 1 {
+		t.Fatal("a multipath listener ran", n, "shards")
 	}
 }

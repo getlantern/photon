@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 
@@ -158,7 +159,8 @@ func TestShardedServerSharesStateAndClosesTogether(t *testing.T) {
 }
 
 func TestListenerShardCount(t *testing.T) {
-	for requested, want := range map[int]int{-1: 1, 0: 1, 1: 1, 2: 2, 8: 8, maxRequestedShards: maxRequestedShards, maxRequestedShards + 1: maxRequestedShards} {
+	automatic := max(1, min(runtime.GOMAXPROCS(0), maxShards))
+	for requested, want := range map[int]int{-1: automatic, 0: automatic, 1: 1, 2: 2, 8: 8, maxRequestedShards: maxRequestedShards, maxRequestedShards + 1: maxRequestedShards} {
 		if got := ListenerShardCount(requested); got != want {
 			t.Fatal("shard count", requested, got, want)
 		}

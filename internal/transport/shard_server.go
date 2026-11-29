@@ -162,12 +162,12 @@ func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.Retry
 // defaultAdmissionCIDLength is the length of photon's own server connection IDs.
 const defaultAdmissionCIDLength = 8
 
-// ListenerShardCount is how many shards NewShardedUDPServer can run for a
-// listener using photon's connection IDs when requested asks for that many:
-// requested capped at the supported maximum, and one when it is below two.
+// ListenerShardCount is how many shards to run a listener using photon's
+// connection IDs on: requested, capped at the supported maximum, or, when
+// requested is zero or less, one per available CPU up to maxShards.
 func ListenerShardCount(requested int) int {
-	if requested < 2 {
-		return 1
-	}
-	return shardCount(requested, defaultAdmissionCIDLength)
+	return shardCount(max(requested, 0), defaultAdmissionCIDLength)
 }
+
+// ShardCount reports how many owner shards this runtime's listener runs.
+func (s *UDPServer) ShardCount() int { return len(s.group()) }
