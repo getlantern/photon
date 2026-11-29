@@ -8,6 +8,15 @@ import (
 	"github.com/getlantern/photon/internal/token"
 )
 
+// shardPacketQueue is each shard's receive queue depth. At 8 shards on the
+// scoreboard (docs/benchmarks/SCOREBOARD.md), bulk transfer ran 119-129 MB/s
+// with 256 slots against 64-122 MB/s with the unsharded runtime's 64, while
+// 100 concurrent connections ran about the same. Dropping instead of waiting
+// at the reader measured no better and loses the socket buffer's slack.
+// Dialed connections keep 64: each has its own runtime, and idle memory
+// counts there.
+const shardPacketQueue = 256
+
 // serverShards is a listener's set of owner runtimes behind one socket reader
 // (docs/SHARDING.md). The first runtime reads the socket and hands each
 // datagram to the shard its destination connection ID routes to; every shard
@@ -109,6 +118,11 @@ func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.Retry
 			closeEndpoints()
 			return nil, err
 		}
+		// One reader feeds every shard and waits whenever the shard a datagram
+		// routes to is full, so a deeper queue per shard keeps one busy shard
+		// from stalling the rest as often. Nothing has started, so replacing
+		// the queue races no one.
+		s.packets = make(chan receivedUDP, shardPacketQueue)
 		servers[i] = s
 	}
 	// Nothing runs yet, so linking cannot race any owner.
