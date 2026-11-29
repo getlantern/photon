@@ -469,6 +469,12 @@ func (s *SendStream) Close() error {
 				}
 				return true, ErrStreamClosed
 			}
+			// Bytes staged before this stream turned synchronous go first:
+			// FIN ahead of them would leave them unsendable.
+			s.conn.drainStream(s, drainStreamTurn)
+			if s.stagedPending() {
+				return false, nil
+			}
 			_, err := s.conn.raw.WriteStream(s.id, nil, true)
 			return !errors.Is(err, engineStream.ErrWouldBlock), errUnlessBlocked(err)
 		})
@@ -545,20 +551,39 @@ func (s *SendStream) SetPriority(urgency int8, incremental bool) {
 // SetReliableBoundary marks bytes committed so far for reliable delivery if a
 // later CancelWrite uses partial reset. Repeated calls advance the boundary.
 // It has no effect when the peer does not support partial stream reset.
+//
+// Until reliable boundaries over staged bytes land (phase 1b-ii of
+// docs/ASYNC_WRITES.md), a stream that uses them writes synchronously from
+// then on, and this call waits for bytes already staged to be committed, as
+// the Write that staged them once would have. That wait honours the write
+// deadline: if it passes first, the boundary covers the bytes committed so far.
 func (s *SendStream) SetReliableBoundary() {
-	// Until reliable boundaries over staged bytes land (phase 1b-ii of
-	// docs/ASYNC_WRITES.md), a stream that uses them writes synchronously, and
-	// the boundary waits for what is already staged to be committed.
 	s.syncWrites.Store(true)
-	_ = s.conn.server.WaitConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
+	applied := false
+	_ = s.deadline.run(func(ctx context.Context) error {
+		return s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
+			if s.released || s.rejected.Load() {
+				applied = true
+				return true, nil
+			}
+			s.conn.drainStream(s, drainStreamTurn)
+			if s.stagedPending() {
+				return false, nil
+			}
+			applied = true
+			return true, s.conn.raw.SetReliableBoundary(s.id)
+		})
+	})
+	if applied {
+		return
+	}
+	// The deadline ended the wait first: apply the boundary to what is
+	// committed, once.
+	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		if s.released || s.rejected.Load() {
-			return true, nil
+			return nil
 		}
-		s.conn.drainStream(s, drainStreamTurn)
-		if s.stagedPending() {
-			return false, nil
-		}
-		return true, s.conn.raw.SetReliableBoundary(s.id)
+		return s.conn.raw.SetReliableBoundary(s.id)
 	})
 }
 

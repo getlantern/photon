@@ -193,16 +193,15 @@ func TestWriteReportsLaterStopSending(t *testing.T) {
 	}
 }
 
-// The connection's staging is bounded across streams: with credit withheld,
-// streams fill it, and a writer on another stream waits until CancelWrite on
-// one of them releases room.
-func TestConnectionStagingCap(t *testing.T) {
-	c, _ := asyncPair(t, 4, 4)
+// Streams the peer has stopped reading don't hold up one it reads: with more
+// than a megabyte staged on starved streams, a stream with credit still stages
+// and delivers without waiting. (A connection-wide staging cap would make it
+// wait; there is none, by design.)
+func TestStarvedStreamsDontBlockOthers(t *testing.T) {
+	c, s := asyncPair(t, 16<<10, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	streams := connStagingCap / streamStagingCap
-	var full []*Stream
-	for range streams {
+	for range 20 { // 20 × 64 KiB staged; the peer reads none of it
 		tx, err := c.OpenStreamSync(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -210,51 +209,76 @@ func TestConnectionStagingCap(t *testing.T) {
 		if n, err := stageBytes(tx, streamStagingCap); n != streamStagingCap || err != nil {
 			t.Fatal(n, err)
 		}
-		full = append(full, tx)
 	}
-	// The first stream sent a few bytes on the connection's credit; top the
-	// staging up to exactly the cap, so the waiter can stage nothing and only
-	// a release of connection room can wake it.
-	c.staging.mu.Lock()
-	gap := connStagingCap - c.staging.staged
-	c.staging.mu.Unlock()
-	if gap > 0 {
-		filler, err := c.OpenStreamSync(ctx)
+	fresh, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := fresh.Write([]byte("not blocked")); err != nil {
+		t.Fatal("a stream with credit waited on starved streams", err)
+	}
+	if err := fresh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		rx, err := s.AcceptStream(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n, err := stageBytes(filler, gap); n != gap || err != nil {
-			t.Fatal(n, err)
+		if rx.StreamID() != fresh.StreamID() {
+			continue
 		}
+		got, err := io.ReadAll(rx)
+		if err != nil || string(got) != "not blocked" {
+			t.Fatal(string(got), err)
+		}
+		return
 	}
-	c.staging.mu.Lock()
-	staged := c.staging.staged
-	c.staging.mu.Unlock()
-	if staged != connStagingCap {
-		t.Fatal("connection staging not full", staged)
-	}
-	waiter, err := c.OpenStreamSync(ctx)
+}
+
+// CancelWrite wakes a writer waiting for room on the same stream, with the
+// cancellation as its error.
+func TestCancelWriteWakesWaitingWriter(t *testing.T) {
+	c, _ := asyncPair(t, 4, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := waiter.Write(make([]byte, 1024))
+		_, err := stageBytes(tx, 2*streamStagingCap)
 		done <- err
 	}()
+	time.Sleep(50 * time.Millisecond)
+	tx.CancelWrite(3)
 	select {
 	case err := <-done:
-		t.Fatal("wrote past a full connection staging cap", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	full[0].CancelWrite(1)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			t.Fatal("cancelled writer reported success")
 		}
 	case <-ctx.Done():
-		t.Fatal("CancelWrite on another stream did not release connection room")
+		t.Fatal("CancelWrite left a writer waiting for room")
+	}
+}
+
+// TryWriteAll goes behind staged bytes: with bytes staged that credit holds,
+// it reports ErrWouldBlock rather than commit ahead of them.
+func TestTryWriteAllBehindStagedBytes(t *testing.T) {
+	c, _ := asyncPair(t, 4, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.TryWriteAll([]byte("x")); !errors.Is(err, ErrWouldBlock) {
+		t.Fatal("TryWriteAll overtook staged bytes", err)
 	}
 }
 
@@ -269,9 +293,13 @@ func TestWriteWithLimitKeepsOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged := bytes.Repeat([]byte("s"), 3*drainStreamTurn)
-	if _, err := tx.Write(staged); err != nil {
-		t.Fatal(err)
+	staged := bytes.Repeat([]byte("s"), drainStreamTurn+drainStreamTurn/2) // more than one turn, under the cap
+	for rest := staged; len(rest) > 0; {
+		n, err := tx.Write(rest[:min(len(rest), largeWrite/2)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest = rest[n:]
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -393,5 +421,47 @@ func TestLargeWriteBehindStagedBytes(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// SetReliableBoundary waits for staged bytes only until the write deadline,
+// and a stream it turned synchronous still commits its staged bytes before
+// Close's FIN: the peer reads every byte, then EOF.
+func TestReliableBoundaryWithStagedBytes(t *testing.T) {
+	c, s := asyncPair(t, 4, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("r"), 100)
+	if _, err := tx.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	start := time.Now()
+	tx.SetReliableBoundary() // credit holds the staged bytes past the deadline
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatal("SetReliableBoundary ignored the write deadline", elapsed)
+	}
+	if !tx.stagedPending() {
+		t.Fatal("test needs bytes still staged after the boundary")
+	}
+	tx.SetWriteDeadline(time.Time{})
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan []byte, 1)
+	go func() {
+		got, _ := io.ReadAll(rx)
+		read <- got
+	}()
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-read; !bytes.Equal(got, want) {
+		t.Fatal("Close's FIN went ahead of staged bytes", len(got))
 	}
 }

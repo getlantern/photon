@@ -14,8 +14,13 @@ import (
 // send pass. Writes that pile up while the owner runs leave together, growing
 // one frame (Conn.extendQueuedStream in the engine) instead of a packet each.
 const (
-	streamStagingCap = 64 << 10 // per stream (maintainer decision)
-	connStagingCap   = 1 << 20  // per connection (maintainer decision)
+	// streamStagingCap bounds a stream's staged bytes (maintainer decision).
+	// There is no connection-wide cap: one that bounds the total must make
+	// some streams wait on others, so streams the peer has stopped reading
+	// would stall writes on streams it does read. Staging is bounded by this
+	// cap times the streams being written, the bytes blocked Writes once held
+	// in application buffers.
+	streamStagingCap = 64 << 10
 	drainStreamTurn  = 32 << 10 // per stream per owner turn
 	// largeWrite is the size from which Write commits directly instead of
 	// staging: such a write fills whole packets on its own.
@@ -36,13 +41,11 @@ func (s *SendStream) releaseStagingLocked() {
 }
 
 // connStaging is a connection's staged-write state. One mutex guards it and
-// every stream's streamStaging: a writer checks both caps and captures both
-// room channels in one critical section, so no release can fall between its
-// check and its wait.
+// every stream's streamStaging, so a writer checks for room and captures the
+// stream's room channel in one critical section: no release can fall between
+// its check and its wait.
 type connStaging struct {
 	mu         sync.Mutex
-	staged     int           // bytes staged across the connection's streams
-	room       chan struct{} // closed when connection-wide room appears
 	dirty      []*SendStream // runnable, in the order marked
 	parked     []*SendStream // waiting on credit or send-queue room
 	registered bool          // owner only: drainStaged is registered
@@ -63,22 +66,11 @@ func (s *streamStaging) roomLocked() chan struct{} {
 	return s.room
 }
 
-func (c *connStaging) roomLocked() chan struct{} {
-	if c.room == nil {
-		c.room = make(chan struct{})
-	}
-	return c.room
-}
-
-// signalLocked wakes writers waiting for room on s or on the connection.
+// signalLocked wakes writers waiting for room on s.
 func (c *connStaging) signalLocked(s *SendStream) {
 	if s.st.room != nil {
 		close(s.st.room)
 		s.st.room = nil
-	}
-	if c.room != nil {
-		close(c.room)
-		c.room = nil
 	}
 }
 
@@ -104,7 +96,6 @@ func (c *connStaging) discardStagedLocked(s *SendStream) {
 	if !s.pendingLocked() {
 		return
 	}
-	c.staged -= len(s.st.buf)
 	s.st.buf, s.st.finRequested = s.st.buf[:0], false
 	s.releaseStagingLocked()
 	c.signalLocked(s)
@@ -199,7 +190,6 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 	if committed > 0 {
 		n := copy(s.st.buf, s.st.buf[committed:])
 		s.st.buf = s.st.buf[:n]
-		st.staged -= committed
 	}
 	if finDone {
 		s.st.finRequested = false
@@ -251,7 +241,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 				return err
 			}
 			st.mu.Lock()
-			room := min(streamStagingCap-len(s.st.buf), connStagingCap-st.staged)
+			room := streamStagingCap - len(s.st.buf)
 			added := 0
 			if room > 0 {
 				added = min(room, len(p)-total)
@@ -259,13 +249,12 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 					s.st.buf = stagingBuffers.Get().(*[streamStagingCap]byte)[:0]
 				}
 				s.st.buf = append(s.st.buf, p[total:total+added]...)
-				st.staged += added
 				total += added
 				st.markDirtyLocked(s)
 			}
-			var streamRoom, connRoom chan struct{}
+			var roomSignal chan struct{}
 			if total < len(p) {
-				streamRoom, connRoom = s.st.roomLocked(), st.roomLocked()
+				roomSignal = s.st.roomLocked()
 			}
 			st.mu.Unlock()
 			// Nudge before waiting: a first write larger than the cap must
@@ -277,8 +266,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 				return nil
 			}
 			select {
-			case <-streamRoom:
-			case <-connRoom:
+			case <-roomSignal:
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-s.sendContext.Done():

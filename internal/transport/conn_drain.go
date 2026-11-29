@@ -67,14 +67,15 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 	budget := drainTurnBudget
 	order := q.order
 	q.order = nil
+	var unreached []*Conn
 	for i, c := range order {
-		delete(q.queued, c)
 		if budget <= 0 {
-			for _, rest := range order[i:] {
-				q.add(rest)
-			}
+			// Still marked queued: they go first next turn, ahead of any
+			// connection queued again below.
+			unreached = order[i:]
 			break
 		}
+		delete(q.queued, c)
 		if c.closed || c.drain == nil {
 			continue
 		}
@@ -90,6 +91,9 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 		if more {
 			q.add(c)
 		}
+	}
+	if len(unreached) != 0 {
+		q.order = append(append(make([]*Conn, 0, len(unreached)+len(q.order)), unreached...), q.order...)
 	}
 	return len(q.order) != 0
 }
