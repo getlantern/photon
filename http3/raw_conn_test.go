@@ -55,6 +55,12 @@ func startRawServer(ctx context.Context, t *testing.T, server *Server, alpn stri
 			return
 		}
 		raw, err := server.NewRawServerConn(conn)
+		if errors.Is(err, http.ErrServerClosed) {
+			// The test's cleanup closed the server before this goroutine handed
+			// the connection over: a test that ends right after receiving it
+			// (the refused case) can get there first.
+			return
+		}
 		if err != nil {
 			t.Error(err)
 			return
