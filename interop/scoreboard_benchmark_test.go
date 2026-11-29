@@ -1,8 +1,11 @@
+//go:build unix
+
 package interop
 
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +43,8 @@ type scoreStream interface {
 type scoreConn interface {
 	OpenStream(context.Context) (scoreStream, error)
 	AcceptStream(context.Context) (scoreStream, error)
+	// Context ends when the connection does.
+	Context() context.Context
 	Close() error
 }
 
@@ -53,8 +58,12 @@ type scoreImpl struct {
 // loopback transfer; the rest use each implementation's defaults.
 const scoreStreamWindow, scoreConnWindow = 16 << 20, 32 << 20
 
+// scoreIdleTimeout outlasts the slowest setup (1000 sequential dials), so no
+// connection expires before it's measured.
+const scoreIdleTimeout = 10 * time.Minute
+
 func photonConfig(bulk bool) *quic.Config {
-	c := &quic.Config{MaxIncomingStreams: 1 << 16}
+	c := &quic.Config{MaxIncomingStreams: 1 << 16, MaxIdleTimeout: scoreIdleTimeout}
 	if bulk {
 		c.InitialStreamReceiveWindow, c.MaxStreamReceiveWindow = scoreStreamWindow, scoreStreamWindow
 		c.InitialConnectionReceiveWindow, c.MaxConnectionReceiveWindow = scoreConnWindow, scoreConnWindow
@@ -63,7 +72,7 @@ func photonConfig(bulk bool) *quic.Config {
 }
 
 func upstreamConfig(bulk bool) *upstream.Config {
-	c := &upstream.Config{MaxIncomingStreams: 1 << 16}
+	c := &upstream.Config{MaxIncomingStreams: 1 << 16, MaxIdleTimeout: scoreIdleTimeout}
 	if bulk {
 		c.InitialStreamReceiveWindow, c.MaxStreamReceiveWindow = scoreStreamWindow, scoreStreamWindow
 		c.InitialConnectionReceiveWindow, c.MaxConnectionReceiveWindow = scoreConnWindow, scoreConnWindow
@@ -79,7 +88,8 @@ func (p photonScoreConn) OpenStream(ctx context.Context) (scoreStream, error) {
 func (p photonScoreConn) AcceptStream(ctx context.Context) (scoreStream, error) {
 	return p.c.AcceptStream(ctx)
 }
-func (p photonScoreConn) Close() error { return p.c.CloseWithError(0, "") }
+func (p photonScoreConn) Context() context.Context { return p.c.Context() }
+func (p photonScoreConn) Close() error             { return p.c.CloseWithError(0, "") }
 
 type upstreamScoreConn struct{ c *upstream.Conn }
 
@@ -89,7 +99,8 @@ func (u upstreamScoreConn) OpenStream(ctx context.Context) (scoreStream, error) 
 func (u upstreamScoreConn) AcceptStream(ctx context.Context) (scoreStream, error) {
 	return u.c.AcceptStream(ctx)
 }
-func (u upstreamScoreConn) Close() error { return u.c.CloseWithError(0, "") }
+func (u upstreamScoreConn) Context() context.Context { return u.c.Context() }
+func (u upstreamScoreConn) Close() error             { return u.c.CloseWithError(0, "") }
 
 var scoreImpls = []scoreImpl{
 	{
@@ -170,8 +181,32 @@ func (s scoreMeter) stop() (cpu time.Duration, allocs, bytes uint64, wall time.D
 	return processCPU() - s.cpu, m.Mallocs - s.allocs, m.TotalAlloc - s.bytes, time.Since(s.wall)
 }
 
-// serveDownloads answers every stream on every accepted connection by reading
-// its 8-byte length request and writing that many bytes, then closing.
+// The exchange protocol: the client sends a 16-byte header (response size,
+// then request size, big-endian), the request bytes, and closes its side; the
+// server reads its stream through EOF, writes the response and closes. Both
+// directions end cleanly, so each implementation can reclaim the stream.
+
+// serveStream answers one exchange.
+func serveStream(s scoreStream, payload []byte) {
+	var hdr [16]byte
+	if _, err := io.ReadFull(s, hdr[:]); err != nil {
+		return
+	}
+	n := binary.BigEndian.Uint64(hdr[:8])
+	if _, err := io.Copy(io.Discard, s); err != nil {
+		return
+	}
+	for n > 0 {
+		chunk := payload[:min(uint64(len(payload)), n)]
+		if _, err := s.Write(chunk); err != nil {
+			return
+		}
+		n -= uint64(len(chunk))
+	}
+	s.Close()
+}
+
+// serveDownloads answers every exchange on every accepted connection.
 func serveDownloads(ctx context.Context, accept func(context.Context) (scoreConn, error)) {
 	payload := make([]byte, 64<<10)
 	for {
@@ -185,24 +220,7 @@ func serveDownloads(ctx context.Context, accept func(context.Context) (scoreConn
 				if err != nil {
 					return
 				}
-				go func() {
-					var req [8]byte
-					if _, err := io.ReadFull(s, req[:]); err != nil {
-						return
-					}
-					n := uint64(0)
-					for _, b := range req {
-						n = n<<8 | uint64(b)
-					}
-					for n > 0 {
-						chunk := payload[:min(uint64(len(payload)), n)]
-						if _, err := s.Write(chunk); err != nil {
-							return
-						}
-						n -= uint64(len(chunk))
-					}
-					s.Close()
-				}()
+				go serveStream(s, payload)
 			}
 		}()
 	}
@@ -210,15 +228,27 @@ func serveDownloads(ctx context.Context, accept func(context.Context) (scoreConn
 
 // download asks for n bytes on a new stream and reads them all.
 func download(ctx context.Context, c scoreConn, n uint64, buf []byte) error {
+	return exchange(ctx, c, nil, n, buf)
+}
+
+// exchange sends request and reads an n-byte response on a new stream.
+func exchange(ctx context.Context, c scoreConn, request []byte, n uint64, buf []byte) error {
 	s, err := c.OpenStream(ctx)
 	if err != nil {
 		return err
 	}
-	var req [8]byte
-	for i := range req {
-		req[i] = byte(n >> (56 - 8*i))
+	var hdr [16]byte
+	binary.BigEndian.PutUint64(hdr[:8], n)
+	binary.BigEndian.PutUint64(hdr[8:], uint64(len(request)))
+	if _, err := s.Write(hdr[:]); err != nil {
+		return err
 	}
-	if _, err := s.Write(req[:]); err != nil {
+	if len(request) > 0 {
+		if _, err := s.Write(request); err != nil {
+			return err
+		}
+	}
+	if err := s.Close(); err != nil {
 		return err
 	}
 	got := uint64(0)
@@ -235,7 +265,7 @@ func download(ctx context.Context, c scoreConn, n uint64, buf []byte) error {
 	if got != n {
 		return fmt.Errorf("received %d of %d bytes", got, n)
 	}
-	return s.Close()
+	return nil
 }
 
 func scoreServer(b *testing.B, impl scoreImpl, bulk bool) (context.Context, string, *tls.Config) {
@@ -245,6 +275,47 @@ func scoreServer(b *testing.B, impl scoreImpl, bulk bool) (context.Context, stri
 	go serveDownloads(ctx, accept)
 	b.Cleanup(func() { cancel(); stop() })
 	return ctx, addr, clientTLS
+}
+
+// holdServer accepts connections, answers one exchange on each and then holds
+// it with no goroutine of its own, so the idle scenario counts only the
+// implementation's goroutines. stop closes the listener and every held
+// connection.
+func holdServer(tb testing.TB, impl scoreImpl, tlsConf *tls.Config) (addr string, stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, accept, stopListener := impl.listen(tb, tlsConf, false)
+	var mu sync.Mutex
+	var held []scoreConn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		payload := make([]byte, 16)
+		for {
+			c, err := accept(ctx)
+			if err != nil {
+				return
+			}
+			s, err := c.AcceptStream(ctx)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			serveStream(s, payload)
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	return addr, func() {
+		cancel()
+		stopListener()
+		<-done
+		mu.Lock()
+		for _, c := range held {
+			c.Close()
+		}
+		mu.Unlock()
+	}
 }
 
 // BenchmarkScoreBulk downloads 64 MiB over one connection.
@@ -333,10 +404,11 @@ func BenchmarkScoreRPC(b *testing.B) {
 			}
 			defer c.Close()
 			buf := make([]byte, 2048)
+			request := make([]byte, 1024)
 			b.ResetTimer()
 			m := startScoreMeter()
 			for range b.N {
-				if err := download(ctx, c, 1024, buf); err != nil {
+				if err := exchange(ctx, c, request, 1024, buf); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -352,18 +424,22 @@ func BenchmarkScoreRPC(b *testing.B) {
 
 // BenchmarkScoreIdleConns holds 1000 open connections, each with one
 // completed exchange, and reports the heap and goroutines they cost (client
-// and server ends together).
+// and server ends together). The server holds connections without goroutines
+// of its own (holdServer), every connection is checked to be alive before
+// sampling, and each iteration tears down before the next.
 func BenchmarkScoreIdleConns(b *testing.B) {
 	const n = 1000
 	for _, impl := range scoreImpls {
 		b.Run(impl.name, func(b *testing.B) {
 			for range b.N {
-				ctx, addr, clientTLS := scoreServer(b, impl, false)
+				clientTLS, serverTLS := tlsConfigs(b)
+				ctx := context.Background()
 				runtime.GC()
 				runtime.GC()
 				var before runtime.MemStats
 				runtime.ReadMemStats(&before)
 				goroutines := runtime.NumGoroutine()
+				addr, stop := holdServer(b, impl, serverTLS)
 				conns := make([]scoreConn, 0, n)
 				buf := make([]byte, 16)
 				retries := 0
@@ -372,25 +448,36 @@ func BenchmarkScoreIdleConns(b *testing.B) {
 					if err != nil { // see BenchmarkScoreHandshake
 						retries++
 						if c, err = impl.dial(ctx, addr, clientTLS, false); err != nil {
+							stop()
 							b.Fatal(err)
 						}
 					}
 					if err := download(ctx, c, 1, buf); err != nil {
+						stop()
 						b.Fatal(err)
 					}
 					conns = append(conns, c)
 				}
 				time.Sleep(500 * time.Millisecond) // let both ends settle
+				for i, c := range conns {
+					if c.Context().Err() != nil {
+						stop()
+						b.Fatalf("connection %d ended before measurement", i)
+					}
+				}
 				runtime.GC()
 				runtime.GC()
 				var after runtime.MemStats
 				runtime.ReadMemStats(&after)
+				live := runtime.NumGoroutine()
 				b.ReportMetric((float64(after.HeapAlloc)-float64(before.HeapAlloc))/n/1024, "heap-KiB/conn")
-				b.ReportMetric(float64(runtime.NumGoroutine()-goroutines)/n, "goroutines/conn")
+				b.ReportMetric(float64(live-goroutines)/n, "goroutines/conn")
 				b.ReportMetric(float64(retries), "dial-retries")
 				for _, c := range conns {
 					c.Close()
 				}
+				stop()
+				time.Sleep(500 * time.Millisecond) // let this iteration's teardown finish
 			}
 		})
 	}
