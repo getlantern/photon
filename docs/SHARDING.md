@@ -94,9 +94,30 @@ Each shard writes its own datagrams with `WriteMsgUDP` on the shared socket. Con
 
 Success means the scoreboard's 100-connection row reaches quic-go's throughput or better, with no loss on the bulk, RPC and idle-connection rows.
 
+### Status
+
+Phases 1 to 3 are implemented. Each step is listed below with its pull request. The plan above changed in these ways:
+
+| Step | Pull request | What landed |
+|---|---|---|
+| 1 | #52 | `shardRouter`: keyed-hash routing of every datagram by destination ID, and `generateShardCID` |
+| 2a | #58 | `listenerLimits`: route capacity and the reset rate, shared across shards |
+| 2b | #59 | `acceptQueue`: one readiness order across shards, with each claim validated on the connection's owner |
+| 3a | #60 | `NewShardedUDPServer`: N owners behind one reader, every shard built from one `Config`, and Accept handing back each connection's owner |
+| 3b | #61 | `shardResetIndex`: a peer's stateless reset reaches the owning shard, and an ambiguous token resets nothing, wherever it lands |
+| 3a follow-up | #63 | Deeper receive queues for sharded shards: 256 slots against 64 |
+| 3c | this change | `Config.ListenerShards`: automatic by default, giving one shard per available CPU, up to 16 |
+
+Where the implementation differs from the plan:
+
+- **Which listeners shard:** only those from `ListenAddr` and `ListenAddrEarly`, and only with one socket, no preferred addresses and no multipath. Listeners from `Listen` and `Transport.Listen` run one owner. With multipath off for every sharded listener, the forward-route check before shard dispatch isn't needed yet; it comes with multipath support.
+- **Custom connection-ID generators** stay at one shard until phase 4.
+- **The reader still waits** whenever a full shard queue blocks it, rather than dropping the datagram. Measured at 8 shards, dropping did no better.
+- **Tests:** with sharding on by default, every suite runs sharded on any multi-core runner, at the runner's core count. `PHOTON_LISTEN_SHARDS` runs a suite at a chosen count. #62 adds a CI job at 4 shards, and makes the variable reach every test binary that imports photon, http3's included.
+- **Cost per listener:** one owner goroutine per shard, each with a 256-slot receive queue and a 64-slot reset-handoff queue. That is about 45 KB per shard, or 0.7 MB at 16 shards. Under a burst, the queued 2 KiB read buffers can reach 8 MB at 16 shards, against 128 KB for one owner. Issuing a connection ID takes about one random draw per shard.
+
 ## Open questions
 
-1. **Default shard count.** Should it be `GOMAXPROCS` capped at 16, or fewer, such as half the cores, leaving room for the application?
-2. **Generation cost.** Drawing until an ID hashes to its shard costs about N random draws per issued ID. That's negligible at photon's issue rates, but worth measuring under connection churn.
-3. **Per-source admission limit.** Should photon gain a built-in per-source admission rate or count limit, independent of sharding? It would bound adaptive steering and connection floods without relying on the deployment.
-4. **Load balance.** Hashing assigns connections evenly by count, not by traffic. A few heavy connections can still land on one shard. Rebalancing would need moving a connection between owners, which this design avoids. Is that acceptable for a first version?
+1. **Generation cost.** Drawing until an ID hashes to its shard costs about N random draws per issued ID. That's negligible at photon's issue rates, but worth measuring under connection churn.
+2. **Per-source admission limit.** Should photon gain a built-in per-source admission rate or count limit, independent of sharding? It would bound adaptive steering and connection floods without relying on the deployment.
+3. **Load balance.** Hashing assigns connections evenly by count, not by traffic. A few heavy connections can still land on one shard. Rebalancing would need moving a connection between owners, which this design avoids. Is that acceptable for a first version?

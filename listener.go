@@ -66,6 +66,8 @@ type Config struct {
 	// AllowConnectionWindowIncrease may veto a proposed connection window increase.
 	// It receives this connection and the additional credit, and runs on the
 	// connection owner. It must not block or call connection/stream methods.
+	// A sharded listener (ListenerShards) runs it for different connections on
+	// different goroutines at once, so it must be safe for concurrent use.
 	// Nil allows growth up to MaxConnectionReceiveWindow.
 	AllowConnectionWindowIncrease func(conn *Conn, delta uint64) bool
 
@@ -98,6 +100,19 @@ type Config struct {
 	// probes then use a minimum of 1.5 times the selected path's base PTO.
 	KeepAlivePeriod time.Duration
 	MaxConnections  int
+	// ListenerShards is how many owner goroutines a listener from ListenAddr
+	// or ListenAddrEarly runs on. Each owns the connections whose IDs route to
+	// it, so a listener uses that many cores for connection work. Zero picks
+	// one per available CPU (GOMAXPROCS), up to 16. One runs a single owner.
+	// Larger values are capped at 256. A listener with preferred addresses or
+	// multipath, or one from Listen or Transport.Listen, runs a single owner
+	// regardless. With more than one, server callbacks such as
+	// GetConfigForClient and AllowConnectionWindowIncrease can run
+	// concurrently. Each shard issues connection IDs by drawing about as many
+	// random IDs as there are shards, so counts far above the core count only
+	// cost. The listener's value applies to every connection: GetConfigForClient
+	// cannot change it, and dialing ignores it.
+	ListenerShards  int
 	EnableDatagrams bool
 	// EnableStreamResetPartialDelivery advertises support for receiving reliable
 	// stream prefixes followed by a reset. Sending uses the peer's capability.
@@ -213,6 +228,9 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 	if err != nil {
 		return nil, err
 	}
+	if cfg.ListenerShards < 0 {
+		return nil, errors.New("quic: invalid listener shard count")
+	}
 	engineConfig, tokens, err := makeServerConfig(tlsConfig, cfg, params, early)
 	if err != nil {
 		return nil, err
@@ -234,7 +252,11 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 
 	shards := 1
 	if len(sockets) == 1 && len(preferred) == 0 && !cfg.EnableMultipath {
-		shards = transport.ListenerShardCount(listenShards)
+		requested := cfg.ListenerShards
+		if requested == 0 {
+			requested = listenShards
+		}
+		shards = transport.ListenerShardCount(requested)
 	}
 	var server *transport.UDPServer
 	if shards > 1 {
