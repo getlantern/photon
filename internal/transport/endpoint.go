@@ -631,6 +631,11 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 // returning, so one array serves them all, as sealStorage does.
 func (e *ServerEndpoint) adopt(c *Conn) {
 	e.conns = append(e.conns, c)
+	// A connection that built packets before joining leaves plaintext in
+	// its own array: clear it, as close would have.
+	if c.payloadScratch != nil && c.payloadScratch != &e.payloadScratch {
+		clear(c.payloadScratch[:])
+	}
 	c.payloadScratch = &e.payloadScratch
 }
 

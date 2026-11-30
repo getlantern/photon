@@ -79,9 +79,11 @@ func TestEndpointLendsPayloadScratch(t *testing.T) {
 		t.Fatal("a standalone connection made its scratch before use")
 	}
 	drivePair(t, client, server, false, false)
-	if client.payloadScratch == nil {
+	own := client.payloadScratch
+	if own == nil {
 		t.Fatal("a standalone connection has no scratch after sending")
 	}
+	own[0] = 0xee // plaintext left by an earlier packet
 	e, err := NewClientEndpoint(client, netip.MustParseAddrPort("192.0.2.1:443"))
 	if err != nil {
 		t.Fatal(err)
@@ -89,5 +91,8 @@ func TestEndpointLendsPayloadScratch(t *testing.T) {
 	defer e.Close()
 	if client.payloadScratch != &e.payloadScratch {
 		t.Fatal("the endpoint didn't lend its scratch")
+	}
+	if *own != [defaultPathMTUCeiling]byte{} {
+		t.Fatal("the connection's own scratch was abandoned uncleared")
 	}
 }
