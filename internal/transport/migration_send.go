@@ -138,7 +138,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	}
 	header := append([]byte{first}, peer.cid...)
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
-	payload, err := frame.Append(c.payloadScratch[:0])
+	payload, err := frame.Append(c.payloadBuffer())
 	if err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}

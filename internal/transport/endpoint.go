@@ -37,7 +37,8 @@ type Outbound struct {
 // It owns admitted Conns but no socket or goroutine. Capacity is bounded; the
 // socket owner must additionally enforce its deployment's admission rate limit.
 type ServerEndpoint struct {
-	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
+	payloadScratch         [defaultPathMTUCeiling]byte // lent to every connection (adopt)
+	authenticatedDatagrams uint64                      // owner-only authentication progress across routed receives
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -219,7 +220,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 			c.Close()
 			return nil, nil, addErr
 		}
-		e.conns = append(e.conns, c)
+		e.adopt(c)
 		if e.networks != nil {
 			owner, ownerErr := newNetworkOwner(c, local, peer)
 			if ownerErr != nil {
@@ -576,7 +577,7 @@ func NewClientEndpoint(c *Conn, peer netip.AddrPort) (*ServerEndpoint, error) {
 	if err := e.router.Add(c, peer); err != nil {
 		return nil, err
 	}
-	e.conns = append(e.conns, c)
+	e.adopt(c)
 	return e, nil
 }
 
@@ -620,8 +621,17 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 	}
 	c.config.enableECN = e.config.enableECN
 	c.config.enablePathMTUDiscovery = e.config.enablePathMTUDiscovery
-	e.conns = append(e.conns, c)
+	e.adopt(c)
 	return nil
+}
+
+// adopt adds c to the endpoint's connections and lends it the endpoint's
+// payload scratch: the endpoint's connections are served one at a time on
+// its owner, and each builds a packet payload there and seals it before
+// returning, so one array serves them all, as sealStorage does.
+func (e *ServerEndpoint) adopt(c *Conn) {
+	e.conns = append(e.conns, c)
+	c.payloadScratch = &e.payloadScratch
 }
 
 // CloseWhenIdle lets a dedicated client socket stop after closing/draining

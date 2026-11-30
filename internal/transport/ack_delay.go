@@ -92,7 +92,7 @@ func (c *Conn) ackDeadline() time.Time {
 // ACK was added, and largest is its largest acknowledged packet number; the
 // ACK itself is not returned, as it borrows the receive history's storage.
 func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, f wire.Frame, now time.Time) (payload []byte, largest uint64, bundled bool, err error) {
-	payload = c.payloadScratch[:0]
+	payload = c.payloadBuffer()
 	if space != applicationSpace || early || !ackBundleable(s, item, f) {
 		payload, err = f.Append(payload)
 		return payload, 0, false, err
@@ -129,7 +129,7 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if payload, err = c.pathWireFrame(ack).Append(c.payloadScratch[:0]); err != nil {
+	if payload, err = c.pathWireFrame(ack).Append(c.payloadBuffer()); err != nil {
 		return nil, 0, false, err
 	}
 	ackBytes := len(payload)
@@ -141,7 +141,7 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 		(!inFlight || probe || app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0) {
 		return payload, ack.Ranges[0].Largest, true, nil
 	}
-	payload, err = f.Append(c.payloadScratch[:0])
+	payload, err = f.Append(c.payloadBuffer())
 	return payload, 0, false, err
 }
 

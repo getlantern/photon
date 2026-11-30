@@ -181,7 +181,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		return fallbackACK()
 	}
 	f = c.pathWireFrame(f)
-	payload, err := f.Append(c.payloadScratch[:0])
+	payload, err := f.Append(c.payloadBuffer())
 	if err != nil {
 		return nil, c.fail(err)
 	}

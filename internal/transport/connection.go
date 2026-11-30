@@ -286,7 +286,7 @@ type Conn struct {
 	pendingMultipath      []pendingMultipathPacket
 	pendingMultipathBytes int
 	// Serialized frame scratch is never retained by packets or retransmission records.
-	payloadScratch             [defaultPathMTUCeiling]byte
+	payloadScratch             *[defaultPathMTUCeiling]byte // the endpoint's, lent (adopt); a standalone Conn's own, made on first use
 	handshakeStarted           time.Time
 	retryUsed                  bool
 	retryToken, retrySourceCID []byte
@@ -589,7 +589,9 @@ func (c *Conn) fail(err error) error {
 		}
 		c.onHandshakeComplete = nil
 		c.onHandshakeConfirmed = nil
-		clear(c.payloadScratch[:])
+		if c.payloadScratch != nil {
+			clear(c.payloadScratch[:])
+		}
 		c.tls.Close()
 	}
 	return c.err
@@ -1797,3 +1799,12 @@ func (c *Conn) Err() error { return c.check() }
 
 // AdapterData returns immutable adapter metadata. Call on the connection owner.
 func (c *Conn) AdapterData() any { return c.config.AdapterData }
+
+// payloadBuffer returns the scratch a packet's payload is built in, empty. It
+// is borrowed only until the packet is sealed.
+func (c *Conn) payloadBuffer() []byte {
+	if c.payloadScratch == nil {
+		c.payloadScratch = new([defaultPathMTUCeiling]byte)
+	}
+	return c.payloadScratch[:0]
+}
