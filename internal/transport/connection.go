@@ -310,6 +310,7 @@ type Conn struct {
 	completedReads             map[uint64]*streamState
 	readsMu                    sync.Mutex          // guards readsDue and readsSet
 	readsDue                   []uint64            // streams the application read from, for the owner to account (NoteRead)
+	readsSpare                 []uint64            // owner only: the array processReads swaps in for readsDue, reused
 	readsSet                   map[uint64]struct{} // members of readsDue
 	readsStopped               bool                // the connection left its owner: NoteRead refuses (stopReads)
 	applicationKeys            applicationKeys

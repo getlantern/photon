@@ -51,6 +51,7 @@ func (s *UDPServer) Nudge(c *Conn) {
 // run: nudged by writers, or parked and since active.
 type drainQueue struct {
 	order  []*Conn
+	spare  []*Conn // the array runDrains swaps in for order, reused
 	queued map[*Conn]bool
 }
 
@@ -69,12 +70,14 @@ func (q *drainQueue) add(c *Conn) {
 func (s *UDPServer) takeNudged(q *drainQueue) {
 	s.nudgeMu.Lock()
 	nudged := s.nudged
-	s.nudged = nil
-	clear(s.nudgedSet) // A later write lists the connection again.
+	s.nudged = s.nudgedSpare[:0] // two arrays, swapped: no allocation per turn
+	clear(s.nudgedSet)           // A later write lists the connection again.
 	s.nudgeMu.Unlock()
 	for _, c := range nudged {
 		q.add(c)
 	}
+	clear(nudged)
+	s.nudgedSpare = nudged[:0]
 }
 
 // runDrains runs queued drains within one turn's budget, in order. touch
@@ -85,7 +88,11 @@ func (s *UDPServer) takeNudged(q *drainQueue) {
 func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 	budget := drainTurnBudget
 	order := q.order
-	q.order = nil
+	q.order = q.spare[:0] // two arrays, swapped: no allocation per turn
+	defer func() {
+		clear(order)
+		q.spare = order[:0]
+	}()
 	var unreached []*Conn
 	for i, c := range order {
 		if budget <= 0 {
