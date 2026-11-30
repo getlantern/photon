@@ -55,7 +55,9 @@ func (d *streamDeadline) run(fn func(context.Context) error) error {
 		}
 		ctx := d.ctx
 		d.mu.Unlock()
+		ctx.enter()
 		err := fn(ctx)
+		ctx.leave()
 		d.mu.Lock()
 		changed := generation != d.generation
 		d.mu.Unlock()
@@ -75,11 +77,24 @@ func (d *streamDeadline) run(fn func(context.Context) error) error {
 // generation: it ends at the deadline, or with context.Canceled when the
 // deadline changes. Its channel and timer are made lazily, on the first Done.
 type opContext struct {
-	at    time.Time
-	mu    sync.Mutex
-	done  chan struct{}
-	err   error
-	timer *time.Timer
+	at     time.Time
+	mu     sync.Mutex
+	done   chan struct{}
+	err    error
+	timer  *time.Timer
+	active int // operations in progress; the timer runs only while one is
+}
+
+// enter and leave bracket an operation. When the last one leaves, the timer
+// stops, so a far deadline on an idle stream holds nothing; Done re-arms it.
+func (c *opContext) enter() { c.mu.Lock(); c.active++; c.mu.Unlock() }
+func (c *opContext) leave() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active--; c.active == 0 && c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
 }
 
 func (c *opContext) Deadline() (time.Time, bool) { return c.at, !c.at.IsZero() }
@@ -97,14 +112,14 @@ func (c *opContext) Err() error {
 func (c *opContext) Done() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.done != nil {
-		return c.done
+	if c.done == nil {
+		c.done = make(chan struct{})
+		if c.err != nil {
+			close(c.done)
+		}
 	}
-	c.done = make(chan struct{})
-	switch {
-	case c.err != nil:
-		close(c.done)
-	case !c.at.IsZero():
+	// Armed while something can wait on it; leave stops it once idle.
+	if c.err == nil && !c.at.IsZero() && c.timer == nil {
 		if wait := time.Until(c.at); wait <= 0 {
 			c.endLocked(context.DeadlineExceeded)
 		} else {

@@ -261,3 +261,26 @@ func TestOpContextDeadlines(t *testing.T) {
 		t.Fatal("no deadline", err)
 	}
 }
+
+// A far deadline holds no timer once the stream is idle: the last operation
+// to leave stops it, and the next wait re-arms it, so the deadline still
+// applies.
+func TestIdleDeadlineHoldsNoTimer(t *testing.T) {
+	var d streamDeadline
+	d.set(time.Now().Add(time.Hour))
+	// Arms the timer, as WaitConn's select does, and completes at once.
+	_ = d.run(func(ctx context.Context) error { _ = ctx.Done(); return nil })
+	d.mu.Lock()
+	ctx := d.ctx
+	d.mu.Unlock()
+	ctx.mu.Lock()
+	timer := ctx.timer
+	ctx.mu.Unlock()
+	if timer != nil {
+		t.Fatal("an idle stream's context kept its deadline timer")
+	}
+	d.set(time.Now().Add(20 * time.Millisecond))
+	if err := d.run(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the deadline after re-arming", err)
+	}
+}
