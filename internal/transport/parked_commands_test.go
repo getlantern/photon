@@ -203,3 +203,21 @@ func TestStoppedOwnerReleasesParked(t *testing.T) {
 		t.Fatal("a stopped owner accepted an abandoned command")
 	}
 }
+
+// A wait that completes at once reuses its command and reply channel: the
+// caller's function is its only allocation, and the test builds that once.
+func TestReadyWaitReusesItsCommand(t *testing.T) {
+	s := testUDPServer(t)
+	ctx := context.Background()
+	ready := func(*ServerEndpoint) (bool, error) { return true, nil }
+	if err := s.Wait(ctx, ready); err != nil {
+		t.Fatal(err)
+	}
+	if allocations := testing.AllocsPerRun(100, func() {
+		if err := s.Wait(ctx, ready); err != nil {
+			t.Fatal(err)
+		}
+	}); allocations != 0 {
+		t.Fatal("a ready wait allocated", allocations)
+	}
+}

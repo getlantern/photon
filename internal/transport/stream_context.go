@@ -52,6 +52,9 @@ func (s *streamState) closeSend(err error) {
 		return
 	}
 	s.sendTerminal = err
+	if s.watcher != nil && s.watchSend {
+		s.watcher.SendClosed(err)
+	}
 	if s.onSendClosed != nil {
 		notify := s.onSendClosed
 		s.onSendClosed = nil
@@ -89,9 +92,53 @@ func (s *streamState) closeReceive(err error) {
 		return
 	}
 	s.receiveTerminal = err
+	if s.watcher != nil && s.watchReceive {
+		s.watcher.ReceiveClosed(err)
+	}
 	if s.onReceiveClosed != nil {
 		notify := s.onReceiveClosed
 		s.onReceiveClosed = nil
 		notify(err)
 	}
+}
+
+// StreamWatcher receives a stream's events, as WatchReceiveClose,
+// WatchReceiveFinalSize, WatchSendClose and AutoReleaseStreamWithSendError do,
+// through one interface rather than a closure each. Its methods run on the
+// owner and must not reenter the engine.
+type StreamWatcher interface {
+	ReceiveClosed(err error)
+	ReceiveFinalSize(size uint64)
+	SendClosed(err error)
+	Released(readErr, sendErr error)
+}
+
+// WatchStream registers w for stream id's receive side, its send side, or
+// both, and enables automatic cleanup: the four registrations in one, with
+// their semantics (an event already past is reported at once). Call it on
+// the owner.
+func (c *Conn) WatchStream(id uint64, w StreamWatcher, receive, send bool) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	s := c.streams.objects[id]
+	if s == nil || !s.accepted || w == nil || s.watcher != nil || s.releaseWatched() ||
+		(receive && (s.receive == nil || s.onReceiveClosed != nil || s.onReceiveFinalSize != nil)) ||
+		(send && (s.send == nil || s.onSendClosed != nil)) {
+		return stream.ErrStreamState
+	}
+	s.watcher, s.watchReceive, s.watchSend = w, receive, send
+	if receive {
+		if s.receiveTerminal != nil {
+			w.ReceiveClosed(s.receiveTerminal)
+		}
+		if final, known := s.receive.FinalSize(); known {
+			s.finalNotified = true
+			w.ReceiveFinalSize(final)
+		}
+	}
+	if send && s.sendTerminal != nil {
+		w.SendClosed(s.sendTerminal)
+	}
+	return c.autoReleaseStream(id)
 }

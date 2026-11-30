@@ -158,6 +158,7 @@ type streamHandle struct {
 	receiveContext context.Context // immutable after construction
 	sendContext    context.Context // immutable after construction
 	cancelSend     context.CancelCauseFunc
+	cancelReceive  context.CancelCauseFunc
 	sendTerminal   error  // owner goroutine only
 	sendAbandoned  error  // owner goroutine only
 	finalSize      uint64 // owner / stoppedReadsMu only
@@ -779,55 +780,22 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 		}
 		if err == nil {
 			handle = &streamHandle{conn: c, id: id, recv: c.raw.StreamReceive(id)}
-			var cancel, cancelReceive context.CancelCauseFunc
-			if !uni || accept {
-				handle.receiveContext, cancelReceive = context.WithCancelCause(c.ctx)
-				err = c.raw.WatchReceiveClose(id, cancelReceive)
-				if err != nil {
-					cancelReceive(err)
-					return true, err
-				}
-				err = c.raw.WatchReceiveFinalSize(id, func(size uint64) {
-					handle.finalSize, handle.finalKnown = size, true
-					callback := handle.finalCallback
-					handle.finalCallback = nil
-					if callback != nil {
-						callback(int64(size))
-					}
-				})
-				if err != nil {
-					cancelReceive(err)
-					return true, err
-				}
+			receive, send := !uni || accept, !uni || !accept
+			if receive {
+				handle.receiveContext, handle.cancelReceive = context.WithCancelCause(c.ctx)
+			}
+			if send {
+				handle.sendContext, handle.cancelSend = context.WithCancelCause(c.ctx)
 			}
 			c.registerDrain()
-			if !uni || !accept {
-				handle.sendContext, cancel = context.WithCancelCause(c.ctx)
-				handle.cancelSend = cancel
-				err = c.raw.WatchSendClose(id, func(cause error) {
-					handle.sendTerminal = cause
-					// The handle keeps the engine's normal-close marker; the
-					// public Context reports the quic-go cause.
-					if cause == context.Canceled {
-						cause = ErrStreamClosed
-					}
-					cancel(cause)
-				})
-				if err != nil {
-					cancel(err)
-					if cancelReceive != nil {
-						cancelReceive(err)
-					}
-					return true, err
+			// The handle receives the stream's events itself (streamWatcher),
+			// rather than through a closure for each.
+			if err = c.raw.WatchStream(id, (*streamWatcher)(handle), receive, send); err != nil {
+				if handle.cancelSend != nil {
+					handle.cancelSend(err)
 				}
-			}
-			err = c.raw.AutoReleaseStreamWithSendError(id, handle.markReleasedWithSendError)
-			if err != nil {
-				if cancel != nil {
-					cancel(err)
-				}
-				if cancelReceive != nil {
-					cancelReceive(err)
+				if handle.cancelReceive != nil {
+					handle.cancelReceive(err)
 				}
 			}
 		}
@@ -951,4 +919,33 @@ func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, err
 		}
 	}
 	return n, wait, err
+}
+
+// streamWatcher is a streamHandle as the engine's transport.StreamWatcher:
+// its methods run on the connection owner.
+type streamWatcher streamHandle
+
+func (w *streamWatcher) ReceiveClosed(err error) { w.cancelReceive(err) }
+
+func (w *streamWatcher) ReceiveFinalSize(size uint64) {
+	w.finalSize, w.finalKnown = size, true
+	callback := w.finalCallback
+	w.finalCallback = nil
+	if callback != nil {
+		callback(int64(size))
+	}
+}
+
+func (w *streamWatcher) SendClosed(cause error) {
+	w.sendTerminal = cause
+	// The handle keeps the engine's normal-close marker; the public Context
+	// reports the quic-go cause.
+	if cause == context.Canceled {
+		cause = ErrStreamClosed
+	}
+	w.cancelSend(cause)
+}
+
+func (w *streamWatcher) Released(readErr, sendErr error) {
+	(*streamHandle)(w).markReleasedWithSendError(readErr, sendErr)
 }

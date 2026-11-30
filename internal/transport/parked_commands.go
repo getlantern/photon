@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 )
 
@@ -28,7 +29,7 @@ import (
 type parkedCommand struct {
 	ctx     context.Context
 	conn    *Conn
-	run     func(*ServerEndpoint) error // errOperationWouldBlock: not ready
+	fn      func(*ServerEndpoint) (ready bool, err error)
 	reply   chan serverResult
 	state   atomic.Int32
 	next    *parkedCommand // owner only: the parkedSet list this command is on
@@ -42,6 +43,38 @@ const (
 	parkDone
 	parkAbandoned
 )
+
+// run attempts the command: errOperationWouldBlock when it isn't ready.
+func (pc *parkedCommand) run(e *ServerEndpoint) error {
+	ready, err := pc.fn(e)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errOperationWouldBlock
+	}
+	return nil
+}
+
+// parkedCommands recycles commands, with their reply channels. Only a command
+// whose goroutine received its reply directly goes back: the owner is done
+// with it. One its goroutine gave up on may still be on the owner's lists, so
+// it is left to the GC.
+var parkedCommands = sync.Pool{New: func() any { return &parkedCommand{reply: make(chan serverResult, 1)} }}
+
+func newParkedCommand(ctx context.Context, c *Conn, fn func(*ServerEndpoint) (bool, error)) *parkedCommand {
+	pc := parkedCommands.Get().(*parkedCommand)
+	pc.ctx, pc.conn, pc.fn = ctx, c, fn
+	return pc
+}
+
+// recycle returns a command the owner no longer holds, its reply channel
+// empty, to the pool.
+func (pc *parkedCommand) recycle() {
+	pc.ctx, pc.conn, pc.fn, pc.next, pc.unkeyed = nil, nil, nil, nil, false
+	pc.state.Store(parkRunning)
+	parkedCommands.Put(pc)
+}
 
 // errParkCancelled is the owner's reply to a command whose goroutine gave up
 // during an attempt that found it not ready.

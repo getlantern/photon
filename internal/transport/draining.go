@@ -133,6 +133,6 @@ func (c *Conn) retainCompletedReads() {
 		if c.completedReads == nil {
 			c.completedReads = make(map[uint64]*streamState)
 		}
-		c.completedReads[id] = &streamState{receive: s.receive, onRelease: s.onRelease, resetError: s.resetError}
+		c.completedReads[id] = &streamState{receive: s.receive, onRelease: s.onRelease, watcher: s.watcher, resetError: s.resetError}
 	}
 }

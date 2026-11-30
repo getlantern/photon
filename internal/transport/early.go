@@ -107,7 +107,7 @@ func (c *Conn) rejectEarlyStreams() {
 			st.receive.Cancel(ErrEarlyDataRejected)
 		}
 		st.closeReceive(ErrEarlyDataRejected)
-		if st.onRelease != nil {
+		if st.releaseWatched() {
 			st.notifyRelease(ErrEarlyDataRejected)
 		}
 	}

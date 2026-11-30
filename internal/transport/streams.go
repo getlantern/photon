@@ -30,7 +30,11 @@ type streamState struct {
 	sendTerminal       error
 	resetError         *StreamError
 	onRelease          func(error, error) // opt-in automatic cleanup; callback runs on the owner
-	creditReleased     bool
+	// watcher, when set (WatchStream), receives every one of the callbacks
+	// above as one interface, rather than a closure each.
+	watcher                                StreamWatcher
+	watchReceive, watchSend, finalNotified bool
+	creditReleased                         bool
 
 	accepted               bool
 	readCanceled           *StreamError
@@ -309,7 +313,7 @@ func (c *Conn) ReadStreamAt(id uint64, dst []byte, now time.Time) (int, error) {
 		err = receiveStreamError(id, err)
 		if err != nil && !errors.Is(err, stream.ErrWouldBlock) {
 			delete(c.completedReads, id)
-			if s.onRelease != nil {
+			if s.releaseWatched() {
 				s.notifyRelease(err)
 			}
 		}
@@ -417,6 +421,12 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 		if _, known := s.receive.FinalSize(); known {
 			// No MAX_STREAM_DATA follows a known final size.
 			s.receive.SetNudge(math.MaxUint64)
+		}
+	}
+	if s.receive != nil && s.watcher != nil && s.watchReceive && !s.finalNotified {
+		if final, known := s.receive.FinalSize(); known {
+			s.finalNotified = true
+			s.watcher.ReceiveFinalSize(final)
 		}
 	}
 	if s.receive != nil && s.onReceiveFinalSize != nil {

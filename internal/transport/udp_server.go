@@ -853,22 +853,13 @@ func (s *UDPServer) Wait(ctx context.Context, run func(*ServerEndpoint) (ready b
 // sees activity it can't attribute; not on every other connection's activity.
 // A nil c is Wait.
 func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpoint) (ready bool, err error)) error {
-	pc := &parkedCommand{ctx: ctx, conn: c, reply: make(chan serverResult, 1),
-		run: func(e *ServerEndpoint) error {
-			ready, err := run(e)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				return errOperationWouldBlock
-			}
-			return nil
-		},
-	}
+	pc := newParkedCommand(ctx, c, run)
 	select {
 	case <-ctx.Done():
+		pc.recycle() // never submitted
 		return ctx.Err()
 	case <-s.done:
+		pc.recycle()
 		return ErrEndpointClosed
 	case s.commands <- serverCommand{ctx: ctx, conn: c, park: pc}:
 	}
@@ -876,6 +867,7 @@ func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpo
 	// it stays parked there.
 	select {
 	case r := <-pc.reply:
+		pc.recycle() // the reply was the owner's last use of it
 		return r.err
 	case <-s.done:
 		return s.awaitReply(pc)
