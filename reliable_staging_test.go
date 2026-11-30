@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -513,7 +514,8 @@ func TestReliableBoundaryAfterClose(t *testing.T) {
 // chosen times on the owner: it starts when credit blocks, pauses for a long
 // stretch blocked on something else (as on local queue room), resumes without
 // counting that stretch, and expires once credit-blocked time reaches the
-// limit, issuing the reset.
+// limit, issuing the reset. Assertions on the owner return errors: t.Fatal
+// must run on the test's goroutine.
 func TestResetPendingClockPauses(t *testing.T) {
 	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -533,34 +535,34 @@ func TestResetPendingClockPauses(t *testing.T) {
 		r := tx.st.reset
 		st.mu.Unlock()
 		if r == nil {
-			t.Fatal("test needs the reset still pending")
+			return errors.New(fmt.Sprint("test needs the reset still pending"))
 		}
 		if !c.raw.StreamCreditBlocked(tx.SendStream.id) {
-			t.Fatal("test needs the prefix blocked on credit")
+			return errors.New(fmt.Sprint("test needs the prefix blocked on credit"))
 		}
 		r.blocked, r.since = 0, time.Time{} // drains so far ran on real time
 		limit := c.raw.ResetPendingTimeout()
 		t0 := time.Now()
 		clock := t0
 		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.Equal(t0.Add(limit)) {
-			t.Fatal("clock did not start on credit", wake.Sub(t0), limit)
+			return errors.New(fmt.Sprint("clock did not start on credit", wake.Sub(t0), limit))
 		}
 		clock = t0.Add(limit / 2)
 		if wake := c.timeResetPending(tx.SendStream, &clock, false); !wake.IsZero() || r.blocked != limit/2 || !r.since.IsZero() {
-			t.Fatal("clock did not pause", wake, r.blocked, r.since)
+			return errors.New(fmt.Sprint("clock did not pause", wake, r.blocked, r.since))
 		}
 		clock = t0.Add(10 * limit) // a long stretch blocked on something else
 		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.Equal(clock.Add(limit - limit/2)) {
-			t.Fatal("the paused stretch counted", wake.Sub(clock))
+			return errors.New(fmt.Sprint("the paused stretch counted", wake.Sub(clock)))
 		}
 		clock = clock.Add(limit - limit/2)
 		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.IsZero() {
-			t.Fatal("clock did not expire", wake)
+			return errors.New(fmt.Sprint("clock did not expire", wake))
 		}
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		if tx.st.reset != nil || tx.pendingLocked() {
-			t.Fatal("expiry left the reset pending")
+			return errors.New(fmt.Sprint("expiry left the reset pending"))
 		}
 		return nil
 	}); err != nil {
