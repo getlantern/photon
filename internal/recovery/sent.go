@@ -108,13 +108,9 @@ func NewSent(capacity int) (*Sent, error) {
 	if capacity < 1 || capacity > 65536 {
 		return nil, errors.New("quic: invalid sent packet capacity")
 	}
-	r := &Sent{RTT: NewRTT(), capacity: capacity, history: congestionHistory{capacity: 6 * capacity}}
-	for i := range r.spaces {
-		r.spaces[i].packets = make(map[uint64]Packet)
-		r.spaces[i].ackNodes = make(map[uint64]*packetNode)
-		r.spaces[i].sendNodes = make(map[uint64]*packetNode)
-	}
-	return r, nil
+	// Each space's maps are made when it first tracks a packet: a space a
+	// connection never uses, or no longer does, holds none.
+	return &Sent{RTT: NewRTT(), capacity: capacity, history: congestionHistory{capacity: 6 * capacity}}, nil
 }
 func (r *Sent) CanTrack(space Space) bool {
 	return space <= Application && len(r.spaces[space].packets) < r.capacity
@@ -163,6 +159,11 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	}
 	// A full in-flight ledger must not prevent pure congestion feedback.
 	if r.CanTrack(space) {
+		if s.packets == nil {
+			s.packets = make(map[uint64]Packet)
+			s.ackNodes = make(map[uint64]*packetNode)
+			s.sendNodes = make(map[uint64]*packetNode)
+		}
 		s.packets[p.Number] = p
 		s.sendNodes[p.Number] = s.sendOrder.PushBack(p.Number)
 		if p.AckEliciting {

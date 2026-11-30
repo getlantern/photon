@@ -246,7 +246,15 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 			delete(s.watches, c)
 		}
 	}
-	s.packets = make(chan receivedUDP, 64)
+	// A client-only socket, which serves no listener, takes a shorter queue:
+	// each entry holds a datagram's metadata (144 bytes) whether it is used
+	// or not, and the kernel's receive buffer absorbs what the queue
+	// doesn't.
+	depth := 64
+	if endpoint.clientOnly {
+		depth = 16
+	}
+	s.packets = make(chan receivedUDP, depth)
 	s.nudge = make(chan struct{}, 1)
 	s.readers.Store(int32(len(sockets)))
 	endpoint.runtime = s

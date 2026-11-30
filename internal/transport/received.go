@@ -34,7 +34,9 @@ func NewReceived(maxRanges int) (*Received, error) {
 	if maxRanges < 1 || maxRanges > 4096 {
 		return nil, errors.New("quic: ACK range capacity must be 1..4096")
 	}
-	return &Received{maxRanges: maxRanges, ranges: make([]wire.AckRange, 0, maxRanges+1)}, nil
+	// The ranges grow as packets arrive: an idle connection's spaces need
+	// one or two, not maxRanges.
+	return &Received{maxRanges: maxRanges}, nil
 }
 
 // Record is called for an authenticated, valid packet. Duplicate and forgotten
