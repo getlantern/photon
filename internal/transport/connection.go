@@ -16,6 +16,7 @@ import (
 	"github.com/getlantern/photon/internal/handshake"
 	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -308,12 +309,16 @@ type Conn struct {
 	config                     Config
 	streams                    streamSet
 	completedReads             map[uint64]*streamState
-	readsMu                    sync.Mutex            // guards readsDue and readsSet
-	readsDue                   []uint64              // streams the application read from, for the owner to account (NoteRead)
-	readsSpare                 []uint64              // owner only: the array processReads swaps in for readsDue, reused
-	readsSet                   map[uint64]struct{}   // members of readsDue
-	readsStopped               bool                  // the connection left its owner: NoteRead refuses (stopReads)
-	failure                    atomic.Pointer[error] // c.err, published by fail for other goroutines (Failure)
+	readsMu                    sync.Mutex                  // guards readsDue and readsSet
+	readsDue                   []uint64                    // streams the application read from, for the owner to account (NoteRead)
+	readsSpare                 []uint64                    // owner only: the array processReads swaps in for readsDue, reused
+	readsSet                   map[uint64]struct{}         // members of readsDue
+	readsStopped               bool                        // the connection left its owner: NoteRead refuses (stopReads)
+	failure                    atomic.Pointer[error]       // c.err, published by fail for other goroutines (Failure)
+	openable                   [2]atomic.Uint64            // local streams the application may open in all, by direction (OpenableStreams)
+	claimFlow                  atomic.Pointer[stream.Flow] // for NewClaimedReceive: the connection's receive flow
+	claimWindow                atomic.Uint64               // for NewClaimedReceive: a local bidirectional stream's receive window
+	prepare                    func()                      // owner only: creates the application's claimed streams (SetPrepare)
 	applicationKeys            applicationKeys
 	tls                        *handshake.TLS
 	initialRead, initialWrite  *packet.Keys
@@ -568,6 +573,7 @@ func (c *Conn) fail(err error) error {
 		// Published first, for the application's writes (Failure): a reader
 		// woken below that then writes finds sending ended.
 		c.failure.Store(&c.err)
+		c.publishOpenable()
 		// The application reads streams directly: from here an incomplete
 		// one fails with the connection's error, at once, as reads through
 		// the owner did, and drops what it buffered; a complete one stays
@@ -634,6 +640,7 @@ func (c *Conn) Close() error {
 	c.publishStatistics()
 	c.saveCongestionState()
 	c.closed = true
+	c.publishOpenable()
 	if c.pendingWrite != nil {
 		c.pendingWrite.release()
 	}
@@ -836,6 +843,7 @@ func (c *Conn) syncTLS() error {
 			}
 		}
 		c.complete = true
+		defer c.publishOpenable()
 		if c.config.Server {
 			c.confirmed = true
 			c.discard(handshakeSpace)

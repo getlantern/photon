@@ -81,7 +81,11 @@ func (c *Conn) initStreams() {
 	c.streams = streamSet{window: p.InitialMaxData, ids: ids, receive: receive, send: send, objects: make(map[uint64]*streamState)}
 	c.publishReadTargets(nil)
 }
-func (c *Conn) getStream(id uint64) (*streamState, error) {
+func (c *Conn) getStream(id uint64) (*streamState, error) { return c.getStreamWith(id, nil) }
+
+// getStreamWith is getStream, adopting recv, when not nil, as a new stream's
+// receive state (OpenClaimedStream).
+func (c *Conn) getStreamWith(id uint64, recv *stream.Receive) (*streamState, error) {
 	if s := c.streams.objects[id]; s != nil {
 		return s, nil
 	}
@@ -103,7 +107,11 @@ func (c *Conn) getStream(id uint64) (*streamState, error) {
 		if uni {
 			limit = p.InitialMaxStreamDataUni
 		}
-		s.receive, _ = stream.NewReceive(c.streams.receive, max(1, int(limit)), limit)
+		if recv != nil {
+			s.receive = recv
+		} else {
+			s.receive, _ = stream.NewReceive(c.streams.receive, max(1, int(limit)), limit)
+		}
 		s.window = limit
 		s.receive.SetNudge(creditNudgeAt(limit, limit))
 	}
@@ -114,7 +122,15 @@ func (c *Conn) getStream(id uint64) (*streamState, error) {
 	c.streams.objects[id] = s
 	return s, nil
 }
-func (c *Conn) OpenStream(uni bool) (uint64, error) {
+func (c *Conn) OpenStream(uni bool) (uint64, error) { return c.openStream(uni, nil) }
+
+// OpenClaimedStream opens the next local stream as OpenStream does, adopting
+// recv (from NewClaimedReceive) as its receive state when the stream has one.
+func (c *Conn) OpenClaimedStream(uni bool, recv *stream.Receive) (uint64, error) {
+	return c.openStream(uni, recv)
+}
+
+func (c *Conn) openStream(uni bool, recv *stream.Receive) (uint64, error) {
 	if err := c.check(); err != nil {
 		return 0, err
 	}
@@ -130,7 +146,7 @@ func (c *Conn) OpenStream(uni bool) (uint64, error) {
 		}
 		return 0, err
 	}
-	s, err := c.getStream(id)
+	s, err := c.getStreamWith(id, recv)
 	if err != nil {
 		return 0, err
 	}

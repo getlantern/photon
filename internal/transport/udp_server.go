@@ -450,6 +450,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		err := pc.ctx.Err()
 		ran := err == nil
 		if ran {
+			pc.conn.runPrepare()
 			err = pc.run(s.endpoint)
 		}
 		if errors.Is(err, errOperationWouldBlock) {
@@ -652,6 +653,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			}
 			err := cmd.ctx.Err()
 			if err == nil {
+				cmd.conn.runPrepare()
 				err = cmd.run(s.endpoint)
 				if cmd.notify && !errors.Is(err, errOperationWouldBlock) {
 					if cmd.conn != nil {

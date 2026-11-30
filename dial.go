@@ -234,6 +234,7 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 			return err
 		}
 		c.installReceiveWindowPolicy(cfg.AllowConnectionWindowIncrease)
+		c.installOpens()
 		if err := c.observeHandshake(); err != nil {
 			return err
 		}

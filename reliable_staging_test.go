@@ -372,14 +372,16 @@ func TestBoundaryOnlyDrainReportsChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := &c.staging
-	st.mu.Lock()
-	tx.st.hasBoundary = true // nothing staged: the boundary covers committed bytes
-	st.markLocked(tx.SendStream)
-	st.mu.Unlock()
 	var used int
 	var changed bool
+	// Marked and drained in one owner turn, so no drain the open nudged can
+	// take the boundary first.
 	if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		st := &c.staging
+		st.mu.Lock()
+		tx.st.hasBoundary = true // nothing staged: the boundary covers committed bytes
+		st.markLocked(tx.SendStream)
+		st.mu.Unlock()
 		used, _, _, changed = c.drainStaged(drainStreamTurn)
 		return nil
 	}); err != nil {
