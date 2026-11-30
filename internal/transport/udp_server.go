@@ -31,13 +31,20 @@ type serverResult struct {
 
 // A buffer belongs to exactly one reader or queued datagram until the owner
 // finishes HandleDatagram. Deferred packets and application data own copies.
-// readBuffer holds one received datagram. Each socket reader reads into its
-// own 64 KiB scratch array, so datagrams up to the largest UDP payload are
-// accepted, then copies what arrived into a readBuffer, or into an exact
-// allocation when it's larger (rare: QUIC datagrams are at most a path MTU).
-// The pool then churns small buffers, not 64 KiB ones, and GC emptying it
-// costs little.
-type readBuffer [2048]byte
+// readBuffer holds one received datagram: a socket reader reads straight into
+// a pooled one. Endpoints advertise its size as their max_udp_payload_size
+// (MaxReceivedUDPPayload), so a peer sends no larger QUIC datagram; a larger
+// one is truncated and dropped. This endpoint never sends more than 1452
+// bytes. Once the application reads raw packets (ReadNonQUICPacket), which
+// may be any size, a reader reads into its own 64 KiB array instead and
+// copies what arrived into a readBuffer, or an exact allocation if larger.
+type readBuffer [MaxReceivedUDPPayload]byte
+
+// MaxReceivedUDPPayload is the largest UDP payload an endpoint accepts, and
+// the max_udp_payload_size it advertises. Above a path MTU's 1500 bytes, with
+// room to spare, while a reader holds 2 KiB rather than the 64 KiB a
+// datagram of any size needs.
+const MaxReceivedUDPPayload = 2048
 
 var udpReadBuffers = sync.Pool{New: func() any { return new(readBuffer) }}
 
@@ -106,6 +113,9 @@ type UDPServer struct {
 	stop, done, readerDone chan struct{}
 	once                   sync.Once
 	nonQUIC                *nonQUICQueue
+	// largeReads: raw (non-QUIC) reception is enabled, so readers take
+	// datagrams of any size, not only up to MaxReceivedUDPPayload.
+	largeReads atomic.Bool
 }
 
 // NewUDPServer transfers exclusive ownership of socket and endpoint to the
@@ -285,11 +295,21 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 	}()
 	var oob [128]byte
-	scratch := new([65535]byte)
+	var scratch *[65535]byte // for raw reception only (largeReads)
 	udp, _ := socket.(*net.UDPConn)
 	controlSocket, _ := socket.(OOBCapablePacketConn)
 	for {
-		buffer := scratch
+		var buffer []byte
+		var pooled *readBuffer
+		if s.largeReads.Load() {
+			if scratch == nil {
+				scratch = new([65535]byte)
+			}
+			buffer = scratch[:]
+		} else {
+			pooled = udpReadBuffers.Get().(*readBuffer)
+			buffer = pooled[:]
+		}
 		var n, oobn, flags int
 		var peer netip.AddrPort
 		var err error
@@ -311,6 +331,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 					var addressErr error
 					peer, addressErr = packetAddrPort(address)
 					if addressErr != nil {
+						releaseReadBuffer(pooled)
 						continue
 					}
 				}
@@ -324,13 +345,15 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			n = 0
 		}
 		marking := receivedECN(oob[:oobn], flags)
-		var owned *readBuffer
-		var data []byte
-		if n <= len(readBuffer{}) {
-			owned = udpReadBuffers.Get().(*readBuffer)
-			data = owned[:copy(owned[:], buffer[:n])]
-		} else {
-			data = append([]byte(nil), buffer[:n]...)
+		owned, data := pooled, buffer[:n]
+		if pooled == nil {
+			// Raw reception: copy out of the scratch array.
+			if n <= len(readBuffer{}) {
+				owned = udpReadBuffers.Get().(*readBuffer)
+				data = owned[:copy(owned[:], buffer[:n])]
+			} else {
+				data = append([]byte(nil), buffer[:n]...)
+			}
 		}
 		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
 		target, targetDone := packets, s.done
