@@ -81,6 +81,7 @@ type Receive struct {
 	nudgeAt                       uint64        // offset at which a reader asks for stream credit; MaxUint64 disables
 	canceled                      error         // set by Cancel: every later read returns it
 	drainNoted                    bool          // a reader has reported the stream drained
+	read                          uint64        // bytes read (not reset or discarded): window growth samples these
 	buffered                      uint64
 	capacity                      int
 	flow                          *Flow
@@ -187,6 +188,10 @@ func (r *Receive) Cancel(err error) {
 // SetNudge sets the offset at which a reader asks the owner for more stream
 // credit; math.MaxUint64 disables it. Owner only.
 func (r *Receive) SetNudge(at uint64) { r.mu.Lock(); r.nudgeAt = at; r.mu.Unlock() }
+
+// Consumed returns the bytes read from the stream, excluding those a reset
+// or a discard skipped: the application's consumption, for window growth.
+func (r *Receive) Consumed() uint64 { r.mu.Lock(); defer r.mu.Unlock(); return r.read }
 
 // Nudge returns the offset set by SetNudge.
 func (r *Receive) Nudge() uint64 { r.mu.Lock(); defer r.mu.Unlock(); return r.nudgeAt }
@@ -506,6 +511,7 @@ func (r *Receive) readLocked(dst []byte) (int, error) {
 	}
 
 	r.flow.consumed.Add(uint64(n))
+	r.read += uint64(n)
 	if r.reset != nil && !r.resetSuppressed && r.next >= r.reliable {
 		r.finishReset()
 		return n, r.reset

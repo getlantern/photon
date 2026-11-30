@@ -35,7 +35,7 @@ type streamState struct {
 	accepted               bool
 	readCanceled           *StreamError
 	readTerminal           error
-	readSeen               uint64 // receive offset already accounted for window growth (read_credit.go)
+	readSeen               uint64 // bytes read already accounted for window growth (read_credit.go)
 	resetQueued, finQueued bool
 	partialReset           *wire.ResetStreamAtFrame
 	resetReserved          bool
@@ -331,7 +331,7 @@ func (c *Conn) ReadStreamAt(id uint64, dst []byte, now time.Time) (int, error) {
 		s.readTerminal = err
 	}
 	if n > 0 {
-		s.readSeen = s.receive.Offset() // accounted here, not again by processReads
+		s.readSeen = s.receive.Consumed() // accounted here, not again by processReads
 		if growthErr := c.growReceiveWindows(s, n, now); growthErr != nil {
 			return n, c.fail(growthErr)
 		}
@@ -460,6 +460,12 @@ func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
 			}
 		}
 	}
+	return c.updateConnectionReceiveCredit(s)
+}
+
+// updateConnectionReceiveCredit is updateReceiveCredit's connection half,
+// then republishes the read targets (s's too, when not nil).
+func (c *Conn) updateConnectionReceiveCredit(s *streamState) error {
 	flow := c.streams.receive
 	window := c.streams.window
 	if window == 0 {

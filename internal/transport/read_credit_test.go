@@ -1,10 +1,13 @@
 package transport
 
 import (
+	"errors"
+	"io"
 	"math"
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -53,5 +56,135 @@ func TestReadTargetsFollowCredit(t *testing.T) {
 	drivePair(t, client, server, false, false)
 	if got := s.receive.Nudge(); got != math.MaxUint64 {
 		t.Fatal("a stream with a known final size kept a target", got)
+	}
+}
+
+// Rejected early data ends the application's reads too, which no longer ask
+// the owner: a reader waiting on a rejected stream wakes and gets the
+// rejection, as does every read after it.
+func TestRejectedEarlyDataEndsReads(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := client.StreamReceive(id)
+	_, err, wait, _ := r.ReadWait(make([]byte, 8), false)
+	if !errors.Is(err, stream.ErrWouldBlock) || wait == nil {
+		t.Fatal("test needs a reader waiting", err)
+	}
+	client.rejectEarlyStreams()
+	select {
+	case <-wait:
+	default:
+		t.Fatal("rejection didn't wake the waiting reader")
+	}
+	if _, err, _, _ := r.ReadWait(make([]byte, 8), false); !errors.Is(err, ErrEarlyDataRejected) {
+		t.Fatal("a read after rejection", err)
+	}
+}
+
+// Connection credit is granted even when the streams whose reads owed it are
+// gone by the time the owner accounts for them.
+func TestConnectionCreditAfterStreamReleased(t *testing.T) {
+	p := streamParameters()
+	p.InitialMaxData = 100
+	client, server := testPair(t, wire.Version1, p)
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, make([]byte, 80), true); n != 80 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	r := server.StreamReceive(id)
+	if n, err, _, _ := r.ReadWait(make([]byte, 100), false); n != 80 || err != io.EOF {
+		t.Fatal(n, err)
+	}
+	server.NoteRead(id)
+	delete(server.streams.objects, id) // released before the owner got to it
+	limit := server.streams.receive.Limit()
+	server.processReads(time.Unix(100, 0))
+	if server.streams.receive.Limit() <= limit {
+		t.Fatal("no connection credit for reads of a released stream", server.streams.receive.Limit())
+	}
+}
+
+// A reset's skipped bytes don't grow the connection's receive window: only
+// bytes read do. (The stream's own window stops growing once a reset fixes
+// its final size.) 890 skipped bytes within an RTT would double a
+// 1,000-byte window if they counted.
+func TestResetBytesDontGrowWindows(t *testing.T) {
+	p := streamParameters()
+	p.InitialMaxStreamDataBidiRemote = 1000
+	p.InitialMaxData = 1000
+	client, server := testPair(t, wire.Version1, p)
+	server.config.MaxStreamReceiveWindow = 1 << 20
+	server.config.MaxConnectionReceiveWindow = 1 << 20
+	drivePair(t, client, server, false, false)
+	server.recovery.RTT.Sampled, server.recovery.RTT.Smoothed = true, 20*time.Millisecond
+	id, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, make([]byte, 10), false); n != 10 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	r := server.StreamReceive(id)
+	if n, _, _, _ := r.ReadWait(make([]byte, 10), false); n != 10 {
+		t.Fatal(n)
+	}
+	server.NoteRead(id)
+	server.processReads(time.Unix(100, 0)) // starts the sample
+	if err := r.Reset(900, 7); err != nil { // 890 bytes skipped, none read
+		t.Fatal(err)
+	}
+	window := server.streams.window
+	server.NoteRead(id)
+	server.processReads(time.Unix(100, 0).Add(time.Millisecond))
+	if server.streams.window != window {
+		t.Fatal("reset bytes grew the connection window", window, server.streams.window)
+	}
+}
+
+// A stream the application read to its end, when the connection then ends
+// before the owner accounts for the read, is still released: its release
+// callback fires as an owner-side read reaching the end would have fired it.
+func TestDrainedStreamReleasedAfterConnectionEnds(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, []byte("hello"), true); n != 5 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	accepted, err := server.AcceptStream(true)
+	if err != nil || accepted != id {
+		t.Fatal(accepted, err)
+	}
+	var released error
+	fired := false
+	if err := server.AutoReleaseStream(id, func(err error) { fired, released = true, err }); err != nil {
+		t.Fatal(err)
+	}
+	r := server.StreamReceive(id)
+	if n, err, _, notify := r.ReadWait(make([]byte, 8), false); n != 5 || err != io.EOF || !notify {
+		t.Fatal(n, err, notify)
+	}
+	server.NoteRead(id)
+	server.fail(errors.New("connection lost")) // before the owner got to the read
+	server.processReads(time.Unix(100, 0))
+	if !fired || released != io.EOF {
+		t.Fatal("a drained stream wasn't released after the connection ended", fired, released)
+	}
+	if server.streams.objects[id] != nil {
+		t.Fatal("the released stream stayed")
 	}
 }

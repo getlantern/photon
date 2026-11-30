@@ -101,6 +101,11 @@ func (c *Conn) rejectEarlyStreams() {
 	for _, st := range c.streams.objects {
 		c.releaseResetReservation(st)
 		st.closeSend(ErrEarlyDataRejected)
+		if st.receive != nil {
+			// The application reads the receive state directly: wake any
+			// reader, and fail every read that follows.
+			st.receive.Cancel(ErrEarlyDataRejected)
+		}
 		st.closeReceive(ErrEarlyDataRejected)
 		if st.onRelease != nil {
 			st.notifyRelease(ErrEarlyDataRejected)

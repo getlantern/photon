@@ -15,14 +15,13 @@ import (
 func (c *Conn) ReleaseStream(id uint64) error {
 	// Completed receive storage outlives the connection; reading it to its
 	// end releases it (CompleteRead).
-	if s := c.completedReads[id]; s != nil {
-		if !s.receive.Drained() {
-			return stream.ErrWouldBlock
-		}
-		c.CompleteRead(id)
-		return nil
+	if s := c.completedReads[id]; s != nil && !s.receive.Drained() {
+		return stream.ErrWouldBlock
 	}
 	if err := c.check(); err != nil {
+		if c.CompleteRead(id) {
+			return nil
+		}
 		return err
 	}
 	if c.streams.closed.Contains(id) {

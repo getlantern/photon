@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"io"
 	"math"
 	"time"
 
@@ -84,8 +85,8 @@ func (c *Conn) processReads(now time.Time) bool {
 		return false
 	}
 	if c.check() != nil {
-		// The connection has ended: what remains is completed receive
-		// storage, released once the application has read it all.
+		// The connection has ended: release what the application has read
+		// to its end.
 		for _, id := range due {
 			c.CompleteRead(id)
 		}
@@ -96,9 +97,11 @@ func (c *Conn) processReads(now time.Time) bool {
 		if s == nil || s.receive == nil {
 			continue
 		}
-		if offset := s.receive.Offset(); offset > s.readSeen {
-			n := offset - s.readSeen
-			s.readSeen = offset
+		// Only bytes read count toward window growth, never those a reset or
+		// a discard skipped (receiveWindowSample).
+		if read := s.receive.Consumed(); read > s.readSeen {
+			n := read - s.readSeen
+			s.readSeen = read
 			if err := c.growReceiveWindows(s, int(min(n, math.MaxInt32)), now); err != nil {
 				c.fail(err)
 				return true
@@ -111,25 +114,52 @@ func (c *Conn) processReads(now time.Time) bool {
 			return true
 		}
 	}
+	// Connection credit is owed whatever became of the streams: one released
+	// before this ran (by an ACK, say) still consumed it.
+	_ = c.updateConnectionReceiveCredit(nil)
 	return true
+}
+
+// CompleteRead releases stream id's receive storage once the connection has
+// ended and the application has read the stream to its terminal state, as an
+// owner-side read reaching it would have: storage kept for reading after the
+// end (completedReads), or a stream the application drained before the owner
+// accounted for it. It reports whether it released the stream. Call it on the
+// owner, or after the owner has stopped under the caller's serialization.
+func (c *Conn) CompleteRead(id uint64) bool {
+	if s := c.completedReads[id]; s != nil {
+		if !s.receive.Drained() {
+			return false
+		}
+		delete(c.completedReads, id)
+		if s.onRelease != nil {
+			s.notifyRelease(c.readTerminalOf(id, s))
+		}
+		return true
+	}
+	s := c.streams.objects[id]
+	if c.check() == nil || s == nil || s.receive == nil || !s.accepted || !s.receive.Drained() || (s.send != nil && !s.send.Complete()) {
+		return false
+	}
+	delete(c.streams.objects, id)
+	if s.onRelease != nil {
+		s.notifyRelease(c.readTerminalOf(id, s))
+	}
+	return true
+}
+
+// readTerminalOf is the error that ended reading a drained stream: EOF, or
+// its reset or cancellation.
+func (c *Conn) readTerminalOf(id uint64, s *streamState) error {
+	if s.readTerminal != nil {
+		return s.readTerminal
+	}
+	if _, err := s.receive.Read(make([]byte, 1)); err != nil {
+		return receiveStreamError(id, err)
+	}
+	return io.EOF
 }
 
 // ReceiveError converts an error from stream id's receive state to the one
 // the application sees: a peer reset becomes a StreamError.
 func ReceiveError(id uint64, err error) error { return receiveStreamError(id, err) }
-
-// CompleteRead releases stream id's completed receive storage, kept after the
-// connection ended (completedReads), once the application has read it to its
-// terminal state, as an owner-side read reaching it would have. Call it on
-// the owner, or after the owner has stopped under the caller's serialization.
-func (c *Conn) CompleteRead(id uint64) {
-	s := c.completedReads[id]
-	if s == nil || !s.receive.Drained() {
-		return
-	}
-	delete(c.completedReads, id)
-	if s.onRelease != nil {
-		_, err := s.receive.Read(nil)
-		s.notifyRelease(receiveStreamError(id, err))
-	}
-}
