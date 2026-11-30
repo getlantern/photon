@@ -536,10 +536,17 @@ func (s *SendStream) sendEnded() error {
 		return Err0RTTRejected
 	}
 	ctx := s.sendContext
-	if ctx == nil || ctx.Err() == nil {
-		return nil
+	if ctx != nil && ctx.Err() != nil {
+		// Sending that already ended (FIN, a reset) keeps its cause.
+		return s.conn.connectionError(context.Cause(ctx))
 	}
-	return s.conn.connectionError(context.Cause(ctx))
+	// Otherwise the connection's failure ends sending at once, before the
+	// contexts derived from it do: a reader it has already failed may write
+	// next.
+	if err := s.conn.raw.Failure(); err != nil {
+		return s.conn.connectionError(err)
+	}
+	return nil
 }
 
 // preferEnded replaces an expired write deadline with the reason sending

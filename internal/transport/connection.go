@@ -308,11 +308,12 @@ type Conn struct {
 	config                     Config
 	streams                    streamSet
 	completedReads             map[uint64]*streamState
-	readsMu                    sync.Mutex          // guards readsDue and readsSet
-	readsDue                   []uint64            // streams the application read from, for the owner to account (NoteRead)
-	readsSpare                 []uint64            // owner only: the array processReads swaps in for readsDue, reused
-	readsSet                   map[uint64]struct{} // members of readsDue
-	readsStopped               bool                // the connection left its owner: NoteRead refuses (stopReads)
+	readsMu                    sync.Mutex            // guards readsDue and readsSet
+	readsDue                   []uint64              // streams the application read from, for the owner to account (NoteRead)
+	readsSpare                 []uint64              // owner only: the array processReads swaps in for readsDue, reused
+	readsSet                   map[uint64]struct{}   // members of readsDue
+	readsStopped               bool                  // the connection left its owner: NoteRead refuses (stopReads)
+	failure                    atomic.Pointer[error] // c.err, published by fail for other goroutines (Failure)
 	applicationKeys            applicationKeys
 	tls                        *handshake.TLS
 	initialRead, initialWrite  *packet.Keys
@@ -564,19 +565,21 @@ func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return 
 func (c *Conn) fail(err error) error {
 	if c.err == nil {
 		c.err = connectionFailure(err)
-		if c.cancelLifetimeContext != nil {
-			c.cancelLifetimeContext(c.err)
-		}
+		// Published first, for the application's writes (Failure): a reader
+		// woken below that then writes finds sending ended.
+		c.failure.Store(&c.err)
 		// The application reads streams directly: from here an incomplete
 		// one fails with the connection's error, at once, as reads through
 		// the owner did, and drops what it buffered; a complete one stays
-		// readable (retainCompletedReads). After the lifetime context ends,
-		// so a reader this wakes finds sending ended too: a Write it makes
-		// next fails rather than staging.
+		// readable (retainCompletedReads). Before the lifetime context ends,
+		// so a caller that wakes on it finds the streams already ended.
 		for _, s := range c.streams.objects {
 			if s.receive != nil {
 				s.receive.End(c.err)
 			}
+		}
+		if c.cancelLifetimeContext != nil {
+			c.cancelLifetimeContext(c.err)
 		}
 		c.onHandshakeComplete = nil
 		c.onHandshakeConfirmed = nil
@@ -585,6 +588,17 @@ func (c *Conn) fail(err error) error {
 	}
 	return c.err
 }
+
+// Failure returns the connection's failure once it has failed, or nil. It is
+// safe from any goroutine: the application's writes check it, since they
+// don't ask the owner.
+func (c *Conn) Failure() error {
+	if err := c.failure.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 func (c *Conn) check() error {
 	if c.err != nil {
 		return c.err
