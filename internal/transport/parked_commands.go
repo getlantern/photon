@@ -26,12 +26,13 @@ import (
 //	parked -> abandoned        the goroutine gave up between attempts; it lists
 //	                           the command so the owner drops it
 type parkedCommand struct {
-	ctx   context.Context
-	conn  *Conn
-	run   func(*ServerEndpoint) error // errOperationWouldBlock: not ready
-	reply chan serverResult
-	state atomic.Int32
-	next  *parkedCommand // owner only: the parkedSet list this command is on
+	ctx     context.Context
+	conn    *Conn
+	run     func(*ServerEndpoint) error // errOperationWouldBlock: not ready
+	reply   chan serverResult
+	state   atomic.Int32
+	next    *parkedCommand // owner only: the parkedSet list this command is on
+	unkeyed bool           // owner only: last parked on the unkeyed list
 }
 
 const (
@@ -60,11 +61,11 @@ func (p *parkedSet) add(pc *parkedCommand) {
 		if p.byConn == nil {
 			p.byConn = make(map[*Conn]*parkedCommand)
 		}
-		pc.next = p.byConn[c]
+		pc.next, pc.unkeyed = p.byConn[c], false
 		p.byConn[c] = pc
 		return
 	}
-	pc.next = p.unkeyed
+	pc.next, pc.unkeyed = p.unkeyed, true
 	p.unkeyed = pc
 }
 
@@ -107,41 +108,75 @@ func join(a, b *parkedCommand) *parkedCommand {
 	return a
 }
 
-// remove drops an abandoned command from wherever it is parked.
-func (p *parkedSet) remove(pc *parkedCommand) {
-	unlink := func(head *parkedCommand) *parkedCommand {
-		if head == pc {
-			return pc.next
+// prune drops abandoned commands from the lists abandoned ones were parked
+// on, walking each affected list once however many it drops.
+func (p *parkedSet) prune(abandoned []*parkedCommand) {
+	keep := func(head *parkedCommand) *parkedCommand {
+		var first, last *parkedCommand
+		for pc := head; pc != nil; {
+			next := pc.next
+			pc.next = nil
+			if pc.state.Load() != parkAbandoned {
+				if last == nil {
+					first = pc
+				} else {
+					last.next = pc
+				}
+				last = pc
+			}
+			pc = next
 		}
-		for x := head; x != nil; x = x.next {
-			if x.next == pc {
-				x.next = pc.next
-				break
+		return first
+	}
+	unkeyed := false
+	var conns map[*Conn]struct{}
+	for _, pc := range abandoned {
+		if pc.unkeyed {
+			unkeyed = true
+			continue
+		}
+		if conns == nil {
+			conns = make(map[*Conn]struct{})
+		}
+		conns[pc.conn] = struct{}{}
+	}
+	if unkeyed {
+		p.unkeyed = keep(p.unkeyed)
+	}
+	for c := range conns {
+		if head, ok := p.byConn[c]; ok {
+			if head = keep(head); head == nil {
+				delete(p.byConn, c)
+			} else {
+				p.byConn[c] = head
 			}
 		}
-		return head
 	}
-	if head, ok := p.byConn[pc.conn]; ok {
-		if head = unlink(head); head == nil {
-			delete(p.byConn, pc.conn)
-		} else {
-			p.byConn[pc.conn] = head
-		}
-	}
-	p.unkeyed = unlink(p.unkeyed)
-	pc.next = nil
 }
 
 // abandon lists a command its goroutine gave up between attempts and wakes
 // the owner to drop it, so an idle connection doesn't keep it.
 func (s *UDPServer) abandon(pc *parkedCommand) {
 	s.nudgeMu.Lock()
-	s.abandoned = append(s.abandoned, pc)
+	if !s.parkStopped { // a stopped owner keeps nothing to drop
+		s.abandoned = append(s.abandoned, pc)
+	}
 	s.nudgeMu.Unlock()
 	select {
 	case s.nudge <- struct{}{}:
 	default:
 	}
+}
+
+// stopParking releases every parked command once the owner has stopped, so
+// a retained UDPServer holds no callbacks or buffers, and refuses later
+// abandonments. The commands' goroutines return through done.
+func (s *UDPServer) stopParking() {
+	s.nudgeMu.Lock()
+	s.parkStopped = true
+	s.abandoned = nil
+	s.nudgeMu.Unlock()
+	s.parked = parkedSet{}
 }
 
 func (s *UDPServer) takeAbandoned() []*parkedCommand {

@@ -81,6 +81,7 @@ type UDPServer struct {
 	nudgedSet              map[*Conn]bool   // members of nudged, so a burst of writes lists a connection once
 	nudge                  chan struct{}    // one slot: wakes the owner for nudged and abandoned
 	abandoned              []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
+	parkStopped            bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
 	parked                 parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
@@ -412,6 +413,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	// or a command keyed to it. Events this loop can't attribute to one
 	// connection re-run everything.
 	parked := &s.parked
+	// Runs before done closes, so waiters released by done find it cleared.
+	defer s.stopParking()
 	dirty := make(map[*Conn]struct{})
 	// activity records a change unkeyed commands might care about since the
 	// last signal, so a datagram that changed nothing re-runs nothing.
@@ -517,8 +520,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			return
 		}
 		s.takeNudged(&drains)
-		for _, pc := range s.takeAbandoned() {
-			parked.remove(pc)
+		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {
+			parked.prune(abandoned)
 		}
 		drainMore := drains.runDrains(touch)
 		// Bound each send batch so a busy connection cannot starve commands/input.

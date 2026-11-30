@@ -134,3 +134,72 @@ func TestTakeAllIsLinear(t *testing.T) {
 		t.Fatal("takeAll took", elapsed)
 	}
 }
+
+// Pruning a batch of abandoned commands walks each affected list once: 20,000
+// abandoned in registration order on one connection take linear time, and
+// the commands still parked, keyed and unkeyed, stay.
+func TestPruneAbandonedIsLinear(t *testing.T) {
+	var p parkedSet
+	c := &Conn{}
+	const n = 20000
+	var abandoned []*parkedCommand
+	for i := range n {
+		pc := &parkedCommand{conn: c}
+		p.add(pc)
+		if i%2 == 0 {
+			pc.state.Store(parkAbandoned)
+			abandoned = append(abandoned, pc)
+		}
+	}
+	survivor := &parkedCommand{}
+	p.add(survivor) // unkeyed
+	gone := &parkedCommand{}
+	p.add(gone)
+	gone.state.Store(parkAbandoned)
+	abandoned = append(abandoned, gone)
+	start := time.Now()
+	p.prune(abandoned)
+	elapsed := time.Since(start)
+	if p.len() != n/2+1 || p.unkeyed != survivor || survivor.next != nil {
+		t.Fatal("prune kept", p.len(), "want", n/2+1)
+	}
+	for pc := p.byConn[c]; pc != nil; pc = pc.next {
+		if pc.state.Load() == parkAbandoned {
+			t.Fatal("an abandoned command stayed parked")
+		}
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatal("prune took", elapsed)
+	}
+}
+
+// A stopped owner releases its parked commands, and refuses abandonments
+// after its last turn, so a retained UDPServer holds none.
+func TestStoppedOwnerReleasesParked(t *testing.T) {
+	s := testUDPServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var runs atomic.Int32
+	done := make(chan error, 1)
+	go func() { done <- s.Wait(ctx, func(*ServerEndpoint) (bool, error) { runs.Add(1); return false, nil }) }()
+	for runs.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrEndpointClosed) {
+		t.Fatal(err)
+	}
+	<-s.Done()
+	if s.parked.len() != 0 {
+		t.Fatal("a stopped owner kept parked commands", s.parked.len())
+	}
+	s.abandon(&parkedCommand{})
+	s.nudgeMu.Lock()
+	n := len(s.abandoned)
+	s.nudgeMu.Unlock()
+	if n != 0 {
+		t.Fatal("a stopped owner accepted an abandoned command")
+	}
+}
