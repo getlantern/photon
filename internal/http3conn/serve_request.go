@@ -84,6 +84,7 @@ func ServeRequest(parent context.Context, stream ServerRequestStream, config Ser
 		return err
 	}
 	ctx, cancel := context.WithCancelCause(parent)
+	cancel = ancestorCauseFirst(cancel, parent)
 	task := &requestTask{ctx: ctx, stream: stream, abort: config.Abort, cancel: cancel}
 	datagrams, _ := stream.(*DatagramStream)
 	if datagrams != nil {

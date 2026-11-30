@@ -85,6 +85,7 @@ func (s *Session) ServeRequests(parent context.Context, acceptor RequestAcceptor
 	s.servingRequests = true
 	s.requestsMu.Unlock()
 	ctx, cancel := context.WithCancelCause(s.ctx)
+	cancel = ancestorCauseFirst(cancel, parent, s.ctx)
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(parent, func() { defer close(interrupted); cancel(context.Cause(parent)); s.cancel(context.Cause(parent)) })
 	if parent.Err() != nil {
