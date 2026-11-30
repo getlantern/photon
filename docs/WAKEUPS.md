@@ -56,6 +56,8 @@ A command that can't complete yet (`WaitConn` returning not ready) now parks on 
 
 Expected effect on the RPC call: about 6–10 fewer handoffs (no resubmits, no spurious accept cycles).
 
+**Delivered** (`internal/transport/parked_commands.go`). Commands park per connection, as waits were keyed before, rather than per purpose. A parked command that isn't ready runs again on the owner without waking its goroutine, so a spurious re-run now costs owner CPU, not handoffs. That takes most of the benefit purpose keys were for. Phase B also takes the main parked waiter, Read, off the owner. Purpose keys stay available if a connection with many parked commands shows owner time in re-runs. Measured: 31 → 18 goroutine wakeups per RPC call (trace), and RPC CPU 155–159 → 127–138 µs per call.
+
 ### Phase B: asynchronous reads
 
 `Read` copies out of a per-stream read buffer without the owner, as quic-go's does:

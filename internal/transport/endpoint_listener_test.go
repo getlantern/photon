@@ -136,17 +136,34 @@ func TestCloseListenerWakesAccept(t *testing.T) {
 	s := testUDPServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	waiting, err := s.invoke(ctx, func(e *ServerEndpoint) error { _, _, err := e.Accept(); return err }, false)
-	if !errors.Is(err, ErrAcceptWouldBlock) {
-		t.Fatal(err)
-	}
+	// An accept parked on the owner must complete when the listener closes.
+	waiting := make(chan error, 1)
+	parked := make(chan struct{})
+	go func() {
+		waiting <- s.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
+			_, _, err := e.Accept()
+			if errors.Is(err, ErrAcceptWouldBlock) {
+				select {
+				case <-parked:
+				default:
+					close(parked)
+				}
+				return false, nil
+			}
+			return true, err
+		})
+	}()
+	<-parked
 	result := make(chan error, 1)
 	go func() { _, _, err := s.Accept(ctx); result <- err }()
 	if err := s.Do(ctx, func(e *ServerEndpoint) error { e.CloseListener(time.Now()); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-waiting.changed:
+	case err := <-waiting:
+		if !errors.Is(err, ErrListenerClosed) {
+			t.Fatal("parked accept after listener close", err)
+		}
 	case <-ctx.Done():
 		t.Fatal("listener close did not notify waiting accept")
 	}

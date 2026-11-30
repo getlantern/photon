@@ -21,10 +21,12 @@ type serverCommand struct {
 	// that connection's waiters (and unkeyed ones).
 	conn  *Conn
 	reply chan serverResult
+	// park, when set, makes this a WaitConn command: not ready, it is parked
+	// on the owner and run again on activity, not returned to its goroutine.
+	park *parkedCommand
 }
 type serverResult struct {
-	err     error
-	changed <-chan struct{}
+	err error
 }
 
 // A buffer belongs to exactly one reader or queued datagram until the owner
@@ -75,9 +77,12 @@ type UDPServer struct {
 	shardIndex             int
 	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
 	nudgeMu                sync.Mutex
-	nudged                 []*Conn        // connections writers asked to drain (Nudge)
-	nudgedSet              map[*Conn]bool // members of nudged, so a burst of writes lists a connection once
-	nudge                  chan struct{}  // one slot: wakes the owner for nudged
+	nudged                 []*Conn          // connections writers asked to drain (Nudge)
+	nudgedSet              map[*Conn]bool   // members of nudged, so a burst of writes lists a connection once
+	nudge                  chan struct{}    // one slot: wakes the owner for nudged and abandoned
+	abandoned              []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
+	parkStopped            bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
+	parked                 parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu               sync.Mutex
 	packets                chan receivedUDP
 	resetReturns           *resetReturnMailbox
@@ -395,26 +400,35 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	defer s.endpoint.Close()
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Only blocked operations need a notification channel. Registration and
-	// signaling both happen on this goroutine, so a wakeup cannot race registration.
+	// Blocked WaitConn operations stay on this goroutine as parked commands
+	// (parked_commands.go) and run again when activity might let them
+	// progress; each replies once, when it completes, so its goroutine wakes
+	// once. Parking and re-running both happen here, so activity can't race
+	// parking.
 	//
-	// Unkeyed waiters (accepts, dials, migrations) share changed and wake on any
-	// activity. A waiter keyed to a connection (stream, datagram and handshake
-	// waits) parks on that connection's channel in connChanged and wakes only
-	// when the connection had activity: a datagram it processed or sent, a due
-	// timer, or a command keyed to it. Events this loop can't attribute to one
-	// connection wake everyone, as all events once did. Without the keying, one
-	// packet woke every blocked goroutine on every connection, so a server's
-	// cost per event grew with its connection count.
-	var changed chan struct{}
-	connChanged := make(map[*Conn]chan struct{})
+	// Unkeyed commands (dials, migrations, and waits whose connection has
+	// ended) run again on any activity. A command keyed to a connection
+	// (stream, datagram and handshake waits) runs again only when the
+	// connection had activity: a datagram it processed or sent, a due timer,
+	// or a command keyed to it. Events this loop can't attribute to one
+	// connection re-run everything.
+	parked := &s.parked
 	dirty := make(map[*Conn]struct{})
-	// activity records a change unkeyed waiters might care about since the last
-	// signal, so a datagram that changed nothing wakes no one at all.
+	// Runs before done closes, so waiters released by done find it cleared.
+	// Connections the owner marked dirty without a signal to clear them (the
+	// last socket failing removes them as it exits) go too: the endpoint's
+	// onRemove captures dirty. The endpoint's own Close runs after this, and
+	// with nothing parked its removals mark nothing.
+	defer func() {
+		s.stopParking()
+		clear(dirty)
+	}()
+	// activity records a change unkeyed commands might care about since the
+	// last signal, so a datagram that changed nothing re-runs nothing.
 	wakeAll, activity := false, false
 	touchKeyed := func(c *Conn) {
 		if c != nil {
-			if _, waiting := connChanged[c]; waiting {
+			if parked.has(c) {
 				dirty[c] = struct{}{}
 			}
 			// Activity can free what parked staged writes wait for (credit,
@@ -428,36 +442,75 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		activity = true
 		touchKeyed(c)
 	}
-	signal := func() {
-		if changed != nil && (activity || wakeAll) {
-			close(changed)
-			changed = nil
+	// attempt runs a WaitConn command and settles it: completed, it replies;
+	// not ready, it stays parked unless its goroutine gave up meanwhile. A
+	// completion is activity for the command's connection, as before.
+	attempt := func(pc *parkedCommand) {
+		err := pc.ctx.Err()
+		ran := err == nil
+		if ran {
+			err = pc.run(s.endpoint)
 		}
-		activity = false
-		if wakeAll {
-			for c, ch := range connChanged {
-				close(ch)
-				delete(connChanged, c)
+		if errors.Is(err, errOperationWouldBlock) {
+			if pc.state.CompareAndSwap(parkRunning, parkParked) {
+				parked.add(pc)
+				return
 			}
-			clear(dirty)
-			wakeAll = false
+			pc.state.Store(parkAbandoned)
+			pc.reply <- serverResult{err: errParkCancelled}
 			return
 		}
-		for c := range dirty {
-			close(connChanged[c])
-			delete(connChanged, c)
-			delete(dirty, c)
+		// Only a command that ran can have changed anything.
+		if ran {
+			if pc.conn != nil {
+				touch(pc.conn)
+			} else {
+				wakeAll = true
+			}
+		}
+		pc.state.Store(parkDone)
+		pc.reply <- serverResult{err: err}
+	}
+	// signal re-runs the parked commands the recorded activity concerns, until
+	// the completions it causes concern no more.
+	signal := func() {
+		for {
+			var due *parkedCommand
+			if wakeAll {
+				due = parked.takeAll()
+				clear(dirty)
+				wakeAll = false
+			} else {
+				if activity {
+					due = parked.takeUnkeyed()
+				}
+				for c := range dirty {
+					due = join(parked.take(c), due)
+					delete(dirty, c)
+				}
+			}
+			activity = false
+			if due == nil {
+				return
+			}
+			for pc := due; pc != nil; {
+				next := pc.next
+				pc.next = nil
+				// One its goroutine abandoned is dropped unrun.
+				if pc.state.CompareAndSwap(parkParked, parkRunning) {
+					attempt(pc)
+				}
+				pc = next
+			}
 		}
 	}
 	broadcast := func() { wakeAll = true; signal() }
-	defer broadcast()
-	// A removed connection's waiters must see its end, whatever removed it.
+	// A removed connection's parked commands must see its end, whatever
+	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
-		if ch := connChanged[c]; ch != nil {
-			close(ch)
-			delete(connChanged, c)
+		if parked.has(c) {
+			dirty[c] = struct{}{}
 		}
-		delete(dirty, c)
 		// One last drain lets the connection discard what is still staged
 		// and wake its writers: nothing else will drain it again.
 		drains.add(c)
@@ -474,6 +527,9 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			return
 		}
 		s.takeNudged(&drains)
+		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {
+			parked.prune(abandoned)
+		}
 		drainMore := drains.runDrains(touch)
 		// Bound each send batch so a busy connection cannot starve commands/input.
 		more := drainMore
@@ -588,6 +644,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			s.endpoint.router.applyForwardUpdates()
 			broadcast()
 		case cmd := <-s.commands:
+			if cmd.park != nil {
+				attempt(cmd.park)
+				signal()
+				break
+			}
 			err := cmd.ctx.Err()
 			if err == nil {
 				err = cmd.run(s.endpoint)
@@ -600,23 +661,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 					}
 				}
 			}
-			var wait <-chan struct{}
-			if errors.Is(err, errOperationWouldBlock) || errors.Is(err, ErrAcceptWouldBlock) {
-				if cmd.conn != nil && !cmd.conn.closed && cmd.conn.err == nil {
-					ch := connChanged[cmd.conn]
-					if ch == nil {
-						ch = make(chan struct{})
-						connChanged[cmd.conn] = ch
-					}
-					wait = ch
-				} else {
-					if changed == nil {
-						changed = make(chan struct{})
-					}
-					wait = changed
-				}
-			}
-			cmd.reply <- serverResult{err: err, changed: wait}
+			cmd.reply <- serverResult{err: err}
 		case now := <-wake:
 			activity = true
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
@@ -807,7 +852,7 @@ func (s *UDPServer) Wait(ctx context.Context, run func(*ServerEndpoint) (ready b
 // sees activity it can't attribute; not on every other connection's activity.
 // A nil c is Wait.
 func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpoint) (ready bool, err error)) error {
-	cmd := serverCommand{ctx: ctx, notify: true, conn: c, reply: make(chan serverResult, 1),
+	pc := &parkedCommand{ctx: ctx, conn: c, reply: make(chan serverResult, 1),
 		run: func(e *ServerEndpoint) error {
 			ready, err := run(e)
 			if err != nil {
@@ -819,20 +864,22 @@ func (s *UDPServer) WaitConn(ctx context.Context, c *Conn, run func(*ServerEndpo
 			return nil
 		},
 	}
-	for {
-		// Each retry follows receipt of the previous reply. A closed endpoint
-		// ends this Wait, so its private channel cannot reach another operation.
-		result, err := s.submit(cmd)
-		if !errors.Is(err, errOperationWouldBlock) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.done:
-			return ErrEndpointClosed
-		case <-result.changed:
-		}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return ErrEndpointClosed
+	case s.commands <- serverCommand{ctx: ctx, conn: c, park: pc}:
+	}
+	// The owner replies once, when the operation completes; while it waits
+	// it stays parked there.
+	select {
+	case r := <-pc.reply:
+		return r.err
+	case <-s.done:
+		return s.awaitReply(pc)
+	case <-ctx.Done():
+		return s.cancelParked(pc)
 	}
 }
 func (s *UDPServer) Accept(ctx context.Context) (*Conn, netip.AddrPort, error) {

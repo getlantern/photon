@@ -199,52 +199,53 @@ func TestDedicatedClientRuntimeShutdown(t *testing.T) {
 	}
 }
 
-func TestUDPServerLazyNotifications(t *testing.T) {
+// Blocked waits park on the owner: a parked command's own failed check is not
+// activity, so blocked commands don't re-run each other; a completed command
+// re-runs them, and one that becomes ready replies; shutdown releases the
+// rest.
+func TestUDPServerParkedCommands(t *testing.T) {
 	s := testUDPServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	invoke := func(outcome error, notify bool) serverResult {
-		t.Helper()
-		result, err := s.invoke(ctx, func(*ServerEndpoint) error { return outcome }, notify)
-		if !errors.Is(err, outcome) {
-			t.Fatal(err)
-		}
-		return result
+	var runsA, runsB atomic.Int32
+	var readyA atomic.Bool
+	parkedA, parkedB := make(chan struct{}), make(chan struct{})
+	doneA, doneB := make(chan error, 1), make(chan error, 1)
+	wait := func(runs *atomic.Int32, ready *atomic.Bool, parked chan struct{}, done chan error) {
+		done <- s.Wait(ctx, func(*ServerEndpoint) (bool, error) {
+			if runs.Add(1) == 1 {
+				close(parked)
+			}
+			return ready != nil && ready.Load(), nil
+		})
 	}
-	if got := invoke(nil, true).changed; got != nil {
-		t.Fatal("successful command subscribed to notifications")
+	go wait(&runsA, &readyA, parkedA, doneA)
+	<-parkedA
+	go wait(&runsB, nil, parkedB, doneB)
+	<-parkedB
+	// B's failed first check must not have re-run A.
+	if err := s.Do(ctx, func(*ServerEndpoint) error { return nil }); err != nil {
+		t.Fatal(err)
 	}
-	first := invoke(errOperationWouldBlock, true).changed
-	accept := invoke(ErrAcceptWouldBlock, false).changed
-	if first == nil || accept != first {
-		t.Fatal("blocked operations must share the current notification")
-	}
-	select {
-	case <-first:
-		t.Fatal("blocked operations woke each other")
-	default:
-	}
-	invoke(nil, true)
-	select {
-	case <-first:
-	default:
-		t.Fatal("completed command failed to wake registered operations")
-	}
-	next := invoke(errOperationWouldBlock, true).changed
-	if next == nil || next == first {
-		t.Fatal("new waiter needs a fresh notification")
+	if runsA.Load() != 2 || runsB.Load() != 2 {
+		t.Fatal("parked commands not re-run exactly once by a completed command", runsA.Load(), runsB.Load())
 	}
 	select {
-	case <-next:
-		t.Fatal("new notification already closed")
+	case err := <-doneA:
+		t.Fatal("a command that isn't ready replied", err)
 	default:
+	}
+	readyA.Store(true)
+	if err := s.Do(ctx, func(*ServerEndpoint) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-doneA; err != nil {
+		t.Fatal("a ready parked command", err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-next:
-	default:
-		t.Fatal("shutdown failed to wake registered operation")
+	if err := <-doneB; !errors.Is(err, ErrEndpointClosed) {
+		t.Fatal("shutdown left a parked command waiting", err)
 	}
 }
