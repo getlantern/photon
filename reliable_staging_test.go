@@ -7,6 +7,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/transport"
 )
 
 // partialResetPair is asyncPair with partial reset negotiated as given: the
@@ -301,5 +303,68 @@ func TestBoundaryInsideOneCommit(t *testing.T) {
 	}
 	if staged(tx) {
 		t.Fatal("staging retained after the stream completed")
+	}
+}
+
+// A Write or Close racing CancelWrite, between its recording the reset and
+// ending the send context, stages nothing past the truncated prefix and
+// reports the cancellation. (The reset is recorded by hand: the window is
+// narrow.)
+func TestNoStagingPastPendingReset(t *testing.T) {
+	c, _ := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &tx.SendStream.conn.staging
+	st.mu.Lock()
+	tx.st.reset = &pendingReset{code: 5}
+	st.mu.Unlock()
+	t.Cleanup(func() {
+		st.mu.Lock()
+		tx.st.reset = nil
+		st.mu.Unlock()
+	})
+	var ended *StreamError
+	if n, err := tx.Write([]byte("late")); n != 0 || !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("Write racing CancelWrite", n, err)
+	}
+	if err := tx.Close(); !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("Close racing CancelWrite", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if tx.st.buf != nil || tx.st.finRequested {
+		t.Fatal("staged past a pending reset")
+	}
+}
+
+// A drain that only applies a boundary, committing nothing, reports the
+// change, so a WaitAcknowledged parked on the connection wakes for it.
+func TestBoundaryOnlyDrainReportsChange(t *testing.T) {
+	c, _ := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &c.staging
+	st.mu.Lock()
+	tx.st.hasBoundary = true // nothing staged: the boundary covers committed bytes
+	st.markDirtyLocked(tx.SendStream)
+	st.mu.Unlock()
+	var used int
+	var changed bool
+	if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		used, _, _, changed = c.drainStaged(drainStreamTurn)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if used != 0 || !changed || tx.stagedPending() {
+		t.Fatal("boundary-only drain", used, changed, tx.stagedPending())
 	}
 }

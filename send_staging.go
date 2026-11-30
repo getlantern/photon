@@ -51,6 +51,9 @@ type connStaging struct {
 	dirty      []*SendStream // runnable, in the order marked
 	parked     []*SendStream // waiting on credit or send-queue room
 	registered bool          // owner only: drainStaged is registered
+	// changed records, for the current drain, a change waiters observe that
+	// committed nothing: a boundary applied or staging discarded. Owner only.
+	changed bool
 	// ended is set by the drain that finds the connection ended. Writers
 	// check it in the same critical section that stages, so nothing is staged
 	// after that last drain, which nothing would ever discard.
@@ -119,10 +122,12 @@ func (s *SendStream) stagedPending() bool {
 }
 
 // discardStagedLocked drops s's staged bytes and FIN, releasing their room.
+// Call it on the owner.
 func (c *connStaging) discardStagedLocked(s *SendStream) {
 	if !s.pendingLocked() {
 		return
 	}
+	c.changed = true
 	s.st.buf, s.st.finRequested = s.st.buf[:0], false
 	s.st.boundary, s.st.hasBoundary, s.st.reset = 0, false, nil
 	s.releaseStagingLocked()
@@ -142,8 +147,10 @@ func (c *Conn) registerDrain() {
 // order they were marked, and retries parked ones, within budget. It also
 // keeps the clock of each pending reliable reset blocked on the peer's credit,
 // and the connection's drain wake for the earliest of them to expire.
-func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
+func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 	st := &c.staging
+	st.changed = false
+	defer func() { changed = st.changed }()
 	if c.raw.Err() != nil {
 		// The connection has ended: nothing staged can be sent. Release it
 		// all and wake its writers, so a retained Conn holds no buffers.
@@ -158,7 +165,7 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 		st.dirty, st.parked = nil, nil
 		st.mu.Unlock()
 		c.raw.SetDrainWake(time.Time{})
-		return 0, false, false
+		return 0, false, false, false
 	}
 	st.mu.Lock()
 	work := make([]*SendStream, 0, len(st.dirty)+len(st.parked))
@@ -183,7 +190,7 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 			st.mu.Unlock()
 			// Streams not reached keep the wake already set.
 			c.raw.SetDrainWake(earlier(wake, c.raw.DrainWake()))
-			return used, true, len(st.parked) != 0
+			return used, true, len(st.parked) != 0, false
 		}
 		n, runnable, blocked := c.drainStream(s, min(drainStreamTurn, budget-used))
 		used += n
@@ -203,7 +210,7 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 	st.mu.Lock()
 	parked = len(st.parked) != 0
 	st.mu.Unlock()
-	return used, more, parked
+	return used, more, parked, false
 }
 
 // earlier returns the earlier of two times, either of which may be zero
@@ -282,6 +289,7 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 			err := c.raw.SetReliableBoundary(s.id)
 			st.mu.Lock()
 			s.st.hasBoundary = false
+			st.changed = true
 			if reset != nil {
 				s.st.reset = nil
 				st.discardStagedLocked(s)
@@ -369,8 +377,8 @@ func (s *SendStream) resetPending() bool {
 	return s.st.reset != nil
 }
 
-// writeStaged is Write for streams that stage (see syncWrites): it stages what
-// fits, nudges the owner, and waits only for room.
+// writeStaged is Write for writes under largeWrite: it stages what fits,
+// nudges the owner, and waits only for room.
 func (s *SendStream) writeStaged(p []byte) (int, error) {
 	if err := s.deadline.run(s.gate.acquire); err != nil {
 		return 0, s.preferEnded(err)
@@ -398,6 +406,10 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 			if st.ended {
 				st.mu.Unlock()
 				return s.connectionEnded()
+			}
+			if err := s.resetErrorLocked(); err != nil {
+				st.mu.Unlock()
+				return err
 			}
 			room := streamStagingCap - len(s.st.buf)
 			added := 0
@@ -435,7 +447,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 	return total, s.preferEnded(s.conn.connectionError(err))
 }
 
-// closeStaged is Close for streams that stage: it requests FIN after staged
+// closeStaged is Close: it requests FIN after staged
 // bytes, marks the stream dirty even if nothing else is staged (the owner
 // drains only dirty streams), and ends the send context at once.
 func (s *SendStream) closeStaged() error {
@@ -467,6 +479,10 @@ func (s *SendStream) closeStaged() error {
 		st.mu.Unlock()
 		return s.connectionEnded()
 	}
+	if err := s.resetErrorLocked(); err != nil {
+		st.mu.Unlock()
+		return err
+	}
 	s.st.finRequested = true
 	st.markDirtyLocked(s)
 	st.mu.Unlock()
@@ -486,4 +502,15 @@ func (s *SendStream) connectionEnded() error {
 		return err
 	}
 	return s.conn.connectionError(transport.ErrEndpointClosed)
+}
+
+// resetErrorLocked returns the cancellation of a CancelWrite waiting for its
+// prefix, or nil. CancelWrite records the reset before it ends the send
+// context, so a Write or Close racing it sees one or the other and never
+// stages past the truncated prefix.
+func (s *SendStream) resetErrorLocked() error {
+	if r := s.st.reset; r != nil {
+		return &StreamError{StreamID: StreamID(s.id), ErrorCode: StreamErrorCode(r.code)}
+	}
+	return nil
 }

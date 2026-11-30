@@ -13,15 +13,15 @@ func TestDrainQueueTurnBudget(t *testing.T) {
 	for i := range conns {
 		c := &Conn{}
 		i := i
-		c.SetDrain(func(budget int) (int, bool, bool) {
+		c.SetDrain(func(budget int) (int, bool, bool, bool) {
 			calls = append(calls, i)
 			switch i {
 			case 0:
-				return drainTurnBudget / 2, false, false // finishes
+				return drainTurnBudget / 2, false, false, false // finishes
 			case 1:
-				return drainTurnBudget / 2, true, false // budget cut it short
+				return drainTurnBudget / 2, true, false, false // budget cut it short
 			default:
-				return 0, false, true // parked: committed nothing
+				return 0, false, true, false // parked: committed nothing
 			}
 		})
 		conns[i] = c
@@ -60,7 +60,7 @@ func TestDrainQueueTurnBudget(t *testing.T) {
 func TestNudgeListsConnectionOnce(t *testing.T) {
 	s := &UDPServer{nudge: make(chan struct{}, 1)}
 	c := &Conn{}
-	c.SetDrain(func(int) (int, bool, bool) { return 0, false, false })
+	c.SetDrain(func(int) (int, bool, bool, bool) { return 0, false, false, false })
 	for range 1000 {
 		s.Nudge(c)
 	}
@@ -75,5 +75,20 @@ func TestNudgeListsConnectionOnce(t *testing.T) {
 	s.Nudge(c)
 	if len(s.nudged) != 1 {
 		t.Fatal("a nudge after the owner took the list was lost")
+	}
+}
+
+// A drain that commits nothing but changes what waiters observe (a boundary
+// applied, staging discarded) is activity: a waiter parked on the connection
+// must wake.
+func TestDrainChangeIsActivity(t *testing.T) {
+	var q drainQueue
+	c := &Conn{}
+	c.SetDrain(func(int) (int, bool, bool, bool) { return 0, false, false, true })
+	q.add(c)
+	var touched []*Conn
+	q.runDrains(func(c *Conn) { touched = append(touched, c) })
+	if len(touched) != 1 {
+		t.Fatal("a drain that changed state woke no one")
 	}
 }

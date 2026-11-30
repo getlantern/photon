@@ -6,9 +6,11 @@ import "time"
 // (docs/ASYNC_WRITES.md). It runs on the connection's owner and may commit at
 // most budget bytes. It reports how many it committed, whether runnable work
 // remains that the budget cut short (served again on the owner's next turn),
-// and whether work remains that is parked: blocked on flow-control credit or
-// send-queue room, and so worth retrying only after activity on the connection.
-type DrainFunc func(budget int) (used int, more, parked bool)
+// whether work remains that is parked: blocked on flow-control credit or
+// send-queue room, and so worth retrying only after activity on the connection,
+// and whether it changed state that waiters observe although it committed
+// nothing (a reliable boundary applied, staging discarded).
+type DrainFunc func(budget int) (used int, more, parked, changed bool)
 
 // drainTurnBudget bounds the bytes one owner turn drains across all
 // connections, as the send pass bounds datagrams, so a burst of writers can't
@@ -76,10 +78,10 @@ func (s *UDPServer) takeNudged(q *drainQueue) {
 }
 
 // runDrains runs queued drains within one turn's budget, in order. touch
-// reports a drain that committed bytes as activity on its connection; a drain
-// that committed nothing changed nothing and wakes no one, so a parked
-// connection can't re-queue itself and spin the owner. It reports whether
-// work remains for another turn.
+// reports a drain that committed bytes, or changed what waiters observe, as
+// activity on its connection; a drain that did neither wakes no one, so a
+// parked connection can't re-queue itself and spin the owner. It reports
+// whether work remains for another turn.
 func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 	budget := drainTurnBudget
 	order := q.order
@@ -101,9 +103,9 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 		// Cleared first: a parked connection is re-queued by activity only if
 		// this drain leaves it parked again.
 		c.drainParked = false
-		used, more, parked := c.drain(budget)
+		used, more, parked, changed := c.drain(budget)
 		budget -= used
-		if used > 0 {
+		if used > 0 || changed {
 			touch(c)
 		}
 		c.drainParked = parked
