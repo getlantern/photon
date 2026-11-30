@@ -577,9 +577,9 @@ func TestResetPendingClockPauses(t *testing.T) {
 
 // After Close the FIN can be committed and not yet acknowledged; a boundary
 // set then, and a CancelWrite that reaches the owner before the boundary is
-// applied, still protect every byte before it. The whole sequence runs in
-// one owner turn, before anything is even sent, so the FIN is committed and
-// unacknowledged by construction, and the reset must carry the header as its
+// applied, still protect every byte before it. The whole sequence, from the
+// Write on, runs in one owner turn, before anything is even sent, so the FIN
+// is committed and unacknowledged by construction, and the reset must carry the header as its
 // reliable size.
 func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 	ct, st := dialTLS(t)
@@ -605,13 +605,17 @@ func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 		t.Fatal(err)
 	}
 	header := bytes.Repeat([]byte("h"), 200)
-	if _, err := tx.Write(header); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		// Staged inside the owner's turn: a Write and Close made before it
+		// could be drained, sent and even acknowledged first, completing the
+		// stream, and the engine rightly ignores a boundary on a complete
+		// stream. Both only stage and nudge, so they don't need the owner.
+		if _, err := tx.Write(header); err != nil {
+			return err
+		}
+		if err := tx.Close(); err != nil {
+			return err
+		}
 		c.drainStream(tx.SendStream, drainStreamTurn)
 		if c.raw.SendError(tx.SendStream.id) == nil {
 			return errors.New("header and FIN not committed")
