@@ -325,3 +325,73 @@ func TestFailedClaimFailsReads(t *testing.T) {
 		t.Fatal("a read on a failed claim kept waiting")
 	}
 }
+
+// A parked OpenStreamSync gets the slot the peer's MAX_STREAMS frees, ahead
+// of opens racing for it: claims decline while an open is parked, so the
+// owner's retry of the waiter, in the same turn as the frame, wins.
+func TestParkedOpenWinsFreedSlot(t *testing.T) {
+	for round := range 20 {
+		c, s := readPair(t, &Config{MaxIncomingStreams: 1})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		first, err := c.OpenStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parked := make(chan StreamID, 1)
+		go func() {
+			tx, err := c.OpenStreamSync(ctx)
+			if err != nil {
+				t.Error(err)
+				parked <- 0
+				return
+			}
+			parked <- tx.StreamID()
+		}()
+		for {
+			o := &c.opens[0]
+			o.mu.Lock()
+			w := o.waiting
+			o.mu.Unlock()
+			if w == 1 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		// Opens racing for the slot from here on.
+		stop := make(chan struct{})
+		raced := make(chan StreamID, 1)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					raced <- 0
+					return
+				default:
+				}
+				if tx, err := c.OpenStream(); err == nil {
+					raced <- tx.StreamID()
+					return
+				}
+			}
+		}()
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rx, err := s.AcceptStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadAll(rx); err != nil {
+			t.Fatal(err)
+		}
+		rx.Close()
+		if id := <-parked; id != 4 {
+			t.Fatal("round", round, "the parked open got", id)
+		}
+		close(stop)
+		if id := <-raced; id != 0 && id < 4 {
+			t.Fatal("round", round, "a racing open got", id)
+		}
+		cancel()
+	}
+}

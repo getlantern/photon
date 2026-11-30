@@ -804,8 +804,14 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 		return true, err
 	}
 	if !accept {
+		if wait && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if h := c.claimOpen(uni); h != nil {
 			return h, nil
+		}
+		if wait {
+			defer c.parkOpen(uni)()
 		}
 	}
 	var err error

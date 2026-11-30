@@ -16,6 +16,11 @@ type localOpens struct {
 	opened  uint64          // streams of this direction opened, by either path
 	pending []*streamHandle // claimed, for the owner to create
 	spare   []*streamHandle // owner only: the array createClaimed swaps in, reused
+	// waiting counts OpenStreamSync calls parked on the owner. While any
+	// are, claims decline, so a slot MAX_STREAMS frees goes to the waiters
+	// first, in the owner's turn, not to a later open that claims it before
+	// their retry runs.
+	waiting int
 }
 
 func directionIndex(uni bool) int {
@@ -39,7 +44,7 @@ func (c *Conn) installOpens() {
 func (c *Conn) claimOpen(uni bool) *streamHandle {
 	o := &c.opens[directionIndex(uni)]
 	o.mu.Lock()
-	if o.opened >= c.raw.OpenableStreams(uni) {
+	if o.waiting != 0 || o.opened >= c.raw.OpenableStreams(uni) {
 		o.mu.Unlock()
 		return nil
 	}
@@ -58,6 +63,20 @@ func (c *Conn) claimOpen(uni bool) *streamHandle {
 	o.mu.Unlock()
 	c.server.Nudge(c.raw)
 	return h
+}
+
+// parkOpen counts an OpenStreamSync waiting on the owner until the returned
+// function is called.
+func (c *Conn) parkOpen(uni bool) func() {
+	o := &c.opens[directionIndex(uni)]
+	o.mu.Lock()
+	o.waiting++
+	o.mu.Unlock()
+	return func() {
+		o.mu.Lock()
+		o.waiting--
+		o.mu.Unlock()
+	}
 }
 
 // createClaimed creates every claimed stream. The owner runs it before each
