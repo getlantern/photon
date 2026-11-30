@@ -39,7 +39,9 @@ func (c *Conn) releaseTransportBuffers() {
 	c.baseMTUChallenge = nil
 	c.onHandshakeComplete, c.onHandshakeConfirmed = nil, nil
 	c.discardEarlyKeys()
-	clear(c.payloadScratch[:])
+	if c.payloadScratch != nil {
+		clear(c.payloadScratch[:])
+	}
 	clear(c.decodeScratch)
 	c.decodeScratch = nil
 	for _, buffer := range c.sendBuffers {

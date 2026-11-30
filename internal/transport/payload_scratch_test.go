@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"io"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -63,8 +64,35 @@ func TestPacketAndRetransmissionOwnPayload(t *testing.T) {
 			}
 		}
 		client.Close()
-		if client.payloadScratch != [defaultPathMTUCeiling]byte{} {
+		if client.payloadScratch != nil && *client.payloadScratch != [defaultPathMTUCeiling]byte{} {
 			t.Fatal("scratch retained on close")
 		}
+	}
+}
+
+// An endpoint lends its connections one payload scratch, as it does seal
+// storage; a connection outside an endpoint makes its own when it first
+// builds a packet.
+func TestEndpointLendsPayloadScratch(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	if client.payloadScratch != nil {
+		t.Fatal("a standalone connection made its scratch before use")
+	}
+	drivePair(t, client, server, false, false)
+	own := client.payloadScratch
+	if own == nil {
+		t.Fatal("a standalone connection has no scratch after sending")
+	}
+	own[0] = 0xee // plaintext left by an earlier packet
+	e, err := NewClientEndpoint(client, netip.MustParseAddrPort("192.0.2.1:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if client.payloadScratch != &e.payloadScratch {
+		t.Fatal("the endpoint didn't lend its scratch")
+	}
+	if *own != [defaultPathMTUCeiling]byte{} {
+		t.Fatal("the connection's own scratch was abandoned uncleared")
 	}
 }
