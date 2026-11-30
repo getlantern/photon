@@ -344,3 +344,27 @@ func TestCloseKeepsUnreadCompletedStream(t *testing.T) {
 		t.Fatal("reading it after the close", n, err)
 	}
 }
+
+// Closing drops the buffered prefix of a stream that hadn't completed: it can
+// no longer be read to its end, reads of it fail with the connection's error
+// as before, and the application's handle doesn't keep it.
+func TestCloseDiscardsIncompleteStream(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, []byte("partial"), false); n != 7 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	if accepted, err := server.AcceptStream(true); err != nil || accepted != id {
+		t.Fatal(accepted, err)
+	}
+	r := server.StreamReceive(id)
+	server.Close()
+	if n, err, _, _ := r.ReadWait(make([]byte, 8), false); n != 0 || !errors.Is(err, stream.ErrWouldBlock) {
+		t.Fatal("an incomplete stream kept its buffered data past the close", n, err)
+	}
+}

@@ -120,11 +120,16 @@ func (c *Conn) retainCompletedReads() {
 			}
 			continue
 		}
-		// One still being read is retained; the read that drains it lists it
-		// (NoteRead), and CompleteRead then releases it.
+		// An incomplete one can't be read to its end now: drop its buffered
+		// prefix, as reads of it failed once the connection ended before,
+		// rather than leave it to the application's handle. Its reader gets
+		// the connection's error.
 		if !complete {
+			s.receive.Discard()
 			continue
 		}
+		// A complete one is retained; the read that drains it lists it
+		// (NoteRead), and CompleteRead then releases it.
 		if c.completedReads == nil {
 			c.completedReads = make(map[uint64]*streamState)
 		}
