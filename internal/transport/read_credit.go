@@ -192,11 +192,18 @@ func (c *Conn) CompleteRead(id uint64) bool {
 	if c.check() == nil || s == nil || s.receive == nil || !s.accepted || !s.receive.Drained() || (s.send != nil && !s.send.Complete()) {
 		return false
 	}
+	c.releaseDrained(id, s)
+	return true
+}
+
+// releaseDrained releases a stream the application has read to its end after
+// the connection ended: it leaves the stream set, so no later path releases it
+// again, and its release callback fires once.
+func (c *Conn) releaseDrained(id uint64, s *streamState) {
 	delete(c.streams.objects, id)
 	if s.onRelease != nil {
 		s.notifyRelease(c.readTerminalOf(id, s))
 	}
-	return true
 }
 
 // readTerminalOf is the error that ended reading a drained stream: EOF, or

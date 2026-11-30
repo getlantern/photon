@@ -183,6 +183,16 @@ func (r *Receive) PartialResetInfo() (final, code uint64, ok bool) {
 	return r.partialResetInfoLocked()
 }
 
+// Discard drops buffered data no read will take, once reading has ended
+// (Cancel) or the stream is being disposed of; terminal state is kept.
+// Owner only.
+func (r *Receive) Discard() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.data, r.present, r.buffered = nil, nil, 0
+	r.wakeLocked()
+}
+
 // Cancel makes every later read return err, as the application's CancelRead
 // does, and wakes a waiting reader. Owner only.
 func (r *Receive) Cancel(err error) {

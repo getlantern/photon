@@ -193,6 +193,13 @@ func TestDrainedStreamReleasedAfterConnectionEnds(t *testing.T) {
 // and FIN, accepted by the server with a release callback.
 func drainedPeerStream(t *testing.T, data string) (client, server *Conn, id uint64, released *error, fired *bool) {
 	t.Helper()
+	client, server, id, released, fired, _ = countedPeerStream(t, data)
+	return client, server, id, released, fired
+}
+
+// countedPeerStream is drainedPeerStream that also counts release callbacks.
+func countedPeerStream(t *testing.T, data string) (client, server *Conn, id uint64, released *error, fired *bool, calls *int) {
+	t.Helper()
 	client, server = testPair(t, wire.Version1, streamParameters())
 	drivePair(t, client, server, false, false)
 	id, err := client.OpenStream(true)
@@ -206,11 +213,11 @@ func drainedPeerStream(t *testing.T, data string) (client, server *Conn, id uint
 	if accepted, err := server.AcceptStream(true); err != nil || accepted != id {
 		t.Fatal(accepted, err)
 	}
-	released, fired = new(error), new(bool)
-	if err := server.AutoReleaseStream(id, func(err error) { *fired, *released = true, err }); err != nil {
+	released, fired, calls = new(error), new(bool), new(int)
+	if err := server.AutoReleaseStream(id, func(err error) { *calls++; *fired, *released = true, err }); err != nil {
 		t.Fatal(err)
 	}
-	return client, server, id, released, fired
+	return client, server, id, released, fired, calls
 }
 
 // A stream the application read to its end just before the peer closed, its
@@ -279,7 +286,7 @@ func TestLocalCloseKeepsCompletedReads(t *testing.T) {
 // completes the read itself; notes listed before then are completed as it
 // closes.
 func TestStopReadsHandlesEveryNote(t *testing.T) {
-	_, server, id, released, fired := drainedPeerStream(t, "last")
+	_, server, id, released, fired, calls := countedPeerStream(t, "last")
 	if n, err, _, _ := server.StreamReceive(id).ReadWait(make([]byte, 8), false); n != 4 || err != io.EOF {
 		t.Fatal(n, err)
 	}
@@ -290,8 +297,37 @@ func TestStopReadsHandlesEveryNote(t *testing.T) {
 	if !*fired || *released != io.EOF {
 		t.Fatal("a note listed before the connection closed wasn't completed", *fired, *released)
 	}
+	if *calls != 1 {
+		t.Fatal("the release callback fired", *calls, "times")
+	}
 	if server.NoteRead(id) {
 		t.Fatal("a note was accepted after the connection closed")
+	}
+}
+
+// Closing discards the buffered data of a stream whose reading was cancelled
+// before it completed: no read will take it, and the handle would keep it.
+func TestCloseDiscardsCancelledStream(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, []byte("never read"), false); n != 10 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	if accepted, err := server.AcceptStream(true); err != nil || accepted != id {
+		t.Fatal(accepted, err)
+	}
+	r := server.StreamReceive(id)
+	if err := server.CancelRead(id, 3); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if n, err := r.Peek(make([]byte, 1)); n != 0 || err == nil {
+		t.Fatal("a cancelled stream kept its buffered data past the close", n, err)
 	}
 }
 
