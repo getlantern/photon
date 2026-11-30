@@ -188,3 +188,67 @@ func TestDrainedStreamReleasedAfterConnectionEnds(t *testing.T) {
 		t.Fatal("the released stream stayed")
 	}
 }
+
+// drainedPeerStream opens a uni stream from client to server carrying data
+// and FIN, accepted by the server with a release callback.
+func drainedPeerStream(t *testing.T, data string) (client, server *Conn, id uint64, released *error, fired *bool) {
+	t.Helper()
+	client, server = testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(id, []byte(data), true); n != len(data) || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	if accepted, err := server.AcceptStream(true); err != nil || accepted != id {
+		t.Fatal(accepted, err)
+	}
+	released, fired = new(error), new(bool)
+	if err := server.AutoReleaseStream(id, func(err error) { *fired, *released = true, err }); err != nil {
+		t.Fatal(err)
+	}
+	return client, server, id, released, fired
+}
+
+// A stream the application read to its end just before the peer closed, its
+// read not yet accounted for, is released as draining begins: teardown then
+// clears it, and nothing would release it later.
+func TestDrainedStreamReleasedWhenPeerCloses(t *testing.T) {
+	_, server, id, released, fired := drainedPeerStream(t, "hello")
+	if n, err, _, _ := server.StreamReceive(id).ReadWait(make([]byte, 8), false); n != 5 || err != io.EOF {
+		t.Fatal(n, err)
+	}
+	server.NoteRead(id) // the owner hasn't run it yet
+	_ = server.beginDraining(&TransportError{Code: 0}, time.Unix(100, 0))
+	if !*fired || *released != io.EOF {
+		t.Fatal("a drained stream wasn't released as draining began", *fired, *released)
+	}
+}
+
+// CancelRead on completed receive storage kept after the connection ended
+// discards the unread bytes too, as on a live stream, rather than holding
+// them for as long as the application holds the stream.
+func TestCancelCompletedReadDiscards(t *testing.T) {
+	_, server, id, released, fired := drainedPeerStream(t, "unread bytes")
+	r := server.StreamReceive(id)
+	_ = server.beginDraining(&TransportError{Code: 0}, time.Unix(100, 0))
+	if server.completedReads[id] == nil {
+		t.Fatal("test needs the unread stream kept after the connection ended")
+	}
+	if err := server.CancelRead(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Drained() || r.Offset() != uint64(len("unread bytes")) {
+		t.Fatal("cancelling completed storage kept its unread bytes", r.Drained(), r.Offset())
+	}
+	var reset *StreamError
+	if _, err, _, _ := r.ReadWait(make([]byte, 4), false); !errors.As(err, &reset) || reset.ErrorCode != 5 {
+		t.Fatal("a read after the cancel", err)
+	}
+	if !*fired {
+		t.Fatal("the cancel didn't release the stream", *released)
+	}
+}

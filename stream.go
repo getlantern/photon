@@ -201,15 +201,14 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 		}
 		terminal := s.receiveContext.Done()
 		for {
+			// Every attempt, retries included, honours an expired deadline
+			// first: a read past it leaves buffered data alone.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var err error
 			var wait <-chan struct{}
-			var notify bool
-			n, err, wait, notify = s.recv.ReadWait(p, peek)
-			if notify {
-				s.conn.raw.NoteRead(s.id)
-				s.conn.server.Nudge(s.conn.raw)
-				s.conn.completeStoppedRead(s.id)
-			}
+			n, wait, err = s.readOnce(p, peek)
 			if !errors.Is(err, engineStream.ErrWouldBlock) {
 				return transport.ReceiveError(s.id, err)
 			}
@@ -226,7 +225,10 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 				}
 				terminal = nil
 			case <-s.conn.ctx.Done():
-				if n, err, _, _ = s.recv.ReadWait(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if n, _, err = s.readOnce(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
 					return transport.ReceiveError(s.id, err)
 				}
 				return s.conn.connectionError(transport.ErrEndpointClosed)
@@ -849,6 +851,18 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 	if s.cancelSend != nil {
 		s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
 	}
+}
+
+// readOnce is one attempt of read: it reads or peeks the receive state and,
+// when the read owes credit or found the stream drained, tells the owner.
+func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, error) {
+	n, err, wait, notify := s.recv.ReadWait(p, peek)
+	if notify {
+		s.conn.raw.NoteRead(s.id)
+		s.conn.server.Nudge(s.conn.raw)
+		s.conn.completeStoppedRead(s.id)
+	}
+	return n, wait, err
 }
 
 // completeStoppedRead releases a drained stream's completed receive storage

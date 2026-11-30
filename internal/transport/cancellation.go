@@ -56,7 +56,8 @@ func (c *Conn) CancelRead(id, code uint64) error {
 		}
 		delete(c.completedReads, id)
 		canceled := &StreamError{StreamID: StreamID(id), ErrorCode: StreamErrorCode(code)}
-		s.receive.Cancel(canceled) // the application's reads return it too
+		s.receive.Cancel(canceled)  // the application's reads return it too
+		s.receive.DiscardComplete() // and nothing unread is kept
 		if s.onRelease != nil {
 			s.notifyRelease(canceled)
 		}
