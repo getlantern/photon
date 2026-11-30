@@ -767,12 +767,22 @@ func TestTurnLimitedStreamKeepsItsPlace(t *testing.T) {
 	var once sync.Once
 	unhold := func() { once.Do(func() { close(release) }) }
 	defer unhold()
-	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
-		close(hold)
-		<-release
-		return nil
-	})
-	<-hold
+	held := make(chan error, 1)
+	go func() {
+		held <- c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+			close(hold)
+			<-release
+			return nil
+		})
+	}()
+	// DoConn may fail without running its callback: don't wait on hold then.
+	select {
+	case <-hold:
+	case err := <-held:
+		t.Fatal("holding the owner", err)
+	case <-ctx.Done():
+		t.Fatal("holding the owner", ctx.Err())
+	}
 	chunk := make([]byte, 2<<10)
 	for _, tx := range []*SendStream{a, b} {
 		for range 32 {
