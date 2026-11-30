@@ -413,9 +413,16 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	// or a command keyed to it. Events this loop can't attribute to one
 	// connection re-run everything.
 	parked := &s.parked
-	// Runs before done closes, so waiters released by done find it cleared.
-	defer s.stopParking()
 	dirty := make(map[*Conn]struct{})
+	// Runs before done closes, so waiters released by done find it cleared.
+	// Connections the owner marked dirty without a signal to clear them (the
+	// last socket failing removes them as it exits) go too: the endpoint's
+	// onRemove captures dirty. The endpoint's own Close runs after this, and
+	// with nothing parked its removals mark nothing.
+	defer func() {
+		s.stopParking()
+		clear(dirty)
+	}()
 	// activity records a change unkeyed commands might care about since the
 	// last signal, so a datagram that changed nothing re-runs nothing.
 	wakeAll, activity := false, false
