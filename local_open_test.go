@@ -395,3 +395,50 @@ func TestParkedOpenWinsFreedSlot(t *testing.T) {
 		cancel()
 	}
 }
+
+// A claim's nudge has the owner create the stream even with nothing written,
+// and claims pending when the connection ends are failed and dropped, not
+// retained with it.
+func TestClaimsCreatedWithoutWritesAndDroppedAtEnd(t *testing.T) {
+	c, _ := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for !tx.ReceiveStream.streamHandle.created() {
+		if ctx.Err() != nil {
+			t.Fatal("a claim with nothing written was never created")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Claims made with the owner held busy, then the connection closed.
+	busy, release := make(chan struct{}), make(chan struct{})
+	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		close(busy)
+		<-release
+		return nil
+	})
+	<-busy
+	for range 3 {
+		if _, err := c.OpenStream(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(release)
+	c.CloseWithError(0, "")
+	for {
+		o := &c.opens[0]
+		o.mu.Lock()
+		n := len(o.pending)
+		o.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatal("claims still pending after the connection ended:", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

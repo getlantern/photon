@@ -80,8 +80,9 @@ func (c *Conn) parkOpen(uni bool) func() {
 }
 
 // createClaimed creates every claimed stream. The owner runs it before each
-// command or wait for c (transport.Conn.SetPrepare), and the drain before
-// committing a stream not yet created (drainStream).
+// command or wait for c (transport.Conn.SetPrepare), at the start of each
+// drain, which a claim nudges, and before committing to a stream claimed
+// during a drain (drainStream).
 func (c *Conn) createClaimed() {
 	for d := range c.opens {
 		o := &c.opens[d]

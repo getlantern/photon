@@ -155,6 +155,11 @@ func (c *Conn) registerDrain() {
 // reset blocked on the peer's credit, and the connection's drain wake for the
 // earliest of them to expire.
 func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
+	// Create the streams claimed since the owner last did (local_open.go):
+	// a claim's nudge runs this drain for that, with or without bytes
+	// staged, and on an ended connection it fails them, so none is
+	// retained. drainStream checks again for claims made during the drain.
+	c.createClaimed()
 	st := &c.staging
 	st.changed = false
 	defer func() { changed = st.changed }()
