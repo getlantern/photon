@@ -8,7 +8,7 @@ import (
 // Peek fills dst without consuming data or changing terminal state. A short
 // result is returned only at EOF or the reliable boundary of a partial reset.
 // Incomplete requests leave dst unchanged and return ErrWouldBlock.
-func (r *Receive) Peek(dst []byte) (int, error) {
+func (r *Receive) peekLocked(dst []byte) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
 	}

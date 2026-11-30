@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -307,6 +308,10 @@ type Conn struct {
 	config                     Config
 	streams                    streamSet
 	completedReads             map[uint64]*streamState
+	readsMu                    sync.Mutex          // guards readsDue and readsSet
+	readsDue                   []uint64            // streams the application read from, for the owner to account (NoteRead)
+	readsSet                   map[uint64]struct{} // members of readsDue
+	readsStopped               bool                // the connection left its owner: NoteRead refuses (stopReads)
 	applicationKeys            applicationKeys
 	tls                        *handshake.TLS
 	initialRead, initialWrite  *packet.Keys
@@ -558,6 +563,15 @@ func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return 
 func (c *Conn) fail(err error) error {
 	if c.err == nil {
 		c.err = connectionFailure(err)
+		// The application reads streams directly: from here an incomplete
+		// one fails with the connection's error, at once, as reads through
+		// the owner did, and drops what it buffered; a complete one stays
+		// readable (retainCompletedReads).
+		for _, s := range c.streams.objects {
+			if s.receive != nil {
+				s.receive.End(c.err)
+			}
+		}
 		if c.cancelLifetimeContext != nil {
 			c.cancelLifetimeContext(c.err)
 		}
@@ -616,6 +630,11 @@ func (c *Conn) Close() error {
 	// cancelling an unfinished handshake. Shutdown itself has no I/O here;
 	// protocol failures are returned by the operation that encountered them.
 	_ = c.tls.Close()
+	// The application reads completed streams directly: keep them, release
+	// those it has read to their end, and from here on let a reader complete
+	// its own reads (stopReads), before the streams go.
+	c.retainCompletedReads()
+	c.stopReads()
 	c.releaseTransportBuffers()
 	c.multipath = nil
 	c.peerIDs = nil

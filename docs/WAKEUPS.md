@@ -80,6 +80,14 @@ Expected effect on the RPC call: about 6–10 fewer handoffs (no resubmits, no s
 
 Expected effect: about 6–8 fewer handoffs per RPC call (the client's Read, the server's two Reads).
 
+**Delivered.** The read buffer is the engine's own receive ring (`internal/stream.Receive`), now guarded by a mutex inside `Receive`, rather than a second buffer of slices the owner hands over. The application reads it directly (`Receive.ReadWait`), with no copy beyond the one into the caller's buffer, and the engine's memory stays where it was (open question 2).
+- **Counters.** The connection's consumption (`stream.Flow`) is the atomic monotonic counter; each stream's is its receive offset.
+- **Targets.** The owner publishes the targets (`SetNudge`) from `updateReceiveCredit`, and disables a stream's once its final size is known.
+- **The owner's side.** A reader that reaches a target, or first finds the stream drained, lists the stream (`Conn.NoteRead`) and nudges the owner. The owner then grows the windows, grants credit and releases the stream, as an owner-side read did (`processReads`, run with the drains).
+- **After the connection ends.** Completed receive storage is released when the application reads it to the end (`CompleteRead`), including after the owner has stopped.
+
+Measured: 18 → 13 goroutine wakeups per RPC call (quic-go: 14). RPC CPU per call fell from 132–136 to 120–129 µs, and allocations from 179 to 163 per call. Bulk and many-connections allocations fell by 10–16%.
+
 ### Phase C: accept without a round trip
 
 `AcceptStream` and `AcceptUniStream` take a stream the owner has prepared, without a round trip, under two constraints from today's code:

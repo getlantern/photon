@@ -175,6 +175,9 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		}
 	}
 	c.fail(cause)
+	// The application reads completed streams directly, as after a peer
+	// close: keep them, and release those it has read, before the streams go.
+	c.retainCompletedReads()
 	// No more stream or recovery work is useful. Retain keys only to recognize a
 	// peer close and transition to draining, plus routing IDs until retirement.
 	for i := range c.spaces {
