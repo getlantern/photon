@@ -166,3 +166,45 @@ func TestReadAfterCancelRead(t *testing.T) {
 		t.Fatal("read after CancelRead", n, err)
 	}
 }
+
+// A read made the moment the connection's context closes gets the
+// connection's error, never an incomplete stream's buffered bytes: the
+// streams end before the context does.
+func TestReadAtConnectionCloseGetsTheError(t *testing.T) {
+	for round := range 20 {
+		c, s := readPair(t, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		tx, err := c.OpenUniStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Write([]byte("incomplete")); err != nil {
+			t.Fatal(err)
+		}
+		rx, err := s.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := rx.Peek(make([]byte, len("incomplete"))); n != len("incomplete") || err != nil {
+			t.Fatal("test needs the bytes buffered", n, err)
+		}
+		type result struct {
+			n   int
+			err error
+		}
+		got := make(chan result, 1)
+		go func() {
+			<-s.Context().Done()
+			n, err := rx.Read(make([]byte, 16))
+			got <- result{n, err}
+		}()
+		if err := c.CloseWithError(7, "gone"); err != nil {
+			t.Fatal(err)
+		}
+		r := <-got
+		if r.n != 0 || r.err == nil {
+			t.Fatal("round", round, "a read at the connection's close returned", r.n, r.err)
+		}
+		cancel()
+	}
+}

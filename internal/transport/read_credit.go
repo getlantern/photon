@@ -100,9 +100,10 @@ func (c *Conn) stopReads() {
 func (c *Conn) processReads(now time.Time) bool {
 	c.readsMu.Lock()
 	due := c.readsDue
-	c.readsDue = nil
+	c.readsDue = c.readsSpare[:0] // two arrays, swapped: no allocation per turn
 	clear(c.readsSet)
 	c.readsMu.Unlock()
+	defer func() { c.readsSpare = due[:0] }()
 	if len(due) == 0 {
 		return false
 	}

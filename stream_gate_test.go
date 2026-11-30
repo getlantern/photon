@@ -214,9 +214,78 @@ func TestStreamDeadlineReachesEveryWaiter(t *testing.T) {
 			t.Fatal("waiter missed deadline change")
 		}
 	}
+	// The waiters shared the new generation's one context, which has ended
+	// at its deadline and holds no timer.
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.cancels) != 0 {
-		t.Fatal("leaked cancellations", len(d.cancels))
+	ctx := d.ctx
+	d.mu.Unlock()
+	if ctx == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("the generation's context", ctx)
+	}
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	if ctx.timer != nil {
+		t.Fatal("an ended context kept its timer")
+	}
+}
+
+// An operation that completes without waiting allocates nothing for its
+// deadline: the generation's context is made once and reused, and its channel
+// and timer only when something waits.
+func TestDeadlineRunAllocatesNothing(t *testing.T) {
+	var d streamDeadline
+	d.set(time.Now().Add(time.Hour))
+	op := func(ctx context.Context) error { return ctx.Err() }
+	_ = d.run(op) // makes the generation's context
+	if allocs := testing.AllocsPerRun(100, func() { _ = d.run(op) }); allocs != 0 {
+		t.Fatal("deadline.run allocated", allocs, "per operation")
+	}
+}
+
+// An expired deadline ends the context without anything waiting on it, and a
+// deadline reached while waiting ends it through its timer.
+func TestOpContextDeadlines(t *testing.T) {
+	var d streamDeadline
+	d.set(time.Now().Add(-time.Second))
+	if err := d.run(func(ctx context.Context) error { return ctx.Err() }); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("an expired deadline, checked without waiting", err)
+	}
+	d.set(time.Now().Add(20 * time.Millisecond))
+	start := time.Now()
+	err := d.run(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+	if !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatal("a deadline reached while waiting", err, time.Since(start))
+	}
+	d.set(time.Time{})
+	if err := d.run(func(ctx context.Context) error { return ctx.Err() }); err != nil {
+		t.Fatal("no deadline", err)
+	}
+}
+
+// A far deadline holds no timer once the stream is idle: the last operation
+// to leave stops it, and the next wait re-arms it, so the deadline still
+// applies.
+func TestIdleDeadlineHoldsNoTimer(t *testing.T) {
+	var d streamDeadline
+	d.set(time.Now().Add(time.Hour))
+	// Arms the timer, as WaitConn's select does, and completes at once.
+	_ = d.run(func(ctx context.Context) error { _ = ctx.Done(); return nil })
+	d.mu.Lock()
+	ctx := d.ctx
+	d.mu.Unlock()
+	ctx.mu.Lock()
+	timer := ctx.timer
+	ctx.mu.Unlock()
+	if timer != nil {
+		t.Fatal("an idle stream's context kept its deadline timer")
+	}
+	// Same generation, no set in between: the next wait must re-arm the
+	// stopped timer, or a blocked operation would wait for good.
+	var same streamDeadline
+	same.set(time.Now().Add(50 * time.Millisecond))
+	_ = same.run(func(ctx context.Context) error { _ = ctx.Done(); return nil })
+	start := time.Now()
+	if err := same.run(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }); !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatal("the deadline after re-arming in the same generation", err, time.Since(start))
 	}
 }

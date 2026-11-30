@@ -23,13 +23,17 @@ var Err0RTTRejected = transport.ErrEarlyDataRejected
 
 // streamDeadline permits changing the deadline of an already blocked operation.
 // One operation runs per direction, but senders waiting for their turn are
-// bound by the same deadline, so every blocked caller registers a cancellation.
+// bound by the same deadline, so every blocked caller shares the current
+// generation's context, which set cancels.
+//
+// The context is reused by every operation of a generation, so an operation
+// that completes without waiting allocates nothing: its channel and deadline
+// timer are made only when something first waits on it (opContext.Done).
 type streamDeadline struct {
 	mu         sync.Mutex
 	at         time.Time
 	generation uint64
-	waiters    uint64
-	cancels    map[uint64]context.CancelFunc
+	ctx        *opContext // the current generation's; nil until first used
 }
 
 func (d *streamDeadline) set(at time.Time) {
@@ -37,33 +41,25 @@ func (d *streamDeadline) set(at time.Time) {
 	defer d.mu.Unlock()
 	d.at = at
 	d.generation++
-	for _, cancel := range d.cancels {
-		cancel()
+	if d.ctx != nil {
+		d.ctx.end(context.Canceled)
+		d.ctx = nil
 	}
 }
 func (d *streamDeadline) run(fn func(context.Context) error) error {
 	for {
 		d.mu.Lock()
 		generation := d.generation
-		var ctx context.Context
-		var cancel context.CancelFunc
-		if d.at.IsZero() {
-			ctx, cancel = context.WithCancel(context.Background())
-		} else {
-			ctx, cancel = context.WithDeadline(context.Background(), d.at)
+		if d.ctx == nil {
+			d.ctx = &opContext{at: d.at}
 		}
-		if d.cancels == nil {
-			d.cancels = make(map[uint64]context.CancelFunc)
-		}
-		d.waiters++
-		waiter := d.waiters
-		d.cancels[waiter] = cancel
+		ctx := d.ctx
 		d.mu.Unlock()
+		ctx.enter()
 		err := fn(ctx)
-		cancel()
+		ctx.leave()
 		d.mu.Lock()
 		changed := generation != d.generation
-		delete(d.cancels, waiter)
 		d.mu.Unlock()
 		// Only an uncommitted operation may be retried. Runtime.Wait returns the
 		// actual callback result if cancellation races a committed operation.
@@ -74,6 +70,82 @@ func (d *streamDeadline) run(fn func(context.Context) error) error {
 			return os.ErrDeadlineExceeded
 		}
 		return err
+	}
+}
+
+// opContext is a stream direction's operation context for one deadline
+// generation: it ends at the deadline, or with context.Canceled when the
+// deadline changes. Its channel and timer are made lazily, on the first Done.
+type opContext struct {
+	at     time.Time
+	mu     sync.Mutex
+	done   chan struct{}
+	err    error
+	timer  *time.Timer
+	active int // operations in progress; the timer runs only while one is
+}
+
+// enter and leave bracket an operation. When the last one leaves, the timer
+// stops, so a far deadline on an idle stream holds nothing; Done re-arms it.
+func (c *opContext) enter() { c.mu.Lock(); c.active++; c.mu.Unlock() }
+func (c *opContext) leave() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active--; c.active == 0 && c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+}
+
+func (c *opContext) Deadline() (time.Time, bool) { return c.at, !c.at.IsZero() }
+func (c *opContext) Value(any) any               { return nil }
+
+func (c *opContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil && !c.at.IsZero() && !time.Now().Before(c.at) {
+		c.endLocked(context.DeadlineExceeded)
+	}
+	return c.err
+}
+
+func (c *opContext) Done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.done == nil {
+		c.done = make(chan struct{})
+		if c.err != nil {
+			close(c.done)
+		}
+	}
+	// Armed while something can wait on it; leave stops it once idle.
+	if c.err == nil && !c.at.IsZero() && c.timer == nil {
+		if wait := time.Until(c.at); wait <= 0 {
+			c.endLocked(context.DeadlineExceeded)
+		} else {
+			c.timer = time.AfterFunc(wait, func() { c.end(context.DeadlineExceeded) })
+		}
+	}
+	return c.done
+}
+
+func (c *opContext) end(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endLocked(err)
+}
+
+func (c *opContext) endLocked(err error) {
+	if c.err != nil {
+		return
+	}
+	c.err = err
+	if c.done != nil {
+		close(c.done)
+	}
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
 	}
 }
 
@@ -464,10 +536,17 @@ func (s *SendStream) sendEnded() error {
 		return Err0RTTRejected
 	}
 	ctx := s.sendContext
-	if ctx == nil || ctx.Err() == nil {
-		return nil
+	if ctx != nil && ctx.Err() != nil {
+		// Sending that already ended (FIN, a reset) keeps its cause.
+		return s.conn.connectionError(context.Cause(ctx))
 	}
-	return s.conn.connectionError(context.Cause(ctx))
+	// Otherwise the connection's failure ends sending at once, before the
+	// contexts derived from it do: a reader it has already failed may write
+	// next.
+	if err := s.conn.raw.Failure(); err != nil {
+		return s.conn.connectionError(err)
+	}
+	return nil
 }
 
 // preferEnded replaces an expired write deadline with the reason sending

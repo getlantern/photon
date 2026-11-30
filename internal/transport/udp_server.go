@@ -78,6 +78,7 @@ type UDPServer struct {
 	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
 	nudgeMu                sync.Mutex
 	nudged                 []*Conn          // connections writers asked to drain (Nudge)
+	nudgedSpare            []*Conn          // owner only: the array takeNudged swaps in for nudged, reused
 	nudgedSet              map[*Conn]bool   // members of nudged, so a burst of writes lists a connection once
 	nudge                  chan struct{}    // one slot: wakes the owner for nudged and abandoned
 	abandoned              []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
