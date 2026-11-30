@@ -375,7 +375,7 @@ func TestBoundaryOnlyDrainReportsChange(t *testing.T) {
 	st := &c.staging
 	st.mu.Lock()
 	tx.st.hasBoundary = true // nothing staged: the boundary covers committed bytes
-	st.markDirtyLocked(tx.SendStream)
+	st.markLocked(tx.SendStream)
 	st.mu.Unlock()
 	var used int
 	var changed bool

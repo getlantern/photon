@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/transport"
 )
 
 // asyncPair returns a connected client and the server's side of it, with the
@@ -500,7 +502,7 @@ func TestConnectionEndReleasesStaging(t *testing.T) {
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; {
 		c.staging.mu.Lock()
-		held := len(c.staging.dirty) + len(c.staging.parked)
+		held := len(c.staging.queue)
 		for _, tx := range streams {
 			if tx.st.buf != nil || tx.st.finRequested {
 				held++
@@ -559,7 +561,7 @@ func TestIdleTimeoutReleasesStaging(t *testing.T) {
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; {
 		server.staging.mu.Lock()
-		held := len(server.staging.dirty) + len(server.staging.parked)
+		held := len(server.staging.queue)
 		if tx.st.buf != nil || tx.st.finRequested {
 			held++
 		}
@@ -622,7 +624,7 @@ func TestRuntimeShutdownReleasesStaging(t *testing.T) {
 			}
 			for deadline := time.Now().Add(2 * time.Second); ; {
 				writer.staging.mu.Lock()
-				held := len(writer.staging.dirty) + len(writer.staging.parked)
+				held := len(writer.staging.queue)
 				for _, tx := range streams {
 					if tx.st.buf != nil || tx.st.finRequested {
 						held++
@@ -664,24 +666,22 @@ func TestNoStagingAfterLastDrain(t *testing.T) {
 	}
 	c.staging.mu.Lock()
 	defer c.staging.mu.Unlock()
-	if tx.st.buf != nil || tx.st.finRequested || len(c.staging.dirty) != 0 {
+	if tx.st.buf != nil || tx.st.finRequested || len(c.staging.queue) != 0 {
 		t.Fatal("staged after the last drain")
 	}
 }
 
-// Streams blocked on connection credit keep their turn: freed credit goes
-// first to the stream that has waited longest, not to streams written since.
-// The peer reads six streams in order through a 100-byte connection window;
-// if newer streams took the credit, the oldest could never finish and the
-// in-order reader would wait for good.
-func TestParkedStreamsKeepTheirTurn(t *testing.T) {
+// fairPair connects a client to a listener whose connection receive window is
+// window bytes, without growth; the client writes, the peer reads.
+func fairPair(t *testing.T, window uint64) (*Conn, *Conn) {
+	t.Helper()
 	ct, st := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", st, &Config{InitialConnectionReceiveWindow: 100, MaxConnectionReceiveWindow: 100})
+	l, err := ListenAddr("127.0.0.1:0", st, &Config{InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
 	if err != nil {
@@ -692,30 +692,90 @@ func TestParkedStreamsKeepTheirTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const streams, each = 6, 30
-	go func() {
-		for i := range streams {
-			tx, err := c.OpenUniStreamSync(ctx)
-			if err != nil {
-				return
-			}
-			if _, err := tx.Write(bytes.Repeat([]byte{byte('a' + i)}, each)); err != nil {
-				return
-			}
-		}
-	}()
-	for i := range streams {
-		rx, err := s.AcceptUniStream(ctx)
+	return c, s
+}
+
+// drainNow runs c's drain on its owner, as a nudge would.
+func drainNow(t *testing.T, c *Conn) {
+	t.Helper()
+	if err := c.server.DoConn(context.Background(), c.raw, func(*transport.ServerEndpoint) error {
+		c.drainStaged(256 << 10)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readStream accepts the peer's next uni stream and reads n bytes of it.
+func readStream(t *testing.T, ctx context.Context, s *Conn, n int, what string) *ReceiveStream {
+	t.Helper()
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal("accept", what, err)
+	}
+	rx.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(rx, make([]byte, n)); err != nil {
+		t.Fatal("read", what, err)
+	}
+	return rx
+}
+
+// A stream blocked on connection credit keeps its turn against streams
+// written after it: credit the peer returns goes to the stream that waited
+// longest. S0 takes the whole 100-byte window; A, B and C then each stage 30
+// bytes, a drain running after each write. The peer reads 50 bytes of S0,
+// returning 50 bytes of credit, and must then be able to read all of A.
+func TestParkedStreamsKeepTheirTurn(t *testing.T) {
+	c, s := fairPair(t, 100)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for i, size := range []int{100, 30, 30, 30} {
+		tx, err := c.OpenUniStreamSync(ctx)
 		if err != nil {
-			t.Fatal("accept", i, err)
+			t.Fatal(err)
 		}
-		rx.SetReadDeadline(time.Now().Add(5 * time.Second))
-		got := make([]byte, each)
-		if _, err := io.ReadFull(rx, got); err != nil {
-			t.Fatal("read", i, err)
+		if _, err := tx.Write(bytes.Repeat([]byte{byte('a' + i)}, size)); err != nil {
+			t.Fatal(err)
 		}
-		if !bytes.Equal(got, bytes.Repeat([]byte{byte('a' + i)}, each)) {
-			t.Fatal("stream", i, got)
+		drainNow(t, c)
+	}
+	readStream(t, ctx, s, 50, "S0")
+	readStream(t, ctx, s, 30, "A, the stream that waited longest")
+}
+
+// A stream cut short by its turn keeps its place ahead of streams that got
+// less: with the owner held busy, A and then B each stage 64 KiB, so one
+// drain finds both. Through a 40 KiB connection window, A commits its 32 KiB
+// turn and B the 8 KiB left. The peer reads A in order, and the credit that
+// frees must reach A, not B, or the read waits for good.
+func TestTurnLimitedStreamKeepsItsPlace(t *testing.T) {
+	c, s := fairPair(t, 40<<10)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, release := make(chan struct{}), make(chan struct{})
+	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		close(hold)
+		<-release
+		return nil
+	})
+	<-hold
+	chunk := make([]byte, 2<<10)
+	for _, tx := range []*SendStream{a, b} {
+		for range 32 {
+			if _, err := tx.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	close(release)
+	readStream(t, ctx, s, 64<<10, "A")
+	readStream(t, ctx, s, 64<<10, "B")
 }
