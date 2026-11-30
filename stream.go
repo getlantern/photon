@@ -583,8 +583,11 @@ func (s *SendStream) CancelWrite(code StreamErrorCode) {
 		if !partial || s.st.boundary == 0 {
 			// Nothing protected is staged: the boundary, if any, covers only
 			// committed bytes. Set it before resetting, since the owner may not
-			// have yet.
-			atBoundary := partial
+			// have yet, even when sending has ended: after Close the FIN can be
+			// committed and unacknowledged, and a boundary set then still
+			// protects the bytes before it. (The engine ignores it for a peer
+			// without partial reset, or a stream already reset or complete.)
+			atBoundary := s.st.hasBoundary && s.st.boundary == 0
 			st.discardStagedLocked(s)
 			// End sending before the lock goes: a writer the discard woke
 			// must not stage, or a Close request FIN, before the engine's

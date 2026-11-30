@@ -115,3 +115,14 @@ func (c *Conn) ResetPendingTimeout() time.Duration {
 	}
 	return triple(c.retentionPTO(true, maxDelay))
 }
+
+// ReliableBoundary returns stream id's reliable boundary, the reliable size a
+// partial reset would carry, and whether the stream's send side is still
+// known. Call it on the owner.
+func (c *Conn) ReliableBoundary(id uint64) (uint64, bool) {
+	s := c.streams.objects[id]
+	if s == nil || s.send == nil {
+		return 0, false
+	}
+	return s.reliableBoundary, true
+}
