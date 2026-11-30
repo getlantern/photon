@@ -309,15 +309,17 @@ func (s *SendStream) TryWriteAll(p []byte) error {
 		return ErrStreamClosed
 	}
 	err := s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
+		// Sending already ended (a CancelWrite, perhaps still waiting for its
+		// prefix): report it as Write does, before the engine's own view,
+		// which a later STOP_SENDING can replace.
+		if ended := s.sendEnded(); ended != nil {
+			return ended
+		}
 		if s.released {
 			if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
 				return s.sendTerminal
 			}
 			return ErrStreamClosed
-		}
-		// A CancelWrite waiting for its prefix has ended sending.
-		if s.resetPending() {
-			return s.sendEnded()
 		}
 		// Staged bytes go first, or p would overtake them.
 		s.conn.drainStream(s, streamStagingCap)
@@ -367,14 +369,15 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 			var n int
 			err := s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 				var err error
+				// As in TryWriteAll: the caller's own ending first.
+				if ended := s.sendEnded(); ended != nil {
+					return true, ended
+				}
 				if s.released {
 					if s.sendTerminal != nil && s.sendTerminal != context.Canceled {
 						return true, s.sendTerminal
 					}
 					return true, ErrStreamClosed
-				}
-				if s.resetPending() {
-					return true, s.sendEnded()
 				}
 				// Staged bytes go first, or p would overtake them; with some
 				// still staged, wait for the owner to drain them.

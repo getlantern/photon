@@ -285,9 +285,16 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 		st.mu.Unlock()
 		if hasBoundary && boundary == 0 {
 			// Everything under the boundary is committed: set it before
-			// anything after it is, then finish a reset waiting for it.
-			err := c.raw.SetReliableBoundary(s.id)
+			// anything after it is, then finish a reset waiting for it. The
+			// engine call stays under the lock with the check and the clear,
+			// so a SetReliableBoundary that has since advanced the boundary
+			// over newly staged bytes is never cleared by this one.
 			st.mu.Lock()
+			if !s.st.hasBoundary || s.st.boundary != 0 {
+				st.mu.Unlock()
+				continue
+			}
+			err := c.raw.SetReliableBoundary(s.id)
 			s.st.hasBoundary = false
 			st.changed = true
 			if reset != nil {
@@ -367,14 +374,6 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 			return committed, true, false
 		}
 	}
-}
-
-// resetPending reports whether a CancelWrite is waiting for s's prefix.
-func (s *SendStream) resetPending() bool {
-	st := &s.conn.staging
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return s.st.reset != nil
 }
 
 // writeStaged is Write for writes under largeWrite: it stages what fits,

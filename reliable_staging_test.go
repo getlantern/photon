@@ -194,6 +194,18 @@ func TestStopSendingDuringResetPending(t *testing.T) {
 	if err := tx.WaitAcknowledged(wait); !errors.As(err, &ended) || ended.ErrorCode != 9 {
 		t.Fatal("WaitAcknowledged after STOP_SENDING", err)
 	}
+	// Every write path still reports the caller's own cancellation; only
+	// WaitAcknowledged reports how delivery ended.
+	for name, write := range map[string]func() error{
+		"Write":       func() error { _, err := tx.Write([]byte("x")); return err },
+		"large Write": func() error { _, err := tx.Write(make([]byte, largeWrite)); return err },
+		"TryWriteAll": func() error { return tx.TryWriteAll([]byte("x")) },
+		"Close":       tx.Close,
+	} {
+		if err := write(); !errors.As(err, &ended) || ended.ErrorCode != 5 || ended.Remote {
+			t.Fatal(name, "after STOP_SENDING superseded CancelWrite", err)
+		}
+	}
 	if staged(tx) {
 		t.Fatal("staging retained after STOP_SENDING")
 	}
@@ -366,5 +378,61 @@ func TestBoundaryOnlyDrainReportsChange(t *testing.T) {
 	}
 	if used != 0 || !changed || tx.stagedPending() {
 		t.Fatal("boundary-only drain", used, changed, tx.stagedPending())
+	}
+}
+
+// resetPending reports whether a CancelWrite is waiting for s's prefix.
+func (s *SendStream) resetPending() bool {
+	st := &s.conn.staging
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return s.st.reset != nil
+}
+
+// Once the engine has released a stream whose pending reset STOP_SENDING
+// superseded, the synchronous write paths still report the caller's own
+// cancellation rather than the peer's code the engine recorded. A
+// unidirectional stream, so the reset's acknowledgment releases it.
+func TestWritesAfterSupersededResetReleased(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write(bytes.Repeat([]byte("h"), 300)); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(5)
+	if !tx.resetPending() {
+		t.Fatal("test needs the header still staged at CancelWrite")
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx.CancelRead(9)
+	for released := false; !released; {
+		if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+			released = tx.released
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("stream never released")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var ended *StreamError
+	for name, write := range map[string]func() error{
+		"large Write": func() error { _, err := tx.Write(make([]byte, largeWrite)); return err },
+		"TryWriteAll": func() error { return tx.TryWriteAll([]byte("x")) },
+	} {
+		if err := write(); !errors.As(err, &ended) || ended.ErrorCode != 5 || ended.Remote {
+			t.Fatal(name, "after STOP_SENDING superseded CancelWrite", err)
+		}
 	}
 }
