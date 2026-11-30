@@ -1,0 +1,112 @@
+# Fewer wakeups per call
+
+Status: proposal. It follows docs/ASYNC_WRITES.md, and it replaces that plan's phase 2 (several frames per packet), which measurement showed has little to merge.
+
+## Problem
+
+Photon spends about 152 µs of CPU per RPC on the interop scoreboard, against quic-go's 91 (macOS M4 Pro, 20,000 calls, client and server in one process). The CPU profiles show where the difference goes:
+
+| 20,000 calls | photon | quic-go |
+|---|---|---|
+| Syscalls (`syscall.rawsyscalln`) | 0.94 s | 0.89 s |
+| Thread park and wake (`runtime.kevent`, `pthread_cond_wait`, `pthread_cond_signal`, `usleep`) | 1.66 s | 0.58 s |
+
+Syscall time is about even. The whole gap is goroutines handing work to each other. Each handoff readies a goroutine (`goready`), which wakes a spinning thread (`wakep`, `pthread_cond_signal`). On darwin, that thread then calls `usleep(3)` to steal the woken goroutine from a running processor (`runqgrab`).
+
+**Handoffs per call.** A runtime trace counts goroutine wakeups per call, attributed to the waker:
+
+| Waker | photon | quic-go |
+|---|---|---|
+| The owner (`UDPServer.run`): command replies, waiter signals | 10.4 | |
+| App goroutines submitting commands (`UDPServer.submit`) | 7.2 | |
+| The owner closing waiter channels (`signal`) | 4.8 | |
+| Socket reader to owner (`readSocket`) | 3.3 | 3.4 (`queuePacket`) |
+| Staged writes (`Nudge`) | 1.9 | 2.0 (`scheduleSending`) |
+| quic-go's sender goroutine (`sendQueue.Send`) | | 3.8 |
+| Read and accept signals | | 2.0 (`signalRead`, `GetOrOpenStream`) |
+| Netpoll and timers | 4.0 | 3.5 |
+| **Total** | **31** | **14** |
+
+**A trace of one call** (`BenchmarkScoreRPC`: the client opens a stream, writes a header and a body, closes, and reads the response to EOF; the server accepts, reads to EOF, writes, and closes) gives about 8 handoffs for quic-go. Photon takes about 23–26, and up to 40 depending on timing. The difference comes from four mechanisms:
+
+1. **`Read` is a round trip to the owner.** Every `Read` submits a command and waits for the reply, which costs 2 handoffs. A `Read` that finds nothing parks on the connection's change channel, is woken, and resubmits. The server's two Reads and the client's one Read cost about 8–10 handoffs together. quic-go's `Read` copies from the stream's frame queue under the stream's mutex. Its run loop signals once, and only when a reader is waiting.
+2. **Waiters wake per connection, not per purpose.** A waiter parks on one `connChanged` channel per connection. The owner closes it whenever anything happens on the connection: a packet, a send, a drain or a successful command. The server's `AcceptStream`, parked between calls, is woken by the Reads, the drain and the send of the call in flight. Each time it resubmits, finds nothing, and parks again, at 3 handoffs per cycle and typically 3–6 per call. quic-go signals per stream and per purpose (`readChan`, `writeChan`, `newStreamChan`), so nothing wakes without cause.
+3. **A woken waiter retries through the command channel.** Even a wake with a cause costs two more handoffs: the resubmit, then the reply. quic-go's woken goroutine does the work itself.
+4. **Stream open and accept are round trips.** `OpenStreamSync` costs 2 handoffs; in quic-go it takes a mutex. Accept costs 4 plus the re-parking above; in quic-go one channel send wakes the acceptor once per new stream.
+
+Photon is already cheaper in one place: it sends inline on the owner, with no sender goroutine, which saves the handoff quic-go makes per packet sent. Staged writes now cost one nudge, as quic-go's do.
+
+## Design
+
+The direction mirrors asynchronous writes: application goroutines do their own work against state the owner publishes, and the owner wakes a goroutine only when that goroutine has something to do.
+
+### Phase A: waits that complete on the owner
+
+A command that can't complete yet (`WaitConn` returning not ready) now parks on the owner instead of returning to its goroutine:
+
+- **Parked commands.** The owner keeps a not-ready command, keyed by what it waits on: a stream, the connection's accept queue, or the connection as a whole for the waits that have no narrower key. It re-runs the command when that key sees activity, and replies once the command completes. The woken goroutine gets its result with no resubmit. That saves 2 handoffs on every wake with a cause.
+- **Keys by purpose.** The engine already knows what an event touched: a stream's data, credit or terminal state; a newly acceptable stream; connection-wide state. Events re-run only the commands keyed to what they touched. A packet carrying data for stream 4 re-runs a Read parked on stream 4, not an AcceptStream. That removes the spurious accept cycles.
+- **Cancellation without loss.** A parked command's goroutine may give up: its context ends, or its deadline passes. A command such as Read consumes data when it runs, so a give-up must never race a completion whose result nobody receives. Each parked command has one atomic state word, and both sides change it only by compare-and-swap. There is no separate flag, so cancellation and re-parking always compete through the same word:
+  - **The states:** parked, running, cancel-requested (running, with the goroutine waiting to cancel), done and abandoned.
+  - **The owner** moves a command from parked to running before each attempt. When the attempt completes, it sets done and replies. When the attempt isn't ready, it moves the command from running back to parked. If that swap fails, the state can only be cancel-requested, so it sets abandoned and replies with the cancellation.
+  - **A goroutine giving up** tries parked to abandoned. If that succeeds, it adds the command to the connection's abandoned list (a mutex-guarded list, like the nudge list), nudges the owner and returns its context's error at once. On its next turn the owner removes the listed commands from their keys, releasing what they hold, such as a Read's destination buffer. So an abandoned command doesn't wait for activity on its key, which an idle stream may never see. Timeouts are rare, so the nudge costs little. If the state is running, it tries running to cancel-requested. If that succeeds, it waits for the reply the owner owes: one bounded owner step that ends in done, with the result, which the goroutine returns although its deadline has passed, or in abandoned. If either swap fails because the state changed in between (the owner re-parked the command, or finished it), the goroutine reads the state again and repeats. Every step either ends the wait or follows a state change by the owner, so it never waits on an attempt that no longer exists.
+
+  So whatever the timing, a Read whose deadline fires as data arrives returns either the data or the timeout, never neither, and a command found not ready can always still be cancelled. Phase A tests these interleavings deterministically, including activity, not ready, re-parked, then cancel with no further activity. It also tests that repeated timed-out Reads on an idle stream leave no commands retained.
+- **What stays the same.** Commands that are ready at once still cost one round trip (submit and reply). Phase B removes that for Read. The waits that use `WaitConn` today (Read, Peek, accept, open, `WaitAcknowledged`, `TryWriteAll`'s callers, the write paths that wait on the owner) all move to parked commands.
+
+Expected effect on the RPC call: about 6–10 fewer handoffs (no resubmits, no spurious accept cycles).
+
+### Phase B: asynchronous reads
+
+`Read` copies out of a per-stream read buffer without the owner, as quic-go's does:
+
+- **The read buffer.** The owner moves contiguous received bytes from the engine's reassembly into the stream's read buffer, an ordered list of owned slices handed over without a copy. It publishes the stream's terminal state there too: FIN with final size, reset, reliable-reset delivery limit, cancellation and the connection's end. A mutex on the stream guards the buffer. Flow control already bounds it (the bytes the peer may send), so it needs no cap of its own.
+- **Reading.** `Read` and `Peek` take the stream's mutex and check whether they're ready.
+  - **`Read`** is ready once any byte is buffered, or a terminal state is. It copies what's there and returns, as today.
+  - **`Peek`** keeps its contract: it's ready only once `len(p)` bytes are buffered, or a terminal state ends the stream sooner. In that case it returns the shorter prefix with the terminal error. Until then it changes nothing, including its destination buffer, as `TestPublicPeekPreservesCredit` requires.
+
+  A caller that isn't ready parks on the stream's own channel. The owner closes it only when it adds bytes or a terminal state, so a wake costs one handoff, as in quic-go.
+- **Credit.** Consuming bytes must eventually grant the peer more credit. The engine checks two scopes independently (`internal/transport/streams.go`): each stream's window (`MAX_STREAM_DATA`) and the connection's (`MAX_DATA`). Each scope's update is due once consumption since the last advertised limit reaches that scope's threshold. The trigger must measure the same thing, so consumption reported early, for draining (below), can't make it forget progress already made.
+  - **Monotonic counters.** For each scope, readers add what they consume to an atomic counter that only ever grows: the stream's own, and one shared by the connection's streams. Nothing ever resets or overwrites it, so no Read's consumption can be lost.
+  - **Targets.** For each scope, the owner publishes an atomic target on the same monotonic scale: the counter value at which that scope's next update falls due. That is the consumption already accounted when the last limit was advertised, plus the engine's threshold. It derives each target from the engine's own state, so early accounting (draining, below) only brings work forward and never loses progress toward the next update. A scope gets a target only while an update can actually fall due. The engine stops issuing `MAX_STREAM_DATA` once a stream's final size is known (`updateReceiveCredit`, `internal/transport/streams.go`), so from then on the stream's target is disabled, set to the counter's maximum. That stream's reads still count toward the connection's target, and its drain is still reported.
+  - **Reading.** After adding, a `Read` nudges the owner if the counter has reached its target, at either scope. Nudges are deduplicated, so the few Reads that land before the owner's turn add no handoffs.
+  - **The owner**, on a nudge, reads both counters, accounts for the growth since its last reading, queues whichever updates are due, and publishes new targets. It then reads the counters again. It repeats only if they grew during that step and have passed the new targets, rather than waiting for a nudge that came before the target moved. Each repeat needs new consumption, which flow control bounds, so the recheck always ends. A counter left above a target that can't move, which disabling such targets already rules out, couldn't keep the owner looping. So a Read racing the publication is either counted in that step or triggers the next one, and the streams' combined reads still trigger a `MAX_DATA` once they reach the connection's threshold.
+
+  Most Reads cost no handoff at all. `Peek` consumes nothing. Phase B tests several sub-threshold streams whose combined reads must produce a `MAX_DATA`, a draining report on one stream followed by reads on another that must still trigger the update, a Read landing between the owner's reading of the counters and its publication of new targets, and a FIN stream whose final size is known, read past its old target while its send side keeps it open: no further `MAX_STREAM_DATA`, no owner loop, and the connection's credit still advances.
+- **Draining.** Release requires that the application has consumed the whole stream (`receive.Drained()`, `internal/transport/stream_release.go`), not merely that the owner has moved the bytes out of reassembly. Once the stream's terminal state is buffered, the first `Read` that finds nothing left before it, whether it consumed the last bytes or returned `(0, io.EOF)` on an empty or already-drained stream, marks the stream drained (once, by compare-and-swap) and nudges the owner. The owner accounts for the consumption, records the drain, and release and auto-release proceed as today. Release of a stream with bytes still unread frees them, and they count as consumed. Phase B tests an empty FIN stream, and a stream whose FIN arrives after its data was read.
+- **What stays on the owner:** `CancelRead`, `ReleaseStreamCredit`, the final-size callback (delivered as today), and auto-release once both directions complete. Release must also free bytes still buffered.
+
+Expected effect: about 6–8 fewer handoffs per RPC call (the client's Read, the server's two Reads).
+
+### Phase C: accept without a round trip
+
+`AcceptStream` and `AcceptUniStream` take a stream the owner has prepared, without a round trip, under two constraints from today's code:
+
+- **Lazy IDs.** One frame with a high stream ID makes every lower ID acceptable, and incoming limits can reach 2^60. The engine keeps such ranges without allocating (`TestMaxStreamIDDoesNotAllocatePrecedingStreams`), and so must the queue. The owner keeps a small bounded queue of prepared streams, at most 16 for each direction, filled in ID order from the engine's acceptable range. It prepares more only as the application dequeues them.
+- **Not accepted until dequeued.** A prepared stream is not yet accepted by the engine. It holds its stream-count credit, it isn't auto-released, and no replacement credit goes to the peer. A stream reset before acceptance stays in the engine's acceptable range, as today. So queued streams can't grow the queue or hand the peer credit the application never accepted.
+- **Dequeue.** `AcceptStream` takes the first prepared stream under the queue's mutex and nudges the owner, and parks on the queue's channel only when the queue is empty. On the nudge, the owner completes acceptance in the engine: it registers the stream's watchers and enables auto-release, as today's accept does. Then it prepares the next. A stream the application has dequeued but the owner hasn't yet finished is complete to the application: its first Read or Write waits for the owner's turn, which it would need anyway.
+
+The rules for stream-credit release and 0-RTT rejection stay on the owner.
+
+Expected effect: about 3 fewer handoffs per accepted stream.
+
+### Later: open without a round trip
+
+`OpenStreamSync` could take a stream ID the owner has pre-authorised (published as an atomic count of openable IDs) and materialise the stream on the owner's next turn. It saves 2 handoffs per opened stream. It touches stream-limit and 0-RTT rules, so it waits for A–C and fresh measurements.
+
+## Phases
+
+| Phase | Delivers | Verified by |
+|---|---|---|
+| A | Parked commands keyed by purpose; cancellation through one atomic state | Existing suites under `-race`, unsharded and sharded. New tests, driving each interleaving deterministically: a deadline racing a completion loses nothing; activity, not ready, re-parked, then cancel with no further activity; a cancel during an attempt that completes returns the result; a cancel during an attempt that isn't ready returns the cancellation; repeated timeouts on an idle stream leave nothing retained; a waiter keyed to one stream isn't woken by another's events; accept isn't woken by Reads. Trace handoffs per RPC call, and the scoreboard. |
+| B | Read buffer, Read and Peek without the owner, credit by monotonic counters and targets | Existing receive suites (Peek, partial reset delivery, final size, release, credit release, 0-RTT rejection) and interop. New tests: credit updates at each scope's threshold, including several sub-threshold streams that together owe a `MAX_DATA` and a draining report followed by reads elsewhere; a Read between the owner's reading of the counters and its new targets; a FIN stream read past its old stream target issues no `MAX_STREAM_DATA` and doesn't loop the owner; Peek waits for its full length and grants nothing; a short FIN stream, an empty FIN stream and a FIN after drained data each release; release frees buffered bytes; a reset or reliable reset is reported after exactly the right prefix. Trace and scoreboard. |
+| C | Bounded accept queue of prepared streams, accepted on dequeue | Accept suites, stream-credit release, 0-RTT rejection, `TestMaxStreamIDDoesNotAllocatePrecedingStreams`. New tests: a high stream ID prepares at most the bound; a queued stream that's reset isn't released and returns no credit until dequeued. Trace and scoreboard. |
+
+**Success.** About 10–12 handoffs per RPC call, against quic-go's 8 and photon's 23–26 today, and RPC CPU per call within 1.3× of quic-go's. No row of the scoreboard gets worse.
+
+## Open questions
+
+1. **Order.** Phase A is broad but contained: every wait benefits, and the engine doesn't change. Phase B is the largest single cut for request/response traffic, but it changes the receive path and its credit accounting. This proposal does A first, because B's own waits then build on parked commands.
+2. **The read buffer's form.** It could hand over owned slices without a copy (proposed), or copy into a per-stream ring. Handing over slices keeps memory where it is today. A ring would bound fragmentation but add a copy per byte received.
+3. **The credit thresholds.** Reuse the engine's window-update rule for both scopes, as targets the owner publishes on monotonic counters (proposed), or report every Read's consumption. Reporting every Read would bring back a handoff per Read.
+4. **The accept queue's bound.** 16 prepared streams per direction is proposed. A larger bound saves the owner turns when accept bursts arrive, at the cost of more handles prepared ahead.
