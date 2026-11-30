@@ -77,4 +77,15 @@ func TestServerContextEndIsImmediate(t *testing.T) {
 	if !errors.Is(context.Cause(ctx), shutdown) {
 		t.Fatal(context.Cause(ctx))
 	}
+	// Once base has ended, its cause wins over end's: Close after the
+	// serving context was cancelled keeps that cancellation's cause.
+	base, stopBase = context.WithCancelCause(context.Background())
+	ctx, cleanup2, end := bindServerContext(base, context.Background())
+	defer cleanup2()
+	original := errors.New("serving context cancelled")
+	stopBase(original)
+	end(shutdown)
+	if !errors.Is(context.Cause(ctx), original) {
+		t.Fatal("end replaced the base's cause:", context.Cause(ctx))
+	}
 }

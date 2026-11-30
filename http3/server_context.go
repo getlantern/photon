@@ -46,9 +46,16 @@ func bindServerContext(base, selected context.Context) (context.Context, func(),
 		cancel(context.Cause(base))
 	}
 	return ctx, func() {
-		if !stop() {
-			<-done
+			if !stop() {
+				<-done
+			}
+			cancel(context.Canceled)
+		}, func(err error) {
+			// The cause base ended with, if it has, is the one to report:
+			// a shutdown's own cause must not replace it.
+			if base.Err() != nil {
+				err = context.Cause(base)
+			}
+			cancel(err)
 		}
-		cancel(context.Canceled)
-	}, cancel
 }
