@@ -532,9 +532,8 @@ func (s *SendStream) SetReliableBoundary() {
 	}
 	st := &s.conn.staging
 	st.mu.Lock()
-	// A CancelWrite records its reset here before it ends the send context,
-	// so a call racing it can pass the check above but not this one.
-	if st.ended || s.st.reset != nil {
+	// A call racing CancelWrite can pass the check above but not this one.
+	if st.ended || s.cancelledLocked() != nil {
 		st.mu.Unlock()
 		return
 	}

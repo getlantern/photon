@@ -406,7 +406,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 				st.mu.Unlock()
 				return s.connectionEnded()
 			}
-			if err := s.resetErrorLocked(); err != nil {
+			if err := s.cancelledLocked(); err != nil {
 				st.mu.Unlock()
 				return err
 			}
@@ -478,7 +478,7 @@ func (s *SendStream) closeStaged() error {
 		st.mu.Unlock()
 		return s.connectionEnded()
 	}
-	if err := s.resetErrorLocked(); err != nil {
+	if err := s.cancelledLocked(); err != nil {
 		st.mu.Unlock()
 		return err
 	}
@@ -503,13 +503,14 @@ func (s *SendStream) connectionEnded() error {
 	return s.conn.connectionError(transport.ErrEndpointClosed)
 }
 
-// resetErrorLocked returns the cancellation of a CancelWrite waiting for its
-// prefix, or nil. CancelWrite records the reset before it ends the send
-// context, so a Write or Close racing it sees one or the other and never
-// stages past the truncated prefix.
-func (s *SendStream) resetErrorLocked() error {
+// cancelledLocked returns why sending ended, if it has, as seen under the
+// staging lock: a caller that checked sendEnded earlier may since have lost a
+// race with CancelWrite. CancelWrite records a pending reset before it ends
+// the send context, and the drain clears that record once the reset is out,
+// by which time the context has ended; checking both leaves no window.
+func (s *SendStream) cancelledLocked() error {
 	if r := s.st.reset; r != nil {
 		return &StreamError{StreamID: StreamID(s.id), ErrorCode: StreamErrorCode(r.code)}
 	}
-	return nil
+	return s.sendEnded()
 }
