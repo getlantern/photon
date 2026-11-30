@@ -1,6 +1,6 @@
 # Fewer wakeups per call
 
-Status: proposal. It follows docs/ASYNC_WRITES.md, and it replaces that plan's phase 2 (several frames per packet), which measurement showed has little to merge.
+Status: phases A (#73) and B (#75) are done. Measurements after them (see [After phases A and B](#after-phases-a-and-b)) reorder what follows: phase C is now opening a stream without a round trip, and the accept queue moves to later. It follows docs/ASYNC_WRITES.md, and it replaces that plan's phase 2 (several frames per packet), which measurement showed has little to merge.
 
 ## Problem
 
@@ -88,7 +88,22 @@ Expected effect: about 6–8 fewer handoffs per RPC call (the client's Read, the
 
 Measured: 18 → 13 goroutine wakeups per RPC call (quic-go: 14). RPC CPU per call fell from 132–136 to 120–129 µs, and allocations from 179 to 163 per call. Bulk and many-connections allocations fell by 10–16%.
 
-### Phase C: accept without a round trip
+### Phase C: open without a round trip
+
+`OpenStream` and `OpenStreamSync` take the next stream ID themselves, within an allowance the owner publishes, and the owner creates the stream in the engine on its next turn.
+
+- **Allowance.** For each direction, the owner publishes how many streams the application may open without it: the peer's stream limit, or none while the connection can't open streams (handshake incomplete without 0-RTT, early data rejected and not yet recovered, or the connection ended). It republishes after every turn that can change the limit: `MAX_STREAMS`, handshake completion, and rejection.
+- **Claim.** Under a per-connection mutex, an open checks the allowance, takes the next ID, builds the stream's handle (its contexts are the application's own), lists it as pending, and nudges the owner. Taking the ID and listing the stream are one step under the mutex, so IDs are dense and the owner sees them in order.
+- **No allowance.** An open beyond the allowance takes today's path. `OpenStream` asks the owner, which sends `STREAMS_BLOCKED` and returns `StreamLimitReachedError`; `OpenStreamSync` parks there until `MAX_STREAMS`. That path takes its ID from the same counter, under the same mutex, so it can't reuse a pending claim's ID.
+- **Creation.** Before each drain, as it accounts reads in phase B, the owner opens each pending stream in the engine in order (it must get the claimed ID), registers its watcher, and marks the handle ready. The drain then sends whatever the application staged, so a new stream's open and its first write cost the owner one turn and the application one nudge, as in quic-go.
+- **Before it's ready.** Writes stage as usual. A Read waits until the handle is ready; on a stream just opened it would wait for the peer anyway. Operations that need the engine (`CancelRead`, `CancelWrite`, priorities) wait for the owner's turn, which they need anyway.
+- **Failure.** If early data is rejected or the connection ends before the owner creates a claimed stream, the handle fails with that error, as a stream opened just before the failure would. The allowance drops to none at the same point, so later opens take the owner's path and get the error there. A connection that ends with claims pending fails them in its teardown, so no operation waits on an owner that has stopped.
+
+The stream-limit rules stay on the owner: claims never exceed the peer's limit, so creating a claimed stream never fails on limits.
+
+Expected effect: 2 fewer handoffs per opened stream (the submit and the reply), both on the client's critical path.
+
+### Later: accept without a round trip
 
 `AcceptStream` and `AcceptUniStream` take a stream the owner has prepared, without a round trip, under two constraints from today's code:
 
@@ -98,11 +113,23 @@ Measured: 18 → 13 goroutine wakeups per RPC call (quic-go: 14). RPC CPU per ca
 
 The rules for stream-credit release and 0-RTT rejection stay on the owner.
 
-Expected effect: about 3 fewer handoffs per accepted stream.
+Expected effect, revised after phases A and B: at most one handoff per accepted stream. Phase A already keeps a waiting `AcceptStream` parked on the owner, so an accept costs its submit and the reply that wakes it, and the reply can't be avoided (quic-go wakes its acceptor too). The submit happens as the server finishes its previous call, off the critical path of the next. So this waits for fresh measurements after phase C.
 
-### Later: open without a round trip
+## After phases A and B
 
-`OpenStreamSync` could take a stream ID the owner has pre-authorised (published as an atomic count of openable IDs) and materialise the stream on the owner's next turn. It saves 2 handoffs per opened stream. It touches stream-limit and 0-RTT rules, so it waits for A–C and fresh measurements.
+Measured on 2026-11-30 after #73–#78 (macOS M4 Pro, `BenchmarkScoreRPC`):
+
+| Per RPC call | photon | quic-go |
+|---|---|---|
+| Goroutine wakeups (runtime trace, 2,000 calls) | 13.6 | 14.3 |
+| CPU | 117–121 µs | 89–98 µs |
+| Latency | 77–78 µs | 63–68 µs |
+| Idle processors started | 7.6 | 6.8 |
+| `sendmsg` / `recvmsg` syscalls | 4.0 / 7.7 | 4.0 / 7.2 |
+
+Wakeups are at parity, and photon's own code costs about what quic-go's does. In CPU profiles of 80,000 calls each, the whole remaining difference (about 26 µs per call) is in the kernel and the scheduler: `sendmsg` (+0.62 s), `kevent` (+0.56 s), threads parking (+0.48 s) and waking (+0.26 s). There are no more syscalls than quic-go makes, and the per-packet ECN control message measures as free: each `sendmsg` costs more.
+
+The cause is the critical path's length. Each side sends an immediate ACK and then, once its application has reacted, the next data packet. On loopback that gap is usually 25–37 µs for photon and about 10 µs for quic-go. In a longer gap the peer's socket reader goes back to sleep before the data arrives, so more of photon's packets wake a reader parked in `kevent` (3.65 of 4 per call, against quic-go's 3.18), and the sender's `sendmsg` pays for that wake. On the client the gap holds the open: photon's `OpenStreamSync` is a round trip to the owner, two handoffs, where quic-go takes a mutex. Opening each call's stream during the previous call, which takes the open off the critical path, saves photon 12 µs of CPU and 5 µs of latency per call, and quic-go 1 µs of each. So opening without a round trip comes next, ahead of the accept queue, whose remaining handoff isn't on the critical path.
 
 ## Phases
 
@@ -110,9 +137,10 @@ Expected effect: about 3 fewer handoffs per accepted stream.
 |---|---|---|
 | A | Parked commands keyed by purpose; cancellation through one atomic state | Existing suites under `-race`, unsharded and sharded. New tests, driving each interleaving deterministically: a deadline racing a completion loses nothing; activity, not ready, re-parked, then cancel with no further activity; a cancel during an attempt that completes returns the result; a cancel during an attempt that isn't ready returns the cancellation; repeated timeouts on an idle stream leave nothing retained; a waiter keyed to one stream isn't woken by another's events; accept isn't woken by Reads. Trace handoffs per RPC call, and the scoreboard. |
 | B | Read buffer, Read and Peek without the owner, credit by monotonic counters and targets | Existing receive suites (Peek, partial reset delivery, final size, release, credit release, 0-RTT rejection) and interop. New tests: credit updates at each scope's threshold, including several sub-threshold streams that together owe a `MAX_DATA` and a draining report followed by reads elsewhere; a Read between the owner's reading of the counters and its new targets; a FIN stream read past its old stream target issues no `MAX_STREAM_DATA` and doesn't loop the owner; Peek waits for its full length and grants nothing; a short FIN stream, an empty FIN stream and a FIN after drained data each release; release frees buffered bytes; a reset or reliable reset is reported after exactly the right prefix. Trace and scoreboard. |
-| C | Bounded accept queue of prepared streams, accepted on dequeue | Accept suites, stream-credit release, 0-RTT rejection, `TestMaxStreamIDDoesNotAllocatePrecedingStreams`. New tests: a high stream ID prepares at most the bound; a queued stream that's reset isn't released and returns no credit until dequeued. Trace and scoreboard. |
+| C | Open within a published allowance; the owner creates claimed streams before each drain | Open and stream-limit suites, `STREAMS_BLOCKED`, 0-RTT rejection, interop, under `-race`, unsharded and sharded. New tests: concurrent opens get dense IDs in the order the engine assigns them; an open at the limit falls back, parks, and completes on `MAX_STREAMS`; a stream claimed before rejection fails with `Err0RTTRejected`; a claim racing the connection's end fails and doesn't hang; a Read before the owner's turn waits for it. Trace and scoreboard. |
+| Later | Bounded accept queue of prepared streams, accepted on dequeue | Accept suites, stream-credit release, 0-RTT rejection, `TestMaxStreamIDDoesNotAllocatePrecedingStreams`. New tests: a high stream ID prepares at most the bound; a queued stream that's reset isn't released and returns no credit until dequeued. Trace and scoreboard. |
 
-**Success.** About 10–12 handoffs per RPC call, against quic-go's 8 and photon's 23–26 today, and RPC CPU per call within 1.3× of quic-go's. No row of the scoreboard gets worse.
+**Success.** As first proposed: about 10–12 handoffs per RPC call, against quic-go's 8 and photon's 23–26 today, and RPC CPU per call within 1.3× of quic-go's. No row of the scoreboard gets worse.
 
 ## Open questions
 
