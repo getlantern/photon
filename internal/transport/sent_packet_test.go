@@ -86,7 +86,11 @@ func TestLossAndDetachSeeEveryItem(t *testing.T) {
 	if _, ok := s.sent[5]; !ok {
 		t.Fatal("pruning dropped a packet with undelivered items")
 	}
-	if got := detachItems(s); !slices.Equal(got, items[:2]) {
+	// Detach from a ledger alone: the loss above queued the items too.
+	for _, item := range items[:2] {
+		item.queued = false
+	}
+	if got := detachItems(&numberSpace{sent: map[uint64]sentPacket{5: packet}}); !slices.Equal(got, items[:2]) {
 		t.Fatal("detach of a multi-frame packet", got)
 	}
 	items[0].acked, items[1].acked = true, true
