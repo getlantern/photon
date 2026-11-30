@@ -468,3 +468,35 @@ func TestCancelWriteOutOfRangeCode(t *testing.T) {
 		t.Fatal("read", len(got), err)
 	}
 }
+
+// Close doesn't end the right to a boundary: Write(header); Close();
+// SetReliableBoundary(); CancelWrite() still protects the header, as before
+// staging and as quic-go does, until the stream completes.
+func TestReliableBoundaryAfterClose(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 300)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(5)
+	if !tx.resetPending() {
+		t.Fatal("test needs the header still staged at CancelWrite")
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readReset(t, rx, 5); !bytes.Equal(got, header) {
+		t.Fatal("reliable prefix after Close", len(got))
+	}
+}

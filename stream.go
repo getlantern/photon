@@ -523,18 +523,18 @@ func (s *SendStream) SetPriority(urgency int8, incremental bool) {
 
 // SetReliableBoundary marks every byte written so far for reliable delivery
 // if a later CancelWrite uses partial reset (RESET_STREAM_AT). Repeated calls
-// advance the boundary; CancelWrite freezes it. It has no effect when the peer
-// does not support partial stream reset. It returns without waiting for the
-// connection: bytes still staged under the boundary are committed before
-// anything written after it.
+// advance the boundary, also after Close; CancelWrite freezes it. It has no
+// effect when the peer does not support partial stream reset. It returns
+// without waiting for the connection: bytes still staged under the boundary
+// are committed before anything written after it.
 func (s *SendStream) SetReliableBoundary() {
-	if s.sendEnded() != nil {
+	if boundaryRefused(s.sendEnded()) {
 		return
 	}
 	st := &s.conn.staging
 	st.mu.Lock()
 	// A call racing CancelWrite can pass the check above but not this one.
-	if st.ended || s.cancelledLocked() != nil {
+	if st.ended || boundaryRefused(s.cancelledLocked()) {
 		st.mu.Unlock()
 		return
 	}
@@ -542,6 +542,14 @@ func (s *SendStream) SetReliableBoundary() {
 	st.markDirtyLocked(s)
 	st.mu.Unlock()
 	s.conn.server.Nudge(s.conn.raw)
+}
+
+// boundaryRefused reports whether sending ended in a way that freezes the
+// reliable boundary. The stream's own Close doesn't: until the stream
+// completes, a boundary set after it still protects the bytes before it from
+// a later CancelWrite, as quic-go allows.
+func boundaryRefused(ended error) bool {
+	return ended != nil && !errors.Is(ended, ErrStreamClosed)
 }
 
 // CancelWrite abandons sending with code. It returns at once and later writes
