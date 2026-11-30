@@ -11,12 +11,19 @@ import (
 	"github.com/getlantern/photon/internal/transport"
 )
 
+// prefixWindow is the server's stream window for tests that need a staged
+// prefix delivered after CancelWrite. A 300-byte header still stages behind
+// it, yet arrives in a few credit round trips; a 4-byte window takes 75,
+// which on a starved CPU add up to the 3 PTO reset-pending timeout, and the
+// reset rightly gives up the rest.
+const prefixWindow = 128
+
 // partialResetPair is asyncPair with partial reset negotiated as given: the
-// server's 4-byte stream window keeps a client's writes staged.
-func partialResetPair(t *testing.T, partial bool) (*Conn, *Conn) {
+// server's small stream window keeps a client's writes staged.
+func partialResetPair(t *testing.T, partial bool, window uint64) (*Conn, *Conn) {
 	t.Helper()
 	ct, st := dialTLS(t)
-	cfg := &Config{InitialStreamReceiveWindow: 4, MaxStreamReceiveWindow: 4, EnableStreamResetPartialDelivery: partial}
+	cfg := &Config{InitialStreamReceiveWindow: window, MaxStreamReceiveWindow: window, EnableStreamResetPartialDelivery: partial}
 	l, err := ListenAddr("127.0.0.1:0", st, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +67,7 @@ func staged(tx *Stream) bool {
 // CancelWrite: the reset protects the header and not the body. CancelWrite
 // returns at once and ends sending, although the header waits for credit.
 func TestReliableBoundaryBetweenStagedWrites(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -119,10 +126,9 @@ func TestReliableBoundaryBetweenStagedWrites(t *testing.T) {
 }
 
 // A peer that withholds credit gets the reset after 3 PTOs anyway, with only
-// the committed bytes protected. The connection is idle meanwhile, so only the
-// drain's own wakeup can fire it.
+// the committed bytes protected, although the connection is idle meanwhile.
 func TestResetPendingTimeout(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, 4)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -145,10 +151,12 @@ func TestResetPendingTimeout(t *testing.T) {
 	if err := tx.WaitAcknowledged(wait); !errors.As(err, &ended) || ended.ErrorCode != 6 {
 		t.Fatal("WaitAcknowledged while the peer withholds credit", err)
 	}
-	// 3 PTOs on loopback is about 80 ms; without the drain's own wakeup the
-	// reset waits for an unrelated timer, about a second.
-	if elapsed := time.Since(began); elapsed > 600*time.Millisecond {
-		t.Fatal("the reset waited for something other than its timeout", elapsed)
+	// 3 PTOs on loopback is about 80 ms. This bound only checks liveness:
+	// scheduling on a loaded machine stretches it, so the wakeup itself is
+	// checked without timing in internal/transport
+	// (TestDrainWakeJoinsDeadlineAndFires).
+	if elapsed := time.Since(began); elapsed > 4*time.Second {
+		t.Fatal("the reset waited far beyond its timeout", elapsed)
 	}
 	if staged(tx) {
 		t.Fatal("staging retained after the timeout")
@@ -166,7 +174,7 @@ func TestResetPendingTimeout(t *testing.T) {
 // The peer's STOP_SENDING while a reset is pending abandons the prefix: the
 // stream resets at once and releases its staging.
 func TestStopSendingDuringResetPending(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -214,7 +222,7 @@ func TestStopSendingDuringResetPending(t *testing.T) {
 // Without partial reset, CancelWrite discards staging and resets at once, as
 // before: nothing waits for credit before an ordinary reset.
 func TestCancelWriteWithoutPartialReset(t *testing.T) {
-	c, s := partialResetPair(t, false)
+	c, s := partialResetPair(t, false, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -282,7 +290,7 @@ func TestCancelWriteRightAfterBoundary(t *testing.T) {
 // time) stops that commit exactly there: the boundary is applied, the rest is
 // committed after it, and the stream completes.
 func TestBoundaryInsideOneCommit(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, 4)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -323,7 +331,7 @@ func TestBoundaryInsideOneCommit(t *testing.T) {
 // reports the cancellation. (The reset is recorded by hand: the window is
 // narrow.)
 func TestNoStagingPastPendingReset(t *testing.T) {
-	c, _ := partialResetPair(t, true)
+	c, _ := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -356,7 +364,7 @@ func TestNoStagingPastPendingReset(t *testing.T) {
 // A drain that only applies a boundary, committing nothing, reports the
 // change, so a WaitAcknowledged parked on the connection wakes for it.
 func TestBoundaryOnlyDrainReportsChange(t *testing.T) {
-	c, _ := partialResetPair(t, true)
+	c, _ := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -394,7 +402,7 @@ func (s *SendStream) resetPending() bool {
 // cancellation rather than the peer's code the engine recorded. A
 // unidirectional stream, so the reset's acknowledgment releases it.
 func TestWritesAfterSupersededResetReleased(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenUniStreamSync(ctx)
@@ -440,7 +448,7 @@ func TestWritesAfterSupersededResetReleased(t *testing.T) {
 // A cancellation code QUIC can't carry cancels nothing: staging keeps its
 // prefix, sending goes on, and the stream still completes.
 func TestCancelWriteOutOfRangeCode(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -473,7 +481,7 @@ func TestCancelWriteOutOfRangeCode(t *testing.T) {
 // SetReliableBoundary(); CancelWrite() still protects the header, as before
 // staging and as quic-go does, until the stream completes.
 func TestReliableBoundaryAfterClose(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -507,7 +515,7 @@ func TestReliableBoundaryAfterClose(t *testing.T) {
 // counting that stretch, and expires once credit-blocked time reaches the
 // limit, issuing the reset.
 func TestResetPendingClockPauses(t *testing.T) {
-	c, s := partialResetPair(t, true)
+	c, s := partialResetPair(t, true, prefixWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := c.OpenStreamSync(ctx)
@@ -621,14 +629,13 @@ func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 		tx.CancelWrite(4)
 		// On loopback the peer usually holds every byte and the FIN before the
 		// reset arrives, so it reads them whatever the reset protects: check
-		// the reliable size the reset carries.
+		// the reliable size the reset carries. If the peer acknowledged the
+		// FIN first, the stream is complete, the engine rightly ignores the
+		// boundary, and no reset goes out: the reader sees EOF.
+		var boundary uint64
+		var known bool
 		if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
-			if boundary, known := c.raw.ReliableBoundary(tx.SendStream.id); known {
-				checked++
-				if boundary != uint64(len(header)) {
-					t.Errorf("the reset protects %d bytes, want %d", boundary, len(header))
-				}
-			}
+			boundary, known = c.raw.ReliableBoundary(tx.SendStream.id)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -643,8 +650,14 @@ func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 		if (err != nil && (!errors.As(err, &reset) || reset.ErrorCode != 4)) || !bytes.Equal(got, header) {
 			t.Fatal("header after a boundary over a committed FIN", len(got), err)
 		}
+		if err != nil && known {
+			checked++
+			if boundary != uint64(len(header)) {
+				t.Errorf("the reset protects %d bytes, want %d", boundary, len(header))
+			}
+		}
 	}
 	if finCommitted == 0 || checked == 0 {
-		t.Fatal("no round found the FIN committed and the stream still known", finCommitted, checked)
+		t.Fatal("no round reset a stream whose FIN was committed", finCommitted, checked)
 	}
 }

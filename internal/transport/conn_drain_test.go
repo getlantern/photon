@@ -1,6 +1,10 @@
 package transport
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+	"time"
+)
 
 // One turn drains at most drainTurnBudget bytes across connections, in the
 // order they were queued; connections the budget didn't reach, or that report
@@ -90,5 +94,27 @@ func TestDrainChangeIsActivity(t *testing.T) {
 	q.runDrains(func(c *Conn) { touched = append(touched, c) })
 	if len(touched) != 1 {
 		t.Fatal("a drain that changed state woke no one")
+	}
+}
+
+// A drain wake is one of the endpoint's deadlines, and once due it marks the
+// connection's drain parked and reports the connection as touched, so the
+// owner's next turn runs the drain although nothing else happened on it.
+func TestDrainWakeJoinsDeadlineAndFires(t *testing.T) {
+	e, c := readyServerEndpoint(t, netip.MustParseAddrPort("192.0.2.1:4433"))
+	now := time.Now()
+	wake := now.Add(-time.Hour) // earlier than any timer the connection has
+	c.SetDrainWake(wake)
+	if got := e.Deadline(); !got.Equal(wake) {
+		t.Fatal("the endpoint deadline ignores the drain wake", got.Sub(wake))
+	}
+	var touched []*Conn
+	_ = e.handleTimeoutTouching(now, func(c *Conn) { touched = append(touched, c) })
+	found := false
+	for _, t := range touched {
+		found = found || t == c
+	}
+	if !found || !c.drainParked || !c.DrainWake().IsZero() {
+		t.Fatal("a due drain wake did not queue the drain", found, c.drainParked, c.DrainWake())
 	}
 }
