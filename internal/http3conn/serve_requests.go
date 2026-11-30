@@ -85,6 +85,7 @@ func (s *Session) ServeRequests(parent context.Context, acceptor RequestAcceptor
 	s.servingRequests = true
 	s.requestsMu.Unlock()
 	ctx, cancel := context.WithCancelCause(s.ctx)
+	cancel = ancestorCauseFirst(cancel, parent, s.ctx)
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(parent, func() { defer close(interrupted); cancel(context.Cause(parent)); s.cancel(context.Cause(parent)) })
 	if parent.Err() != nil {
@@ -248,6 +249,7 @@ func (s *Session) ServeRequests(parent context.Context, acceptor RequestAcceptor
 		return err
 	}
 	request := config.Request
+	request.Lifetime = parent
 	request.ExtendedConnect = s.settings != nil && s.settings.CanReceiveExtendedConnect()
 	request.Encoder, request.Decoder = encoder, s.decoder
 	request.Abort = func(code uint64, reason string) {

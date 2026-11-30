@@ -129,6 +129,7 @@ func StartSession(parent context.Context, transport IncomingTransport, local *Lo
 		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(parent)
+	cancel = ancestorCauseFirst(cancel, parent)
 	s := &Session{ctx: ctx, cancel: cancel, done: make(chan struct{}), ready: make(chan struct{}), receivedSettings: make(chan struct{}), settings: settings, decoder: decoder, control: local.Control, transport: transport, server: !config.PeerIsServer, maxRequests: config.MaxRequests}
 	s.datagrams, s.datagramSender = datagrams.Dispatch, datagrams.Sender
 	// Feedback can never be delivered again, so the session cannot continue. A

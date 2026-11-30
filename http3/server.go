@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	quic "github.com/getlantern/photon"
@@ -111,6 +112,20 @@ type serverConnection struct {
 	conn        *quic.Conn
 	cancel      context.CancelCauseFunc
 	drain, done chan struct{}
+	// endContext ends the connection's context with a shutdown's cause, at
+	// once, before the shutdown closes the connection, when ConnContext
+	// selected that context (connectionContext): cancel reaches it only
+	// through an AfterFunc, which can run after the close.
+	endContext atomic.Pointer[context.CancelCauseFunc]
+}
+
+// closeFor ends the connection's context with cause, then closes the
+// connection, so its requests report cause rather than the close error.
+func (e *serverConnection) closeFor(cause error, reason string) {
+	if end := e.endContext.Load(); end != nil {
+		(*end)(cause)
+	}
+	e.conn.CloseWithError(0x100, reason)
 }
 
 // ServeQUICConn takes ownership of an accepted connection after validation and
@@ -192,7 +207,10 @@ func (s *Server) admit(parent context.Context, conn *quic.Conn) (admitted *serve
 	s.mu.Unlock()
 	c := &servedConn{server: s, conn: conn, entry: entry, cancel: cancel, requests: requests, headers: headers, handler: handler, closed: make(chan struct{}), peerDone: make(chan struct{})}
 	// Startup stream writes must also be interruptible, before Session exists.
-	c.stopClose = context.AfterFunc(ctx, func() { defer close(c.closed); conn.CloseWithError(0x100, "HTTP3 server stopped") })
+	c.stopClose = context.AfterFunc(ctx, func() {
+		defer close(c.closed)
+		entry.closeFor(context.Cause(ctx), "HTTP3 server stopped")
+	})
 	c.stopPeer = context.AfterFunc(conn.Context(), func() { defer close(c.peerDone); cancel(context.Cause(conn.Context())) })
 	// Also covers a ConnContext callback that panics.
 	defer func() {
@@ -200,7 +218,11 @@ func (s *Server) admit(parent context.Context, conn *quic.Conn) (admitted *serve
 			c.finish(err)
 		}
 	}()
-	c.ctx, c.cleanupContext = s.connectionContext(ctx, conn)
+	var end context.CancelCauseFunc
+	c.ctx, c.cleanupContext, end = s.connectionContext(ctx, conn)
+	if end != nil {
+		entry.endContext.Store(&end)
+	}
 	if c.ctx.Err() != nil {
 		return nil, context.Cause(c.ctx)
 	}
@@ -404,7 +426,7 @@ func (s *Server) Close() error {
 	// close reaches its peer instead of leaving it to time out.
 	for _, entry := range entries {
 		entry.cancel(ErrServerClosed)
-		entry.conn.CloseWithError(0x100, "HTTP3 server closed")
+		entry.closeFor(ErrServerClosed, "HTTP3 server closed")
 	}
 	for _, listener := range listeners {
 		if listener.owned {

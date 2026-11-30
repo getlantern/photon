@@ -59,6 +59,11 @@ type ServeRequestConfig struct {
 	// It must be safe for concurrent requests. Each request retains its own snapshot.
 	TLSState func() tls.ConnectionState
 	Abort    func(code uint64, reason string)
+	// Lifetime, when set, is the serving connection's context, an ancestor of
+	// the request's parent. Once it has ended, its cause is the one the
+	// request reports, even if the request fails before cancellation has
+	// reached its parent (ancestorCauseFirst).
+	Lifetime context.Context
 }
 
 // HandlerPanicError retains the recovered handler value for endpoint logging.
@@ -84,6 +89,11 @@ func ServeRequest(parent context.Context, stream ServerRequestStream, config Ser
 		return err
 	}
 	ctx, cancel := context.WithCancelCause(parent)
+	if config.Lifetime != nil {
+		cancel = ancestorCauseFirst(cancel, config.Lifetime, parent)
+	} else {
+		cancel = ancestorCauseFirst(cancel, parent)
+	}
 	task := &requestTask{ctx: ctx, stream: stream, abort: config.Abort, cancel: cancel}
 	datagrams, _ := stream.(*DatagramStream)
 	if datagrams != nil {

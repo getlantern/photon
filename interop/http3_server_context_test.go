@@ -150,7 +150,9 @@ func TestHTTP3ServerConnectionContext(t *testing.T) {
 				}
 				select {
 				case err := <-canceled:
-					if (mode != "detached" && !errors.Is(err, want)) || (mode == "detached" && (err == nil || errors.Is(err, context.DeadlineExceeded))) {
+					// Detached contexts too: Close ends the connection's context
+					// with its cause before closing the connection.
+					if !errors.Is(err, want) {
 						t.Fatal("handler cause", err, want)
 					}
 				case <-ctx.Done():

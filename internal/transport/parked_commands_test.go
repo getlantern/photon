@@ -210,6 +210,13 @@ func TestReadyWaitReusesItsCommand(t *testing.T) {
 	s := testUDPServer(t)
 	ctx := context.Background()
 	ready := func(*ServerEndpoint) (bool, error) { return true, nil }
+	// The race detector's sync.Pool drops Puts at random, so under -race a
+	// reused command still allocates now and then: measured at 0 or 1 per
+	// wait with reuse, and 3 without it.
+	limit := 0.0
+	if raceEnabled {
+		limit = 2
+	}
 	if err := s.Wait(ctx, ready); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +224,7 @@ func TestReadyWaitReusesItsCommand(t *testing.T) {
 		if err := s.Wait(ctx, ready); err != nil {
 			t.Fatal(err)
 		}
-	}); allocations != 0 {
+	}); allocations > limit {
 		t.Fatal("a ready wait allocated", allocations)
 	}
 }

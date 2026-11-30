@@ -40,7 +40,18 @@ func TestHTTP3ServerHandlerResetErrors(t *testing.T) {
 						}
 						close(entered)
 						_, readErr := io.Copy(io.Discard, tunnel)
-						_, writeErr := tunnel.Write([]byte("response"))
+						// The client's cancel sends RESET_STREAM and STOP_SENDING
+						// separately (quic-go's CancelWrite, then CancelRead), so
+						// the read can fail while sending is still open, and a
+						// write then rightly succeeds. Write until the
+						// STOP_SENDING ends sending.
+						var writeErr error
+						for writeErr == nil && ctx.Err() == nil {
+							_, writeErr = tunnel.Write([]byte("response"))
+							if writeErr == nil {
+								time.Sleep(time.Millisecond)
+							}
+						}
 						closeErr := tunnel.CloseWrite()
 						observed <- []error{readErr, writeErr, closeErr}
 						tunnel.Close()
