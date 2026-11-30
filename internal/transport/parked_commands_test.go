@@ -110,3 +110,27 @@ func TestCancelDuringAttempt(t *testing.T) {
 		parkedCount(t, s, 0)
 	}
 }
+
+// Joining many short lists onto a long one walks only the short ones, so a
+// broadcast over many connections' parked commands stays linear.
+func TestTakeAllIsLinear(t *testing.T) {
+	var p parkedSet
+	const n = 20000
+	for range n {
+		p.add(&parkedCommand{conn: &Conn{}})
+	}
+	start := time.Now()
+	list := p.takeAll()
+	elapsed := time.Since(start)
+	count := 0
+	for pc := list; pc != nil; pc = pc.next {
+		count++
+	}
+	if count != n || p.len() != 0 {
+		t.Fatal("takeAll", count, p.len())
+	}
+	// Quadratic joining is about 2*10^8 steps here, linear 2*10^4.
+	if elapsed > 500*time.Millisecond {
+		t.Fatal("takeAll took", elapsed)
+	}
+}

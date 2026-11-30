@@ -437,7 +437,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	// completion is activity for the command's connection, as before.
 	attempt := func(pc *parkedCommand) {
 		err := pc.ctx.Err()
-		if err == nil {
+		ran := err == nil
+		if ran {
 			err = pc.run(s.endpoint)
 		}
 		if errors.Is(err, errOperationWouldBlock) {
@@ -449,10 +450,13 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			pc.reply <- serverResult{err: errParkCancelled}
 			return
 		}
-		if pc.conn != nil {
-			touch(pc.conn)
-		} else {
-			wakeAll = true
+		// Only a command that ran can have changed anything.
+		if ran {
+			if pc.conn != nil {
+				touch(pc.conn)
+			} else {
+				wakeAll = true
+			}
 		}
 		pc.state.Store(parkDone)
 		pc.reply <- serverResult{err: err}
@@ -471,7 +475,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 					due = parked.takeUnkeyed()
 				}
 				for c := range dirty {
-					due = join(due, parked.take(c))
+					due = join(parked.take(c), due)
 					delete(dirty, c)
 				}
 			}

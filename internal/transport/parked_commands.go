@@ -88,12 +88,13 @@ func (p *parkedSet) takeUnkeyed() *parkedCommand {
 func (p *parkedSet) takeAll() *parkedCommand {
 	list := p.takeUnkeyed()
 	for c := range p.byConn {
-		list = join(list, p.take(c))
+		list = join(p.take(c), list)
 	}
 	return list
 }
 
-// join appends list b to list a.
+// join appends list b to list a, walking a. Callers pass the short new list
+// as a and the list built so far as b, so joining many lists stays linear.
 func join(a, b *parkedCommand) *parkedCommand {
 	if a == nil {
 		return b
