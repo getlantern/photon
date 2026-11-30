@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	quic "github.com/getlantern/photon"
@@ -141,7 +142,10 @@ type servedConn struct {
 	closed, peerDone    chan struct{}
 	stopClose, stopPeer func() bool
 	cleanupContext      func()
-	raw                 *RawServerConn // nil when the server accepts the streams itself
+	// endContext ends ctx with the server's shutdown cause before the close
+	// that follows it, when ctx was selected by ConnContext (connectionContext).
+	endContext atomic.Pointer[context.CancelCauseFunc]
+	raw        *RawServerConn // nil when the server accepts the streams itself
 }
 
 // admit validates conn, charges it to the Server and builds its context. It
@@ -192,7 +196,15 @@ func (s *Server) admit(parent context.Context, conn *quic.Conn) (admitted *serve
 	s.mu.Unlock()
 	c := &servedConn{server: s, conn: conn, entry: entry, cancel: cancel, requests: requests, headers: headers, handler: handler, closed: make(chan struct{}), peerDone: make(chan struct{})}
 	// Startup stream writes must also be interruptible, before Session exists.
-	c.stopClose = context.AfterFunc(ctx, func() { defer close(c.closed); conn.CloseWithError(0x100, "HTTP3 server stopped") })
+	c.stopClose = context.AfterFunc(ctx, func() {
+		defer close(c.closed)
+		// The requests report the shutdown cause, not the close error: a
+		// context ConnContext selected must end before the connection does.
+		if end := c.endContext.Load(); end != nil {
+			(*end)(context.Cause(ctx))
+		}
+		conn.CloseWithError(0x100, "HTTP3 server stopped")
+	})
 	c.stopPeer = context.AfterFunc(conn.Context(), func() { defer close(c.peerDone); cancel(context.Cause(conn.Context())) })
 	// Also covers a ConnContext callback that panics.
 	defer func() {
@@ -200,7 +212,11 @@ func (s *Server) admit(parent context.Context, conn *quic.Conn) (admitted *serve
 			c.finish(err)
 		}
 	}()
-	c.ctx, c.cleanupContext = s.connectionContext(ctx, conn)
+	var end context.CancelCauseFunc
+	c.ctx, c.cleanupContext, end = s.connectionContext(ctx, conn)
+	if end != nil {
+		c.endContext.Store(&end)
+	}
 	if c.ctx.Err() != nil {
 		return nil, context.Cause(c.ctx)
 	}

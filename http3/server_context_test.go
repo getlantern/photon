@@ -19,7 +19,7 @@ func TestServerContextLifetimeBinding(t *testing.T) {
 			if which == "already-owner" {
 				stopBase(cause)
 			}
-			ctx, cleanup := bindServerContext(base, selected)
+			ctx, cleanup, _ := bindServerContext(base, selected)
 			defer cleanup()
 			if ctx.Value(key{}) != "custom" {
 				t.Fatal("values lost")
@@ -46,7 +46,7 @@ func TestServerContextSelectedDeadline(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Millisecond)
 	selected, stop := context.WithDeadlineCause(context.Background(), deadline, cause)
 	defer stop()
-	ctx, cleanup := bindServerContext(context.Background(), selected)
+	ctx, cleanup, _ := bindServerContext(context.Background(), selected)
 	defer cleanup()
 	if got, ok := ctx.Deadline(); !ok || !got.Equal(deadline) {
 		t.Fatal("callback deadline lost", got, ok)
@@ -57,6 +57,24 @@ func TestServerContextSelectedDeadline(t *testing.T) {
 		t.Fatal("callback deadline ignored")
 	}
 	if !errors.Is(context.Cause(ctx), cause) {
+		t.Fatal(context.Cause(ctx))
+	}
+}
+
+// end ends a bound context at once with its cause: the server's shutdown ends
+// it before closing the connection, rather than waiting for the AfterFunc
+// that carries the base's cancellation, which can run after the close.
+func TestServerContextEndIsImmediate(t *testing.T) {
+	base, stopBase := context.WithCancelCause(context.Background())
+	defer stopBase(context.Canceled)
+	ctx, cleanup, end := bindServerContext(base, context.Background())
+	defer cleanup()
+	shutdown := errors.New("server stopped")
+	end(shutdown)
+	if ctx.Err() == nil {
+		t.Fatal("end left the context live")
+	}
+	if !errors.Is(context.Cause(ctx), shutdown) {
 		t.Fatal(context.Cause(ctx))
 	}
 }
