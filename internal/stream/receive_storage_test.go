@@ -2,100 +2,120 @@ package stream
 
 import (
 	"bytes"
-	"errors"
-	"io"
+	"fmt"
 	"testing"
 )
 
-// A ring reused from the pool shows a new stream nothing of the stream that
-// held it, whether that stream read its data or dropped it unread (Discard):
-// with a gap at its start, a read finds nothing, and once the gap is filled
-// it reads exactly the new stream's bytes.
-func TestReusedRingHidesEarlierData(t *testing.T) {
-	for _, release := range []string{"read", "discard"} {
-		t.Run(release, func(t *testing.T) { testReusedRingHidesEarlierData(t, release) })
+func TestReceiveStorageSpanGrowthAndPartialReset(t *testing.T) {
+	flow, _ := NewFlow(4 << 20)
+	r, _ := NewReceive(flow, 512<<10, 512<<10)
+	prefix := bytes.Repeat([]byte{1}, 4089)
+	if err := r.Push(0, prefix, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.data) != 4096 || len(r.present)*8 != 512 {
+		t.Fatal("small span allocated full window")
+	}
+	if n, err := r.Read(prefix); n != len(prefix) || err != nil {
+		t.Fatal(n, err)
+	}
+	tail := []byte("abcdefghijklmnop")
+	if err := r.Push(4091, tail, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Push(10089, []byte{9}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.data) != 8192 {
+		t.Fatal("span did not grow ring", len(r.data))
+	}
+	charged := flow.Charged()
+	if err := r.Push(4091, []byte("X"), false); err != ErrDataConflict || flow.Charged() != charged {
+		t.Fatal("remapping lost overlap validation", err)
+	}
+	if err := r.Grow(1 << 20); err != nil || len(r.data) != 8192 || r.Limit() != 512<<10 {
+		t.Fatal("credit growth allocated payload or changed limit", err)
+	}
+	if err := r.ResetAt(11089, 4107, 7); err != nil {
+		t.Fatal(err)
+	}
+	if r.buffered != uint64(len(tail)) {
+		t.Fatal("reset failed to discard far tail", r.buffered)
+	}
+	if err := r.Push(4089, []byte("AB"), false); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]byte, 64)
+	n, err := r.Read(out)
+	reset, ok := err.(*ResetError)
+	if n != 18 || !bytes.Equal(out[:n], append([]byte("AB"), tail...)) || !ok || reset.Code != 7 {
+		t.Fatal(n, err, string(out[:n]))
+	}
+	if r.data != nil || r.present != nil || flow.Consumed() != 11089 {
+		t.Fatal("terminal storage/accounting")
 	}
 }
 
-func testReusedRingHidesEarlierData(t *testing.T, release string) {
-	first, err := NewReceive(&Flow{limit: 1 << 20}, 65536, 65536)
-	if err != nil {
+func TestReceiveStorageClipsToOddWindow(t *testing.T) {
+	flow, _ := NewFlow(10000)
+	r, _ := NewReceive(flow, 5001, 5001)
+	if err := r.Push(0, []byte{1}, false); err != nil {
 		t.Fatal(err)
 	}
-	old := bytes.Repeat([]byte{'x'}, 1000)
-	if err := first.Push(0, old, true); err != nil {
+	if err := r.Push(5000, []byte{2}, true); err != nil {
 		t.Fatal(err)
 	}
-	if release == "read" {
-		if got, err := io.ReadAll(readerOf(first)); err != nil || !bytes.Equal(got, old) {
-			t.Fatal(len(got), err)
-		}
-	} else {
-		first.Discard()
+	if len(r.data) != 5001 {
+		t.Fatal("growth exceeded window", len(r.data))
 	}
-	second, err := NewReceive(&Flow{limit: 1 << 20}, 65536, 65536)
-	if err != nil {
+	if err := r.Push(1, make([]byte, 4999), false); err != nil {
 		t.Fatal(err)
 	}
-	fresh := bytes.Repeat([]byte{'y'}, 1000)
-	if err := second.Push(10, fresh[10:], true); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := second.Read(make([]byte, 100)); n != 0 || !errors.Is(err, ErrWouldBlock) {
-		t.Fatal("read across a gap", n, err)
-	}
-	if err := second.Push(0, fresh[:10], false); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := io.ReadAll(readerOf(second)); err != nil || !bytes.Equal(got, fresh) {
-		t.Fatal("read", len(got), err)
+	out := make([]byte, 5001)
+	n, _ := r.Read(out)
+	if n != 5001 || out[0] != 1 || out[5000] != 2 {
+		t.Fatal("odd-window remapping", n)
 	}
 }
 
-// A stream that carries a message and is read to its end returns its ring,
-// so the next stream's ring costs no allocation.
-func TestDrainedRingIsReused(t *testing.T) {
-	flow := &Flow{limit: 1 << 30}
-	message := bytes.Repeat([]byte{'m'}, 1040)
-	buf := make([]byte, 2048)
-	streams := make([]*Receive, 0, 202)
-	for range cap(streams) {
-		r, err := NewReceive(flow, 65536, 65536)
-		if err != nil {
-			t.Fatal(err)
-		}
-		streams = append(streams, r)
+func BenchmarkReceiveWindowFirstByte(b *testing.B) {
+	for _, capacity := range []int{65536, 512 << 10, 6 << 20} {
+		b.Run(fmt.Sprint(capacity), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				flow, _ := NewFlow(uint64(capacity))
+				r, _ := NewReceive(flow, capacity, uint64(capacity))
+				if err := r.Push(0, []byte{1}, false); err != nil {
+					b.Fatal(err)
+				}
+				receiveAllocationSink = r
+			}
+		})
 	}
-	i := 0
-	carry := func() {
-		r := streams[i]
-		i++
-		if err := r.Push(0, message, true); err != nil {
+}
+
+// A small message gets a ring sized to it, not a fixed 4 KiB: a 1 KiB
+// request or response allocates 1 KiB plus its bitmap.
+func TestReceiveStorageFitsSmallMessages(t *testing.T) {
+	for _, tc := range []struct{ n, ring int }{{100, 512}, {1024, 1024}, {1500, 2048}} {
+		flow, _ := NewFlow(4 << 20)
+		r, _ := NewReceive(flow, 512<<10, 512<<10)
+		want := make([]byte, tc.n)
+		for i := range want {
+			want[i] = byte(i*7 + 3) // distinct bytes, so a misplaced or zeroed one shows
+		}
+		if err := r.Push(0, want, true); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := r.Read(buf); n != len(message) || err != io.EOF {
+		if len(r.data) != tc.ring || len(r.present) != (tc.ring+63)/64 {
+			t.Fatalf("%d-byte message: ring %d and %d bitmap words, want %d and %d", tc.n, len(r.data), len(r.present), tc.ring, (tc.ring+63)/64)
+		}
+		got := make([]byte, tc.n)
+		if n, err := r.Read(got); n != tc.n || (err != nil && err.Error() != "EOF") {
 			t.Fatal(n, err)
 		}
-	}
-	carry()
-	// Under -race sync.Pool drops Puts at random, so reuse shows as a
-	// fraction of the 2 allocations a ring costs without it.
-	limit := 0.0
-	if raceEnabled {
-		limit = 1
-	}
-	if allocations := testing.AllocsPerRun(200, carry); allocations > limit {
-		t.Fatal("a drained stream's ring wasn't reused:", allocations)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%d-byte message read back differently", tc.n)
+		}
 	}
 }
-
-type receiveReader struct{ r *Receive }
-
-func (x receiveReader) Read(p []byte) (int, error) {
-	n, err := x.r.Read(p)
-	if errors.Is(err, ErrWouldBlock) && n == 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	return n, err
-}
-func readerOf(r *Receive) io.Reader { return receiveReader{r} }
