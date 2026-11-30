@@ -500,3 +500,67 @@ func TestReliableBoundaryAfterClose(t *testing.T) {
 		t.Fatal("reliable prefix after Close", len(got))
 	}
 }
+
+// The reset-pending clock counts only time blocked on the peer's credit. Fed
+// chosen times on the owner: it starts when credit blocks, pauses for a long
+// stretch blocked on something else (as on local queue room), resumes without
+// counting that stretch, and expires once credit-blocked time reaches the
+// limit, issuing the reset.
+func TestResetPendingClockPauses(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write(bytes.Repeat([]byte("h"), 300)); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(5)
+	if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		st := &c.staging
+		st.mu.Lock()
+		r := tx.st.reset
+		st.mu.Unlock()
+		if r == nil {
+			t.Fatal("test needs the reset still pending")
+		}
+		if !c.raw.StreamCreditBlocked(tx.SendStream.id) {
+			t.Fatal("test needs the prefix blocked on credit")
+		}
+		r.blocked, r.since = 0, time.Time{} // drains so far ran on real time
+		limit := c.raw.ResetPendingTimeout()
+		t0 := time.Now()
+		clock := t0
+		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.Equal(t0.Add(limit)) {
+			t.Fatal("clock did not start on credit", wake.Sub(t0), limit)
+		}
+		clock = t0.Add(limit / 2)
+		if wake := c.timeResetPending(tx.SendStream, &clock, false); !wake.IsZero() || r.blocked != limit/2 || !r.since.IsZero() {
+			t.Fatal("clock did not pause", wake, r.blocked, r.since)
+		}
+		clock = t0.Add(10 * limit) // a long stretch blocked on something else
+		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.Equal(clock.Add(limit - limit/2)) {
+			t.Fatal("the paused stretch counted", wake.Sub(clock))
+		}
+		clock = clock.Add(limit - limit/2)
+		if wake := c.timeResetPending(tx.SendStream, &clock, true); !wake.IsZero() {
+			t.Fatal("clock did not expire", wake)
+		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if tx.st.reset != nil || tx.pendingLocked() {
+			t.Fatal("expiry left the reset pending")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readReset(t, rx, 5)
+}
