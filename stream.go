@@ -578,6 +578,10 @@ func (s *SendStream) CancelWrite(code StreamErrorCode) {
 			// have yet.
 			atBoundary := partial
 			st.discardStagedLocked(s)
+			// End sending before the lock goes: a writer the discard woke
+			// must not stage, or a Close request FIN, before the engine's
+			// reset ends it. The engine ends it with this same error.
+			s.endSendLocked(code)
 			st.mu.Unlock()
 			if atBoundary {
 				if err := s.conn.raw.SetReliableBoundary(s.id); err != nil {
@@ -591,10 +595,8 @@ func (s *SendStream) CancelWrite(code StreamErrorCode) {
 		s.st.reset = &pendingReset{code: uint64(code)}
 		st.markDirtyLocked(s)
 		st.signalLocked(s)
+		s.endSendLocked(code)
 		st.mu.Unlock()
-		if s.cancelSend != nil {
-			s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
-		}
 		s.conn.server.Nudge(s.conn.raw)
 		return nil
 	})
@@ -787,3 +789,12 @@ func (c *Conn) waitReceive(ctx context.Context, run func() (bool, error)) error 
 // io.EOF as its cause. Buffered stream data remains readable after FIN completion;
 // this context does not indicate that the application has consumed it.
 func (s *ReceiveStream) ReceiveContext() context.Context { return s.receiveContext }
+
+// endSendLocked ends the send context with CancelWrite's error, under the
+// staging lock, so writers that take the lock next see it. A context that
+// has already ended keeps its cause.
+func (s *SendStream) endSendLocked(code StreamErrorCode) {
+	if s.cancelSend != nil {
+		s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
+	}
+}
