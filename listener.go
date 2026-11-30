@@ -550,6 +550,9 @@ func prepareConfig(config *Config) (Config, wire.TransportParameters, error) {
 	}
 	cfg.Versions = append([]Version(nil), cfg.Versions...)
 	params := wire.DefaultTransportParameters()
+	// Readers hold buffers this size, not the 64 KiB a datagram of any
+	// size needs; this endpoint never sends more than 1452 bytes.
+	params.MaxUDPPayloadSize = transport.MaxReceivedUDPPayload
 	params.GreaseQUICBit = cfg.EnableQUICBitGreasing
 	// Keep spare IDs for migration even when a peer does not replenish its
 	// initial handshake CID. The wire default of two leaves only one spare.

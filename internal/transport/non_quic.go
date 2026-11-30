@@ -50,6 +50,10 @@ func (s *UDPServer) ReadNonQUICPacket(ctx context.Context, b []byte) (int, net.A
 	err := s.Wait(ctx, func(*ServerEndpoint) (bool, error) {
 		if s.nonQUIC == nil {
 			s.nonQUIC = new(nonQUICQueue)
+			// Raw datagrams may be any size: readers stop limiting
+			// reads to MaxReceivedUDPPayload. A read already waiting
+			// keeps its limit.
+			s.largeReads.Store(true)
 		}
 		q := s.nonQUIC
 		if q.count == 0 {
