@@ -564,17 +564,19 @@ func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return 
 func (c *Conn) fail(err error) error {
 	if c.err == nil {
 		c.err = connectionFailure(err)
+		if c.cancelLifetimeContext != nil {
+			c.cancelLifetimeContext(c.err)
+		}
 		// The application reads streams directly: from here an incomplete
 		// one fails with the connection's error, at once, as reads through
 		// the owner did, and drops what it buffered; a complete one stays
-		// readable (retainCompletedReads).
+		// readable (retainCompletedReads). After the lifetime context ends,
+		// so a reader this wakes finds sending ended too: a Write it makes
+		// next fails rather than staging.
 		for _, s := range c.streams.objects {
 			if s.receive != nil {
 				s.receive.End(c.err)
 			}
-		}
-		if c.cancelLifetimeContext != nil {
-			c.cancelLifetimeContext(c.err)
 		}
 		c.onHandshakeComplete = nil
 		c.onHandshakeConfirmed = nil
