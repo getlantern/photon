@@ -139,7 +139,7 @@ func TestResetBytesDontGrowWindows(t *testing.T) {
 		t.Fatal(n)
 	}
 	server.NoteRead(id)
-	server.processReads(time.Unix(100, 0)) // starts the sample
+	server.processReads(time.Unix(100, 0))  // starts the sample
 	if err := r.Reset(900, 7); err != nil { // 890 bytes skipped, none read
 		t.Fatal(err)
 	}
