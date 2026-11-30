@@ -337,6 +337,12 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				}
 			}
 		}
+		// A datagram larger than the buffer is dropped, not a socket failure:
+		// an unauthenticated peer must not be able to end the reader.
+		if err != nil && udpReadTruncated(err) {
+			releaseReadBuffer(pooled)
+			continue
+		}
 		// Some platforms return negative lengths when the socket is closed.
 		if err != nil {
 			n, oobn, flags = 0, 0, 0
