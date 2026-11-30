@@ -100,17 +100,23 @@ func (c *Conn) releaseTransportBuffers() {
 // existing bounded storage, retaining no packet, send, or cryptographic state.
 func (c *Conn) retainCompletedReads() {
 	for id, s := range c.streams.objects {
-		if !s.accepted || s.receive == nil {
+		if !s.accepted || s.receive == nil || s.readTerminal != nil {
 			continue
 		}
+		// One snapshot: a reader can drain the stream between two checks.
+		complete, drained := s.receive.Ended()
 		// One the application has already read to its end, which the owner
 		// hasn't yet accounted for, is released now: teardown clears it next,
 		// and nothing would release it later.
-		if s.receive.Drained() && s.readTerminal == nil && s.onRelease != nil && (s.send == nil || s.send.Complete()) {
-			s.notifyRelease(c.readTerminalOf(id, s))
+		if drained {
+			if s.onRelease != nil && (s.send == nil || s.send.Complete()) {
+				s.notifyRelease(c.readTerminalOf(id, s))
+			}
 			continue
 		}
-		if !s.receive.Complete() || s.receive.Drained() || s.readTerminal != nil {
+		// One still being read is retained; the read that drains it lists it
+		// (NoteRead), and CompleteRead then releases it.
+		if !complete {
 			continue
 		}
 		if c.completedReads == nil {

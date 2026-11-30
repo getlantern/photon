@@ -58,18 +58,40 @@ func (c *Conn) StreamReceive(id uint64) *stream.Receive {
 
 // NoteRead lists stream id for the owner to account for what the application
 // read from it. It is safe from any goroutine; the caller then nudges the
-// owner (UDPServer.Nudge).
-func (c *Conn) NoteRead(id uint64) {
+// owner (UDPServer.Nudge). It reports false once the connection has closed
+// (stopReads), when nothing would process the note: the caller then
+// completes the read itself (CompleteRead, serialized with the owner).
+func (c *Conn) NoteRead(id uint64) bool {
 	c.readsMu.Lock()
 	defer c.readsMu.Unlock()
+	if c.readsStopped {
+		return false
+	}
 	if _, listed := c.readsSet[id]; listed {
-		return
+		return true
 	}
 	if c.readsSet == nil {
 		c.readsSet = make(map[uint64]struct{})
 	}
 	c.readsSet[id] = struct{}{}
 	c.readsDue = append(c.readsDue, id)
+	return true
+}
+
+// stopReads runs as the connection closes, after which no owner turn accounts
+// for its reads: it refuses further notes (NoteRead) and completes the reads
+// already listed, so every note is handled either here or by the reader that
+// was refused. Owner only.
+func (c *Conn) stopReads() {
+	c.readsMu.Lock()
+	c.readsStopped = true
+	due := c.readsDue
+	c.readsDue = nil
+	clear(c.readsSet)
+	c.readsMu.Unlock()
+	for _, id := range due {
+		c.CompleteRead(id)
+	}
 }
 
 // processReads accounts for the listed streams' reads, as an owner-side read
@@ -117,7 +139,36 @@ func (c *Conn) processReads(now time.Time) bool {
 	// Connection credit is owed whatever became of the streams: one released
 	// before this ran (by an ACK, say) still consumed it.
 	_ = c.updateConnectionReceiveCredit(nil)
+	// Publishing can lower a target (a window grown only up to its cap), and
+	// a read racing that may already be past it without having nudged: grant
+	// what is due now. Once is enough: a grant raises the target past it.
+	for range 2 {
+		if !c.readsPastTargets(due) {
+			break
+		}
+		for _, id := range due {
+			if s := c.streams.objects[id]; s != nil && s.receive != nil {
+				_ = c.updateReceiveCredit(id, s)
+			}
+		}
+		_ = c.updateConnectionReceiveCredit(nil)
+	}
 	return true
+}
+
+// readsPastTargets reports whether the connection's consumption, or that of
+// one of the streams in ids, has reached its published target.
+func (c *Conn) readsPastTargets(ids []uint64) bool {
+	flow := c.streams.receive
+	if flow.Consumed() >= flow.Nudge() {
+		return true
+	}
+	for _, id := range ids {
+		if s := c.streams.objects[id]; s != nil && s.receive != nil && s.receive.Offset() >= s.receive.Nudge() {
+			return true
+		}
+	}
+	return false
 }
 
 // CompleteRead releases stream id's receive storage once the connection has

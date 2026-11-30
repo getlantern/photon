@@ -858,22 +858,18 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, error) {
 	n, err, wait, notify := s.recv.ReadWait(p, peek)
 	if notify {
-		s.conn.raw.NoteRead(s.id)
-		s.conn.server.Nudge(s.conn.raw)
-		s.conn.completeStoppedRead(s.id)
+		if s.conn.raw.NoteRead(s.id) {
+			s.conn.server.Nudge(s.conn.raw)
+		} else {
+			// The connection has left its owner, which will process no more
+			// notes: complete the read here, serialized with the owner while
+			// it runs and with other stopped reads after.
+			id := s.id
+			_ = s.conn.waitReceive(context.Background(), func() (bool, error) {
+				s.conn.raw.CompleteRead(id)
+				return true, nil
+			})
+		}
 	}
 	return n, wait, err
-}
-
-// completeStoppedRead releases a drained stream's completed receive storage
-// once the owner has stopped, when no owner is left to act on NoteRead.
-func (c *Conn) completeStoppedRead(id uint64) {
-	select {
-	case <-c.server.Done():
-	default:
-		return
-	}
-	c.stoppedReadsMu.Lock()
-	defer c.stoppedReadsMu.Unlock()
-	c.raw.CompleteRead(id)
 }

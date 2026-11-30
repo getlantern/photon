@@ -252,3 +252,59 @@ func TestCancelCompletedReadDiscards(t *testing.T) {
 		t.Fatal("the cancel didn't release the stream", *released)
 	}
 }
+
+// A local close keeps completed streams for reading, as a peer close does, and
+// releases one the application has already read to its end.
+func TestLocalCloseKeepsCompletedReads(t *testing.T) {
+	_, server, id, released, fired := drainedPeerStream(t, "kept")
+	if err := server.CloseWithError(0, "bye", time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if server.completedReads[id] == nil {
+		t.Fatal("a local close dropped a completed stream")
+	}
+	r := server.StreamReceive(id)
+	if r == nil {
+		r = server.completedReads[id].receive
+	}
+	if n, err, _, notify := r.ReadWait(make([]byte, 8), false); n != 4 || err != io.EOF || !notify {
+		t.Fatal(n, err, notify)
+	}
+	if !server.CompleteRead(id) || !*fired || *released != io.EOF {
+		t.Fatal("the read-out stream wasn't released", *fired, *released)
+	}
+}
+
+// Once a connection has closed, read notes are refused, so the reader
+// completes the read itself; notes listed before then are completed as it
+// closes.
+func TestStopReadsHandlesEveryNote(t *testing.T) {
+	_, server, id, released, fired := drainedPeerStream(t, "last")
+	if n, err, _, _ := server.StreamReceive(id).ReadWait(make([]byte, 8), false); n != 4 || err != io.EOF {
+		t.Fatal(n, err)
+	}
+	if !server.NoteRead(id) {
+		t.Fatal("a live connection refused a note")
+	}
+	server.Close() // runs stopReads
+	if !*fired || *released != io.EOF {
+		t.Fatal("a note listed before the connection closed wasn't completed", *fired, *released)
+	}
+	if server.NoteRead(id) {
+		t.Fatal("a note was accepted after the connection closed")
+	}
+}
+
+// Closing the connection directly (as the endpoint does on removal) keeps a
+// complete stream the application hasn't read yet, so it can still read it.
+func TestCloseKeepsUnreadCompletedStream(t *testing.T) {
+	_, server, id, _, _ := drainedPeerStream(t, "unread")
+	r := server.StreamReceive(id)
+	server.Close()
+	if server.completedReads[id] == nil {
+		t.Fatal("closing dropped a complete, unread stream")
+	}
+	if n, err, _, _ := r.ReadWait(make([]byte, 8), false); n != 6 || err != io.EOF {
+		t.Fatal("reading it after the close", n, err)
+	}
+}

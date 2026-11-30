@@ -311,6 +311,7 @@ type Conn struct {
 	readsMu                    sync.Mutex          // guards readsDue and readsSet
 	readsDue                   []uint64            // streams the application read from, for the owner to account (NoteRead)
 	readsSet                   map[uint64]struct{} // members of readsDue
+	readsStopped               bool                // the connection left its owner: NoteRead refuses (stopReads)
 	applicationKeys            applicationKeys
 	tls                        *handshake.TLS
 	initialRead, initialWrite  *packet.Keys
@@ -620,6 +621,11 @@ func (c *Conn) Close() error {
 	// cancelling an unfinished handshake. Shutdown itself has no I/O here;
 	// protocol failures are returned by the operation that encountered them.
 	_ = c.tls.Close()
+	// The application reads completed streams directly: keep them, release
+	// those it has read to their end, and from here on let a reader complete
+	// its own reads (stopReads), before the streams go.
+	c.retainCompletedReads()
+	c.stopReads()
 	c.releaseTransportBuffers()
 	c.multipath = nil
 	c.peerIDs = nil

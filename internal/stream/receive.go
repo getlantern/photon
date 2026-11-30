@@ -118,7 +118,16 @@ func (r *Receive) FinalSize() (uint64, bool) {
 	return r.finalSizeLocked()
 }
 func (r *Receive) Complete() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.completeLocked() }
-func (r *Receive) Drained() bool  { r.mu.Lock(); defer r.mu.Unlock(); return r.drainedLocked() }
+
+// Ended reports, as one snapshot, whether all of the stream's data has
+// arrived (complete) and whether the application has read it to its end
+// (drained): a reader can drain the stream between two separate calls.
+func (r *Receive) Ended() (complete, drained bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.completeLocked(), r.drainedLocked()
+}
+func (r *Receive) Drained() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.drainedLocked() }
 func (r *Receive) SetLimit(limit uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
