@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -761,6 +762,11 @@ func TestTurnLimitedStreamKeepsItsPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	hold, release := make(chan struct{}), make(chan struct{})
+	// Released on every path: a failed Write must not leave the owner held,
+	// or cleanup's CloseWithError would wait on it for good.
+	var once sync.Once
+	unhold := func() { once.Do(func() { close(release) }) }
+	defer unhold()
 	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
 		close(hold)
 		<-release
@@ -775,7 +781,7 @@ func TestTurnLimitedStreamKeepsItsPlace(t *testing.T) {
 			}
 		}
 	}
-	close(release)
+	unhold()
 	readStream(t, ctx, s, 64<<10, "A")
 	readStream(t, ctx, s, 64<<10, "B")
 }
