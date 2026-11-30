@@ -668,3 +668,54 @@ func TestNoStagingAfterLastDrain(t *testing.T) {
 		t.Fatal("staged after the last drain")
 	}
 }
+
+// Streams blocked on connection credit keep their turn: freed credit goes
+// first to the stream that has waited longest, not to streams written since.
+// The peer reads six streams in order through a 100-byte connection window;
+// if newer streams took the credit, the oldest could never finish and the
+// in-order reader would wait for good.
+func TestParkedStreamsKeepTheirTurn(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, &Config{InitialConnectionReceiveWindow: 100, MaxConnectionReceiveWindow: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseWithError(0, "") })
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const streams, each = 6, 30
+	go func() {
+		for i := range streams {
+			tx, err := c.OpenUniStreamSync(ctx)
+			if err != nil {
+				return
+			}
+			if _, err := tx.Write(bytes.Repeat([]byte{byte('a' + i)}, each)); err != nil {
+				return
+			}
+		}
+	}()
+	for i := range streams {
+		rx, err := s.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatal("accept", i, err)
+		}
+		rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got := make([]byte, each)
+		if _, err := io.ReadFull(rx, got); err != nil {
+			t.Fatal("read", i, err)
+		}
+		if !bytes.Equal(got, bytes.Repeat([]byte{byte('a' + i)}, each)) {
+			t.Fatal("stream", i, got)
+		}
+	}
+}

@@ -169,7 +169,10 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 	}
 	st.mu.Lock()
 	work := make([]*SendStream, 0, len(st.dirty)+len(st.parked))
-	for _, list := range [][]*SendStream{st.dirty, st.parked} {
+	// Parked streams first: each was marked before any stream marked dirty
+	// since, so this keeps marked order. Dirty streams first would let every
+	// new writer take freed credit ahead of streams already waiting for it.
+	for _, list := range [][]*SendStream{st.parked, st.dirty} {
 		for _, s := range list {
 			if s.st.dirty || s.st.parked {
 				s.st.dirty, s.st.parked = false, false
