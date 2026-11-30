@@ -1,12 +1,16 @@
 package transport
 
+import "time"
+
 // DrainFunc moves a connection's staged application writes into the engine
 // (docs/ASYNC_WRITES.md). It runs on the connection's owner and may commit at
 // most budget bytes. It reports how many it committed, whether runnable work
 // remains that the budget cut short (served again on the owner's next turn),
-// and whether work remains that is parked: blocked on flow-control credit or
-// send-queue room, and so worth retrying only after activity on the connection.
-type DrainFunc func(budget int) (used int, more, parked bool)
+// whether work remains that is parked: blocked on flow-control credit or
+// send-queue room, and so worth retrying only after activity on the connection,
+// and whether it changed state that waiters observe although it committed
+// nothing (a reliable boundary applied, staging discarded).
+type DrainFunc func(budget int) (used int, more, parked, changed bool)
 
 // drainTurnBudget bounds the bytes one owner turn drains across all
 // connections, as the send pass bounds datagrams, so a burst of writers can't
@@ -16,6 +20,14 @@ const drainTurnBudget = 256 << 10
 // SetDrain registers c's drain function. Call it on the owner (inside Do or
 // DoConn); nil removes it.
 func (c *Conn) SetDrain(f DrainFunc) { c.drain = f }
+
+// SetDrainWake asks the owner to run c's drain at t even if it stays parked
+// with no activity on the connection; the zero time cancels it. Call it on the
+// owner, from the drain.
+func (c *Conn) SetDrainWake(t time.Time) { c.drainWake = t }
+
+// DrainWake returns the time set by SetDrainWake. Call it on the owner.
+func (c *Conn) DrainWake() time.Time { return c.drainWake }
 
 // Nudge asks the owner of c to run c's drain function on its next turn. It is
 // safe from any goroutine, never blocks, and is cheap to repeat.
@@ -66,10 +78,10 @@ func (s *UDPServer) takeNudged(q *drainQueue) {
 }
 
 // runDrains runs queued drains within one turn's budget, in order. touch
-// reports a drain that committed bytes as activity on its connection; a drain
-// that committed nothing changed nothing and wakes no one, so a parked
-// connection can't re-queue itself and spin the owner. It reports whether
-// work remains for another turn.
+// reports a drain that committed bytes, or changed what waiters observe, as
+// activity on its connection; a drain that did neither wakes no one, so a
+// parked connection can't re-queue itself and spin the owner. It reports
+// whether work remains for another turn.
 func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 	budget := drainTurnBudget
 	order := q.order
@@ -91,9 +103,9 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 		// Cleared first: a parked connection is re-queued by activity only if
 		// this drain leaves it parked again.
 		c.drainParked = false
-		used, more, parked := c.drain(budget)
+		used, more, parked, changed := c.drain(budget)
 		budget -= used
-		if used > 0 {
+		if used > 0 || changed {
 			touch(c)
 		}
 		c.drainParked = parked

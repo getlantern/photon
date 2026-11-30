@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	engineStream "github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/transport"
@@ -50,6 +51,9 @@ type connStaging struct {
 	dirty      []*SendStream // runnable, in the order marked
 	parked     []*SendStream // waiting on credit or send-queue room
 	registered bool          // owner only: drainStaged is registered
+	// changed records, for the current drain, a change waiters observe that
+	// committed nothing: a boundary applied or staging discarded. Owner only.
+	changed bool
 	// ended is set by the drain that finds the connection ended. Writers
 	// check it in the same critical section that stages, so nothing is staged
 	// after that last drain, which nothing would ever discard.
@@ -62,6 +66,24 @@ type streamStaging struct {
 	finRequested  bool // Close asked for FIN after buf
 	dirty, parked bool
 	room          chan struct{} // closed when the stream's room appears
+	// A pending reliable boundary (SetReliableBoundary) lies boundary bytes
+	// into buf: the drain commits exactly up to it, then sets the engine's
+	// boundary, before committing anything after it.
+	boundary    int
+	hasBoundary bool
+	// reset is a CancelWrite waiting for the staged prefix under the boundary
+	// to be committed, so its RESET_STREAM_AT can protect it. Only the owner
+	// sets it or reads its fields.
+	reset *pendingReset
+}
+
+// pendingReset is a reliable reset waiting for its prefix. The owner
+// accumulates the time the prefix has waited on the peer's credit: blocked,
+// plus the running stretch since since, when that is not zero.
+type pendingReset struct {
+	code    uint64
+	blocked time.Duration
+	since   time.Time
 }
 
 func (s *streamStaging) roomLocked() chan struct{} {
@@ -86,8 +108,11 @@ func (c *connStaging) markDirtyLocked(s *SendStream) {
 	}
 }
 
-// pendingLocked reports whether s still has staged bytes or a staged FIN.
-func (s *SendStream) pendingLocked() bool { return len(s.st.buf) != 0 || s.st.finRequested }
+// pendingLocked reports whether s still has staged bytes, a staged FIN or a
+// pending boundary (a pending reset always has one).
+func (s *SendStream) pendingLocked() bool {
+	return len(s.st.buf) != 0 || s.st.finRequested || s.st.hasBoundary
+}
 
 func (s *SendStream) stagedPending() bool {
 	st := &s.conn.staging
@@ -97,11 +122,14 @@ func (s *SendStream) stagedPending() bool {
 }
 
 // discardStagedLocked drops s's staged bytes and FIN, releasing their room.
+// Call it on the owner.
 func (c *connStaging) discardStagedLocked(s *SendStream) {
 	if !s.pendingLocked() {
 		return
 	}
+	c.changed = true
 	s.st.buf, s.st.finRequested = s.st.buf[:0], false
+	s.st.boundary, s.st.hasBoundary, s.st.reset = 0, false, nil
 	s.releaseStagingLocked()
 	c.signalLocked(s)
 }
@@ -116,9 +144,13 @@ func (c *Conn) registerDrain() {
 }
 
 // drainStaged runs on the owner: it commits dirty streams' staged bytes in the
-// order they were marked, and retries parked ones, within budget.
-func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
+// order they were marked, and retries parked ones, within budget. It also
+// keeps the clock of each pending reliable reset blocked on the peer's credit,
+// and the connection's drain wake for the earliest of them to expire.
+func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 	st := &c.staging
+	st.changed = false
+	defer func() { changed = st.changed }()
 	if c.raw.Err() != nil {
 		// The connection has ended: nothing staged can be sent. Release it
 		// all and wake its writers, so a retained Conn holds no buffers.
@@ -132,7 +164,8 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 		}
 		st.dirty, st.parked = nil, nil
 		st.mu.Unlock()
-		return 0, false, false
+		c.raw.SetDrainWake(time.Time{})
+		return 0, false, false, false
 	}
 	st.mu.Lock()
 	work := make([]*SendStream, 0, len(st.dirty)+len(st.parked))
@@ -146,6 +179,8 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 	}
 	st.dirty, st.parked = nil, nil
 	st.mu.Unlock()
+	var now time.Time // read only if a reset is pending
+	var wake time.Time
 	for i, s := range work {
 		if used >= budget {
 			st.mu.Lock()
@@ -153,90 +188,196 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked bool) {
 				st.markDirtyLocked(rest)
 			}
 			st.mu.Unlock()
-			return used, true, len(st.parked) != 0
+			// Streams not reached keep the wake already set.
+			c.raw.SetDrainWake(earlier(wake, c.raw.DrainWake()))
+			return used, true, len(st.parked) != 0, false
 		}
 		n, runnable, blocked := c.drainStream(s, min(drainStreamTurn, budget-used))
 		used += n
+		wake = earlier(wake, c.timeResetPending(s, &now, blocked))
 		st.mu.Lock()
 		switch {
 		case runnable:
 			st.markDirtyLocked(s)
 			more = true
-		case blocked && !s.st.parked && !s.st.dirty:
+		case blocked && s.pendingLocked() && !s.st.parked && !s.st.dirty:
 			s.st.parked = true
 			st.parked = append(st.parked, s)
 		}
 		st.mu.Unlock()
 	}
+	c.raw.SetDrainWake(wake)
 	st.mu.Lock()
 	parked = len(st.parked) != 0
 	st.mu.Unlock()
-	return used, more, parked
+	return used, more, parked, false
+}
+
+// earlier returns the earlier of two times, either of which may be zero
+// (none).
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+// timeResetPending runs s's pending-reset clock after a drain (docs/
+// ASYNC_WRITES.md, "The reset-pending timeout"). The clock runs only while the
+// prefix waits on the peer's flow-control credit, and pauses otherwise. Once it
+// reaches ResetPendingTimeout the reset gives up the rest of the prefix and
+// goes out with the committed offset as its reliable size. It returns when the
+// clock will expire, or zero while it isn't running.
+func (c *Conn) timeResetPending(s *SendStream, clock *time.Time, blocked bool) time.Time {
+	st := &c.staging
+	st.mu.Lock()
+	r := s.st.reset
+	st.mu.Unlock()
+	if r == nil {
+		return time.Time{}
+	}
+	if clock.IsZero() {
+		*clock = time.Now()
+	}
+	now := *clock
+	if !blocked || !c.raw.StreamCreditBlocked(s.id) {
+		if !r.since.IsZero() {
+			r.blocked += now.Sub(r.since)
+			r.since = time.Time{}
+		}
+		return time.Time{}
+	}
+	if r.since.IsZero() {
+		r.since = now
+	}
+	limit := c.raw.ResetPendingTimeout()
+	if spent := r.blocked + now.Sub(r.since); spent < limit {
+		return now.Add(limit - spent)
+	}
+	st.mu.Lock()
+	st.discardStagedLocked(s)
+	st.mu.Unlock()
+	// The engine's boundary snapshots what is committed, the prefix kept.
+	_ = c.raw.SetReliableBoundary(s.id)
+	_ = c.raw.CancelWriteReliable(s.id, r.code)
+	return time.Time{}
 }
 
 // drainStream commits up to limit of s's staged bytes, and its FIN once every
-// byte is committed. It runs on the owner. It reports the bytes committed and
-// whether work remains that is runnable (limit reached) or blocked (credit or
-// queue room). A stream whose sending has ended has its staging discarded.
+// byte is committed. It runs on the owner. A pending reliable boundary stops
+// the commit exactly there: the engine's boundary is set (and a pending reset
+// issued) before anything after it is committed. It reports the bytes
+// committed and whether work remains that is runnable (limit reached) or
+// blocked (credit or queue room). A stream whose sending has ended has its
+// staging discarded.
 func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, blocked bool) {
 	st := &c.staging
-	st.mu.Lock()
-	data, fin := s.st.buf, s.st.finRequested
-	st.mu.Unlock()
-	if len(data) == 0 && !fin {
-		return 0, false, false
-	}
 	if s.released || s.rejected.Load() {
 		st.mu.Lock()
 		st.discardStagedLocked(s)
 		st.mu.Unlock()
 		return 0, false, false
 	}
-	end := min(len(data), limit)
-	finNow := fin && end == len(data)
-	var err error
-	for committed < end || (finNow && committed == end && err == nil) {
-		var n int
-		n, err = c.raw.WriteStream(s.id, data[committed:end], finNow)
-		committed += n
-		if err != nil || (n == 0 && committed < end) || committed == end {
-			break
+	for {
+		st.mu.Lock()
+		data, fin := s.st.buf, s.st.finRequested
+		boundary, hasBoundary, reset := s.st.boundary, s.st.hasBoundary, s.st.reset
+		st.mu.Unlock()
+		if hasBoundary && boundary == 0 {
+			// Everything under the boundary is committed: set it before
+			// anything after it is, then finish a reset waiting for it. The
+			// engine call stays under the lock with the check and the clear,
+			// so a SetReliableBoundary that has since advanced the boundary
+			// over newly staged bytes is never cleared by this one.
+			st.mu.Lock()
+			if !s.st.hasBoundary || s.st.boundary != 0 {
+				st.mu.Unlock()
+				continue
+			}
+			err := c.raw.SetReliableBoundary(s.id)
+			s.st.hasBoundary = false
+			st.changed = true
+			if reset != nil {
+				s.st.reset = nil
+				st.discardStagedLocked(s)
+			}
+			st.mu.Unlock()
+			if err == nil && reset != nil {
+				err = c.raw.CancelWriteReliable(s.id, reset.code)
+			}
+			if err != nil {
+				st.mu.Lock()
+				st.discardStagedLocked(s)
+				st.mu.Unlock()
+				return committed, false, false
+			}
+			continue
+		}
+		if len(data) == 0 && !fin {
+			return committed, false, false
+		}
+		end := min(len(data), limit-committed)
+		if hasBoundary {
+			end = min(end, boundary)
+		}
+		finNow := fin && !hasBoundary && end == len(data)
+		if end == 0 && !finNow {
+			return committed, true, false // limit reached
+		}
+		done := 0
+		var err error
+		for done < end || (finNow && done == end && err == nil) {
+			var n int
+			n, err = c.raw.WriteStream(s.id, data[done:end], finNow)
+			done += n
+			if err != nil || (n == 0 && done < end) || done == end {
+				break
+			}
+		}
+		finDone := finNow && done == len(data) && err == nil
+		blocked = errors.Is(err, engineStream.ErrWouldBlock)
+		committed += done
+		st.mu.Lock()
+		if done > 0 {
+			n := copy(s.st.buf, s.st.buf[done:])
+			s.st.buf = s.st.buf[:n]
+			if s.st.hasBoundary {
+				s.st.boundary -= done
+			}
+		}
+		if finDone {
+			s.st.finRequested = false
+		}
+		if err != nil && !blocked {
+			// Sending ended (reset, STOP_SENDING, rejection, a closed
+			// connection): what's staged can never be sent.
+			st.discardStagedLocked(s)
+			st.mu.Unlock()
+			return committed, false, false
+		}
+		if done > 0 {
+			st.signalLocked(s)
+		}
+		if len(s.st.buf) == 0 {
+			s.releaseStagingLocked() // An idle stream holds no buffer.
+		}
+		pending, atBoundary := s.pendingLocked(), s.st.hasBoundary && s.st.boundary == 0
+		st.mu.Unlock()
+		switch {
+		case !pending:
+			return committed, false, false
+		case atBoundary:
+			continue // apply the boundary, even past the limit: it commits nothing
+		case blocked || done < end:
+			return committed, false, true
+		case committed >= limit:
+			return committed, true, false
 		}
 	}
-	finDone := finNow && committed == len(data) && err == nil
-	blocked = errors.Is(err, engineStream.ErrWouldBlock)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if committed > 0 {
-		n := copy(s.st.buf, s.st.buf[committed:])
-		s.st.buf = s.st.buf[:n]
-	}
-	if finDone {
-		s.st.finRequested = false
-	}
-	if err != nil && !blocked {
-		// Sending ended (reset, STOP_SENDING, rejection, a closed
-		// connection): what's staged can never be sent.
-		st.discardStagedLocked(s)
-		return committed, false, false
-	}
-	if committed > 0 {
-		st.signalLocked(s)
-	}
-	if len(s.st.buf) == 0 {
-		s.releaseStagingLocked() // An idle stream holds no buffer.
-	}
-	if !s.pendingLocked() {
-		return committed, false, false
-	}
-	if blocked || committed < limit {
-		return committed, false, true
-	}
-	return committed, true, false
 }
 
-// writeStaged is Write for streams that stage (see syncWrites): it stages what
-// fits, nudges the owner, and waits only for room.
+// writeStaged is Write for writes under largeWrite: it stages what fits,
+// nudges the owner, and waits only for room.
 func (s *SendStream) writeStaged(p []byte) (int, error) {
 	if err := s.deadline.run(s.gate.acquire); err != nil {
 		return 0, s.preferEnded(err)
@@ -264,6 +405,10 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 			if st.ended {
 				st.mu.Unlock()
 				return s.connectionEnded()
+			}
+			if err := s.cancelledLocked(); err != nil {
+				st.mu.Unlock()
+				return err
 			}
 			room := streamStagingCap - len(s.st.buf)
 			added := 0
@@ -301,7 +446,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 	return total, s.preferEnded(s.conn.connectionError(err))
 }
 
-// closeStaged is Close for streams that stage: it requests FIN after staged
+// closeStaged is Close: it requests FIN after staged
 // bytes, marks the stream dirty even if nothing else is staged (the owner
 // drains only dirty streams), and ends the send context at once.
 func (s *SendStream) closeStaged() error {
@@ -333,6 +478,10 @@ func (s *SendStream) closeStaged() error {
 		st.mu.Unlock()
 		return s.connectionEnded()
 	}
+	if err := s.cancelledLocked(); err != nil {
+		st.mu.Unlock()
+		return err
+	}
 	s.st.finRequested = true
 	st.markDirtyLocked(s)
 	st.mu.Unlock()
@@ -352,4 +501,16 @@ func (s *SendStream) connectionEnded() error {
 		return err
 	}
 	return s.conn.connectionError(transport.ErrEndpointClosed)
+}
+
+// cancelledLocked returns why sending ended, if it has, as seen under the
+// staging lock: a caller that checked sendEnded earlier may since have lost a
+// race with CancelWrite. CancelWrite records a pending reset before it ends
+// the send context, and the drain clears that record once the reset is out,
+// by which time the context has ended; checking both leaves no window.
+func (s *SendStream) cancelledLocked() error {
+	if r := s.st.reset; r != nil {
+		return &StreamError{StreamID: StreamID(s.id), ErrorCode: StreamErrorCode(r.code)}
+	}
+	return s.sendEnded()
 }

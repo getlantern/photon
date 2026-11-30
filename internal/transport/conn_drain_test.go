@@ -1,6 +1,10 @@
 package transport
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+	"time"
+)
 
 // One turn drains at most drainTurnBudget bytes across connections, in the
 // order they were queued; connections the budget didn't reach, or that report
@@ -13,15 +17,15 @@ func TestDrainQueueTurnBudget(t *testing.T) {
 	for i := range conns {
 		c := &Conn{}
 		i := i
-		c.SetDrain(func(budget int) (int, bool, bool) {
+		c.SetDrain(func(budget int) (int, bool, bool, bool) {
 			calls = append(calls, i)
 			switch i {
 			case 0:
-				return drainTurnBudget / 2, false, false // finishes
+				return drainTurnBudget / 2, false, false, false // finishes
 			case 1:
-				return drainTurnBudget / 2, true, false // budget cut it short
+				return drainTurnBudget / 2, true, false, false // budget cut it short
 			default:
-				return 0, false, true // parked: committed nothing
+				return 0, false, true, false // parked: committed nothing
 			}
 		})
 		conns[i] = c
@@ -60,7 +64,7 @@ func TestDrainQueueTurnBudget(t *testing.T) {
 func TestNudgeListsConnectionOnce(t *testing.T) {
 	s := &UDPServer{nudge: make(chan struct{}, 1)}
 	c := &Conn{}
-	c.SetDrain(func(int) (int, bool, bool) { return 0, false, false })
+	c.SetDrain(func(int) (int, bool, bool, bool) { return 0, false, false, false })
 	for range 1000 {
 		s.Nudge(c)
 	}
@@ -75,5 +79,42 @@ func TestNudgeListsConnectionOnce(t *testing.T) {
 	s.Nudge(c)
 	if len(s.nudged) != 1 {
 		t.Fatal("a nudge after the owner took the list was lost")
+	}
+}
+
+// A drain that commits nothing but changes what waiters observe (a boundary
+// applied, staging discarded) is activity: a waiter parked on the connection
+// must wake.
+func TestDrainChangeIsActivity(t *testing.T) {
+	var q drainQueue
+	c := &Conn{}
+	c.SetDrain(func(int) (int, bool, bool, bool) { return 0, false, false, true })
+	q.add(c)
+	var touched []*Conn
+	q.runDrains(func(c *Conn) { touched = append(touched, c) })
+	if len(touched) != 1 {
+		t.Fatal("a drain that changed state woke no one")
+	}
+}
+
+// A drain wake is one of the endpoint's deadlines, and once due it marks the
+// connection's drain parked and reports the connection as touched, so the
+// owner's next turn runs the drain although nothing else happened on it.
+func TestDrainWakeJoinsDeadlineAndFires(t *testing.T) {
+	e, c := readyServerEndpoint(t, netip.MustParseAddrPort("192.0.2.1:4433"))
+	now := time.Now()
+	wake := now.Add(-time.Hour) // earlier than any timer the connection has
+	c.SetDrainWake(wake)
+	if got := e.Deadline(); !got.Equal(wake) {
+		t.Fatal("the endpoint deadline ignores the drain wake", got.Sub(wake))
+	}
+	var touched []*Conn
+	_ = e.handleTimeoutTouching(now, func(c *Conn) { touched = append(touched, c) })
+	found := false
+	for _, t := range touched {
+		found = found || t == c
+	}
+	if !found || !c.drainParked || !c.DrainWake().IsZero() {
+		t.Fatal("a due drain wake did not queue the drain", found, c.drainParked, c.DrainWake())
 	}
 }

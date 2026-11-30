@@ -410,6 +410,9 @@ func (e *ServerEndpoint) Deadline() time.Time {
 		if at := c.RecoveryDeadline(); !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
 			earliest = at
 		}
+		if at := c.drainWake; !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
+			earliest = at
+		}
 	}
 	return earliest
 }
@@ -432,6 +435,15 @@ func (e *ServerEndpoint) handleTimeoutTouching(now time.Time, touch func(*Conn))
 			}
 		}
 		result = errors.Join(result, e.syncAt(c, now))
+		// A drain wake is due: rerun the drain although it is parked, as
+		// activity on the connection would.
+		if at := c.drainWake; !at.IsZero() && !now.Before(at) {
+			c.drainWake = time.Time{}
+			c.drainParked = true
+			if touch != nil {
+				touch(c)
+			}
+		}
 	}
 	return result
 }

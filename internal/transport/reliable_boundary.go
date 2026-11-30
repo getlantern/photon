@@ -1,6 +1,10 @@
 package transport
 
-import "github.com/getlantern/photon/internal/stream"
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/stream"
+)
 
 const partialResetControlCharge = 32
 
@@ -83,4 +87,42 @@ func (c *Conn) CancelWriteReliable(id, code uint64) error {
 // It must be called on the connection owner, like other negotiated state accessors.
 func (c *Conn) PartialResetCapabilities() (local, remote bool) {
 	return c.config.Parameters.ResetStreamAt, c.peerResetCapability()
+}
+
+// PartialResetAllowed reports whether CancelWriteReliable may send this peer
+// RESET_STREAM_AT now. Call it on the owner.
+func (c *Conn) PartialResetAllowed() bool { return c.peerAllowsPartialReset() }
+
+// StreamCreditBlocked reports whether stream id's next byte waits on the
+// peer's flow-control credit, the stream's own or the connection's, rather
+// than on anything local. Call it on the owner.
+func (c *Conn) StreamCreditBlocked(id uint64) bool {
+	s := c.streams.objects[id]
+	if s == nil || s.send == nil {
+		return false
+	}
+	return s.send.Offset() == s.send.Limit() || c.streams.send.Used() == c.streams.send.Limit()
+}
+
+// ResetPendingTimeout is how long a pending reliable reset may wait on the
+// peer's credit before giving up the rest of its prefix: three PTOs, the
+// period RFC 9000 uses to retain a closing connection's state. Call it on the
+// owner.
+func (c *Conn) ResetPendingTimeout() time.Duration {
+	maxDelay := 25 * time.Millisecond
+	if c.peerParams != nil {
+		maxDelay = time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
+	}
+	return triple(c.retentionPTO(true, maxDelay))
+}
+
+// ReliableBoundary returns stream id's reliable boundary, the reliable size a
+// partial reset would carry, and whether the stream's send side is still
+// known. Call it on the owner.
+func (c *Conn) ReliableBoundary(id uint64) (uint64, bool) {
+	s := c.streams.objects[id]
+	if s == nil || s.send == nil {
+		return 0, false
+	}
+	return s.reliableBoundary, true
 }

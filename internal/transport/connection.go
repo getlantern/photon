@@ -235,6 +235,7 @@ type deferredPacket struct {
 type Conn struct {
 	drain                                 DrainFunc         // owner only: moves staged application writes in (SetDrain)
 	drainParked                           bool              // owner only: staged writes wait on credit or queue room
+	drainWake                             time.Time         // owner only: when the drain must run again although parked (SetDrainWake)
 	ackScratch                            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	carefulResume                         carefulResumeState
 	forwardingBlocked                     bool // CID advertisements await foreign reservations.

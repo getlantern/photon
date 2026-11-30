@@ -424,9 +424,9 @@ func TestLargeWriteBehindStagedBytes(t *testing.T) {
 	}
 }
 
-// SetReliableBoundary waits for staged bytes only until the write deadline,
-// and a stream it turned synchronous still commits its staged bytes before
-// Close's FIN: the peer reads every byte, then EOF.
+// SetReliableBoundary returns without waiting for staged bytes, which credit
+// holds with no deadline to end a wait, and Close's FIN still follows them:
+// the peer reads every byte, then EOF.
 func TestReliableBoundaryWithStagedBytes(t *testing.T) {
 	c, s := asyncPair(t, 4, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -439,16 +439,19 @@ func TestReliableBoundaryWithStagedBytes(t *testing.T) {
 	if _, err := tx.Write(want); err != nil {
 		t.Fatal(err)
 	}
-	tx.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
-	start := time.Now()
-	tx.SetReliableBoundary() // credit holds the staged bytes past the deadline
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatal("SetReliableBoundary ignored the write deadline", elapsed)
+	returned := make(chan struct{})
+	go func() {
+		tx.SetReliableBoundary()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetReliableBoundary waited for credit")
 	}
 	if !tx.stagedPending() {
 		t.Fatal("test needs bytes still staged after the boundary")
 	}
-	tx.SetWriteDeadline(time.Time{})
 	rx, err := s.AcceptStream(ctx)
 	if err != nil {
 		t.Fatal(err)
