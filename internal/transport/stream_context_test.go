@@ -122,3 +122,56 @@ func TestReceiveCloseNotification(t *testing.T) {
 		}
 	}
 }
+
+// recordingWatcher counts a StreamWatcher's events.
+type recordingWatcher struct {
+	receiveClosed, finalSizes, sendClosed, released int
+	finalSize                                       uint64
+	sendErr                                         error
+}
+
+func (w *recordingWatcher) ReceiveClosed(error) { w.receiveClosed++ }
+func (w *recordingWatcher) ReceiveFinalSize(size uint64) {
+	w.finalSizes++
+	w.finalSize = size
+}
+func (w *recordingWatcher) SendClosed(err error)  { w.sendClosed++; w.sendErr = err }
+func (w *recordingWatcher) Released(error, error) { w.released++ }
+
+// A watcher registered after the final size is known and after the send side
+// ended hears each at once, and once: a repeated frame doesn't report the
+// final size again.
+func TestWatchStreamReportsPastEvents(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin := wire.StreamFrame{StreamID: id, Offset: 10, Data: []byte("tail"), Fin: true}
+	if err := client.handleStreamFrame(fin); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CancelWrite(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	w := &recordingWatcher{}
+	if err := client.WatchStream(id, w, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if w.finalSizes != 1 || w.finalSize != 14 {
+		t.Fatal("known final size not reported", w.finalSizes, w.finalSize)
+	}
+	if e, ok := w.sendErr.(*StreamError); w.sendClosed != 1 || !ok || e.ErrorCode != 5 {
+		t.Fatal("ended send not reported", w.sendClosed, w.sendErr)
+	}
+	if w.receiveClosed != 0 {
+		t.Fatal("an incomplete receive side reported closed", w.receiveClosed)
+	}
+	if err := client.handleStreamFrame(fin); err != nil || w.finalSizes != 1 {
+		t.Fatal("final size reported again", err, w.finalSizes)
+	}
+	if err := client.WatchStream(id, &recordingWatcher{}, true, false); err == nil {
+		t.Fatal("a second watcher was accepted")
+	}
+}

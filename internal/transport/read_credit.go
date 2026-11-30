@@ -184,7 +184,7 @@ func (c *Conn) CompleteRead(id uint64) bool {
 			return false
 		}
 		delete(c.completedReads, id)
-		if s.onRelease != nil {
+		if s.releaseWatched() {
 			s.notifyRelease(c.readTerminalOf(id, s))
 		}
 		return true
@@ -202,7 +202,7 @@ func (c *Conn) CompleteRead(id uint64) bool {
 // again, and its release callback fires once.
 func (c *Conn) releaseDrained(id uint64, s *streamState) {
 	delete(c.streams.objects, id)
-	if s.onRelease != nil {
+	if s.releaseWatched() {
 		s.notifyRelease(c.readTerminalOf(id, s))
 	}
 }

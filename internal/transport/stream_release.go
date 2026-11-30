@@ -46,7 +46,7 @@ func (c *Conn) ReleaseStream(id uint64) error {
 		}
 		return false
 	})
-	if s.onRelease != nil {
+	if s.releaseWatched() {
 		var terminal error
 		if s.receive != nil {
 			terminal = io.EOF
@@ -139,7 +139,7 @@ func (c *Conn) AutoReleaseStreamWithSendError(id uint64, released func(error, er
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || !s.accepted || released == nil || s.onRelease != nil {
+	if s == nil || !s.accepted || released == nil || s.releaseWatched() {
 		return stream.ErrStreamState
 	}
 	s.onRelease = released
@@ -147,7 +147,7 @@ func (c *Conn) AutoReleaseStreamWithSendError(id uint64, released func(error, er
 }
 func (c *Conn) autoReleaseStream(id uint64) error {
 	s := c.streams.objects[id]
-	if s == nil || s.onRelease == nil {
+	if s == nil || !s.releaseWatched() {
 		return nil
 	}
 	err := c.ReleaseStream(id)
@@ -162,5 +162,13 @@ func (s *streamState) notifyRelease(readErr error) {
 	if s.resetError != nil {
 		sendErr = s.resetError
 	}
+	if s.watcher != nil {
+		s.watcher.Released(readErr, sendErr)
+		return
+	}
 	s.onRelease(readErr, sendErr)
 }
+
+// releaseWatched reports whether s has automatic cleanup enabled, through
+// AutoReleaseStream or WatchStream.
+func (s *streamState) releaseWatched() bool { return s.onRelease != nil || s.watcher != nil }
