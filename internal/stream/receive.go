@@ -87,6 +87,7 @@ type Receive struct {
 	flow                          *Flow
 	data                          []byte
 	present                       []uint64
+	storage                       *ringStorage // owns data and present: pooled (receive_storage.go)
 	next, highest, limit, final   uint64
 	finalKnown, eofRead           bool
 	reset                         *ResetError
@@ -189,7 +190,8 @@ func (r *Receive) PartialResetInfo() (final, code uint64, ok bool) {
 func (r *Receive) Discard() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.data, r.present, r.buffered = nil, nil, 0
+	r.releaseStorageLocked()
+	r.buffered = 0
 	r.wakeLocked()
 }
 
@@ -204,7 +206,8 @@ func (r *Receive) End(err error) {
 	if r.completeLocked() {
 		return
 	}
-	r.data, r.present, r.buffered = nil, nil, 0
+	r.releaseStorageLocked()
+	r.buffered = 0
 	r.canceled = err
 	r.wakeLocked()
 }
@@ -304,7 +307,7 @@ func (r *Receive) growLocked(capacity int) error {
 	}
 	r.capacity = capacity
 	if r.buffered == 0 {
-		r.data, r.present = nil, nil
+		r.releaseStorageLocked()
 	}
 	return nil
 }
@@ -326,8 +329,8 @@ func (r *Receive) ensureStorage(span int) {
 	for size < span {
 		size = min(r.capacity, size*2)
 	}
-	data := make([]byte, size)
-	present := make([]uint64, (size+63)/64)
+	storage := getRing(size)
+	data, present := storage.data, storage.present
 	if r.buffered != 0 {
 		start := int(r.next % uint64(oldSize))
 		for word, occupied := range r.present {
@@ -341,7 +344,8 @@ func (r *Receive) ensureStorage(span int) {
 			}
 		}
 	}
-	r.data, r.present = data, present
+	putRing(r.storage)
+	r.storage, r.data, r.present = storage, data, present
 }
 
 func (r *Receive) validate(end uint64, final bool) error {
@@ -508,7 +512,7 @@ func (r *Receive) resetAt(final, reliable, code uint64, partial bool) error {
 func (r *Receive) finishReset() {
 	r.flow.consumed.Add(r.final - r.next)
 	r.next = r.final
-	r.data, r.present = nil, nil
+	r.releaseStorageLocked()
 	r.buffered = 0
 }
 
@@ -553,7 +557,7 @@ func (r *Receive) readLocked(dst []byte) (int, error) {
 	}
 	if r.finalKnown && r.next == r.final {
 		r.eofRead = true
-		r.data, r.present = nil, nil
+		r.releaseStorageLocked()
 		return n, io.EOF
 	}
 	if n > 0 {
@@ -573,7 +577,7 @@ func (r *Receive) discardCompleteLocked() error {
 	r.next = r.final
 	r.buffered = 0
 	r.eofRead = true
-	r.data, r.present = nil, nil
+	r.releaseStorageLocked()
 	return nil
 }
 
