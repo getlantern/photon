@@ -246,7 +246,16 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 			delete(s.watches, c)
 		}
 	}
-	s.packets = make(chan receivedUDP, 64)
+	// A dialed connection's own socket, which never serves a listener, takes
+	// a shorter queue: each entry holds a datagram's metadata (144 bytes)
+	// whether it is used or not, and the kernel's receive buffer absorbs
+	// what the queue doesn't. A borrowed socket (Transport) can gain a
+	// listener later, so it keeps the long queue.
+	depth := 64
+	if endpoint.clientOnly && !borrowed {
+		depth = 16
+	}
+	s.packets = make(chan receivedUDP, depth)
 	s.nudge = make(chan struct{}, 1)
 	s.readers.Store(int32(len(sockets)))
 	endpoint.runtime = s
