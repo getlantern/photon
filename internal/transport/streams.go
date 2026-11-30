@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/getlantern/photon/internal/stream"
@@ -34,6 +35,7 @@ type streamState struct {
 	accepted               bool
 	readCanceled           *StreamError
 	readTerminal           error
+	readSeen               uint64 // receive offset already accounted for window growth (read_credit.go)
 	resetQueued, finQueued bool
 	partialReset           *wire.ResetStreamAtFrame
 	resetReserved          bool
@@ -73,6 +75,7 @@ func (c *Conn) initStreams() {
 	receive, _ := stream.NewFlow(p.InitialMaxData)
 	send, _ := stream.NewSendFlow(0)
 	c.streams = streamSet{window: p.InitialMaxData, ids: ids, receive: receive, send: send, objects: make(map[uint64]*streamState)}
+	c.publishReadTargets(nil)
 }
 func (c *Conn) getStream(id uint64) (*streamState, error) {
 	if s := c.streams.objects[id]; s != nil {
@@ -98,6 +101,7 @@ func (c *Conn) getStream(id uint64) (*streamState, error) {
 		}
 		s.receive, _ = stream.NewReceive(c.streams.receive, max(1, int(limit)), limit)
 		s.window = limit
+		s.receive.SetNudge(creditNudgeAt(limit, limit))
 	}
 	if !uni || local {
 		limit := peerStreamSendLimit(c.streams.peerLimits, local, uni)
@@ -327,6 +331,7 @@ func (c *Conn) ReadStreamAt(id uint64, dst []byte, now time.Time) (int, error) {
 		s.readTerminal = err
 	}
 	if n > 0 {
+		s.readSeen = s.receive.Offset() // accounted here, not again by processReads
 		if growthErr := c.growReceiveWindows(s, n, now); growthErr != nil {
 			return n, c.fail(growthErr)
 		}
@@ -408,6 +413,12 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err != nil {
 		return c.streamFailure(f, err)
 	}
+	if s.receive != nil {
+		if _, known := s.receive.FinalSize(); known {
+			// No MAX_STREAM_DATA follows a known final size.
+			s.receive.SetNudge(math.MaxUint64)
+		}
+	}
 	if s.receive != nil && s.onReceiveFinalSize != nil {
 		if final, known := s.receive.FinalSize(); known {
 			notify := s.onReceiveFinalSize
@@ -463,6 +474,7 @@ func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
 			return c.fail(err)
 		}
 	}
+	c.publishReadTargets(s)
 	return nil
 }
 

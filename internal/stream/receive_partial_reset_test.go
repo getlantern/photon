@@ -107,7 +107,7 @@ func TestReceivePartialResetValidationAtomic(t *testing.T) {
 	if err := r.ResetAt(8, 4, 7); err != nil {
 		t.Fatal(err)
 	}
-	before, beforeFlow := *r, *flow
+	before, beforeFlow := receiveState(r), flowState(flow)
 	for _, tc := range []struct {
 		final, reliable, code uint64
 		want                  error
@@ -117,7 +117,7 @@ func TestReceivePartialResetValidationAtomic(t *testing.T) {
 		if err := r.ResetAt(tc.final, tc.reliable, tc.code); !errors.Is(err, tc.want) {
 			t.Fatal(tc, err)
 		}
-		if !reflect.DeepEqual(*r, before) || *flow != beforeFlow {
+		if !reflect.DeepEqual(receiveState(r), before) || flowState(flow) != beforeFlow {
 			t.Fatal("invalid reset mutated state")
 		}
 	}

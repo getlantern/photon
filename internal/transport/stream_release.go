@@ -13,6 +13,15 @@ import (
 // charging flow credit twice. Partial-reset final/error validation is retained
 // for a bounded set of recently released streams; other metadata ends at release.
 func (c *Conn) ReleaseStream(id uint64) error {
+	// Completed receive storage outlives the connection; reading it to its
+	// end releases it (CompleteRead).
+	if s := c.completedReads[id]; s != nil {
+		if !s.receive.Drained() {
+			return stream.ErrWouldBlock
+		}
+		c.CompleteRead(id)
+		return nil
+	}
 	if err := c.check(); err != nil {
 		return err
 	}

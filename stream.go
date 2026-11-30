@@ -91,6 +91,10 @@ type streamHandle struct {
 	finalSize      uint64 // owner / stoppedReadsMu only
 	finalKnown     bool
 	finalCallback  func(int64)
+	// recv is the stream's receive state, which the application reads
+	// directly (docs/WAKEUPS.md, phase B); nil for a send-only stream.
+	// Immutable after construction.
+	recv *engineStream.Receive
 }
 
 // markReleased runs on the connection owner before stream IDs can be reused.
@@ -174,6 +178,11 @@ func (s *ReceiveStream) Peek(p []byte) (int, error) {
 	return s.read(p, true)
 }
 
+// read reads or peeks the stream's receive state directly, without the
+// connection owner (docs/WAKEUPS.md, phase B). It waits, when nothing is
+// ready, on the state's own signal, which the owner gives when it adds data
+// or a terminal state. Consumption that owes the peer credit, and the read
+// that first finds the stream drained, are reported to the owner.
 func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,18 +194,44 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	}
 	var n int
 	err := s.deadline.run(func(ctx context.Context) error {
-		return s.conn.waitReceive(ctx, func() (bool, error) {
+		// An expired deadline fails the read before anything is read, as it
+		// fails a write before anything is staged.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		terminal := s.receiveContext.Done()
+		for {
 			var err error
-			if s.released {
-				return true, s.readTerminal
+			var wait <-chan struct{}
+			var notify bool
+			n, err, wait, notify = s.recv.ReadWait(p, peek)
+			if notify {
+				s.conn.raw.NoteRead(s.id)
+				s.conn.server.Nudge(s.conn.raw)
+				s.conn.completeStoppedRead(s.id)
 			}
-			if peek {
-				n, err = s.conn.raw.PeekStream(s.id, p)
-			} else {
-				n, err = s.conn.raw.ReadStream(s.id, p)
+			if !errors.Is(err, engineStream.ErrWouldBlock) {
+				return transport.ReceiveError(s.id, err)
 			}
-			return !errors.Is(err, engineStream.ErrWouldBlock), errUnlessBlocked(err)
-		})
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-terminal:
+				// Rejection and the connection's end both end the receive
+				// context; a reset or FIN does too, but those also wake wait,
+				// and may still leave data to read: look once more.
+				if s.rejected.Load() {
+					return Err0RTTRejected
+				}
+				terminal = nil
+			case <-s.conn.ctx.Done():
+				if n, err, _, _ = s.recv.ReadWait(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
+					return transport.ReceiveError(s.id, err)
+				}
+				return s.conn.connectionError(transport.ErrEndpointClosed)
+			}
+		}
 	})
 	return n, err
 }
@@ -662,7 +697,7 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 			return true, &StreamLimitReachedError{}
 		}
 		if err == nil {
-			handle = &streamHandle{conn: c, id: id}
+			handle = &streamHandle{conn: c, id: id, recv: c.raw.StreamReceive(id)}
 			var cancel, cancelReceive context.CancelCauseFunc
 			if !uni || accept {
 				handle.receiveContext, cancelReceive = context.WithCancelCause(c.ctx)
@@ -814,4 +849,17 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 	if s.cancelSend != nil {
 		s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
 	}
+}
+
+// completeStoppedRead releases a drained stream's completed receive storage
+// once the owner has stopped, when no owner is left to act on NoteRead.
+func (c *Conn) completeStoppedRead(id uint64) {
+	select {
+	case <-c.server.Done():
+	default:
+		return
+	}
+	c.stoppedReadsMu.Lock()
+	defer c.stoppedReadsMu.Unlock()
+	c.raw.CompleteRead(id)
 }

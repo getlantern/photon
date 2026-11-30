@@ -55,8 +55,10 @@ func (c *Conn) CancelRead(id, code uint64) error {
 			return wire.ErrVarintRange
 		}
 		delete(c.completedReads, id)
+		canceled := &StreamError{StreamID: StreamID(id), ErrorCode: StreamErrorCode(code)}
+		s.receive.Cancel(canceled) // the application's reads return it too
 		if s.onRelease != nil {
-			s.notifyRelease(&StreamError{StreamID: StreamID(id), ErrorCode: StreamErrorCode(code)})
+			s.notifyRelease(canceled)
 		}
 		return nil
 	}
@@ -75,6 +77,7 @@ func (c *Conn) CancelRead(id, code uint64) error {
 	}
 	s.readCanceled = &StreamError{StreamID: StreamID(id), ErrorCode: StreamErrorCode(code)}
 	s.readTerminal = s.readCanceled
+	s.receive.Cancel(s.readCanceled) // the application's reads return it too
 	s.closeReceive(s.readCanceled)
 	if s.receive.Complete() {
 		s.receive.DiscardComplete()

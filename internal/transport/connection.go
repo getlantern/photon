@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -307,6 +308,9 @@ type Conn struct {
 	config                     Config
 	streams                    streamSet
 	completedReads             map[uint64]*streamState
+	readsMu                    sync.Mutex          // guards readsDue and readsSet
+	readsDue                   []uint64            // streams the application read from, for the owner to account (NoteRead)
+	readsSet                   map[uint64]struct{} // members of readsDue
 	applicationKeys            applicationKeys
 	tls                        *handshake.TLS
 	initialRead, initialWrite  *packet.Keys

@@ -100,6 +100,11 @@ func (q *drainQueue) runDrains(touch func(*Conn)) bool {
 		if c.drain == nil {
 			continue
 		}
+		// Account for the application's reads first: they may grant credit
+		// or release streams (read_credit.go).
+		if c.processReads(time.Now()) {
+			touch(c)
+		}
 		// Cleared first: a parked connection is re-queued by activity only if
 		// this drain leaves it parked again.
 		c.drainParked = false

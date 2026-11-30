@@ -16,10 +16,7 @@ import (
 // or retire data, even when the returned bytes happen to match.
 func assertPeekModel(t *testing.T, r *Receive, prefix []byte, size int, terminal error) {
 	t.Helper()
-	before := *r
-	before.data = bytes.Clone(r.data)
-	before.present = slices.Clone(r.present)
-	beforeFlow := *r.flow
+	before, beforeFlow := receiveState(r), flowState(r.flow)
 	dst := bytes.Repeat([]byte{0xa5}, size)
 	expected := bytes.Clone(dst)
 	count := min(size, len(prefix))
@@ -42,10 +39,19 @@ func assertPeekModel(t *testing.T, r *Receive, prefix []byte, size int, terminal
 	if n != count || !sameErr || !bytes.Equal(dst, expected) {
 		t.Fatalf("peek: n=%d err=%v, want n=%d err=%v", n, err, count, wantErr)
 	}
-	if !reflect.DeepEqual(*r, before) || *r.flow != beforeFlow {
+	if !reflect.DeepEqual(receiveState(r), before) || flowState(r.flow) != beforeFlow {
 		t.Fatal("peek mutated receive state")
 	}
 }
+
+// receiveState snapshots a Receive's data and accounting, without its lock.
+func receiveState(r *Receive) []any {
+	return []any{r.buffered, r.capacity, bytes.Clone(r.data), slices.Clone(r.present), r.next, r.highest, r.limit, r.final,
+		r.finalKnown, r.eofRead, r.reset, r.reliable, r.partialReset, r.resetSuppressed, r.canceled, r.nudgeAt, r.drainNoted}
+}
+
+// flowState snapshots a Flow's accounting.
+func flowState(f *Flow) [3]uint64 { return [3]uint64{f.limit, f.charged, f.consumed.Load()} }
 
 func TestReceiveStorageExpansionNearMaximumOffset(t *testing.T) {
 	flow, _ := NewFlow(wire.MaxVarint)
@@ -53,7 +59,8 @@ func TestReceiveStorageExpansionNearMaximumOffset(t *testing.T) {
 	start := wire.MaxVarint - 8193
 	// Model an already consumed stream without processing exabytes of input.
 	r.next, r.highest, r.limit = start, start, wire.MaxVarint
-	flow.charged, flow.consumed = start, start
+	flow.charged = start
+	flow.consumed.Store(start)
 	if err := r.Push(start+4000, []byte{7}, false); err != nil {
 		t.Fatal(err)
 	}
