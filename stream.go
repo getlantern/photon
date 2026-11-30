@@ -568,49 +568,55 @@ func (s *SendStream) CancelWrite(code StreamErrorCode) {
 		return
 	}
 	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
-		st := &s.conn.staging
-		st.mu.Lock()
-		if s.st.reset != nil {
-			st.mu.Unlock()
-			return nil // the first cancellation stands
-		}
-		if s.released {
-			st.discardStagedLocked(s)
-			st.mu.Unlock()
-			return nil
-		}
-		partial := s.st.hasBoundary && s.conn.raw.PartialResetAllowed() && s.conn.raw.SendError(s.id) == nil
-		if !partial || s.st.boundary == 0 {
-			// Nothing protected is staged: the boundary, if any, covers only
-			// committed bytes. Set it before resetting, since the owner may not
-			// have yet, even when sending has ended: after Close the FIN can be
-			// committed and unacknowledged, and a boundary set then still
-			// protects the bytes before it. (The engine ignores it for a peer
-			// without partial reset, or a stream already reset or complete.)
-			atBoundary := s.st.hasBoundary && s.st.boundary == 0
-			st.discardStagedLocked(s)
-			// End sending before the lock goes: a writer the discard woke
-			// must not stage, or a Close request FIN, before the engine's
-			// reset ends it. The engine ends it with this same error.
-			s.endSendLocked(code)
-			st.mu.Unlock()
-			if atBoundary {
-				if err := s.conn.raw.SetReliableBoundary(s.id); err != nil {
-					return err
-				}
-			}
-			return s.conn.raw.CancelWriteReliable(s.id, uint64(code))
-		}
-		s.st.buf = s.st.buf[:s.st.boundary]
-		s.st.finRequested = false
-		s.st.reset = &pendingReset{code: uint64(code)}
-		st.markDirtyLocked(s)
-		st.signalLocked(s)
+		return s.cancelWriteOnOwner(code)
+	})
+}
+
+// cancelWriteOnOwner is CancelWrite's work, on the owner, for a code already
+// checked.
+func (s *SendStream) cancelWriteOnOwner(code StreamErrorCode) error {
+	st := &s.conn.staging
+	st.mu.Lock()
+	if s.st.reset != nil {
+		st.mu.Unlock()
+		return nil // the first cancellation stands
+	}
+	if s.released {
+		st.discardStagedLocked(s)
+		st.mu.Unlock()
+		return nil
+	}
+	partial := s.st.hasBoundary && s.conn.raw.PartialResetAllowed() && s.conn.raw.SendError(s.id) == nil
+	if !partial || s.st.boundary == 0 {
+		// Nothing protected is staged: the boundary, if any, covers only
+		// committed bytes. Set it before resetting, since the owner may not
+		// have yet, even when sending has ended: after Close the FIN can be
+		// committed and unacknowledged, and a boundary set then still
+		// protects the bytes before it. (The engine ignores it for a peer
+		// without partial reset, or a stream already reset or complete.)
+		atBoundary := s.st.hasBoundary && s.st.boundary == 0
+		st.discardStagedLocked(s)
+		// End sending before the lock goes: a writer the discard woke
+		// must not stage, or a Close request FIN, before the engine's
+		// reset ends it. The engine ends it with this same error.
 		s.endSendLocked(code)
 		st.mu.Unlock()
-		s.conn.server.Nudge(s.conn.raw)
-		return nil
-	})
+		if atBoundary {
+			if err := s.conn.raw.SetReliableBoundary(s.id); err != nil {
+				return err
+			}
+		}
+		return s.conn.raw.CancelWriteReliable(s.id, uint64(code))
+	}
+	s.st.buf = s.st.buf[:s.st.boundary]
+	s.st.finRequested = false
+	s.st.reset = &pendingReset{code: uint64(code)}
+	st.markDirtyLocked(s)
+	st.signalLocked(s)
+	s.endSendLocked(code)
+	st.mu.Unlock()
+	s.conn.server.Nudge(s.conn.raw)
+	return nil
 }
 
 // Stream is a bidirectional stream. One reader and one writer can progress

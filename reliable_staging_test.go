@@ -577,8 +577,10 @@ func TestResetPendingClockPauses(t *testing.T) {
 
 // After Close the FIN can be committed and not yet acknowledged; a boundary
 // set then, and a CancelWrite that reaches the owner before the boundary is
-// applied, still protect every byte before it: the reset carries them all as
-// its reliable size, and the peer reads the whole header.
+// applied, still protect every byte before it. The whole sequence runs in
+// one owner turn, before anything is even sent, so the FIN is committed and
+// unacknowledged by construction, and the reset must carry the header as its
+// reliable size.
 func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 	ct, st := dialTLS(t)
 	cfg := &Config{EnableStreamResetPartialDelivery: true}
@@ -587,7 +589,7 @@ func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := DialAddr(ctx, l.Addr().String(), ct, cfg)
 	if err != nil {
@@ -598,68 +600,48 @@ func TestReliableBoundaryAfterCommittedFIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finCommitted, checked := 0, 0
-	for range 40 {
-		tx, err := c.OpenStreamSync(ctx)
-		if err != nil {
-			t.Fatal(err)
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 200)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		c.drainStream(tx.SendStream, drainStreamTurn)
+		if c.raw.SendError(tx.SendStream.id) == nil {
+			return errors.New("header and FIN not committed")
 		}
-		header := bytes.Repeat([]byte("h"), 200)
-		if _, err := tx.Write(header); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Close(); err != nil {
-			t.Fatal(err)
-		}
-		// Let the owner commit the header and FIN, usually before the peer
-		// acknowledges them.
-		if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
-			c.drainStream(tx.SendStream, drainStreamTurn)
-			if c.raw.SendError(tx.SendStream.id) != nil {
-				finCommitted++
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		// SetReliableBoundary, with CancelWrite reaching the owner before
-		// its nudge does: the boundary is pending, unapplied, at CancelWrite.
+		// SetReliableBoundary, its nudge not yet drained.
 		stg := &c.staging
 		stg.mu.Lock()
 		tx.st.boundary, tx.st.hasBoundary = len(tx.st.buf), true
 		stg.mu.Unlock()
-		tx.CancelWrite(4)
-		// On loopback the peer usually holds every byte and the FIN before the
-		// reset arrives, so it reads them whatever the reset protects: check
-		// the reliable size the reset carries. If the peer acknowledged the
-		// FIN first, the stream is complete, the engine rightly ignores the
-		// boundary, and no reset goes out: the reader sees EOF.
-		var boundary uint64
-		var known bool
-		if err := c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
-			boundary, known = c.raw.ReliableBoundary(tx.SendStream.id)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		if err := tx.cancelWriteOnOwner(4); err != nil {
+			return err
 		}
-		rx, err := s.AcceptStream(ctx)
-		if err != nil {
-			t.Fatal(err)
+		if boundary, _ := c.raw.ReliableBoundary(tx.SendStream.id); boundary != uint64(len(header)) {
+			return fmt.Errorf("the reset protects %d bytes, want %d", boundary, len(header))
 		}
-		rx.SetReadDeadline(time.Now().Add(5 * time.Second))
-		got, err := io.ReadAll(rx)
-		var reset *StreamError
-		if (err != nil && (!errors.As(err, &reset) || reset.ErrorCode != 4)) || !bytes.Equal(got, header) {
-			t.Fatal("header after a boundary over a committed FIN", len(got), err)
-		}
-		if err != nil && known {
-			checked++
-			if boundary != uint64(len(header)) {
-				t.Errorf("the reset protects %d bytes, want %d", boundary, len(header))
-			}
-		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if finCommitted == 0 || checked == 0 {
-		t.Fatal("no round reset a stream whose FIN was committed", finCommitted, checked)
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The header and FIN leave in the same turn as the reset, ahead of it: a
+	// peer holding all of them may deliver EOF and ignore the reset (RFC
+	// 9000, section 3.2), so either ending is right, after the whole header.
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAll(rx)
+	var reset *StreamError
+	if (err != nil && (!errors.As(err, &reset) || reset.ErrorCode != 4)) || !bytes.Equal(got, header) {
+		t.Fatal("header after a boundary over a committed FIN", len(got), err)
 	}
 }
