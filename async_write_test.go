@@ -779,3 +779,27 @@ func TestTurnLimitedStreamKeepsItsPlace(t *testing.T) {
 	readStream(t, ctx, s, 64<<10, "A")
 	readStream(t, ctx, s, 64<<10, "B")
 }
+
+// A drained stream leaves the staging queue's array too, not just its
+// length, so the queue doesn't keep a finished stream reachable.
+func TestFinishedStreamsLeaveTheQueue(t *testing.T) {
+	c, _ := fairPair(t, 1<<20)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte("done")); err != nil {
+		t.Fatal(err)
+	}
+	drainNow(t, c)
+	c.staging.mu.Lock()
+	defer c.staging.mu.Unlock()
+	queue := c.staging.queue
+	for _, s := range queue[:cap(queue)] {
+		if s != nil {
+			t.Fatal("a finished stream stayed in the queue's array")
+		}
+	}
+}

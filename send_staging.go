@@ -205,6 +205,9 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 		}
 		st.mu.Unlock()
 	}
+	// The filter left finished streams in the array past kept: drop them, so
+	// a finished stream isn't held until its slot is reused.
+	clear(work[len(kept):])
 	st.mu.Lock()
 	// Streams marked during the drain were marked after every kept one.
 	st.queue = append(kept, st.queue...)
