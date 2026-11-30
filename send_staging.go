@@ -62,7 +62,8 @@ func getStaging(n int) *stagingBlock {
 func putStaging(b *stagingBlock) { stagingPools[stagingClass(len(b.b))].Put(b) }
 
 // reserveStagingLocked makes room in s's staging buffer for n more bytes,
-// taking a block, or a larger one, from the pools.
+// taking a block, or a larger one, from the pools. A block a drain is reading
+// outside the lock (draining) is retired, not pooled, until it finishes.
 func (s *SendStream) reserveStagingLocked(n int) {
 	need := len(s.st.buf) + n
 	if s.st.block != nil && need <= len(s.st.block.b) {
@@ -70,10 +71,26 @@ func (s *SendStream) reserveStagingLocked(n int) {
 	}
 	next := getStaging(need)
 	kept := copy(next.b, s.st.buf)
-	if s.st.block != nil {
-		putStaging(s.st.block)
+	if old := s.st.block; old != nil {
+		if s.st.draining && s.st.retired == nil {
+			// The block of the drain's snapshot: only this first
+			// replacement can be it.
+			s.st.retired = old
+		} else {
+			putStaging(old)
+		}
 	}
 	s.st.block, s.st.buf = next, next.b[:kept]
+}
+
+// endDrainLocked ends a drain's use of its snapshot of s's buffer, returning
+// a block retired while it was in use.
+func (s *SendStream) endDrainLocked() {
+	s.st.draining = false
+	if s.st.retired != nil {
+		putStaging(s.st.retired)
+		s.st.retired = nil
+	}
 }
 
 // releaseStagingLocked returns s's emptied staging buffer to the pool.
@@ -106,8 +123,13 @@ type connStaging struct {
 
 // streamStaging is one stream's staged writes, guarded by connStaging.mu.
 type streamStaging struct {
-	buf          []byte
-	block        *stagingBlock // backs buf (pooled); nil when buf is
+	buf   []byte
+	block *stagingBlock // backs buf (pooled); nil when buf is
+	// draining: the owner's drain is reading a snapshot of buf outside the
+	// lock, so a block growth replaces is retired, not pooled, until the
+	// drain is done with it (endDrainLocked).
+	draining     bool
+	retired      *stagingBlock
 	finRequested bool          // Close asked for FIN after buf
 	queued       bool          // on connStaging.queue
 	room         chan struct{} // closed when the stream's room appears
@@ -344,6 +366,9 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 		st.mu.Lock()
 		data, fin := s.st.buf, s.st.finRequested
 		boundary, hasBoundary, reset := s.st.boundary, s.st.hasBoundary, s.st.reset
+		// data is read outside the lock: a writer's growth must not return
+		// its block to the pool until this drain is done with it.
+		s.st.draining = true
 		st.mu.Unlock()
 		if hasBoundary && boundary == 0 {
 			// Everything under the boundary is committed: set it before
@@ -352,6 +377,7 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 			// so a SetReliableBoundary that has since advanced the boundary
 			// over newly staged bytes is never cleared by this one.
 			st.mu.Lock()
+			s.endDrainLocked()
 			if !s.st.hasBoundary || s.st.boundary != 0 {
 				st.mu.Unlock()
 				continue
@@ -376,6 +402,9 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 			continue
 		}
 		if len(data) == 0 && !fin {
+			st.mu.Lock()
+			s.endDrainLocked()
+			st.mu.Unlock()
 			return committed, false, false
 		}
 		end := min(len(data), limit-committed)
@@ -384,6 +413,9 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 		}
 		finNow := fin && !hasBoundary && end == len(data)
 		if end == 0 && !finNow {
+			st.mu.Lock()
+			s.endDrainLocked()
+			st.mu.Unlock()
 			return committed, true, false // limit reached
 		}
 		done := 0
@@ -400,6 +432,7 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 		blocked = errors.Is(err, engineStream.ErrWouldBlock)
 		committed += done
 		st.mu.Lock()
+		s.endDrainLocked()
 		if done > 0 {
 			n := copy(s.st.buf, s.st.buf[done:])
 			s.st.buf = s.st.buf[:n]
