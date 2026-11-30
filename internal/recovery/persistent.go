@@ -61,6 +61,7 @@ func (o *congestionOrder) Remove(p *congestionRecord) {
 // forgotten packets never become evidence of persistent congestion.
 type congestionHistory struct {
 	order    congestionOrder
+	free     *congestionRecord // records removed from order, reused by sent
 	index    map[transmissionID]*congestionRecord
 	lostSet  [3]numberSet // each space's lost records, which a late ACK can recover
 	capacity int
@@ -74,7 +75,14 @@ func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
 		h.removeFront()
 	}
 	id := transmissionID{space, p.Number}
-	h.index[id] = h.order.PushBack(&congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe, sampled: sampled, bytes: uint16(p.Bytes)})
+	r := h.free
+	if r != nil {
+		h.free = r.next
+	} else {
+		r = new(congestionRecord)
+	}
+	*r = congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe, sampled: sampled, bytes: uint16(p.Bytes)}
+	h.index[id] = h.order.PushBack(r)
 }
 func (h *congestionHistory) removeFront() {
 	e := h.order.Front()
@@ -83,6 +91,9 @@ func (h *congestionHistory) removeFront() {
 	}
 	delete(h.index, e.id)
 	h.order.Remove(e)
+	// Recycled: one record per packet sent would otherwise be garbage.
+	*e = congestionRecord{next: h.free}
+	h.free = e
 }
 func (h *congestionHistory) trimAcknowledged() {
 	for h.order.Front() != nil && h.order.Front().state == 2 {
