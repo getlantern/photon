@@ -280,6 +280,12 @@ func (c *Conn) timeResetPending(s *SendStream, clock *time.Time, blocked bool) t
 // staging discarded.
 func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, blocked bool) {
 	st := &c.staging
+	// A stream claimed since the owner last created claims, even during this
+	// drain, may already have bytes staged (local_open.go). Its claim came
+	// first, so creating the claims creates it.
+	if !s.created() {
+		c.createClaimed()
+	}
 	if s.released || s.rejected.Load() {
 		st.mu.Lock()
 		st.discardStagedLocked(s)

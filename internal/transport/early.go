@@ -61,6 +61,7 @@ func (c *Conn) syncClientEarly() error {
 	}
 	if c.tls.EarlyDataRejected() && !c.earlyRejected {
 		c.earlyRejected = true
+		c.publishOpenable()
 		c.rejectEarlyStreams()
 	}
 	if !c.earlyInitialized && c.sendingEarly() {

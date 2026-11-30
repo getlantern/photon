@@ -105,7 +105,9 @@ func TestPublicAcknowledgedResetAfterFINRelease(t *testing.T) {
 		}
 		// Queue FIN and cancel in one owner operation so its ACK cannot race ahead
 		// of reset. The public handle's context closes on FIN before reset occurs.
-		if err := client.server.Do(ctx, func(*transport.ServerEndpoint) error {
+		// Keyed to the connection, as the library's own stream operations are,
+		// so the owner has created the stream (local_open.go).
+		if err := client.server.DoConn(ctx, client.raw, func(*transport.ServerEndpoint) error {
 			if _, err := client.raw.WriteStream(stream.id, []byte("discarded"), true); err != nil {
 				return err
 			}

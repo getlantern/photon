@@ -64,6 +64,7 @@ func (c *Conn) updateSendStreamLimit(uni bool, limit uint64) error {
 	if err := c.streams.ids.UpdateSendLimit(uni, limit); err != nil {
 		return err
 	}
+	c.publishOpenable()
 	if limit > before {
 		c.retireFrames(func(frame wire.Frame) bool {
 			blocked, ok := frame.(wire.StreamsBlockedFrame)

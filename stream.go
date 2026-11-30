@@ -166,8 +166,11 @@ type streamHandle struct {
 	finalCallback  func(int64)
 	// recv is the stream's receive state, which the application reads
 	// directly (docs/WAKEUPS.md, phase B); nil for a send-only stream.
-	// Immutable after construction.
+	// Immutable after construction; a stream opened without the owner gets
+	// it when claimed, and the engine adopts it (local_open.go).
 	recv *engineStream.Receive
+	// claimPending: opened without the owner, which hasn't created it yet.
+	claimPending atomic.Bool
 }
 
 // markReleased runs on the connection owner before stream IDs can be reused.
@@ -770,7 +773,15 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 		if accept {
 			id, err = c.raw.AcceptStream(uni)
 		} else {
-			id, err = c.raw.OpenStream(uni)
+			// Claimed streams take the IDs before this one; the count of
+			// opens stays shared with them (local_open.go).
+			o := &c.opens[directionIndex(uni)]
+			o.mu.Lock()
+			c.createClaimedLocked(o, uni)
+			if id, err = c.raw.OpenStream(uni); err == nil {
+				o.opened++
+			}
+			o.mu.Unlock()
 		}
 		if wait && errors.Is(err, engineStream.ErrWouldBlock) {
 			return false, nil
@@ -779,18 +790,9 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 			return true, &StreamLimitReachedError{}
 		}
 		if err == nil {
-			handle = &streamHandle{conn: c, id: id, recv: c.raw.StreamReceive(id)}
 			receive, send := !uni || accept, !uni || !accept
-			if receive {
-				handle.receiveContext, handle.cancelReceive = context.WithCancelCause(c.ctx)
-			}
-			if send {
-				handle.sendContext, handle.cancelSend = context.WithCancelCause(c.ctx)
-			}
-			c.registerDrain()
-			// The handle receives the stream's events itself (streamWatcher),
-			// rather than through a closure for each.
-			if err = c.raw.WatchStream(id, (*streamWatcher)(handle), receive, send); err != nil {
+			handle = c.newStreamHandle(id, receive, send)
+			if err = c.attachStream(handle, receive, send); err != nil {
 				if handle.cancelSend != nil {
 					handle.cancelSend(err)
 				}
@@ -800,6 +802,11 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 			}
 		}
 		return true, err
+	}
+	if !accept {
+		if h := c.claimOpen(uni); h != nil {
+			return h, nil
+		}
 	}
 	var err error
 	if wait {
@@ -919,6 +926,28 @@ func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, err
 		}
 	}
 	return n, wait, err
+}
+
+func (c *Conn) newStreamHandle(id uint64, receive, send bool) *streamHandle {
+	h := &streamHandle{conn: c, id: id}
+	if receive {
+		h.receiveContext, h.cancelReceive = context.WithCancelCause(c.ctx)
+	}
+	if send {
+		h.sendContext, h.cancelSend = context.WithCancelCause(c.ctx)
+	}
+	return h
+}
+
+// attachStream connects h to the engine's stream: its receive state, and the
+// stream's events, which the handle receives itself (streamWatcher) rather
+// than through a closure for each. Call it on the owner.
+func (c *Conn) attachStream(h *streamHandle, receive, send bool) error {
+	if receive && h.recv == nil {
+		h.recv = c.raw.StreamReceive(h.id)
+	}
+	c.registerDrain()
+	return c.raw.WatchStream(h.id, (*streamWatcher)(h), receive, send)
 }
 
 // streamWatcher is a streamHandle as the engine's transport.StreamWatcher:
