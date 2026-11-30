@@ -249,6 +249,7 @@ func (s *Session) ServeRequests(parent context.Context, acceptor RequestAcceptor
 		return err
 	}
 	request := config.Request
+	request.Lifetime = parent
 	request.ExtendedConnect = s.settings != nil && s.settings.CanReceiveExtendedConnect()
 	request.Encoder, request.Decoder = encoder, s.decoder
 	request.Abort = func(code uint64, reason string) {

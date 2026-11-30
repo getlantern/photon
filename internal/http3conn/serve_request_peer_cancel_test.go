@@ -3,6 +3,7 @@ package http3conn
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -69,4 +70,45 @@ func TestServeRequestPeerCancellationCancelsIdleHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A request that fails after the serving connection's context has ended, but
+// before cancellation has reached the request's parent, reports the
+// connection context's cause: a server's shutdown cause, not the stream error
+// the closing connection produced.
+func TestServeRequestReportsLifetimeCause(t *testing.T) {
+	send, cancelSend := context.WithCancelCause(context.Background())
+	defer cancelSend(context.Canceled)
+	receive, cancelReceive := context.WithCancelCause(context.Background())
+	defer cancelReceive(context.Canceled)
+	stream := &completionServeStream{serveStream: &serveStream{source: bytes.NewReader(readerHeaders(t, requestFields("/")...))}, send: send, receive: receive}
+	entered := make(chan struct{})
+	observed := make(chan error, 1)
+	config := serveConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		observed <- context.Cause(r.Context())
+	}))
+	shutdown := errors.New("server stopped")
+	lifetime, stop := context.WithCancelCause(context.Background())
+	config.Lifetime = lifetime
+	done := make(chan error, 1)
+	// The request's parent is live: cancellation hasn't reached it.
+	go func() { done <- ServeRequest(context.Background(), stream, config) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("handler not dispatched")
+	}
+	stop(shutdown)
+	cancelReceive(&quic.StreamError{Remote: true, ErrorCode: 0x10c})
+	select {
+	case cause := <-observed:
+		if !errors.Is(cause, shutdown) {
+			t.Fatal("handler cause", cause)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler not cancelled")
+	}
+	<-done
 }
