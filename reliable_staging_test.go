@@ -1,0 +1,305 @@
+package quic
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"testing"
+	"time"
+)
+
+// partialResetPair is asyncPair with partial reset negotiated as given: the
+// server's 4-byte stream window keeps a client's writes staged.
+func partialResetPair(t *testing.T, partial bool) (*Conn, *Conn) {
+	t.Helper()
+	ct, st := dialTLS(t)
+	cfg := &Config{InitialStreamReceiveWindow: 4, MaxStreamReceiveWindow: 4, EnableStreamResetPartialDelivery: partial}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableStreamResetPartialDelivery: partial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseWithError(0, "") })
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, s
+}
+
+// readReset reads rx to its end and requires a reset with code.
+func readReset(t *testing.T, rx *Stream, code StreamErrorCode) []byte {
+	t.Helper()
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAll(rx)
+	var reset *StreamError
+	if !errors.As(err, &reset) || reset.ErrorCode != code {
+		t.Fatal("reset", err, len(got))
+	}
+	return got
+}
+
+// staged reports whether tx still holds staging, of any kind.
+func staged(tx *Stream) bool {
+	st := &tx.SendStream.conn.staging
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return tx.st.buf != nil || tx.pendingLocked() || tx.st.reset != nil
+}
+
+// Write(header); SetReliableBoundary(); Write(body), all still staged, then
+// CancelWrite: the reset protects the header and not the body. CancelWrite
+// returns at once and ends sending, although the header waits for credit.
+func TestReliableBoundaryBetweenStagedWrites(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 300)
+	body := bytes.Repeat([]byte("b"), 300)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	if _, err := tx.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	tx.CancelWrite(5)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatal("CancelWrite waited for the prefix", elapsed)
+	}
+	if !tx.resetPending() {
+		t.Fatal("test needs the header still staged at CancelWrite")
+	}
+	var ended *StreamError
+	if _, err := tx.Write([]byte("late")); !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("Write after CancelWrite", err)
+	}
+	if cause := context.Cause(tx.Context()); !errors.As(cause, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("send context after CancelWrite", cause)
+	}
+	// The synchronous paths fail at once too, without waiting for the reset.
+	if _, err := tx.Write(make([]byte, largeWrite)); !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("large Write after CancelWrite", err)
+	}
+	if err := tx.TryWriteAll([]byte("x")); !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("TryWriteAll after CancelWrite", err)
+	}
+	if !tx.resetPending() {
+		t.Fatal("a write after CancelWrite waited for the reset")
+	}
+	tx.SetReliableBoundary() // frozen: must not cover anything more
+	tx.CancelWrite(99)       // the first cancellation stands
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readReset(t, rx, 5); !bytes.Equal(got, header) {
+		t.Fatal("reliable prefix", len(got), bytes.Count(got, []byte("b")))
+	}
+	if err := tx.WaitAcknowledged(ctx); !errors.As(err, &ended) || ended.ErrorCode != 5 {
+		t.Fatal("WaitAcknowledged", err)
+	}
+	if staged(tx) {
+		t.Fatal("staging retained after the reset")
+	}
+}
+
+// A peer that withholds credit gets the reset after 3 PTOs anyway, with only
+// the committed bytes protected. The connection is idle meanwhile, so only the
+// drain's own wakeup can fire it.
+func TestResetPendingTimeout(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 300)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(6)
+	if !tx.resetPending() {
+		t.Fatal("test needs the header still staged at CancelWrite")
+	}
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	var ended *StreamError
+	began := time.Now()
+	if err := tx.WaitAcknowledged(wait); !errors.As(err, &ended) || ended.ErrorCode != 6 {
+		t.Fatal("WaitAcknowledged while the peer withholds credit", err)
+	}
+	// 3 PTOs on loopback is about 80 ms; without the drain's own wakeup the
+	// reset waits for an unrelated timer, about a second.
+	if elapsed := time.Since(began); elapsed > 600*time.Millisecond {
+		t.Fatal("the reset waited for something other than its timeout", elapsed)
+	}
+	if staged(tx) {
+		t.Fatal("staging retained after the timeout")
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readReset(t, rx, 6)
+	if len(got) >= len(header) || !bytes.Equal(got, header[:len(got)]) {
+		t.Fatal("the reset after the timeout protected", len(got))
+	}
+}
+
+// The peer's STOP_SENDING while a reset is pending abandons the prefix: the
+// stream resets at once and releases its staging.
+func TestStopSendingDuringResetPending(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write(bytes.Repeat([]byte("h"), 300)); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(5)
+	if !tx.resetPending() {
+		t.Fatal("test needs the header still staged at CancelWrite")
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx.CancelRead(9)
+	wait, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	// STOP_SENDING's code, not CancelWrite's, which the 3 PTO timeout would
+	// have sent.
+	var ended *StreamError
+	if err := tx.WaitAcknowledged(wait); !errors.As(err, &ended) || ended.ErrorCode != 9 {
+		t.Fatal("WaitAcknowledged after STOP_SENDING", err)
+	}
+	if staged(tx) {
+		t.Fatal("staging retained after STOP_SENDING")
+	}
+}
+
+// Without partial reset, CancelWrite discards staging and resets at once, as
+// before: nothing waits for credit before an ordinary reset.
+func TestCancelWriteWithoutPartialReset(t *testing.T) {
+	c, s := partialResetPair(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write(bytes.Repeat([]byte("h"), 300)); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(5)
+	if tx.resetPending() || staged(tx) {
+		t.Fatal("CancelWrite kept staging for a peer without partial reset")
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readReset(t, rx, 5)
+}
+
+// A boundary over bytes already committed, which the owner may not have set
+// in the engine yet, still protects them when CancelWrite follows at once.
+func TestCancelWriteRightAfterBoundary(t *testing.T) {
+	ct, st := dialTLS(t)
+	cfg := &Config{EnableStreamResetPartialDelivery: true}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseWithError(0, "") })
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		tx, err := c.OpenStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := bytes.Repeat([]byte("p"), 200)
+		if _, err := tx.Write(want); err != nil {
+			t.Fatal(err)
+		}
+		tx.SetReliableBoundary()
+		tx.CancelWrite(4)
+		rx, err := s.AcceptStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readReset(t, rx, 4); !bytes.Equal(got, want) {
+			t.Fatal("prefix lost", len(got))
+		}
+	}
+}
+
+// A boundary that a commit could carry past (301 bytes, credit granted 4 at a
+// time) stops that commit exactly there: the boundary is applied, the rest is
+// committed after it, and the stream completes.
+func TestBoundaryInsideOneCommit(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 301)
+	body := bytes.Repeat([]byte("b"), 300)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	if _, err := tx.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := io.ReadAll(rx)
+	if err != nil || !bytes.Equal(got, append(header, body...)) {
+		t.Fatal("read", len(got), err)
+	}
+	if err := tx.WaitAcknowledged(ctx); err != nil {
+		t.Fatal("WaitAcknowledged", err)
+	}
+	if staged(tx) {
+		t.Fatal("staging retained after the stream completed")
+	}
+}

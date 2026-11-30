@@ -1,5 +1,7 @@
 package transport
 
+import "time"
+
 // DrainFunc moves a connection's staged application writes into the engine
 // (docs/ASYNC_WRITES.md). It runs on the connection's owner and may commit at
 // most budget bytes. It reports how many it committed, whether runnable work
@@ -16,6 +18,14 @@ const drainTurnBudget = 256 << 10
 // SetDrain registers c's drain function. Call it on the owner (inside Do or
 // DoConn); nil removes it.
 func (c *Conn) SetDrain(f DrainFunc) { c.drain = f }
+
+// SetDrainWake asks the owner to run c's drain at t even if it stays parked
+// with no activity on the connection; the zero time cancels it. Call it on the
+// owner, from the drain.
+func (c *Conn) SetDrainWake(t time.Time) { c.drainWake = t }
+
+// DrainWake returns the time set by SetDrainWake. Call it on the owner.
+func (c *Conn) DrainWake() time.Time { return c.drainWake }
 
 // Nudge asks the owner of c to run c's drain function on its next turn. It is
 // safe from any goroutine, never blocks, and is cheap to repeat.
