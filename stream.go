@@ -539,7 +539,7 @@ func (s *SendStream) SetReliableBoundary() {
 		return
 	}
 	s.st.boundary, s.st.hasBoundary = len(s.st.buf), true
-	st.markDirtyLocked(s)
+	st.markLocked(s)
 	st.mu.Unlock()
 	s.conn.server.Nudge(s.conn.raw)
 }
@@ -611,7 +611,7 @@ func (s *SendStream) cancelWriteOnOwner(code StreamErrorCode) error {
 	s.st.buf = s.st.buf[:s.st.boundary]
 	s.st.finRequested = false
 	s.st.reset = &pendingReset{code: uint64(code)}
-	st.markDirtyLocked(s)
+	st.markLocked(s)
 	st.signalLocked(s)
 	s.endSendLocked(code)
 	st.mu.Unlock()

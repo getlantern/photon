@@ -47,10 +47,12 @@ func (s *SendStream) releaseStagingLocked() {
 // stream's room channel in one critical section: no release can fall between
 // its check and its wait.
 type connStaging struct {
-	mu         sync.Mutex
-	dirty      []*SendStream // runnable, in the order marked
-	parked     []*SendStream // waiting on credit or send-queue room
-	registered bool          // owner only: drainStaged is registered
+	mu sync.Mutex
+	// queue holds the streams with something staged, in the order each was
+	// first marked; a stream keeps its place until it has nothing left, so
+	// credit freed later goes to the stream that has waited longest.
+	queue      []*SendStream
+	registered bool // owner only: drainStaged is registered
 	// changed records, for the current drain, a change waiters observe that
 	// committed nothing: a boundary applied or staging discarded. Owner only.
 	changed bool
@@ -62,10 +64,10 @@ type connStaging struct {
 
 // streamStaging is one stream's staged writes, guarded by connStaging.mu.
 type streamStaging struct {
-	buf           []byte
-	finRequested  bool // Close asked for FIN after buf
-	dirty, parked bool
-	room          chan struct{} // closed when the stream's room appears
+	buf          []byte
+	finRequested bool          // Close asked for FIN after buf
+	queued       bool          // on connStaging.queue
+	room         chan struct{} // closed when the stream's room appears
 	// A pending reliable boundary (SetReliableBoundary) lies boundary bytes
 	// into buf: the drain commits exactly up to it, then sets the engine's
 	// boundary, before committing anything after it.
@@ -101,10 +103,12 @@ func (c *connStaging) signalLocked(s *SendStream) {
 	}
 }
 
-func (c *connStaging) markDirtyLocked(s *SendStream) {
-	if !s.st.dirty {
-		s.st.dirty = true
-		c.dirty = append(c.dirty, s)
+// markLocked queues s for the owner's drain, at the back unless it is
+// already queued.
+func (c *connStaging) markLocked(s *SendStream) {
+	if !s.st.queued {
+		s.st.queued = true
+		c.queue = append(c.queue, s)
 	}
 }
 
@@ -143,10 +147,13 @@ func (c *Conn) registerDrain() {
 	}
 }
 
-// drainStaged runs on the owner: it commits dirty streams' staged bytes in the
-// order they were marked, and retries parked ones, within budget. It also
-// keeps the clock of each pending reliable reset blocked on the peer's credit,
-// and the connection's drain wake for the earliest of them to expire.
+// drainStaged runs on the owner: it commits queued streams' staged bytes in
+// the order they were first marked, within budget. A stream that keeps
+// something staged, cut short by its turn or blocked on credit or queue
+// room, keeps its place, so freed credit reaches the streams that have
+// waited longest first. It also keeps the clock of each pending reliable
+// reset blocked on the peer's credit, and the connection's drain wake for the
+// earliest of them to expire.
 func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 	st := &c.staging
 	st.changed = false
@@ -156,60 +163,61 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 		// all and wake its writers, so a retained Conn holds no buffers.
 		st.mu.Lock()
 		st.ended = true
-		for _, list := range [][]*SendStream{st.dirty, st.parked} {
-			for _, s := range list {
-				s.st.dirty, s.st.parked = false, false
-				st.discardStagedLocked(s)
-			}
+		for _, s := range st.queue {
+			s.st.queued = false
+			st.discardStagedLocked(s)
 		}
-		st.dirty, st.parked = nil, nil
+		st.queue = nil
 		st.mu.Unlock()
 		c.raw.SetDrainWake(time.Time{})
 		return 0, false, false, false
 	}
 	st.mu.Lock()
-	work := make([]*SendStream, 0, len(st.dirty)+len(st.parked))
-	for _, list := range [][]*SendStream{st.dirty, st.parked} {
-		for _, s := range list {
-			if s.st.dirty || s.st.parked {
-				s.st.dirty, s.st.parked = false, false
-				work = append(work, s)
-			}
-		}
-	}
-	st.dirty, st.parked = nil, nil
+	work := st.queue
+	st.queue = nil
 	st.mu.Unlock()
+	// kept is filtered in place: it never passes the stream being drained.
+	kept := work[:0]
 	var now time.Time // read only if a reset is pending
 	var wake time.Time
+	cut := false
 	for i, s := range work {
 		if used >= budget {
-			st.mu.Lock()
-			for _, rest := range work[i:] {
-				st.markDirtyLocked(rest)
-			}
-			st.mu.Unlock()
-			// Streams not reached keep the wake already set.
-			c.raw.SetDrainWake(earlier(wake, c.raw.DrainWake()))
-			return used, true, len(st.parked) != 0, false
+			kept = append(kept, work[i:]...)
+			more, cut = true, true
+			break
 		}
 		n, runnable, blocked := c.drainStream(s, min(drainStreamTurn, budget-used))
 		used += n
 		wake = earlier(wake, c.timeResetPending(s, &now, blocked))
 		st.mu.Lock()
-		switch {
-		case runnable:
-			st.markDirtyLocked(s)
-			more = true
-		case blocked && s.pendingLocked() && !s.st.parked && !s.st.dirty:
-			s.st.parked = true
-			st.parked = append(st.parked, s)
+		// Unqueued only under the lock that finds nothing staged, so a write
+		// racing this drain either sees it queued or queues it again.
+		if s.pendingLocked() {
+			kept = append(kept, s)
+			if runnable {
+				more = true
+			} else {
+				parked = true
+			}
+		} else {
+			s.st.queued = false
 		}
 		st.mu.Unlock()
 	}
-	c.raw.SetDrainWake(wake)
+	// The filter left finished streams in the array past kept: drop them, so
+	// a finished stream isn't held until its slot is reused.
+	clear(work[len(kept):])
 	st.mu.Lock()
-	parked = len(st.parked) != 0
+	// Streams marked during the drain were marked after every kept one.
+	st.queue = append(kept, st.queue...)
 	st.mu.Unlock()
+	if cut {
+		// Streams not reached keep the wake already set.
+		c.raw.SetDrainWake(earlier(wake, c.raw.DrainWake()))
+		return used, more, true, false
+	}
+	c.raw.SetDrainWake(wake)
 	return used, more, parked, false
 }
 
@@ -419,7 +427,7 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 				}
 				s.st.buf = append(s.st.buf, p[total:total+added]...)
 				total += added
-				st.markDirtyLocked(s)
+				st.markLocked(s)
 			}
 			var roomSignal chan struct{}
 			if total < len(p) {
@@ -483,7 +491,7 @@ func (s *SendStream) closeStaged() error {
 		return err
 	}
 	s.st.finRequested = true
-	st.markDirtyLocked(s)
+	st.markLocked(s)
 	st.mu.Unlock()
 	s.conn.server.Nudge(s.conn.raw)
 	s.closed = true
