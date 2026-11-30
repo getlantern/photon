@@ -436,3 +436,35 @@ func TestWritesAfterSupersededResetReleased(t *testing.T) {
 		}
 	}
 }
+
+// A cancellation code QUIC can't carry cancels nothing: staging keeps its
+// prefix, sending goes on, and the stream still completes.
+func TestCancelWriteOutOfRangeCode(t *testing.T) {
+	c, s := partialResetPair(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bytes.Repeat([]byte("h"), 300)
+	if _, err := tx.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	tx.SetReliableBoundary()
+	tx.CancelWrite(1 << 62)
+	if tx.resetPending() || tx.Context().Err() != nil {
+		t.Fatal("an out-of-range code cancelled", context.Cause(tx.Context()))
+	}
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if got, err := io.ReadAll(rx); err != nil || !bytes.Equal(got, header) {
+		t.Fatal("read", len(got), err)
+	}
+}

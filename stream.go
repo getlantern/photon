@@ -10,6 +10,7 @@ import (
 
 	engineStream "github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/transport"
+	"github.com/getlantern/photon/internal/wire"
 )
 
 type StreamID = transport.StreamID
@@ -551,7 +552,13 @@ func (s *SendStream) SetReliableBoundary() {
 // RESET_STREAM_AT protecting them. If the peer withholds that credit for three
 // PTOs in all, the reset protects only what was committed by then; the
 // peer's STOP_SENDING meanwhile abandons the prefix (docs/ASYNC_WRITES.md).
+// A code QUIC can't carry (above 2^62-1) cancels nothing.
 func (s *SendStream) CancelWrite(code StreamErrorCode) {
+	// The engine would reject it only after staging was cut and sending
+	// ended, leaving the peer with neither a reset nor a FIN.
+	if uint64(code) > wire.MaxVarint {
+		return
+	}
 	_ = s.conn.server.DoConn(context.Background(), s.conn.raw, func(*transport.ServerEndpoint) error {
 		st := &s.conn.staging
 		st.mu.Lock()
