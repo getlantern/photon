@@ -279,8 +279,13 @@ func TestIdleDeadlineHoldsNoTimer(t *testing.T) {
 	if timer != nil {
 		t.Fatal("an idle stream's context kept its deadline timer")
 	}
-	d.set(time.Now().Add(20 * time.Millisecond))
-	if err := d.run(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal("the deadline after re-arming", err)
+	// Same generation, no set in between: the next wait must re-arm the
+	// stopped timer, or a blocked operation would wait for good.
+	var same streamDeadline
+	same.set(time.Now().Add(50 * time.Millisecond))
+	_ = same.run(func(ctx context.Context) error { _ = ctx.Done(); return nil })
+	start := time.Now()
+	if err := same.run(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }); !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatal("the deadline after re-arming in the same generation", err, time.Since(start))
 	}
 }
