@@ -442,3 +442,96 @@ func TestClaimsCreatedWithoutWritesAndDroppedAtEnd(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// Claims waiting for a busy owner stop at maxPendingClaims; further opens go
+// through the owner, which creates the pending ones first, so every open
+// completes with dense IDs once the owner runs.
+func TestPendingClaimsAreBounded(t *testing.T) {
+	c, _ := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	busy, release := make(chan struct{}), make(chan struct{})
+	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		close(busy)
+		<-release
+		return nil
+	})
+	<-busy
+	const n = maxPendingClaims + 20
+	ids := make(chan StreamID, n)
+	for range n {
+		go func() {
+			tx, err := c.OpenStream()
+			if err != nil {
+				t.Error(err)
+				ids <- 1 << 62
+				return
+			}
+			ids <- tx.StreamID()
+		}()
+	}
+	pending := func() int {
+		o := &c.opens[0]
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return len(o.pending)
+	}
+	for pending() < maxPendingClaims {
+		if ctx.Err() != nil {
+			close(release)
+			t.Fatal("claims never reached the bound", pending())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := pending(); got != maxPendingClaims {
+		close(release)
+		t.Fatal("pending claims", got)
+	}
+	close(release)
+	var got []int
+	for range n {
+		got = append(got, int(<-ids))
+	}
+	sort.Ints(got)
+	for i, id := range got {
+		if id != i*4 {
+			t.Fatal("IDs aren't dense", got)
+		}
+	}
+}
+
+// Claims still pending when the connection ends are failed and dropped even
+// if the owner never runs again (dropClaims), and once the connection's
+// context has ended no claim is made.
+func TestClaimsDroppedWhenConnectionEnds(t *testing.T) {
+	c, _ := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	busy, release := make(chan struct{}), make(chan struct{})
+	go c.server.DoConn(ctx, c.raw, func(*transport.ServerEndpoint) error {
+		close(busy)
+		<-release
+		return nil
+	})
+	<-busy
+	defer close(release)
+	tx, err := c.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := errors.New("connection gone")
+	c.dropClaims(gone)
+	if !tx.ReceiveStream.streamHandle.created() {
+		t.Fatal("a dropped claim is still pending")
+	}
+	if _, err := tx.Read(make([]byte, 1)); !errors.Is(err, gone) {
+		t.Fatal("a read on a dropped claim", err)
+	}
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	closed := &Conn{server: c.server, raw: c.raw, ctx: ended}
+	if h := closed.claimOpen(false); h != nil {
+		t.Fatal("claimed on an ended connection")
+	}
+}

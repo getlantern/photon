@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"context"
 	"fmt"
 	"sync"
 )
@@ -23,6 +24,12 @@ type localOpens struct {
 	waiting int
 }
 
+// maxPendingClaims bounds the claims waiting for the owner in each direction.
+// The owner creates them all in one step, outside the drain's byte budget;
+// opens beyond the bound go through the owner, which creates the pending
+// ones first, so a burst of opens can't stall the owner's other work.
+const maxPendingClaims = 64
+
 func directionIndex(uni bool) int {
 	if uni {
 		return 1
@@ -36,6 +43,27 @@ func directionIndex(uni bool) int {
 func (c *Conn) installOpens() {
 	c.raw.SetPrepare(c.createClaimed)
 	c.registerDrain()
+	// The owner may stop before it drains a late claim's nudge: fail what's
+	// still pending when the connection ends, so nothing is left claimed.
+	context.AfterFunc(c.ctx, func() { c.dropClaims(context.Cause(c.ctx)) })
+}
+
+// dropClaims fails every pending claim with err. It runs once the
+// connection's context has ended, with its cause, from any goroutine;
+// claimOpen checks that context under the same lock, so no claim is added
+// after.
+func (c *Conn) dropClaims(err error) {
+	for d := range c.opens {
+		o := &c.opens[d]
+		o.mu.Lock()
+		for _, h := range o.pending {
+			h.failClaimed(err)
+			h.claimPending.Store(false)
+		}
+		clear(o.pending)
+		o.pending = o.pending[:0]
+		o.mu.Unlock()
+	}
 }
 
 // claimOpen opens a local stream without the owner, if the allowance has
@@ -44,7 +72,7 @@ func (c *Conn) installOpens() {
 func (c *Conn) claimOpen(uni bool) *streamHandle {
 	o := &c.opens[directionIndex(uni)]
 	o.mu.Lock()
-	if o.waiting != 0 || o.opened >= c.raw.OpenableStreams(uni) {
+	if o.waiting != 0 || len(o.pending) >= maxPendingClaims || c.ctx.Err() != nil || o.opened >= c.raw.OpenableStreams(uni) {
 		o.mu.Unlock()
 		return nil
 	}
