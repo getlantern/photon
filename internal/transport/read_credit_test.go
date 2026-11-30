@@ -368,3 +368,40 @@ func TestCloseDiscardsIncompleteStream(t *testing.T) {
 		t.Fatal("an incomplete stream kept its buffered data past the close", n, err)
 	}
 }
+
+// A connection failure ends reading an incomplete stream at once, with the
+// connection's error and nothing more of its buffered prefix, as reads
+// through the owner did, even before teardown; a complete stream stays
+// readable to its end.
+func TestFailureEndsIncompleteReads(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	partial, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := client.WriteStream(partial, []byte("partial"), false); n != 7 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := client.WriteStream(complete, []byte("whole"), true); n != 5 || err != nil {
+		t.Fatal(n, err)
+	}
+	drivePair(t, client, server, false, false)
+	for range 2 {
+		if _, err := server.AcceptStream(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, w := server.StreamReceive(partial), server.StreamReceive(complete)
+	cause := server.fail(errors.New("connection lost"))
+	if n, err, _, _ := p.ReadWait(make([]byte, 8), false); n != 0 || err != cause {
+		t.Fatal("an incomplete stream after the failure", n, err)
+	}
+	if n, err, _, _ := w.ReadWait(make([]byte, 8), false); n != 5 || err != io.EOF {
+		t.Fatal("a complete stream after the failure", n, err)
+	}
+}

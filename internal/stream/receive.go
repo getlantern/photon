@@ -193,6 +193,22 @@ func (r *Receive) Discard() {
 	r.wakeLocked()
 }
 
+// End is the connection's end for the stream's reader, decided under the
+// receive lock so a concurrent read can't straddle it: a complete stream stays
+// readable to its end, while an incomplete one drops what it has buffered and
+// fails every later read with err, which replaces an earlier cancellation, as
+// the connection's error took precedence before. Owner only.
+func (r *Receive) End(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.completeLocked() {
+		return
+	}
+	r.data, r.present, r.buffered = nil, nil, 0
+	r.canceled = err
+	r.wakeLocked()
+}
+
 // Cancel makes every later read return err, as the application's CancelRead
 // does, and wakes a waiting reader. Owner only.
 func (r *Receive) Cancel(err error) {
