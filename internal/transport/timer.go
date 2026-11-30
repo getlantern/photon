@@ -195,15 +195,19 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	}
 	if chosen == nil {
 		oldest := ^uint64(0)
-		for pn, item := range s.sent {
+		for pn, packet := range s.sent {
 			if pn < oldest {
-				visitSendLeaves(item, func(part *sendItem) bool {
-					if !part.queued && c.budget.CanSend(c.probeSize(space, part.frame)) {
-						chosen, oldest = part, pn
-						return true
+				for item := range packet.items() {
+					if visitSendLeaves(item, func(part *sendItem) bool {
+						if !part.queued && c.budget.CanSend(c.probeSize(space, part.frame)) {
+							chosen, oldest = part, pn
+							return true
+						}
+						return false
+					}) {
+						break
 					}
-					return false
-				})
+				}
 			}
 		}
 	}

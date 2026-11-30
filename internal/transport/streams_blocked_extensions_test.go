@@ -198,7 +198,7 @@ func TestStreamsBlockedMultipathRetirement(t *testing.T) {
 							t.Fatal("stale queue mapping")
 						}
 					}
-					for _, item := range state.application.space.sent {
+					for _, item := range firstItems(state.application.space.sent) {
 						if item == original {
 							t.Fatal("stale sent mapping")
 						}

@@ -123,7 +123,7 @@ func TestMultipathTimeThresholdLoss(t *testing.T) {
 	if app.sent.BytesInFlight != 0 || app.congestion.Window() >= window || app.probePending || len(app.space.queue) != 1 {
 		t.Fatal("loss did not requeue and reduce congestion")
 	}
-	if app.space.queue[0] != app.space.sent[0] {
+	if app.space.queue[0] != app.space.sent[0].first {
 		t.Fatal("lost retransmission lost logical identity")
 	}
 }

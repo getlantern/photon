@@ -14,7 +14,7 @@ func TestRetainStreamItemPrefixAcrossPaths(t *testing.T) {
 		c, initial, root := splitItemFixture(t)
 		c.spaces[applicationSpace] = *initial
 		base := &c.spaces[applicationSpace]
-		second := &numberSpace{sent: make(map[uint64]*sendItem)}
+		second := &numberSpace{sent: make(map[uint64]sentPacket)}
 		c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{
 			0: {application: &pathApplication{space: base}},
 			1: {application: &pathApplication{space: second}},
@@ -58,7 +58,7 @@ func TestRetainStreamItemPrefixAcrossPaths(t *testing.T) {
 			t.Fatal("duplicate loss queued copies")
 		}
 		for i, item := range second.queue {
-			second.sent[uint64(10+i)] = item
+			second.sent[uint64(10+i)] = onePacket(item)
 		}
 		ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 10, Largest: 11}}}
 		if oldACK {
@@ -161,9 +161,9 @@ func TestRetainStreamItemPrefixMaterializesAndSplits(t *testing.T) {
 		t.Fatal("missing trimmed leaf")
 	}
 	trimmed := s.queue[0]
-	s.sent = make(map[uint64]*sendItem)
-	s.sent[0] = root
-	s.sent[1] = trimmed
+	s.sent = make(map[uint64]sentPacket)
+	s.sent[0] = onePacket(root)
+	s.sent[1] = onePacket(trimmed)
 	if err := c.splitQueuedStream(s, 0, 1140); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRetainStreamItemPrefixMaterializesAndSplits(t *testing.T) {
 		t.Fatal("MTU split")
 	}
 	for i, item := range s.queue {
-		s.sent[uint64(2+i)] = item
+		s.sent[uint64(2+i)] = onePacket(item)
 	}
 	if err := c.retainStreamItemPrefix(root, 1500, complete); err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func FuzzRetainStreamItemPrefix(f *testing.F) {
 		s := &c.spaces[applicationSpace]
 		root := s.queue[0]
 		// Packet zero is an earlier full transmission now queued for retransmission.
-		s.sent = map[uint64]*sendItem{0: root}
+		s.sent = map[uint64]sentPacket{0: onePacket(root)}
 		nextPN := uint64(1)
 		required, partial, finSeen, calls := size, false, false, 0
 		covered := make([]bool, size)
@@ -270,13 +270,13 @@ func FuzzRetainStreamItemPrefix(f *testing.F) {
 					s.queue = s.queue[1:]
 					if !item.acked {
 						item.queued = false
-						s.sent[nextPN] = item
+						s.sent[nextPN] = onePacket(item)
 						nextPN++
 					}
 				}
 			case 3:
 				pn := uint64(input[i+1]) % nextPN
-				if item := s.sent[pn]; item != nil && !item.acked {
+				if item := s.sent[pn].first; item != nil && !item.acked {
 					frame := item.frame.(wire.StreamFrame)
 					for j := int(frame.Offset); j < int(frame.Offset)+len(frame.Data); j++ {
 						covered[j] = true

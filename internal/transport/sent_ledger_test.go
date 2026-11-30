@@ -45,7 +45,7 @@ func TestFullSentLedgerWaits(t *testing.T) {
 		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent[pn] = onePacket(&sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	pn := s.nextPN
@@ -66,7 +66,7 @@ func TestFullSentLedgerReclaimsLost(t *testing.T) {
 	s := &c.spaces[applicationSpace]
 	// Entries for packets declared lost, as queueLostItems records them.
 	for pn := uint64(1 << 40); len(s.sent) < maxSentPackets; pn++ {
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent[pn] = onePacket(&sendItem{frame: wire.PingFrame{}, transmitted: true})
 		noteUntracked(s, []recovery.Packet{{Number: pn}})
 	}
 	pn := s.nextPN
@@ -94,7 +94,7 @@ func TestFullPathSentLedgerWaits(t *testing.T) {
 		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent[pn] = onePacket(&sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	if err := client.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
@@ -121,7 +121,7 @@ func TestFullSentLedgerStillProbes(t *testing.T) {
 		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent[pn] = onePacket(&sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	c.armTimer(now)
@@ -160,7 +160,7 @@ func TestEvacuatedPathLateACKCompletes(t *testing.T) {
 	for pn := range uint64(4) {
 		sendPathPacket(t, b, now)
 		items[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
-		b.space.sent[pn] = items[pn]
+		b.space.sent[pn] = onePacket(items[pn])
 	}
 	b.evacuated = true
 	completed := map[*sendItem]bool{}
@@ -329,7 +329,7 @@ func TestFullPathLedgerStillACKs(t *testing.T) {
 		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent[pn] = onePacket(&sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	if err := client.queueFrameOnPath(1, wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {

@@ -85,8 +85,10 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		return
 	}
 	app.evacuated = true
-	for _, item := range app.space.sent {
-		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
+	for _, packet := range app.space.sent {
+		for item := range packet.items() {
+			visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
+		}
 	}
 }
 

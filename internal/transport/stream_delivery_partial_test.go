@@ -182,12 +182,12 @@ func TestStreamDeliveryPartialPacketOwnership(t *testing.T) {
 		if calls != 0 || c.queuedBytes != root.bytes {
 			t.Fatal("prefix gap released ownership")
 		}
-		middle := s.sent[2].frame.(wire.StreamFrame)
+		middle := s.sent[2].first.frame.(wire.StreamFrame)
 		trimmed := middle
 		trimmed.Data = middle.Data[:60]
 		item := &sendItem{frame: trimmed, delivery: d}
 		d.items = append(d.items, item)
-		s.sent[4] = item
+		s.sent[4] = onePacket(item)
 		if originalACK {
 			ack(0)
 		} else {

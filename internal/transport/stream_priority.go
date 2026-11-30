@@ -96,10 +96,12 @@ func (c *Conn) countRetirements(path uint64) int {
 				visit(item)
 			}
 		}
-		for _, item := range s.sent {
-			if item != nil && !seen[item] {
-				seen[item] = true
-				visit(item)
+		for _, packet := range s.sent {
+			for item := range packet.items() {
+				if item != nil && !seen[item] {
+					seen[item] = true
+					visit(item)
+				}
 			}
 		}
 	}

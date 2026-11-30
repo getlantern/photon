@@ -60,7 +60,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	}
 	if packet := out.large; packet != nil && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == packet.size {
 		app := packet.app
-		if app.mtu != nil && app.space.sent[packet.number] == packet.item && app.sent.RejectLargePacket(packet.number) {
+		if app.mtu != nil && app.space.sent[packet.number].first == packet.item && app.sent.RejectLargePacket(packet.number) {
 			queueLostItems(app.space, app.space, []recovery.Packet{{Number: packet.number}})
 			delete(app.space.sent, packet.number)
 			delete(app.space.untracked, packet.number)
@@ -98,7 +98,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if packet := out.baseLarge; packet != nil && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == packet.size {
 		c := out.Conn
 		s := &c.spaces[applicationSpace]
-		if c.multipath == nil && s.nextPN == packet.number+1 && (packet.item == nil || s.sent[packet.number] == packet.item) && c.recovery.RejectLargePacket(packet.number) {
+		if c.multipath == nil && s.nextPN == packet.number+1 && (packet.item == nil || s.sent[packet.number].first == packet.item) && c.recovery.RejectLargePacket(packet.number) {
 			if packet.item != nil {
 				c.queueLost(applicationSpace, []recovery.Packet{{Number: packet.number}})
 				delete(s.sent, packet.number)
@@ -147,7 +147,7 @@ func (c *Conn) outboundLargeStream(id uint64, size int) *outboundLargeStream {
 		return nil
 	}
 	number := app.space.nextPN - 1
-	item := app.space.sent[number]
+	item := app.space.sent[number].first
 	if item == nil {
 		return nil
 	}
@@ -205,7 +205,7 @@ func (c *Conn) outboundBaseLarge(size int, storage *outboundBaseLarge) *outbound
 		return nil
 	}
 	number := s.nextPN - 1
-	item := s.sent[number]
+	item := s.sent[number].first
 	if item != nil {
 		if _, ok := item.frame.(wire.StreamFrame); !ok {
 			return nil

@@ -174,7 +174,7 @@ func TestPathMTUSchedulerPrioritizesSharedData(t *testing.T) {
 			if err != nil || id != 1 || b == nil || len(b) > 1200 || app.mtu.pending || app.mtu.attempts != 0 {
 				t.Fatal("probe displaced shared application data", id, len(b), err)
 			}
-			item := app.space.sent[0]
+			item := app.space.sent[0].first
 			if item == nil {
 				t.Fatal("shared data was not transmitted")
 			}

@@ -39,7 +39,7 @@ func TestSharedPathDataBlockedAndCommitted(t *testing.T) {
 		if b, err := c.nextSharedPathData(1, []uint64{0, 1}, now); err != nil || b == nil {
 			t.Fatal(err)
 		}
-		if len(source.space.queue) != queued-1 || dest.space.sent[pn] != item || item.queued || c.queuedBytes != before {
+		if len(source.space.queue) != queued-1 || dest.space.sent[pn].first != item || item.queued || c.queuedBytes != before {
 			t.Fatal("committed borrowing lost ownership/charge")
 		}
 		// Borrowed reliable data is completed once by its destination ACK.

@@ -58,7 +58,7 @@ func TestStreamsBlockedLimitLifecycle(t *testing.T) {
 					// Simulate recovery declaring the notification's packet lost. Existing
 					// reliable ownership must requeue it without charging it twice.
 					var lost []recovery.Packet
-					for pn, sent := range s.sent {
+					for pn, sent := range firstItems(s.sent) {
 						if sent == item {
 							lost = append(lost, recovery.Packet{Number: pn})
 						}

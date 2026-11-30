@@ -42,8 +42,10 @@ func (c *Conn) prepareStreamPrefix(id, end uint64, resetCharge int) (*streamPref
 		for _, item := range s.queue {
 			add(item)
 		}
-		for _, item := range s.sent {
-			add(item)
+		for _, packet := range s.sent {
+			for item := range packet.items() {
+				add(item)
+			}
 		}
 	}
 	collect(&c.spaces[applicationSpace])

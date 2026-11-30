@@ -28,7 +28,7 @@ func TestMigrationRecoveryPreservesReliableLateACK(t *testing.T) {
 		t.Fatal(err)
 	}
 	pn := app.space.largestSent
-	item := app.space.sent[pn]
+	item := app.space.sent[pn].first
 	beforeBytes := c.queuedBytes
 	ledger, controller, timer, pacer := app.sent, app.congestion, app.timer, app.pacer
 	app.sent.RTT.Update(25*time.Millisecond, 0, 0, true)
@@ -54,7 +54,7 @@ func TestMigrationRecoveryPreservesReliableLateACK(t *testing.T) {
 	if app.sent.BytesInFlight != 0 || app.sent.RTT.Sampled || app.congestion.Window() != recovery.InitialWindow(1200) || !app.timer.Deadline().IsZero() || app.timer.Backoff() != 0 || app.probePending || !app.pacingAt.IsZero() {
 		t.Fatal("reset retained old network evidence")
 	}
-	if app.space.nextPN != pn+1 || app.space.sent[pn] != item || !item.queued || c.queuedBytes != beforeBytes {
+	if app.space.nextPN != pn+1 || app.space.sent[pn].first != item || !item.queued || c.queuedBytes != beforeBytes {
 		t.Fatal("migration lost or recharged reliable item")
 	}
 	events, err := c.multipath.receiveReliableACK(wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, now.Add(time.Second), 0, 0, false, func(item *sendItem) error { c.queuedBytes -= item.bytes; return nil })

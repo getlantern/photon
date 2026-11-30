@@ -133,7 +133,11 @@ Phase 1 merges one stream's writes. Phase 2 removes the one-frame limit itself. 
 - **The ledger.** It maps a packet number to the items it carried (`sent map[uint64][]*sendItem`, or a small inline array). Every consumer then handles a list: ACKs (`ackStreamFrame` and friends), loss and requeueing, `untracked`, path abandonment, the reset-return and forward-write machinery, and `reclaimSent`.
 - **Multipath.** The multipath packer (`path_send.go`) gets the same change.
 
-That breadth is why it's a separate phase. It touches recovery invariants that the existing loss, migration and multipath suites guard, so it lands after phase 1 with its own measurements.
+That breadth is why it's a separate phase. It touches recovery invariants that the existing loss, migration and multipath suites guard, so it lands after phase 1 with its own measurements. It lands in three steps:
+
+- **2a:** the ledger records a packet's items (`sentPacket`), still one per packet, and every consumer handles the list. It's a refactor the existing suites check.
+- **2b:** the main packer fills a packet with several items.
+- **2c:** the multipath packer does the same.
 
 ### Later: asynchronous reads
 
@@ -157,7 +161,8 @@ That breadth is why it's a separate phase. It touches recovery invariants that t
   - the per-connection staging cap with many credit-starved streams;
   - parked streams resuming after each kind of queue-room release;
   - 0-RTT rejection. Scoreboard RPC (datagrams per call, CPU, allocations) with no loss on bulk, handshake or idle rows. |
-| 2 | Several frames per packet, in the main and multipath packers | Full suites, including loss, migration, multipath and partial-reset suites. Datagram and CPU counts on every scoreboard row. |
+| 2a | The ledger records each packet's items (`sentPacket`); packets still carry one | Full suites unchanged; unit tests of multi-item entries through ACK, late ACK, loss, detach and pruning; scoreboard even |
+| 2b, 2c | Several frames per packet, in the main (2b) and multipath (2c) packers | Full suites, including loss, migration, multipath and partial-reset suites. Datagram and CPU counts on every scoreboard row. |
 
 **Success.** The RPC row sends 2 datagrams each way per call. Its CPU per call comes within 1.5× of quic-go's, from about 3× today. The bulk, handshake and idle rows don't get worse.
 

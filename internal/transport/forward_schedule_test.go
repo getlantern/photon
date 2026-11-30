@@ -95,7 +95,7 @@ func TestForwardScheduleAdvertisementGate(t *testing.T) {
 				if err != nil || out == nil {
 					t.Fatal("ordinary traffic blocked", err)
 				}
-				if sent := space.sent[space.largestSent]; sent == nil {
+				if sent := space.sent[space.largestSent].first; sent == nil {
 					t.Fatal("stream not recorded")
 				} else if _, ok := sent.frame.(wire.StreamFrame); !ok {
 					t.Fatalf("unexpected frame %T", sent.frame)

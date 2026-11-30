@@ -212,7 +212,7 @@ type numberSpace struct {
 	nextPN                uint64
 	sentAny               bool
 	largestSent           uint64
-	sent                  map[uint64]*sendItem
+	sent                  map[uint64]sentPacket
 	// untracked holds the packet numbers in sent that recovery no longer
 	// tracks (declared lost, or abandoned on a path change), kept so a late
 	// ACK can still mark their items delivered. ACK processing visits these
@@ -550,7 +550,7 @@ func NewConn(config Config) (*Conn, error) {
 	}
 	for i := range c.spaces {
 		r, _ := NewReceived(32)
-		c.spaces[i] = numberSpace{received: r, sent: make(map[uint64]*sendItem)}
+		c.spaces[i] = numberSpace{received: r, sent: make(map[uint64]sentPacket)}
 	}
 	return c, nil
 }
@@ -827,8 +827,10 @@ func (c *Conn) discard(space int) {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent {
-		seen[item] = true
+	for _, packet := range s.sent {
+		for item := range packet.items() {
+			seen[item] = true
+		}
 	}
 	for item := range seen {
 		if !item.acked {
@@ -1549,7 +1551,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			case wire.PathResponseFrame:
 				c.queuedBytes -= item.bytes
 			default:
-				s.sent[s.nextPN] = item
+				s.sent[s.nextPN] = onePacket(item)
 			}
 			if cid, ok := item.frame.(wire.NewConnectionIDFrame); ok {
 				c.localIDs.markSent(cid.Sequence)
@@ -1625,15 +1627,19 @@ func (c *Conn) QueueProbe() error {
 		for count < 2 {
 			var oldest *sendItem
 			pn := ^uint64(0)
-			for number, item := range s.sent {
+			for number, packet := range s.sent {
 				if number < pn {
-					visitSendLeaves(item, func(part *sendItem) bool {
-						if !part.queued {
-							pn, oldest = number, part
-							return true
+					for item := range packet.items() {
+						if visitSendLeaves(item, func(part *sendItem) bool {
+							if !part.queued {
+								pn, oldest = number, part
+								return true
+							}
+							return false
+						}) {
+							break
 						}
-						return false
-					})
+					}
 				}
 			}
 			if oldest == nil {

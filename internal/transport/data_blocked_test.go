@@ -78,7 +78,7 @@ func TestDataBlockedSharedLifecycle(t *testing.T) {
 							t.Fatal("signal output", err)
 						}
 						var lost []recovery.Packet
-						for pn, item := range c.spaces[applicationSpace].sent {
+						for pn, item := range firstItems(c.spaces[applicationSpace].sent) {
 							if item == original {
 								lost = append(lost, recovery.Packet{Number: pn})
 							}

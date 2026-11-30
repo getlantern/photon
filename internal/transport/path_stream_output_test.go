@@ -74,7 +74,7 @@ func TestMultipathCancelRetiresSharedStreamFrames(t *testing.T) {
 	item := primary.queue[len(primary.queue)-1]
 	// Model a cross-path copy retained for a late ACK and an active queue.
 	secondary := c.multipath.paths[1].application.space
-	secondary.sent[0] = item
+	secondary.sent[0] = onePacket(item)
 	before := c.queuedBytes
 	if err := c.CancelWrite(id, 7); err != nil {
 		t.Fatal(err)

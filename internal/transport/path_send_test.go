@@ -136,7 +136,7 @@ func TestMultipathSendCreditAndCIDCommit(t *testing.T) {
 	if path, ok := client.multipath.lookupLocal(f.ConnectionID); !ok || path != 2 {
 		t.Fatal("send did not commit advertised CID")
 	}
-	if app.space.sent[1] == nil {
+	if app.space.sent[1].first == nil {
 		t.Fatal("reliable CID frame not tracked")
 	}
 }

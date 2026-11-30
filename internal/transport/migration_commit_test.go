@@ -26,7 +26,7 @@ func TestPortRebindingPreservesOutstandingRecovery(t *testing.T) {
 	if raw, err := c.nextPacketOnPath(1, now); err != nil || raw == nil {
 		t.Fatal(err)
 	}
-	item := app.space.sent[pn]
+	item := app.space.sent[pn].first
 	beforeFlight, ledger := app.sent.BytesInFlight, app.sent
 	if err := c.queueFrameOnPath(1, wire.PathResponseFrame{}); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestPortRebindingPreservesOutstandingRecovery(t *testing.T) {
 	if err != nil || !committed {
 		t.Fatal(err)
 	}
-	if app.sent != ledger || app.sent.BytesInFlight != beforeFlight || app.space.sent[pn] != item || app.space.nextPN != pn+1 || c.queuedBytes != before-32 {
+	if app.sent != ledger || app.sent.BytesInFlight != beforeFlight || app.space.sent[pn].first != item || app.space.nextPN != pn+1 || c.queuedBytes != before-32 {
 		t.Fatal("commit lost recovery or stale probe cleanup")
 	}
 

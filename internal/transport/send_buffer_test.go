@@ -13,7 +13,7 @@ func TestSendBufferLateACKAndLoss(t *testing.T) {
 	c := &Conn{}
 	payload := bytes.Repeat([]byte{0x41}, 1140)
 	item := &sendItem{frame: wire.StreamFrame{Data: payload}, queued: true}
-	s := &numberSpace{sent: map[uint64]*sendItem{0: item, 1: item}, queue: []*sendItem{item}}
+	s := &numberSpace{sent: map[uint64]sentPacket{0: onePacket(item), 1: onePacket(item)}, queue: []*sendItem{item}}
 	complete := func(item *sendItem) error { c.recycleStreamItem(item); return nil }
 	refused := errors.New("completion refused")
 	if err := acknowledgeFrame(s, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}, func(*sendItem) error { return refused }); !errors.Is(err, refused) || len(c.sendBuffers) != 0 || item.acked {

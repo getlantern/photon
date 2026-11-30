@@ -69,7 +69,7 @@ func TestMultipathEncryptedACKDispatch(t *testing.T) {
 	item := &sendItem{frame: wire.PingFrame{}, bytes: 1}
 	c.queuedBytes++
 	sendPathPacket(t, a, now)
-	a.space.sent[0] = item
+	a.space.sent[0] = onePacket(item)
 	payload, _ := (wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}}).Append(nil)
 	// ACK arrives on path zero but names a transmission on path one.
 	raw := sealPathPayload(t, keys, c.config.LocalCID, 0, 100, payload)
