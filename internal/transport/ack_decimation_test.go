@@ -3,6 +3,8 @@ package transport
 import (
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
 )
 
 // Past ackDecimationAfter packets, an application space acknowledges every
@@ -26,18 +28,21 @@ func TestACKDecimation(t *testing.T) {
 	}
 	var s numberSpace
 	pn := uint64(1)
-	for s.elicitingReceived+ackElicitingThreshold < ackDecimationAfter {
+	// Packets 1 to 98 in pairs, each pair acknowledged.
+	for s.elicitingReceived < ackDecimationAfter-2 {
 		if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
 			t.Fatalf("before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
 		}
 		pn += ackElicitingThreshold
 		s.clearACK()
 	}
-	for s.elicitingReceived < ackDecimationAfter {
-		deliver(&s, applicationSpace, pn, 1, 0)
-		pn++
-		s.clearACK()
+	// Packets 99 and 100 are still a pair: the 100th is the last that the
+	// default covers.
+	if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
+		t.Fatalf("packets 99 and 100: ACK after %d packets, want %d", got, ackElicitingThreshold)
 	}
+	pn += ackElicitingThreshold
+	s.clearACK()
 	if got := deliver(&s, applicationSpace, pn, ackDecimationThreshold, 0); got != ackDecimationThreshold {
 		t.Fatalf("decimated: ACK after %d packets, want %d", got, ackDecimationThreshold)
 	}
@@ -57,6 +62,30 @@ func TestACKDecimation(t *testing.T) {
 			t.Fatalf("minRTT %v: ACK due after %v, want %v", tc.minRTT, got, tc.want)
 		}
 		s.clearACK()
+	}
+
+	// A pending deadline tightens when the minimum RTT drops, and never
+	// moves later.
+	deliver(&s, applicationSpace, pn, 1, 40*time.Millisecond)
+	deliver(&s, applicationSpace, pn+1, 1, 4*time.Millisecond)
+	if got := s.ackDueAt.Sub(now); got != ackDecimationMinDelay {
+		t.Fatalf("deadline after the RTT fell: %v, want %v", got, ackDecimationMinDelay)
+	}
+	deliver(&s, applicationSpace, pn+2, 1, 0)
+	if got := s.ackDueAt.Sub(now); got != ackDecimationMinDelay {
+		t.Fatalf("deadline moved later: %v", got)
+	}
+	pn += 3
+	s.clearACK()
+
+	// A sampled minimum RTT of zero is known, not missing.
+	r := &recovery.Sent{}
+	if minimumRTT(r) != 0 {
+		t.Fatal("unsampled RTT reported as known")
+	}
+	r.RTT.Sampled = true
+	if minimumRTT(r) <= 0 {
+		t.Fatal("a zero RTT sample reported as unsampled")
 	}
 
 	// Out of order and CE are acknowledged at once.

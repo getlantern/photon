@@ -41,6 +41,9 @@ const (
 // the largest packet number recorded before it, if any.
 // minRTT is the space's minimum RTT, zero if none is known.
 func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) {
+	// The regime comes from the packets before this one: the first
+	// ackDecimationAfter all keep the RFC's default.
+	decimate := space == applicationSpace && s.elicitingReceived >= ackDecimationAfter
 	if s.elicitingReceived < ackDecimationAfter {
 		s.elicitingReceived++
 	}
@@ -49,7 +52,7 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 	}
 	s.unackedEliciting++
 	threshold := ackElicitingThreshold
-	if space == applicationSpace && s.elicitingReceived >= ackDecimationAfter {
+	if decimate {
 		threshold = ackDecimationThreshold
 		if minRTT > 0 {
 			delay = min(delay, max(minRTT/4, ackDecimationMinDelay))
@@ -61,17 +64,21 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 		s.ackDueAt = time.Time{}
 		return
 	}
-	if s.ackDueAt.IsZero() {
-		s.ackDueAt = now.Add(delay)
+	// A deadline only ever moves earlier: a lower minimum RTT, or the
+	// decimated delay starting, tightens a pending one.
+	if due := now.Add(delay); s.ackDueAt.IsZero() || due.Before(s.ackDueAt) {
+		s.ackDueAt = due
 	}
 }
 
-// minimumRTT is r's minimum RTT, or zero before its first sample.
+// minimumRTT is r's minimum RTT, or zero before its first sample. A sampled
+// minimum of zero, which a loopback path can measure, is reported as a
+// nanosecond, so it still means "known".
 func minimumRTT(r *recovery.Sent) time.Duration {
 	if r == nil || !r.RTT.Sampled {
 		return 0
 	}
-	return r.RTT.Minimum
+	return max(r.RTT.Minimum, time.Nanosecond)
 }
 
 // clearACK forgets any pending or delayed ACK, once an ACK is sent or the space
