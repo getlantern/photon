@@ -19,7 +19,10 @@ import (
 func TestWaitIgnoresOtherConnections(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
 	// Both connections must share one owner, which sharding would not ensure.
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 1})
+	// Path MTU discovery is off on both ends: its probes are A's own
+	// activity, which this test doesn't measure, and on a slow runner they
+	// alone could use up its allowance.
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 1, DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +40,7 @@ func TestWaitIgnoresOtherConnections(t *testing.T) {
 		}
 	}()
 	dial := func() (*Conn, *Conn) {
-		c, err := DialAddr(ctx, l.Addr().String(), clientTLS, nil)
+		c, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{DisablePathMTUDiscovery: true})
 		if err != nil {
 			t.Fatal(err)
 		}
