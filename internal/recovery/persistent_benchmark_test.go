@@ -54,3 +54,20 @@ func BenchmarkCongestionHistoryOutstanding(b *testing.B) {
 		})
 	}
 }
+
+// Detection as a bulk sender meets it: thousands of packets in flight, a
+// few recent losses, and no run anywhere near long enough to report.
+func BenchmarkPersistentDetectInFlight(b *testing.B) {
+	h := congestionHistory{capacity: 6 * 4096}
+	start := time.Unix(100, 0)
+	for pn := range uint64(2048) {
+		h.sent(Application, Packet{Number: pn, SentAt: start.Add(time.Duration(pn) * 5 * time.Microsecond), AckEliciting: true, InFlight: true}, true)
+	}
+	h.lost(Application, []Packet{{Number: 2000}, {Number: 2001}})
+	b.ReportAllocs()
+	for b.Loop() {
+		if h.detect(30 * time.Millisecond) {
+			b.Fatal("reported")
+		}
+	}
+}
