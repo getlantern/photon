@@ -27,16 +27,24 @@ In a Bulk profile, the two owners (client and server) account for 8.6 of 11.9 CP
 
 ## Design
 
-### A writer goroutine per socket
+### A writer goroutine per owner
 
-Each `UDPServer` socket gets a **writer**, started the first time the owner hands it a batch. It writes queued entries in order and reports each result back to the owner. It holds:
+Each `UDPServer` gets a **writer** for each of its sockets. It writes queued entries in order and reports each result back to the owner. It holds:
 - a FIFO queue of entries, 8 deep as quic-go's;
 - a completion list;
 - an `available` signal.
 
 An entry is a GSO batch: the pooled batch buffer, its segment size, its peer and its ECN marking. It also carries an identifier the owner uses to find the batch's packets (below).
 
-The writer exits after a short idle time, so an idle dialed connection doesn't hold a goroutine and its stack. Each dialed connection has its own `UDPServer`, so this matters for idle memory (86 KiB a connection now).
+**Lifecycle.** An enqueue starts the writer if none is running, and the writer exits after a short idle time. So an idle dialed connection doesn't hold a goroutine and its stack. Each dialed connection has its own `UDPServer`, so this matters for idle memory (86 KiB a connection now).
+
+The exit and the enqueue are decided under one lock, which guards the queue and a `running` flag:
+- The writer exits only if, holding the lock, it finds the queue empty, and it clears `running` before releasing it.
+- An enqueue, holding the lock, starts a writer if `running` is clear.
+
+So no entry is ever queued without a writer to drain it.
+
+**Sharded listeners.** `NewShardedUDPServer` runs several owners on one socket (`shard_server.go`). Each owner gets its own writer for that socket. The ordering guarantee below is per owner, which is what QUIC needs: a connection belongs to one owner, so its packets still leave in order, while different connections' packets interleave as they do today. The kernel takes concurrent `sendmsg` calls on one socket, as the shards already make them now. Each owner stops its own writer, and the socket closes after the last.
 
 ### When to offload
 
@@ -44,7 +52,11 @@ Offloading adds a goroutine handoff: wakeups, and a little latency. That's worth
 - **The connection still has data queued after the batch** (`Conn.moreToSend`, already used to decide whether to extend a batch). A lone RPC packet then never goes through the writer.
 - **The writer's queue has room.** When it's full, the owner stops building for this pass and waits on `available`, as quic-go's loop does. It never blocks there: commands, receives and timers carry on.
 
-**Ordering.** Once an entry is queued, every later write on that socket goes through the queue too, inline-eligible ones included, until the queue drains. So a socket's datagrams leave in the order they were built. That covers single packets, close packets and probes, so that a CONNECTION_CLOSE doesn't overtake data the writer still holds.
+**Ordering.** Once an entry is queued, every later write by that owner on that socket goes through the queue too, inline-eligible ones included, until the queue drains.
+
+An entry counts as queued until its `sendmsg` returns, even after the writer has taken it from the FIFO. The owner tracks entries outstanding, not just queued, so an inline write can't reach the kernel ahead of one still being written.
+
+So an owner's datagrams leave in the order it built them. That covers single packets, close packets and probes, so that a CONNECTION_CLOSE doesn't overtake data the writer still holds.
 
 ### Errors arrive late
 
@@ -53,11 +65,30 @@ Today a write is synchronous, so a rejected batch is still the newest packets of
 The owner therefore remembers each queued batch's packets (`batchPacket` descriptors, as `rejectBatch` uses now) until its result arrives, and handles each kind of result like this:
 - **Success:** release the buffer and the descriptors.
 - **`EIO`, a device that can't segment:** the writer handles it alone, as `writeBatch` does now. It turns GSO off for the socket and writes the segments one at a time. The owner's view of the flag becomes atomic. If a single write fails partway through, the connection is removed, as today.
-- **A rejected ECN marking (`EINVAL` on a marked batch):** the writer resends the batch unmarked straight away. The owner then withdraws the marking from those packets, and fails ECN on the path, with a new recovery operation that doesn't require them to be the newest (phase 1). Their accounting can still be corrected. No ACK can cover a packet before it's on the wire, and the retry puts it there.
-- **`EMSGSIZE`, a path smaller than the batch's segment:** the packets never left. They're **declared lost now**, by a new recovery operation for a range anywhere in the ledger (phase 1), which re-queues their frames through the ordinary loss path. Like a lost MTU probe, this loss doesn't count as congestion. The path falls back to the minimum size and validates it, as the synchronous rollback does. The numbers also join the rejected set, so an ACK naming them fails (`rejectedNumbers` gains out-of-order insertion). quic-go simply carries on after `EMSGSIZE` and leaves the packets to loss detection. This is that, without waiting for the timer and without a spurious congestion response.
+- **A rejected ECN marking (`EINVAL` on a marked batch):** the writer posts the completion, and only then resends the batch unmarked. The owner withdraws the marking from those packets, and fails ECN on the path, with a new recovery operation that doesn't require them to be the newest (phase 1).
+- **`EMSGSIZE`, a path smaller than the batch's segment:** the packets never left.
+  - **The packets:** they're **declared lost now**, by a new recovery operation for a range anywhere in the ledger (phase 1), which re-queues their frames through the ordinary loss path. Like a lost MTU probe, this loss doesn't count as congestion. The numbers also join the rejected set, so an ACK naming them fails (`rejectedNumbers` gains out-of-order insertion).
+  - **The path:** it falls back to the minimum size and validates it, as the synchronous rollback does.
+  - **Stale failures:** several batches of the old size can already be queued when the first failure comes back, and they fail in turn. A failure whose segment is larger than the path's current limit is such a stale one: its packets are cancelled, but the fallback isn't repeated and validation isn't restarted. Only a failure at or below the minimum size means the path can't carry the minimum, and that removes the connection, as today.
+  - **quic-go** simply carries on after `EMSGSIZE`, leaving the packets to loss detection. This is that, without waiting for the timer and without a spurious congestion response.
 - **Any other error:** the connection is removed, as today.
 
 Where the write is still inline, the synchronous rollbacks stay as they are. The new operations apply only to completions of queued entries.
+
+**Completions come before the datagrams that depend on them.** An ACK must not be processed before the completion it depends on. Two cases matter:
+- **ECN:** an ACK of an unmarked retry would consume the evidence the withdrawal needs.
+- **`EMSGSIZE`:** an ACK of a later batch could make loss detection declare the unsent range lost, as congestion.
+
+Three rules ensure the completion always comes first:
+1. The writer posts a batch's completion before it writes anything after it: the unmarked retry, or the next entry.
+2. A datagram that could acknowledge those packets left the host after that, so the reader receives it after the completion was posted.
+3. The owner settles posted completions before it handles each received datagram, and before it runs timers. Checking for them costs one non-blocking test of the completion list.
+
+Because the packets never left, no ACK can cover them first. And time-threshold loss needs at least 9/8 of an RTT, while a completion takes microseconds.
+
+As a backstop, the phase 1 operations tolerate a range part of which has left the ledger anyway:
+- **Cancelling** records every number of the range as rejected, and cancels what is still tracked.
+- **ECN withdrawal** fails ECN on the path even when evidence is missing.
 
 ### Shutdown and removal
 
@@ -75,8 +106,8 @@ Linux GSO batches come first, since that's where the measured gap is. Two extens
 
 | Phase | Delivers | Verified by |
 |---|---|---|
-| 1 | Recovery operations for packets that aren't the newest: declare a range lost without counting it as congestion; withdraw a range's ECN marking; out-of-order insertion into `rejectedNumbers`. | Recovery unit and model tests: ranges below newer packets; accounting (bytes in flight, ECN counters, history) equal to an independent model; ACKs naming the range fail; refusals for packets no longer in the ledger. |
-| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering, idle exit, async error handling, shutdown. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. Ordering of inline and queued writes. Backpressure. Close with entries queued. A connection removed with entries queued. Idle exit. Suites on macOS and Linux, with `-race`. |
+| 1 | Recovery operations for packets that aren't the newest: declare a range lost without counting it as congestion; withdraw a range's ECN marking; out-of-order insertion into `rejectedNumbers`. The backstop for ranges partly out of the ledger. | Recovery unit and model tests: ranges below newer packets; accounting (bytes in flight, ECN counters, history) equal to an independent model; ACKs naming the range fail; a range partly retired. |
+| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering with in-flight writes, lifecycle, async error handling, shutdown, sharded owners. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. An ACK arriving right after a failed batch's completion. Stale `EMSGSIZE` failures after a fallback. Ordering of inline writes against queued and in-flight ones. Backpressure. Close with entries queued. A connection removed with entries queued. An enqueue racing the idle exit, and a send after an idle exit. Two sharded owners on one socket. Suites on macOS and Linux, with `-race`. |
 | 3 | Measurement | Droplet scoreboard. Success: Bulk keeps more than 3 cores busy and gains at least 25%; the 100-connection row gains; RPC no worse. |
 
 ## Alternatives considered
@@ -91,4 +122,4 @@ Linux GSO batches come first, since that's where the measured gap is. Two extens
 1. **Queue depth.** 8 matches quic-go. Deeper hides more system-call jitter, but holds more buffers: 63 KiB each, pooled.
 2. **The idle exit.** About 100 ms would keep idle connections lean without starting a goroutine per burst.
 3. **The offload rule.** `moreToSend` alone, or also a minimum batch size, so a short batch is written inline.
-4. **Counting async `EMSGSIZE` as loss.** Not as congestion is proposed, as for MTU probes. Could a peer, or a misbehaving middlebox, provoke repeated `EMSGSIZE` to hold a sender's window up? The path falls back to the minimum size on the first one, so repeats need the minimum size itself to fail. That removes the connection today, and still would.
+4. **Counting async `EMSGSIZE` as loss.** Not as congestion is proposed, as for MTU probes. Could a peer, or a misbehaving middlebox, provoke repeated `EMSGSIZE` to hold a sender's window up? The path falls back to the minimum size on the first one, and later failures of the old size are stale. So a new fallback needs the path to grow again first: discovery has to validate a larger size before a larger batch can fail. A failure at the minimum size itself removes the connection, as it does today.
