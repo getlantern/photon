@@ -22,6 +22,14 @@ type receivedPathStorage struct {
 	plain  []byte
 }
 
+// release clears the plaintext and the last packet's frames, which refer to
+// it, and drops the storage.
+func (r *receivedPathStorage) release() {
+	clear(r.plain[:cap(r.plain)])
+	clear(r.frames[:cap(r.frames)])
+	*r = receivedPathStorage{}
+}
+
 // authenticatedPathPacket retains frame evidence before address admission.
 // Authentication may update key-phase, integrity and idle state, but this stage
 // does not record receipt, queue ACKs, dispatch frames or grant address credit.

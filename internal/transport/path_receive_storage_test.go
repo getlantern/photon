@@ -70,4 +70,18 @@ func TestPathReceiveStorageKeepsCopies(t *testing.T) {
 	if err != nil || !bytes.Equal(read[:n], stream) {
 		t.Fatalf("stream = %q, %v; want %q", read[:n], err, stream)
 	}
+	// Teardown releases the storage, as it does the base path's.
+	plain, frames := peer.received.plain[:cap(peer.received.plain)], peer.received.frames[:cap(peer.received.frames)]
+	peer.releaseTransportBuffers()
+	if peer.received.plain != nil || peer.received.frames != nil || peer.received.cid != nil || peer.received.packet.packet.frames != nil {
+		t.Fatal("cleanup kept the receive storage")
+	}
+	if !bytes.Equal(plain, make([]byte, len(plain))) {
+		t.Fatal("cleanup left plaintext in the receive storage")
+	}
+	for i, f := range frames {
+		if f != nil {
+			t.Fatalf("cleanup left frame %d", i)
+		}
+	}
 }
