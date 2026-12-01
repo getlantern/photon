@@ -179,10 +179,12 @@ func (p *ECNPath) forget(space Space, number uint64) {
 // endTesting stops marking while outstanding test packets await feedback.
 // All-probe loss can already be known when the time budget expires.
 func (p *ECNPath) endTesting() {
+	// Recorded even when a full flight already stopped testing: forgetting
+	// its probes mustn't resume it after the deadline.
+	p.expired = true
 	if p.state != ECNTesting {
 		return
 	}
 	p.state = ECNUnknown
-	p.expired = true
 	p.Lost(Space(255), 0)
 }

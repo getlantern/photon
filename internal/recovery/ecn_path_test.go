@@ -450,6 +450,7 @@ func TestForgottenProbeAfterTheTestingDeadline(t *testing.T) {
 		{"a full flight", 10, false, true},
 		{"the deadline, one probe", 1, true, false},
 		{"the deadline, some probes", 4, true, false},
+		{"the deadline after a full flight", 10, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := NewSent(64)
@@ -466,7 +467,13 @@ func TestForgottenProbeAfterTheTestingDeadline(t *testing.T) {
 			if r.ecnPath.state != ECNUnknown {
 				t.Fatal("testing didn't stop:", r.ecnPath.state)
 			}
-			r.ecnPath.forget(Application, r.spaces[Application].next-1)
+			forget := uint64(1)
+			if tc.probes == 10 && tc.expire {
+				forget = 10 // all of them: nothing left for the deadline check
+			}
+			for pn := r.spaces[Application].next - forget; pn < r.spaces[Application].next; pn++ {
+				r.ecnPath.forget(Application, pn)
+			}
 			if resumed := r.ecnPath.state == ECNTesting; resumed != tc.resumed {
 				t.Fatal("testing resumed:", resumed)
 			}
