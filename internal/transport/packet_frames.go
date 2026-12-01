@@ -10,10 +10,15 @@ import (
 // parsePacketFrames checks the entire authenticated payload before the caller
 // applies frame side effects. Byte fields borrow the owned plaintext buffer.
 func parsePacketFrames(plain []byte, ctx wire.FrameContext) ([]wire.Frame, bool, error) {
+	return appendPacketFrames(nil, plain, ctx)
+}
+
+// appendPacketFrames parses into frames, which a caller may lend from a
+// buffer it reuses across packets.
+func appendPacketFrames(frames []wire.Frame, plain []byte, ctx wire.FrameContext) ([]wire.Frame, bool, error) {
 	if len(plain) == 0 {
 		return nil, false, &TransportError{Code: 0xa, Reason: "packet payload has no frames"}
 	}
-	var frames []wire.Frame
 	eliciting := false
 	for len(plain) > 0 {
 		if plain[0] == 0 {

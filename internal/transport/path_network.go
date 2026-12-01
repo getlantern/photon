@@ -172,7 +172,10 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		}
 	}
 	if accepting {
-		app.network = &tuple
+		// A copy: taking tuple's address would move it to the heap for
+		// every packet, not only the one that accepts a path.
+		network := tuple
+		app.network = &network
 		c.publishPathAddress(id, tuple)
 	}
 	if err := app.budget.Received(datagramBytes); err != nil {

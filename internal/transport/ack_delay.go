@@ -129,7 +129,7 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if payload, err = c.pathWireFrame(ack).Append(c.payloadBuffer()); err != nil {
+	if payload, err = c.appendPathACK(c.payloadBuffer(), ack); err != nil {
 		return nil, 0, false, err
 	}
 	ackBytes := len(payload)
