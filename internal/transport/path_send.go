@@ -225,7 +225,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		payload = append(payload, make([]byte, 1200-size)...)
 		size = 1200
 	}
-	if limit := app.packetPayloadLimit(); c.padFullPackets && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
+	if limit := app.packetPayloadLimit(); c.padFullPackets && inFlight && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
 		payload, size = padFullPacket(payload, size, limit)
 	}
 	if c.batch.open && size > c.batch.segment {
@@ -289,11 +289,12 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	peer.used = true
 	state.peer.active[state.peer.current] = peer
+	ackSent := c.applicationKeys.ackSent // before an ACK-only packet marks it
 	c.noteKeyPhaseACK(f)
 	_, ackOnly := f.(wire.AckFrame)
 	// The ACK an ACK-only packet carries is owed again if a write rejects it,
 	// just as a bundled one is.
-	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled || ackOnly, c.applicationKeys.ackSent, id, pn, c.applicationKeys.generation
+	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled || ackOnly, ackSent, id, pn, c.applicationKeys.generation
 	c.lastPathACK.batchable = mtuSize == 0 && !response && !reservedResponse && f.Type() != 0x1a && f.Type() != 0x1b
 	if bundled {
 		ackApp.space.clearACK()

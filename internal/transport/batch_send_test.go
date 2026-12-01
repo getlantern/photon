@@ -522,12 +522,19 @@ func TestBatchPacketRecordsAnACKOnlyPacket(t *testing.T) {
 			}
 			s, _ := batchSpace(c)
 			s.ackPending = true // owe it now, not at the ACK delay
+			// The first ACK of packets the peer sent in a phase it updated
+			// to: sending it marks the phase acknowledged.
+			k := &c.applicationKeys
+			k.ackSent, k.updated, k.awaitingRead = false, true, false
+			k.keyPhaseNumbers.haveFirst, k.keyPhaseNumbers.first = true, 0
 			out, err := e.NextDatagram(now)
 			if err != nil || out == nil {
 				t.Fatal("no ACK", err)
 			}
-			if p := c.lastBatchPacket(); p.item != nil || !p.ack {
-				t.Fatal("ACK-only packet described as", p)
+			// ackSent is the key phase's state before the packet, which a
+			// rollback restores.
+			if p := c.lastBatchPacket(); p.item != nil || !p.ack || p.ackSent || !c.applicationKeys.ackSent {
+				t.Fatal("ACK-only packet described as", p, "key phase acknowledged", c.applicationKeys.ackSent)
 			}
 		})
 	}
