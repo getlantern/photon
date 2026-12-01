@@ -58,11 +58,32 @@ An entry counts as queued until its `sendmsg` returns, even after the writer has
 
 So an owner's datagrams leave in the order it built them. That covers single packets, close packets and probes, so that a CONNECTION_CLOSE doesn't overtake data the writer still holds.
 
+### Probes stay synchronous
+
+Two kinds of packet keep today's synchronous error handling:
+- **MTU probes** are larger than the path's limit on purpose. Their `EMSGSIZE` narrows discovery's search (`RejectMTUProbe`), and that operation requires the probe to be the space's newest packet.
+- **Path-validation and migration probes** have rejections of their own (`RejectMigrationProbe`).
+
+So the owner builds such a probe only when its writer has nothing outstanding on that socket. It then writes the probe inline and handles the result there, as now. While entries are outstanding, a due probe waits for them, which is at most a queue's worth of writes. Neither kind is urgent:
+- discovery spaces its probes at least a second apart;
+- validation's timers run in round trips.
+
+A probe is therefore never queued, so the stale-failure rule below never sees one.
+
 ### Errors arrive late
 
 Today a write is synchronous, so a rejected batch is still the newest packets of its space, and phase B1's exact rollbacks apply (`recovery.Sent.RejectBatch`, `RejectBatchECN`). With the writer, the owner may have built more packets by the time a result comes back. Those rollbacks then refuse, by design: they only roll back the newest packets.
 
-The owner therefore remembers each queued batch's packets (`batchPacket` descriptors, as `rejectBatch` uses now) until its result arrives, and handles each kind of result like this:
+The owner therefore remembers each queued batch until its result arrives:
+- its packets (`batchPacket` descriptors, as `rejectBatch` uses now);
+- its connection;
+- the recovery instance it was built against, which belongs to one path and one network generation.
+
+A completion is applied only if that connection still exists and its path still uses that same recovery instance. Otherwise it's discarded:
+- if the path was abandoned, `Abandon` has already taken its packets back;
+- if a migration replaced the path's recovery, the old one's accounting is gone.
+
+Each kind of result is handled like this:
 - **Success:** release the buffer and the descriptors.
 - **`EIO`, a device that can't segment:** the writer handles it alone, as `writeBatch` does now. It turns GSO off for the socket and writes the segments one at a time. The owner's view of the flag becomes atomic. If a single write fails partway through, the connection is removed, as today.
 - **A rejected ECN marking (`EINVAL` on a marked batch):** the writer posts the completion, and only then resends the batch unmarked. The owner withdraws the marking from those packets, and fails ECN on the path, with a new recovery operation that doesn't require them to be the newest (phase 1).
@@ -107,7 +128,7 @@ Linux GSO batches come first, since that's where the measured gap is. Two extens
 | Phase | Delivers | Verified by |
 |---|---|---|
 | 1 | Recovery operations for packets that aren't the newest: declare a range lost without counting it as congestion; withdraw a range's ECN marking; out-of-order insertion into `rejectedNumbers`. The backstop for ranges partly out of the ledger. | Recovery unit and model tests: ranges below newer packets; accounting (bytes in flight, ECN counters, history) equal to an independent model; ACKs naming the range fail; a range partly retired. |
-| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering with in-flight writes, lifecycle, async error handling, shutdown, sharded owners. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. An ACK arriving right after a failed batch's completion. Stale `EMSGSIZE` failures after a fallback. Ordering of inline writes against queued and in-flight ones. Backpressure. Close with entries queued. A connection removed with entries queued. An enqueue racing the idle exit, and a send after an idle exit. Two sharded owners on one socket. Suites on macOS and Linux, with `-race`. |
+| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering with in-flight writes, lifecycle, async error handling, shutdown, sharded owners. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. An ACK arriving right after a failed batch's completion. Stale `EMSGSIZE` failures after a fallback. An MTU probe falling due with entries outstanding, deferred and then written inline. A completion arriving after the path's recovery was replaced or its connection removed. Ordering of inline writes against queued and in-flight ones. Backpressure. Close with entries queued. A connection removed with entries queued. An enqueue racing the idle exit, and a send after an idle exit. Two sharded owners on one socket. Suites on macOS and Linux, with `-race`. |
 | 3 | Measurement | Droplet scoreboard. Success: Bulk keeps more than 3 cores busy and gains at least 25%; the 100-connection row gains; RPC no worse. |
 
 ## Alternatives considered
