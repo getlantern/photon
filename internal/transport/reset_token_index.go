@@ -88,11 +88,71 @@ func (index *resetTokenIndex) heldElsewhere(data []byte) bool {
 }
 
 func (index *resetTokenIndex) remove(c *Conn) {
+	c.resetSynced = resetSyncKey{}
 	for key := range index.connections[c] {
 		index.forget(key, c)
 	}
 	delete(index.connections, c)
 	delete(index.synced, c)
+}
+
+// verifyResetSync makes every skipped scan run anyway and check that the
+// tokens are unchanged; tests set it, so a peer-ID change that misses the
+// generation fails loudly.
+var verifyResetSync bool
+
+// scan collects c's current tokens into index.raw.
+func (index *resetTokenIndex) scan(c *Conn) {
+	index.raw = index.raw[:0]
+	add := func(ids *peerIDs) {
+		if ids == nil {
+			return
+		}
+		for _, entry := range ids.active {
+			if entry.used && entry.hasToken {
+				index.raw = append(index.raw, entry.token)
+			}
+		}
+	}
+	if c.multipath == nil {
+		add(c.peerIDs)
+	} else if state, ok := c.multipath.only(); ok {
+		if c.multipath.abandoned[0] == nil {
+			add(state.peer)
+		}
+	} else {
+		for id, state := range c.multipath.paths {
+			if c.multipath.abandoned[id] == nil {
+				add(state.peer)
+			}
+		}
+	}
+}
+
+// resetSyncKey identifies what a one-path connection's reset tokens were read
+// from: the index, the peer IDs and their generation, and whether path zero
+// was abandoned.
+type resetSyncKey struct {
+	index      *resetTokenIndex
+	peer       *peerIDs
+	generation uint64
+	abandoned  bool
+}
+
+// resetKeyOf returns c's key, or false for a connection with several paths,
+// which is always scanned.
+func resetKeyOf(index *resetTokenIndex, c *Conn) (resetSyncKey, bool) {
+	if c.multipath == nil {
+		if c.peerIDs == nil {
+			return resetSyncKey{}, false
+		}
+		return resetSyncKey{index: index, peer: c.peerIDs, generation: c.peerIDs.generation}, true
+	}
+	state, ok := c.multipath.only()
+	if !ok || state.peer == nil {
+		return resetSyncKey{}, false
+	}
+	return resetSyncKey{index: index, peer: state.peer, generation: state.peer.generation, abandoned: c.multipath.abandoned[0] != nil}, true
 }
 
 // sameTokens reports whether a and b hold the same set of tokens, in any
@@ -122,29 +182,24 @@ func (index *resetTokenIndex) sync(c *Conn) {
 		index.remove(c)
 		return
 	}
-	index.raw = index.raw[:0]
-	add := func(ids *peerIDs) {
-		if ids == nil {
-			return
-		}
-		for _, entry := range ids.active {
-			if entry.used && entry.hasToken {
-				index.raw = append(index.raw, entry.token)
+	// A one-path connection whose peer IDs have not changed since this
+	// index last synced it has the same tokens: skip the scan, which ran for
+	// every packet sent.
+	key, cacheable := resetKeyOf(index, c)
+	if cacheable && c.resetSynced == key {
+		if verifyResetSync {
+			index.scan(c)
+			if !sameTokens(index.synced[c], index.raw) {
+				panic("quic: reset tokens changed without a peer-ID generation change")
 			}
 		}
+		return
 	}
-	if c.multipath == nil {
-		add(c.peerIDs)
-	} else if state, ok := c.multipath.only(); ok {
-		if c.multipath.abandoned[0] == nil {
-			add(state.peer)
-		}
+	index.scan(c)
+	if cacheable {
+		defer func() { c.resetSynced = key }()
 	} else {
-		for id, state := range c.multipath.paths {
-			if c.multipath.abandoned[id] == nil {
-				add(state.peer)
-			}
-		}
+		c.resetSynced = resetSyncKey{}
 	}
 	if synced, ok := index.synced[c]; ok && sameTokens(synced, index.raw) {
 		return

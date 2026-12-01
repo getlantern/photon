@@ -21,7 +21,7 @@ func TestMultipathUnroutableReset(t *testing.T) {
 		state := c.multipath.paths[1]
 		peer := state.peer.active[state.peer.current]
 		peer.used = true
-		state.peer.active[state.peer.current] = peer
+		state.peer.setActive(state.peer.current, peer)
 		if closing {
 			if _, err := c.multipath.beginAbandon(0); err != nil {
 				t.Fatal(err)
@@ -67,7 +67,7 @@ func TestMultipathAuthenticatedSuffixIsNotReset(t *testing.T) {
 		id := state.peer.active[state.peer.current]
 		copy(id.token[:], raw[len(raw)-16:])
 		id.used = true
-		state.peer.active[state.peer.current] = id
+		state.peer.setActive(state.peer.current, id)
 		if closing {
 			if _, err := c.multipath.beginAbandon(0); err != nil {
 				t.Fatal(err)

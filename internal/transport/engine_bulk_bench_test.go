@@ -16,6 +16,9 @@ import (
 // included, which the Linux scoreboard's Bulk row spends about 10 us of on
 // the sender alone (docs/PIPELINED_SENDS.md, "Result").
 func BenchmarkEngineBulk(b *testing.B) {
+	// The tests' reset-sync check would scan on every skipped sync.
+	defer func(verify bool) { verifyResetSync = verify }(verifyResetSync)
+	verifyResetSync = false
 	c, peer, e := batchTestPair(b, wire.Version1, true)
 	openWindow(c)
 	id, err := c.OpenStream(false)

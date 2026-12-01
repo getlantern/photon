@@ -22,7 +22,7 @@ func TestStatelessResetOnlyUsedActiveCID(t *testing.T) {
 			old := client.peerIDs.active[client.peerIDs.current]
 			old.hasToken = true
 			old.token = [16]byte{1, 2, 3}
-			client.peerIDs.active[client.peerIDs.current] = old
+			client.peerIDs.setActive(client.peerIDs.current, old)
 			if !old.used {
 				t.Fatal("sent peer CID not marked used")
 			}
@@ -69,7 +69,7 @@ func TestAuthenticatedPacketNotStatelessReset(t *testing.T) {
 	id := client.peerIDs.active[client.peerIDs.current]
 	copy(id.token[:], raw[len(raw)-16:])
 	id.hasToken = true
-	client.peerIDs.active[client.peerIDs.current] = id
+	client.peerIDs.setActive(client.peerIDs.current, id)
 	if err := client.HandleDatagram(raw, time.Unix(200, 0)); err != nil {
 		t.Fatal("authenticated packet mistaken for reset", err)
 	}
@@ -87,7 +87,7 @@ func TestResetTokenLengthAndDuplicateCID(t *testing.T) {
 	}
 	id := p.active[1]
 	id.used = true
-	p.active[1] = id
+	p.setActive(1, id)
 	if _, err := p.add(f); err != nil || !p.active[1].used {
 		t.Fatal("duplicate CID lost use tracking", err)
 	}

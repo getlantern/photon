@@ -31,12 +31,31 @@ type peerIDs struct {
 	// again, whether its RETIRE is waiting, sent or lost and requeued. One
 	// older than these elicits another, which is harmless.
 	answered []uint64
+	// generation changes whenever active does (setActive, deleteActive,
+	// clearActive, receiveNew), so the reset-token index can tell an
+	// unchanged set without scanning it. A copy carries it along.
+	generation uint64
 	// reserved is set once any ID is reserved for a migration, and never
 	// cleared: until then there is no reservation to retire.
 	reserved bool
 }
 
 const maxAnswered = 256
+
+func (p *peerIDs) setActive(seq uint64, id peerID) {
+	p.active[seq] = id
+	p.generation++
+}
+
+func (p *peerIDs) deleteActive(seq uint64) {
+	delete(p.active, seq)
+	p.generation++
+}
+
+func (p *peerIDs) clearActive() {
+	clear(p.active)
+	p.generation++
+}
 
 func newPeerIDs(cid []byte, limit uint64) *peerIDs {
 	return &peerIDs{active: map[uint64]peerID{0: {cid: clone(cid)}}, limit: limit}
@@ -114,6 +133,7 @@ func (p *peerIDs) addWithType(f wire.NewConnectionIDFrame, frameType uint64) ([]
 	}
 	p.retired = retained
 	p.active, p.current, p.retireBefore = next, current, floor
+	p.generation++
 	sort.Slice(retire, func(i, j int) bool { return retire[i] < retire[j] })
 	p.answer(retire)
 	return retire, nil
@@ -154,7 +174,7 @@ func (p *peerIDs) rotate() ([]uint64, error) {
 	for seq := range p.active {
 		if seq < next {
 			retired = append(retired, seq)
-			delete(p.active, seq)
+			p.deleteActive(seq)
 		}
 	}
 	p.current = next
@@ -181,7 +201,7 @@ func (p *peerIDs) retireReserved(candidate *migrationCandidate, seq uint64) erro
 	}
 	retired[seq] = struct{}{}
 	p.retired = retired
-	delete(p.active, seq)
+	p.deleteActive(seq)
 	p.answer([]uint64{seq})
 	return nil
 }

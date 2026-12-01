@@ -306,7 +306,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		app.pacer.Sent(len(out))
 	}
 	peer.used = true
-	state.peer.active[state.peer.current] = peer
+	state.peer.setActive(state.peer.current, peer)
 	ackSent := c.applicationKeys.ackSent // before an ACK-only packet marks it
 	c.noteKeyPhaseACK(f)
 	_, ackOnly := f.(wire.AckFrame)

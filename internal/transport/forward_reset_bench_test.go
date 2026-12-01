@@ -21,7 +21,7 @@ func BenchmarkForeignResetSelection(b *testing.B) {
 				c := resetPublicationBenchmarkConn(local, remote, 1)
 				entry := c.multipath.paths[0].peer.active[0]
 				binary.BigEndian.PutUint64(entry.token[8:], uint64(i+1))
-				c.multipath.paths[0].peer.active[0] = entry
+				c.multipath.paths[0].peer.setActive(0, entry)
 				r.entries[c] = connectionRoute{peer: remote}
 				e.networks[c] = &networkOwner{conn: c, primary: pathTuple{local, remote}, activationChecked: true}
 			}
@@ -86,7 +86,7 @@ func BenchmarkForeignResetPublicationChange(b *testing.B) {
 			for b.Loop() {
 				entry := ids.active[0]
 				entry.token[0] ^= 1
-				ids.active[0] = entry
+				ids.setActive(0, entry)
 				route.publishResetHints(c)
 			}
 		})
@@ -145,7 +145,7 @@ func BenchmarkResetTokenIndexHit(b *testing.B) {
 				c := resetPublicationBenchmarkConn(local, remote, 1)
 				entry := c.multipath.paths[0].peer.active[0]
 				binary.BigEndian.PutUint64(entry.token[8:], uint64(i+1))
-				c.multipath.paths[0].peer.active[0] = entry
+				c.multipath.paths[0].peer.setActive(0, entry)
 				r.entries[c] = connectionRoute{peer: remote}
 				e.networks[c] = &networkOwner{conn: c, primary: pathTuple{local, remote}, activationChecked: true}
 				selected, token = c, entry.token

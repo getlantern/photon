@@ -31,7 +31,7 @@ func TestEndpointUnknownCIDResetAmbiguity(t *testing.T) {
 					c.localIDs = newLocalIDs(c.config.LocalCID)
 					id := c.peerIDs.active[c.peerIDs.current]
 					id.used, id.hasToken, id.token = true, true, token
-					c.peerIDs.active[c.peerIDs.current] = id
+					c.peerIDs.setActive(c.peerIDs.current, id)
 					if err := endpoint.AddClient(c, remote); err != nil {
 						t.Fatal(err)
 					}
@@ -57,7 +57,7 @@ func TestEndpointUnknownCIDResetAmbiguity(t *testing.T) {
 				}
 				id := conns[1].peerIDs.active[conns[1].peerIDs.current]
 				id.used = false
-				conns[1].peerIDs.active[conns[1].peerIDs.current] = id
+				conns[1].peerIDs.setActive(conns[1].peerIDs.current, id)
 				if err := endpoint.router.Sync(conns[1]); err != nil {
 					t.Fatal(err)
 				}
@@ -81,7 +81,7 @@ func TestRouterResetAcrossMigratedTuple(t *testing.T) {
 	state := migrated.multipath.paths[0]
 	for seq, id := range state.peer.active {
 		id.used, id.hasToken, id.token = true, true, token
-		state.peer.active[seq] = id
+		state.peer.setActive(seq, id)
 	}
 	router, _ := NewRouter(8, 4)
 	router.entries[legacy] = connectionRoute{peer: remote}

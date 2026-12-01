@@ -339,7 +339,7 @@ func TestMultipathKeepAlivePTOSelection(t *testing.T) {
 						}
 					case "cid":
 						state := c.multipath.paths[fast]
-						delete(state.peer.active, state.peer.current)
+						state.peer.deleteActive(state.peer.current)
 					case "validation":
 						app.validation.state = PathUnchecked
 					case "tie":

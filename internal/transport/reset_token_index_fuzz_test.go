@@ -50,12 +50,12 @@ func FuzzResetTokenIndexLifecycle(f *testing.F) {
 			switch op {
 			case 0:
 				entry.token, entry.used, entry.hasToken = [16]byte{value % 4}, true, true
-				state.peer.active[sequence] = entry
+				state.peer.setActive(sequence, entry)
 			case 1:
 				entry.used = false
-				state.peer.active[sequence] = entry
+				state.peer.setActive(sequence, entry)
 			case 2:
-				delete(state.peer.active, sequence)
+				state.peer.deleteActive(sequence)
 			case 3:
 				c.multipath.abandoned[path] = &pathAbandonment{}
 			case 4:
@@ -72,11 +72,11 @@ func FuzzResetTokenIndexLifecycle(f *testing.F) {
 				c.closed = value%2 != 0
 			case 10:
 				entry.hasToken = value%2 != 0
-				state.peer.active[sequence] = entry
+				state.peer.setActive(sequence, entry)
 			case 11:
 				delete(c.multipath.paths, path)
 			case 12:
-				state.peer.active[sequence+2] = entry // Repeated token within one owner.
+				state.peer.setActive(sequence+2, entry) // Repeated token within one owner.
 			}
 			if _, registered := r.entries[c]; registered {
 				index.sync(c)

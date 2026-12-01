@@ -56,7 +56,7 @@ func TestOwnedCIDForeignResetHandoff(t *testing.T) {
 				token := state.peer.active[state.peer.current]
 				token.used, token.hasToken = true, true
 				copy(token.token[:], raw[len(raw)-16:])
-				state.peer.active[state.peer.current] = token
+				state.peer.setActive(state.peer.current, token)
 				if _, err := destination.router.publishForwardCIDs(b, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -96,7 +96,7 @@ func TestOwnedCIDForeignResetHandoff(t *testing.T) {
 				switch mode {
 				case "retired":
 					token.hasToken = false
-					state.peer.active[state.peer.current] = token
+					state.peer.setActive(state.peer.current, token)
 				case "wrong-tuple":
 					state.application.network.local = netip.MustParseAddrPort("192.0.2.1:446")
 				case "revoked":

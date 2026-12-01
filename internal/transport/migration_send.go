@@ -166,7 +166,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	}
 	app.pacer.Sent(len(out))
 	peer.used = true
-	state.peer.active[peerSequence] = peer
+	state.peer.setActive(peerSequence, peer)
 	c.sentIdleActivity(now, true)
 	c.armPathRecovery(id, now)
 	c.sentTotals.emitted(len(out))

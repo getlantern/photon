@@ -18,14 +18,14 @@ func TestPeerRotationSkipsUsedCID(t *testing.T) {
 	}
 	used := p.active[1]
 	used.used = true
-	p.active[1] = used
+	p.setActive(1, used)
 	retired, err := p.rotate()
 	if err != nil || p.current != 2 || !reflect.DeepEqual(retired, []uint64{0, 1}) {
 		t.Fatal(retired, err, p.current)
 	}
 	used = p.active[3]
 	used.used = true
-	p.active[3] = used
+	p.setActive(3, used)
 	if _, ok := p.nextUnused(); ok {
 		t.Fatal("used CID offered as fresh")
 	}

@@ -16,7 +16,7 @@ func TestForeignLongHeaderResetHint(t *testing.T) {
 			token := state.peer.active[state.peer.current]
 			token.used, token.hasToken = true, true
 			token.token = [16]byte{0xab, 0xcd}
-			state.peer.active[state.peer.current] = token
+			state.peer.setActive(state.peer.current, token)
 			route.publishResetHints(c)
 			raw := resetDatagram(token.token)
 			raw[0] = 0x80 // Unparseable long header: its token still determines reset receipt.

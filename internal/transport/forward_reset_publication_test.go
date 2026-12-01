@@ -19,7 +19,7 @@ func TestResetHintSharedIdentityPublication(t *testing.T) {
 			entry := ids.active[0]
 			if mode == "shared-tokens" {
 				entry.token = c.multipath.paths[0].peer.active[0].token
-				ids.active[0] = entry
+				ids.setActive(0, entry)
 			}
 			route := &handoffRoute{local: local}
 			route.publishResetHints(c)
@@ -29,7 +29,7 @@ func TestResetHintSharedIdentityPublication(t *testing.T) {
 				c.multipath.paths[1].application.network.remote = first
 			case "collapsed-tokens":
 				entry.token = c.multipath.paths[0].peer.active[0].token
-				ids.active[0] = entry
+				ids.setActive(0, entry)
 			}
 			route.publishResetHints(c)
 			current := route.resetHints.Load()
@@ -74,19 +74,19 @@ func TestResetHintPublicationRetirement(t *testing.T) {
 	old := route.resetHints.Load()
 	ids := c.multipath.paths[1].peer
 	entry := ids.active[0]
-	delete(ids.active, 0)
+	ids.deleteActive(0)
 	route.publishResetHints(c)
 	if next := route.resetHints.Load(); next == old || len(next.tokens) != 1 {
 		t.Fatal("retired CID token retained")
 	}
 	entry.used = false
-	ids.active[1] = entry
+	ids.setActive(1, entry)
 	route.publishResetHints(c)
 	if len(route.resetHints.Load().tokens) != 1 {
 		t.Fatal("unused replacement token published")
 	}
 	entry.used = true
-	ids.active[1] = entry
+	ids.setActive(1, entry)
 	route.publishResetHints(c)
 	if len(route.resetHints.Load().tokens) != 2 {
 		t.Fatal("first-use token not published")

@@ -100,7 +100,7 @@ func TestMultipathRouterSecondaryReset(t *testing.T) {
 	state := c.multipath.paths[1]
 	id := state.peer.active[state.peer.current]
 	id.used = true
-	state.peer.active[state.peer.current] = id
+	state.peer.setActive(state.peer.current, id)
 	r, _ := NewRouter(8, 4)
 	if err := r.Add(c, primary); err != nil {
 		t.Fatal(err)

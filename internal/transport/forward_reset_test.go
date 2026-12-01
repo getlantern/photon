@@ -22,7 +22,7 @@ func TestForeignResetRouting(t *testing.T) {
 			current := state.peer.active[state.peer.current]
 			current.used, current.hasToken = true, true
 			current.token = [16]byte{0xaa, 0xbb, 0xcc}
-			state.peer.active[state.peer.current] = current
+			state.peer.setActive(state.peer.current, current)
 			if _, err := e.router.publishForwardCIDs(c, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestForeignResetRouting(t *testing.T) {
 			}
 			// Token hints do not authorize unused tokens, even on a known tuple.
 			current.used = false
-			state.peer.active[state.peer.current] = current
+			state.peer.setActive(state.peer.current, current)
 			route.publishResetHints(c)
 			if source.forwardResetRoute(packet, route.local, peer) != nil {
 				t.Fatal("unused token published")
@@ -68,7 +68,7 @@ func TestForeignResetRouting(t *testing.T) {
 				t.Fatal("unused token accepted")
 			}
 			current.used = true
-			state.peer.active[state.peer.current] = current
+			state.peer.setActive(state.peer.current, current)
 			route.publishResetHints(c)
 			ambiguous := &handoffRoute{router: source, target: route.target, local: route.local}
 			ambiguous.resetHints.Store(route.resetHints.Load())
@@ -95,7 +95,7 @@ func TestForeignResetRouting(t *testing.T) {
 			route.publishResetHints(c)
 			// A stale hint must not authorize a reset after peer token retirement.
 			current.hasToken = false
-			state.peer.active[state.peer.current] = current
+			state.peer.setActive(state.peer.current, current)
 			e.handleForwardedDatagram(receivedUDP{data: packet, local: route.local, peer: peer, route: route, forwarded: true}, time.Unix(101, 0))
 			if c.Draining() || c.closed {
 				t.Fatal("stale routing hint authorized reset")
@@ -105,7 +105,7 @@ func TestForeignResetRouting(t *testing.T) {
 				t.Fatal("retired token hint retained")
 			}
 			current.hasToken = true
-			state.peer.active[state.peer.current] = current
+			state.peer.setActive(state.peer.current, current)
 			route.publishResetHints(c)
 			e.handleForwardedDatagram(receivedUDP{data: packet, local: route.local, peer: peer, route: route, forwarded: true}, time.Unix(101, 0))
 			if !c.Draining() {
@@ -128,7 +128,7 @@ func TestForeignFirstUseResetPublication(t *testing.T) {
 			peer := state.peer.active[state.peer.current]
 			peer.hasToken, peer.used = true, false
 			peer.token = [16]byte{0x42}
-			state.peer.active[state.peer.current] = peer
+			state.peer.setActive(state.peer.current, peer)
 			route.publishResetHints(c)
 			reset := resetDatagram(peer.token)
 			if source.forwardResetRoute(reset, route.local, remote) != nil {
@@ -139,7 +139,7 @@ func TestForeignFirstUseResetPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			peer.used = true // packet construction has just committed its first use
-			state.peer.active[state.peer.current] = peer
+			state.peer.setActive(state.peer.current, peer)
 			pending, err := beginForeignWrite(ticket, &Outbound{Conn: c, Data: []byte{0x40}, Peer: remote, Local: route.local}, nil)
 			if err != nil {
 				t.Fatal(err)

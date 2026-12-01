@@ -110,7 +110,7 @@ func TestShardedServerDeliversPeerResetAcrossShards(t *testing.T) {
 		for seq, id := range accepted.peerIDs.active {
 			if id.hasToken {
 				id.used = true
-				accepted.peerIDs.active[seq] = id
+				accepted.peerIDs.setActive(seq, id)
 				resetToken = id.token
 				return true, e.router.Sync(accepted)
 			}
@@ -169,12 +169,12 @@ func TestResetTokenIndexPublishesToShards(t *testing.T) {
 	if shard, ok, _ := shared.other(key, 0); !ok || shard != 3 {
 		t.Fatal("token not published", shard, ok)
 	}
-	c.peerIDs.active[0] = peerID{hasToken: true, token: token} // no longer used
+	c.peerIDs.setActive(0, peerID{hasToken: true, token: token}) // no longer used
 	index.sync(c)
 	if _, ok, _ := shared.other(key, 0); ok || len(shared.owners) != 0 {
 		t.Fatal("token kept after its ID stopped counting")
 	}
-	c.peerIDs.active[0] = peerID{used: true, hasToken: true, token: token}
+	c.peerIDs.setActive(0, peerID{used: true, hasToken: true, token: token})
 	index.sync(c)
 	index.remove(c)
 	if _, ok, _ := shared.other(key, 0); ok || len(shared.owners) != 0 {

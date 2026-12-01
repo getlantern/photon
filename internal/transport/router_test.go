@@ -102,7 +102,7 @@ func TestRouterResetAndZeroCID(t *testing.T) {
 	id.hasToken = true
 	id.token = [16]byte{8}
 	id.used = true
-	c.peerIDs.active[c.peerIDs.current] = id
+	c.peerIDs.setActive(c.peerIDs.current, id)
 	if got, known := r.Route(resetDatagram(id.token), peer); got != c || !known {
 		t.Fatal("unknown-CID reset lost")
 	}

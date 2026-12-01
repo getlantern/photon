@@ -405,7 +405,7 @@ func TestClosingAuthenticatedPacketNotReset(t *testing.T) {
 	id := client.peerIDs.active[client.peerIDs.current]
 	copy(id.token[:], raw[len(raw)-16:])
 	id.hasToken = true
-	client.peerIDs.active[client.peerIDs.current] = id
+	client.peerIDs.setActive(client.peerIDs.current, id)
 	if err := client.CloseWithError(42, "done", now); err != nil {
 		t.Fatal(err)
 	}
