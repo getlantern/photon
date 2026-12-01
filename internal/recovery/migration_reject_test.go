@@ -19,7 +19,7 @@ func TestRejectMigrationProbe(t *testing.T) {
 	if r.RejectMigrationProbe(0) || !r.RejectMigrationProbe(1) || r.RejectMigrationProbe(1) {
 		t.Fatal("latest packet rejection not single use")
 	}
-	if r.BytesInFlight != 1200 || r.spaces[Application].lastEliciting != now || len(r.history.index) != 1 {
+	if r.BytesInFlight != 1200 || r.spaces[Application].lastEliciting != now || r.history.order.Len() != 1 {
 		t.Fatal("probe retained flight/PTO/congestion state")
 	}
 	if _, err := r.OnACK(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 1, Largest: 1}}}, now.Add(2*time.Second), 0, 0, true); !errors.Is(err, ErrACK) {

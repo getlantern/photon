@@ -109,17 +109,16 @@ func FuzzPersistentCongestionHistory(f *testing.F) {
 				if len(ledger) > 0 {
 					i := int(a) % len(ledger)
 					id := ledger[i].id
-					h.order.Remove(h.index[id])
-					delete(h.index, id)
+					h.forget(h.lookup(id))
 					ledger = append(ledger[:i], ledger[i+1:]...)
 				}
 			}
-			if h.order.Len() != len(ledger) || len(h.index) != len(ledger) {
+			if h.order.Len() != len(ledger) || indexedRecords(&h) != len(ledger) {
 				t.Fatalf("step %d: length mismatch", pos)
 			}
 			e := h.order.Front()
 			for _, p := range ledger {
-				if e == nil || e != h.index[p.id] {
+				if e == nil || e != h.lookup(p.id) {
 					t.Fatalf("step %d: history order mismatch", pos)
 				}
 				e = e.Next()
@@ -129,4 +128,9 @@ func FuzzPersistentCongestionHistory(f *testing.F) {
 			}
 		}
 	})
+}
+
+// indexedRecords counts the records h's index holds, across its spaces.
+func indexedRecords(h *congestionHistory) int {
+	return h.index[0].count + h.index[1].count + h.index[2].count
 }

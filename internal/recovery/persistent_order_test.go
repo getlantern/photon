@@ -55,17 +55,16 @@ func TestCongestionHistoryOrderModel(t *testing.T) {
 				if len(ledger) > 0 {
 					i := rng.IntN(len(ledger))
 					id := ledger[i].id
-					h.order.Remove(h.index[id])
-					delete(h.index, id)
+					h.forget(h.lookup(id))
 					ledger = append(ledger[:i], ledger[i+1:]...)
 				}
 			}
-			if h.order.Len() != len(ledger) || len(h.index) != len(ledger) {
+			if h.order.Len() != len(ledger) || indexedRecords(&h) != len(ledger) {
 				t.Fatalf("capacity %d step %d: length mismatch", capacity, step)
 			}
 			e := h.order.Front()
 			for _, want := range ledger {
-				if e == nil || h.index[want.id] != e {
+				if e == nil || h.lookup(want.id) != e {
 					t.Fatalf("capacity %d step %d: ordering mismatch", capacity, step)
 				}
 				e = e.Next()

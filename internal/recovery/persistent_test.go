@@ -87,7 +87,7 @@ func TestPersistentDurationAndEndpoints(t *testing.T) {
 	if h.detect(time.Second) {
 		t.Fatal("evicted history used as evidence")
 	}
-	if len(h.index) != 2 {
+	if indexedRecords(&h) != 2 {
 		t.Fatal("history not bounded")
 	}
 }
