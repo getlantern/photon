@@ -253,6 +253,21 @@ func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 	return n
 }
 
+// rejectedBetween counts the rejected packet numbers strictly between lo and
+// hi. Like skipped numbers, no packet carried them on the wire, so they
+// mustn't count toward the packet-reordering threshold: a rejected GSO batch
+// would otherwise make an older packet look lost as soon as anything after
+// the batch is acknowledged.
+func (s *packetSpace) rejectedBetween(lo, hi uint64) uint64 {
+	var n uint64
+	for pn := range s.rejected {
+		if lo < pn && pn < hi {
+			n++
+		}
+	}
+	return n
+}
+
 // ackCursor reports whether f acknowledges each packet number of an
 // ascending sequence, advancing through f's ranges as the numbers grow.
 func ackCursor(f wire.AckFrame) func(uint64) bool {
@@ -429,7 +444,11 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 		next := node.next
 		p := s.packets[node.number]
 		at := p.SentAt.Add(delay)
-		if s.largestAcked-p.Number-s.skippedBetween(p.Number, s.largestAcked) < 3 && at.After(now) {
+		gap := s.largestAcked - p.Number - s.skippedBetween(p.Number, s.largestAcked)
+		if gap >= 3 && len(s.rejected) != 0 {
+			gap -= s.rejectedBetween(p.Number, s.largestAcked)
+		}
+		if gap < 3 && at.After(now) {
 			s.lossTime = at
 			break
 		}

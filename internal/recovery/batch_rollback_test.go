@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -61,7 +62,10 @@ func TestRejectBatchRestoresTheCheckpoint(t *testing.T) {
 		}
 	}
 	ev, err := r.OnACK(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: first + 3}}}, at.Add(10*time.Millisecond), 0, 0, true)
-	if err == nil && len(ev.Acked) != 0 {
+	if !errors.Is(err, ErrACK) {
+		t.Fatal("an ACK of rejected packets was accepted:", err)
+	}
+	if len(ev.Acked) != 0 {
 		t.Fatal("rejected packets were acknowledged", len(ev.Acked))
 	}
 	if r.RejectBatch(4) {
@@ -125,5 +129,35 @@ func TestRejectBatchECN(t *testing.T) {
 		if p.ECN != NotECT {
 			t.Fatal("a packet kept its marking")
 		}
+	}
+}
+
+// A rejected batch's numbers were never on the wire, so they don't count
+// toward the packet-reordering threshold: acknowledging the packet after the
+// batch doesn't make the packet before it lost.
+func TestRejectedBatchDoesNotWidenTheLossGap(t *testing.T) {
+	r, _ := NewSent(64)
+	at := time.Unix(1000, 0)
+	large := Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true}
+	sendTest(t, r, large)
+	before := r.spaces[Application].next - 1
+	r.CheckpointBatch()
+	for range 4 {
+		sendTest(t, r, large)
+	}
+	if !r.RejectBatch(4) {
+		t.Fatal("batch refused")
+	}
+	sendTest(t, r, large)
+	after := r.spaces[Application].next - 1
+	now := at.Add(time.Millisecond)
+	if _, err := r.OnACK(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: after, Largest: after}}}, now, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if lost := r.DetectLoss(Application, now); len(lost) != 0 {
+		t.Fatal("packet", before, "declared lost across a rejected batch")
+	}
+	if _, ok := r.spaces[Application].packets[before]; !ok {
+		t.Fatal("packet", before, "left the ledger")
 	}
 }
