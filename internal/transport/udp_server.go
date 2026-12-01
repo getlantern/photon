@@ -400,17 +400,25 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				target, targetDone = shard.packets, shard.done
 			}
 		}
+		// Usually the owner keeps up and the queue has room: hand over
+		// without the full select, whose cost per datagram was a few
+		// percent of a bulk receiver's CPU. Stopping is still seen by the
+		// select, or by the read the socket's close interrupts.
 		select {
 		case target <- received:
-		case <-s.stop:
-			releaseReadBuffer(owned)
-			return
-		case <-s.done:
-			releaseReadBuffer(owned)
-			return
-		case <-targetDone:
-			releaseReadBuffer(owned) // A stopped shard drops what it would have owned.
-			continue
+		default:
+			select {
+			case target <- received:
+			case <-s.stop:
+				releaseReadBuffer(owned)
+				return
+			case <-s.done:
+				releaseReadBuffer(owned)
+				return
+			case <-targetDone:
+				releaseReadBuffer(owned) // A stopped shard drops what it would have owned.
+				continue
+			}
 		}
 		if err != nil {
 			return
@@ -668,9 +676,10 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
+				// Only the queue: a select over stop too cost a full select per
+				// datagram. Stop is seen at the loop's next wait, at most a
+				// bounded burst later.
 				select {
-				case <-s.stop:
-					return
 				case p := <-packets:
 					if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 						return
