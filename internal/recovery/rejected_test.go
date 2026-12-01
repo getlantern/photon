@@ -66,3 +66,53 @@ func TestRejectedNumbersMatchesASet(t *testing.T) {
 		}
 	}
 }
+
+// Ranges recorded in any order, as pipelined writes' rejections can be,
+// give what a plain set of the same numbers gives.
+func TestRejectedNumbersOutOfOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	for trial := range 300 {
+		// Disjoint ranges over a line, some adjacent, added shuffled.
+		var ranges [][2]uint64
+		next := uint64(rng.IntN(3))
+		for range 1 + rng.IntN(12) {
+			next += uint64(rng.IntN(3)) // 0 makes it adjacent
+			n := uint64(1 + rng.IntN(4))
+			ranges = append(ranges, [2]uint64{next, next + n - 1})
+			next += n
+		}
+		rng.Shuffle(len(ranges), func(i, j int) { ranges[i], ranges[j] = ranges[j], ranges[i] })
+		var s rejectedNumbers
+		set := map[uint64]bool{}
+		for _, r := range ranges {
+			s.add(r[0], r[1])
+			for pn := r[0]; pn <= r[1]; pn++ {
+				set[pn] = true
+			}
+			if s.total != len(set) {
+				t.Fatal(trial, "total", s.total, "want", len(set))
+			}
+			for i := 1; i < len(s.ranges); i++ {
+				if s.ranges[i].lo <= s.ranges[i-1].hi+1 {
+					t.Fatal(trial, "ranges overlap or touch unmerged", s.ranges)
+				}
+			}
+			for lo := range next + 2 {
+				if s.contains(lo) != set[lo] {
+					t.Fatal(trial, "contains", lo)
+				}
+				for hi := lo; hi <= next+2; hi += 3 {
+					var want uint64
+					for x := lo + 1; x < hi; x++ {
+						if set[x] {
+							want++
+						}
+					}
+					if got := s.between(lo, hi); got != want {
+						t.Fatal(trial, "between", lo, hi, got, "want", want, s.ranges)
+					}
+				}
+			}
+		}
+	}
+}

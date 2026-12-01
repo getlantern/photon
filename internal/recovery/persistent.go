@@ -72,8 +72,12 @@ func (h *congestionHistory) lookup(id transmissionID) *congestionRecord {
 	return h.index[id.space].get(id.number)
 }
 
-// forget removes e from the history, without recycling it.
+// forget removes e from the history, and from the lost set if it was
+// declared lost, without recycling it.
 func (h *congestionHistory) forget(e *congestionRecord) {
+	if e.state == 1 {
+		h.lostSet[e.id.space].remove(e.id.number)
+	}
 	h.index[e.id.space].remove(e.id.number)
 	h.order.Remove(e)
 }
@@ -101,9 +105,6 @@ func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
 }
 func (h *congestionHistory) removeFront() {
 	e := h.order.Front()
-	if e.state == 1 {
-		h.lostSet[e.id.space].remove(e.id.number)
-	}
 	h.forget(e)
 	// Recycled: one record per packet sent would otherwise be garbage.
 	*e = congestionRecord{next: h.free}

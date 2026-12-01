@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -25,16 +26,43 @@ type rejectedRange struct {
 	before int
 }
 
-// add records lo through hi, which must all exceed every number already in
-// the set.
+// add records lo through hi, none of which may be in the set already.
+// Numbers usually arrive above every one recorded, a rejection cancelling
+// the space's latest packets, which appends; a pipelined write's rejection
+// can come after newer packets (docs/PIPELINED_SENDS.md), which inserts.
 func (s *rejectedNumbers) add(lo, hi uint64) {
 	n := int(hi - lo + 1)
-	if last := len(s.ranges) - 1; last >= 0 && s.ranges[last].hi+1 == lo {
-		s.ranges[last].hi = hi
-	} else {
-		s.ranges = append(s.ranges, rejectedRange{lo: lo, hi: hi, before: s.total})
+	last := len(s.ranges) - 1
+	if last < 0 || lo > s.ranges[last].hi {
+		if last >= 0 && s.ranges[last].hi+1 == lo {
+			s.ranges[last].hi = hi
+		} else {
+			s.ranges = append(s.ranges, rejectedRange{lo: lo, hi: hi, before: s.total})
+		}
+		s.total += n
+		return
+	}
+	i := s.first(lo) // the first range ending at or above lo, so after hi
+	s.ranges = slices.Insert(s.ranges, i, rejectedRange{lo: lo, hi: hi})
+	// Merge with the neighbours it touches, then recount from it on.
+	if i+1 < len(s.ranges) && hi+1 == s.ranges[i+1].lo {
+		s.ranges[i].hi = s.ranges[i+1].hi
+		s.ranges = slices.Delete(s.ranges, i+1, i+2)
+	}
+	if i > 0 && s.ranges[i-1].hi+1 == s.ranges[i].lo {
+		s.ranges[i-1].hi = s.ranges[i].hi
+		s.ranges = slices.Delete(s.ranges, i, i+1)
+		i--
 	}
 	s.total += n
+	before := 0
+	if i > 0 {
+		before = s.ranges[i-1].before + int(s.ranges[i-1].hi-s.ranges[i-1].lo+1)
+	}
+	for j := i; j < len(s.ranges); j++ {
+		s.ranges[j].before = before
+		before += int(s.ranges[j].hi - s.ranges[j].lo + 1)
+	}
 }
 
 // first returns the index of the first range ending at or above pn.
