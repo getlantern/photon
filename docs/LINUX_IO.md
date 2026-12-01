@@ -37,7 +37,7 @@ On Linux, a reader of a `*net.UDPConn` receives with `recvmmsg` through the sock
   - A `recvmmsg` that fails with `ENOSYS` (no kernel support) turns batching off for that socket.
 - **No GRO.** Receive coalescing (`UDP_GRO`) would hand the reader one large buffer of several datagrams, which conflicts with the 2 KiB pooled buffers. quic-go doesn't use it either. It can be revisited once the rest is measured.
 
-The `syscall.RawConn` is the only Linux-specific dependency. The `mmsghdr` layout and the `SYS_RECVMMSG` number come from `golang.org/x/sys/unix`.
+The `syscall.RawConn` is the only Linux-specific dependency. The `SYS_RECVMMSG` number and `Msghdr` come from `golang.org/x/sys/unix`. Its `Mmsghdr` arrived only in v0.49 and photon pins v0.48, so photon defines the two-field `mmsghdr` layout itself (a `Msghdr` and a length), or bumps the dependency.
 
 ### Phase B: send with GSO
 
@@ -59,7 +59,7 @@ The `syscall.RawConn` is the only Linux-specific dependency. The `mmsghdr` layou
 Each of these keeps the per-datagram error handling it has today.
 
 **Prerequisite: rolling back a batch (phase B1).** Two of today's rollbacks work only for the most recent packet of its packet-number space. A batch holds several packets, so only its last could be rolled back:
-- **Write rejection.** `HandleWriteError` undoes a packet that `EMSGSIZE` rejected (`mtu_write.go`), so its frames are re-sent at the minimum size and path MTU discovery starts over. It does so only when `nextPN == number+1`. That condition covers every packet carrying one of three descriptors:
+- **Write rejection.** `HandleWriteError` undoes a packet that `EMSGSIZE` rejected (`mtu_write.go`), so its retransmittable frames are re-sent at the minimum size and path MTU discovery starts over. Its DATAGRAM frames are dropped, as they are today: their payload and queue accounting were released when the packet was built. It does so only when `nextPN == number+1`. That condition covers every packet carrying one of three descriptors:
   - `Outbound.datagram`: a DATAGRAM frame above the minimum size;
   - `Outbound.baseLarge`: any packet above the 1200-byte minimum on the base path;
   - `Outbound.large`: STREAM data above the minimum on a multipath path.
@@ -67,7 +67,7 @@ Each of these keeps the per-datagram error handling it has today.
 - **ECN.** The ECN fallback rejects a packet's marking with `recovery.Sent.RejectECNMarking`, which also requires `number+1 == s.next`. With two packets of a space built, it refuses to roll back the first, even after the last is corrected, so a batch's ECN retry would either fail or leave recovery's accounting disagreeing with the unmarked packets.
 
 Phase B1 adds range forms of both, each validated to end at the space's next number:
-- **Write rejection for a range:** the space's latest packets from a given number to the last. It covers every packet in the range, not only those carrying the three descriptors. A batch's last segment may be shorter than 1200 bytes, where none applies and `RejectLargePacket` refuses today, yet `EMSGSIZE` leaves it unsent with the rest. Such a packet's frames are re-queued and its recovery entry removed, with no MTU state to reset. The path's MTU state is reset once for the range.
+- **Write rejection for a range:** the space's latest packets from a given number to the last. It covers every packet in the range, not only those carrying the three descriptors. A batch's last segment may be shorter than 1200 bytes, where none applies and `RejectLargePacket` refuses today, yet `EMSGSIZE` leaves it unsent with the rest. Such a packet's retransmittable frames are re-queued and its recovery entry removed, with no MTU state to reset. Throughout the range, DATAGRAM frames are dropped rather than re-queued, as a single rejected packet's are today. The path's MTU state is reset once for the range.
 - **ECN markings for a range.**
 
 Each gets tests that roll back multi-packet ranges and check recovery, queue and MTU state against single-packet rejection repeated. Among them: a mixed-size range (full-size packets, then a short tail); a range next to a skipped packet number; and a range that doesn't end at the space's next number, which is refused.
@@ -86,7 +86,10 @@ Only then does it move on. Pacing still governs: a connection the pacer holds ba
 **Errors.**
 - A batch rejected with `EMSGSIZE` is rolled back as a range (B1): every packet in it, with its MTU and recovery state, as rejecting each alone would have.
 - Other failures apply `HandleWriteError`'s handling to the batch as a whole, as each packet's individual send would have.
-- `EIO` turns GSO off for that socket, and the batch's packets are sent again one at a time from the batch buffer, before anything else is built. If one of those sends fails with `EMSGSIZE` or an ECN rejection, the packets already sent stand, and the failed packet together with the unsent rest, still the space's latest, is rolled back as a range (B1). Any other error applies as it would to the batch.
+- `EIO` turns GSO off for that socket, and the batch's packets are sent again one at a time from the batch buffer, before anything else is built. The packets already sent stand. If a later send fails:
+  - with `EMSGSIZE`: the failed packet and the unsent rest, still the space's latest, are rolled back as a range (B1);
+  - with an ECN rejection: the failed packet and the rest are re-sent without the marking, with their commitments corrected by B1's range ECN rejection, as for a whole batch;
+  - with any other error: it applies as it would to the batch.
 - The ECN fallback (`writeWithECNFallback`) works per batch: a marking the path rejects is retried without it, for the whole batch, and every packet's commitment is corrected with B1's range rejection.
 
 **Detection.** GSO is on for a `*net.UDPConn` on Linux when `getsockopt(UDP_SEGMENT)` succeeds. It is off for borrowed `PacketConn`s that aren't `*net.UDPConn`, on other platforms, and when an environment variable or option disables it. `ConnectionState.GSO`, listed as missing in API_PARITY.md, reports whether it is in use.
@@ -108,7 +111,7 @@ A server whose send pass alternates between many peers may form short GSO batche
 |---|---|---|
 | A | `recvmmsg` readers on Linux | The transport, root and interop suites on Linux (CI's ubuntu jobs run them). New tests: a batch's datagrams arrive with their own ECN markings and peers; truncation is reported per datagram; raw reception still reads datagrams of any size; a fallback socket reads one datagram at a time. Droplet scoreboard. |
 | B1 | Range rollbacks: write rejection (every packet in the range, including short tails and the `datagram`, `baseLarge` and `large` descriptors) and ECN markings, for a space's latest packets | Recovery and transport tests: a multi-packet range rolled back leaves recovery, the send queue and MTU state as rejecting each packet in turn would; a mixed-size range with a short tail; a range next to a skipped packet number; a range not ending at the space's next number is refused; ECN fallback across several packets. No change to sending yet. |
-| B2 | Per-connection bursts and GSO sends | The same suites. New tests: batch keys (a change of path, space, peer, size or ECN marking starts a batch; a short packet ends one); an incompatible packet is declined without committing, and the batch is written first; a due packet-number skip writes the batch first; probes and resets are sent alone; `EMSGSIZE` on a batch rolls back every packet in it; ECN fallback across a batch; `EIO` turns GSO off and resends one at a time, including a replay whose prefix is sent before `EMSGSIZE` or an ECN rejection, which rolls back only the rest; fairness, with no connection holding the send pass beyond its burst. Droplet scoreboard, including 100 connections. |
+| B2 | Per-connection bursts and GSO sends | The same suites. New tests: batch keys (a change of path, space, peer, size or ECN marking starts a batch; a short packet ends one); an incompatible packet is declined without committing, and the batch is written first; a due packet-number skip writes the batch first; probes and resets are sent alone; `EMSGSIZE` on a batch rolls back every packet in it; ECN fallback across a batch; `EIO` turns GSO off and resends one at a time, including a replay whose prefix is sent before `EMSGSIZE` (only the rest is rolled back) or an ECN rejection (the rest is re-sent unmarked); DATAGRAM frames in a rejected range are dropped, not re-queued; fairness, with no connection holding the send pass beyond its burst. Droplet scoreboard, including 100 connections. |
 | Later | `sendmmsg` across connections | Droplet scoreboard, 100 connections. |
 
 **Success.**
