@@ -352,6 +352,15 @@ func (k *Keys) OpenIntoScratch(scratch *Scratch, dst, packet []byte, pnOffset in
 	return k.openWith(&scratch.s, dst, packet, pnOffset, expected, 0)
 }
 
+// OpenPathIntoScratch is OpenPath with caller-owned scratch and decode
+// storage, as OpenIntoScratch is for path zero.
+func (k *Keys) OpenPathIntoScratch(scratch *Scratch, dst, packet []byte, pnOffset int, expected uint64, pathID uint32) (header, payload []byte, pn uint64, err error) {
+	if len(packet) == 0 || packet[0]&0x80 != 0 {
+		return nil, nil, 0, ErrPacket
+	}
+	return k.openWith(&scratch.s, dst, packet, pnOffset, expected, pathID)
+}
+
 // OpenInto authenticates using caller-owned decode storage when capacity permits.
 // dst must not overlap packet. Returned views remain valid only until dst is
 // reused; header capacity is limited to protect its payload sibling. On error,

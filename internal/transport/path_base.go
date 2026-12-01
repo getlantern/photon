@@ -32,6 +32,15 @@ func (c *Conn) activateBasePath(local, remote netip.AddrPort) error {
 	return nil
 }
 
+// appendPathACK appends ack as pathWireFrame would convert it, without
+// boxing it into a wire.Frame twice for every packet that carries one.
+func (c *Conn) appendPathACK(dst []byte, ack wire.PathAckFrame) ([]byte, error) {
+	if c.multipath != nil && c.multipath.baseOnly && ack.PathID == 0 {
+		return ack.AckFrame.Append(dst)
+	}
+	return ack.Append(dst)
+}
+
 // pathWireFrame converts internal path-zero feedback to RFC 9000 wire frames.
 // Nonzero path IDs and extension-only controls remain unchanged so base-mode
 // frame validation rejects them rather than silently retargeting another path.

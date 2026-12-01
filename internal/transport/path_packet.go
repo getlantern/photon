@@ -15,6 +15,21 @@ type pathPacket struct {
 	receipt        Receipt
 }
 
+type receivedPathStorage struct {
+	packet authenticatedPathPacket
+	frames []wire.Frame
+	cid    []byte
+	plain  []byte
+}
+
+// release clears the plaintext and the last packet's frames, which refer to
+// it, and drops the storage.
+func (r *receivedPathStorage) release() {
+	clear(r.plain[:cap(r.plain)])
+	clear(r.frames[:cap(r.frames)])
+	*r = receivedPathStorage{}
+}
+
 // authenticatedPathPacket retains frame evidence before address admission.
 // Authentication may update key-phase, integrity and idle state, but this stage
 // does not record receipt, queue ACKs, dispatch frames or grant address credit.
@@ -29,12 +44,28 @@ func (c *Conn) decodeMultipathPacket(raw []byte, now time.Time) (*pathPacket, er
 	return c.decodeMultipathPacketECN(raw, now, ECNUnknown)
 }
 func (c *Conn) decodeMultipathPacketECN(raw []byte, now time.Time, marking ECN) (*pathPacket, error) {
-
-	authenticated, err := c.authenticateMultipathPacketECN(raw, now, marking)
-	if err != nil || authenticated == nil {
+	// Nothing on this path keeps the packet, its plaintext, its frames or its
+	// CID past the caller's dispatch, which copies any data it keeps as the
+	// base path's does (decodeScratch), so they live in the connection's
+	// receive storage.
+	// Only the last packet's frames: a parse failing partway may leave more
+	// in the array, but it fails the connection, whose teardown clears it all
+	// (receivedPathStorage.release).
+	clear(c.received.frames)
+	c.received.packet = authenticatedPathPacket{}
+	if cap(c.received.plain) < len(raw) {
+		c.received.plain = make([]byte, len(raw))
+	}
+	ok, err := c.authenticateMultipathPacketInto(raw, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
+	if err != nil || !ok {
 		return nil, err
 	}
-	return c.recordMultipathPacket(authenticated, now)
+	authenticated := &c.received.packet
+	if authenticated.packet.frames != nil {
+		c.received.frames = authenticated.packet.frames
+	}
+	c.received.cid = authenticated.packet.destinationCID
+	return c.recordMultipathPacketInto(authenticated, now, &authenticated.packet)
 }
 
 // authenticateMultipathPacket permits address selection to inspect authenticated
@@ -43,56 +74,75 @@ func (c *Conn) authenticateMultipathPacket(raw []byte, now time.Time) (*authenti
 	return c.authenticateMultipathPacketECN(raw, now, ECNUnknown)
 }
 func (c *Conn) authenticateMultipathPacketECN(raw []byte, now time.Time, marking ECN) (*authenticatedPathPacket, error) {
+	authenticated := new(authenticatedPathPacket)
+	ok, err := c.authenticateMultipathPacketInto(raw, now, marking, authenticated, nil, nil, nil)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return authenticated, nil
+}
+
+// authenticateMultipathPacketInto fills out, decrypting into plain, parsing
+// frames into frames and copying the destination CID into cid. Each may be a
+// lent buffer, or nil for a result that is kept.
+func (c *Conn) authenticateMultipathPacketInto(raw []byte, now time.Time, marking ECN, out *authenticatedPathPacket, plain []byte, frames []wire.Frame, cid []byte) (bool, error) {
 	if marking > ECNCE && marking != ECNUnknown {
-		return nil, errors.New("quic: invalid ECN codepoint")
+		return false, errors.New("quic: invalid ECN codepoint")
 	}
 
 	if err := c.check(); err != nil {
-		return nil, err
+		return false, err
 	}
 	if c.multipath == nil || !c.confirmed || len(raw) == 0 || uint64(len(raw)) > c.config.Parameters.MaxUDPPayloadSize {
-		return nil, nil
+		return false, nil
 	}
 	h, err := c.parseHeader(raw)
 	if err != nil || h.Type != wire.OneRTT || h.Long {
-		return nil, nil
+		return false, nil
 	}
 	id, ok := c.multipath.lookupLocal(h.DCID)
 	if !ok {
-		return nil, nil
+		return false, nil
 	}
 	state := c.multipath.paths[id]
 	if state.application == nil {
-		return nil, nil
+		return false, nil
 	}
 	app := state.application
 	keys := c.readKeys(applicationSpace)
 	if keys == nil {
-		return nil, nil
+		return false, nil
 	}
 	if err := c.checkIntegrityLimit(keys); err != nil {
-		return nil, err
+		return false, err
 	}
-	_, plain, pn, err := c.openApplicationPath(uint32(id), raw, h.PNOffset, max(app.space.authenticatedExpected, app.space.received.Expected()), now)
+	_, plain, pn, err := c.openApplicationPathInto(plain, uint32(id), raw, h.PNOffset, max(app.space.authenticatedExpected, app.space.received.Expected()), now)
 	if err != nil {
-		return nil, c.packetOpenFailure(err)
+		return false, c.packetOpenFailure(err)
 	}
 	app.space.authenticatedExpected = max(app.space.authenticatedExpected, pn+1)
 	c.authenticatedPackets++
 	c.receivedIdleActivity(now)
-	frames, eliciting, err := parsePacketFrames(plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
+	frames, eliciting, err := appendPacketFrames(frames, plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
 	if err != nil {
-		return nil, c.fail(err)
+		return false, c.fail(err)
 	}
-	return &authenticatedPathPacket{marking: marking,
-		packet:       pathPacket{destinationCID: clone(h.DCID), pathID: id, number: pn, frames: frames},
+	*out = authenticatedPathPacket{marking: marking,
+		packet:       pathPacket{destinationCID: append(cid, h.DCID...), pathID: id, number: pn, frames: frames},
 		ackEliciting: eliciting,
-	}, nil
+	}
+	return true, nil
 }
 
 // recordMultipathPacket commits only after the owner admits the packet's tuple.
 // Copy metadata so admission does not erase evidence in the authentication result.
 func (c *Conn) recordMultipathPacket(authenticated *authenticatedPathPacket, now time.Time) (*pathPacket, error) {
+	return c.recordMultipathPacketInto(authenticated, now, new(pathPacket))
+}
+
+// recordMultipathPacketInto records into out, which may be the authentication
+// result's own packet when nothing else reads that result.
+func (c *Conn) recordMultipathPacketInto(authenticated *authenticatedPathPacket, now time.Time, out *pathPacket) (*pathPacket, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -120,5 +170,6 @@ func (c *Conn) recordMultipathPacket(authenticated *authenticatedPathPacket, now
 	if receipt != NewPacket {
 		decoded.frames = nil
 	}
-	return &decoded, nil
+	*out = decoded
+	return out, nil
 }

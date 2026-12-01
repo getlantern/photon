@@ -25,21 +25,28 @@ func (c *Conn) resetTupleKnown(tuple pathTuple, now time.Time) bool {
 	if c.multipath == nil {
 		return false
 	}
+	if state, ok := c.multipath.only(); ok {
+		return c.resetTupleOn(0, state, tuple, now)
+	}
 	for id, state := range c.multipath.paths {
-		if c.multipath.abandoned[id] != nil {
-			continue
-		}
-		app := state.application
-		if app != nil && app.network != nil && *app.network == tuple {
-			return true
-		}
-		if c.config.Server {
-			continue
-		}
-		candidate := state.resetCandidate()
-		if candidate != nil && candidate.tuple == tuple && (candidate.validation.state == PathValidated || now.IsZero() || now.Before(candidate.validation.expires)) {
+		if c.resetTupleOn(id, state, tuple, now) {
 			return true
 		}
 	}
 	return false
+}
+
+func (c *Conn) resetTupleOn(id uint64, state *pathCIDState, tuple pathTuple, now time.Time) bool {
+	if c.multipath.abandoned[id] != nil {
+		return false
+	}
+	app := state.application
+	if app != nil && app.network != nil && *app.network == tuple {
+		return true
+	}
+	if c.config.Server {
+		return false
+	}
+	candidate := state.resetCandidate()
+	return candidate != nil && candidate.tuple == tuple && (candidate.validation.state == PathValidated || now.IsZero() || now.Before(candidate.validation.expires))
 }

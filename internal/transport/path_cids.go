@@ -194,6 +194,9 @@ func (p *pathCIDs) receiveRetire(frame wire.Frame, packetDCID []byte) (bool, err
 // lookupLocal returns a path only for a sent, active destination CID. The caller
 // must authenticate the packet using this path's nonce/packet-number context.
 func (p *pathCIDs) lookupLocal(cid []byte) (uint64, bool) {
+	if s, ok := p.only(); ok {
+		return 0, s.local.accept(cid)
+	}
 	for id, s := range p.paths {
 		if s.local.accept(cid) {
 			return id, true

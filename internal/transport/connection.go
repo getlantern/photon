@@ -280,6 +280,9 @@ type Conn struct {
 	// would otherwise allocate per packet sealed or opened: the owner
 	// protects one packet at a time.
 	protection packet.Scratch
+	// received is the storage the path engine's receive path decodes each
+	// packet into; see decodeMultipathPacketECN.
+	received receivedPathStorage
 	// lastBaseACK records whether the last base-path packet carried a bundled
 	// ACK, and lastBaseACKSent the key-phase ackSent before it, so a write
 	// rejection that requeues the packet's data can restore both.

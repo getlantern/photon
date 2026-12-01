@@ -10,9 +10,8 @@ import (
 )
 
 // BenchmarkEngineBulk measures the engine's cost per packet for a bulk
-// transfer, with no sockets: one connection, sending through the path
-// engine as every public connection does, writes a stream that its peer
-// reads, and every packet each way is processed. It reports the CPU per
+// transfer, with no sockets: one connection writes a stream that its peer
+// reads, both on the path engine as every public connection is, and every packet each way is processed. It reports the CPU per
 // data packet sent, building, sealing, receiving and acknowledging it
 // included, which the Linux scoreboard's Bulk row spends about 10 us of on
 // the sender alone (docs/PIPELINED_SENDS.md, "Result").
@@ -24,6 +23,17 @@ func BenchmarkEngineBulk(b *testing.B) {
 		b.Fatal(err)
 	}
 	local, remote := netip.MustParseAddrPort("127.0.0.1:5000"), netip.MustParseAddrPort("127.0.0.1:443")
+	// The peer receives and replies through a network owner of its own, as
+	// a server endpoint's connections do, so both directions take the path
+	// engine.
+	peer.config.EnableMigration = true
+	owner, err := newNetworkOwner(peer, remote, local)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := owner.activate(time.Unix(100, 0)); err != nil || peer.multipath == nil {
+		b.Fatal("peer not on the path engine", err)
+	}
 	chunk := make([]byte, 16<<10)
 	read := make([]byte, 64<<10)
 	now := time.Unix(200, 0)
@@ -51,7 +61,7 @@ func BenchmarkEngineBulk(b *testing.B) {
 			}
 			packets++
 			bytes += len(out.Data)
-			if err := peer.HandleDatagram(out.Data, now); err != nil {
+			if err := owner.receive(out.Data, remote, local, now); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -63,7 +73,7 @@ func BenchmarkEngineBulk(b *testing.B) {
 		}
 		// The peer acknowledges and grants credit; the sender takes it in.
 		for {
-			reply, err := peer.NextDatagram(now)
+			_, _, reply, err := owner.next(now)
 			if err != nil {
 				b.Fatal(err)
 			}

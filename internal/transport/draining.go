@@ -44,6 +44,7 @@ func (c *Conn) releaseTransportBuffers() {
 	}
 	clear(c.decodeScratch)
 	c.decodeScratch = nil
+	c.received.release()
 	for _, buffer := range c.sendBuffers {
 		clear(buffer[:cap(buffer)])
 	}

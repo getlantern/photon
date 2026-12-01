@@ -103,7 +103,7 @@ func (c *Conn) openApplicationPathInto(dst []byte, pathID uint32, raw []byte, pn
 		if pathID == 0 {
 			return keys.OpenIntoScratch(&c.protection, dst, raw, pnOffset, expected)
 		}
-		return keys.OpenPath(raw, pnOffset, expected, pathID)
+		return keys.OpenPathIntoScratch(&c.protection, dst, raw, pnOffset, expected, pathID)
 	}
 	k := &c.applicationKeys
 	if err := c.prepareApplicationKeys(); err != nil {
