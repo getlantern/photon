@@ -64,7 +64,15 @@ Two kinds of packet keep today's synchronous error handling:
 - **MTU probes** are larger than the path's limit on purpose. Their `EMSGSIZE` narrows discovery's search (`RejectMTUProbe`), and that operation requires the probe to be the space's newest packet.
 - **Path-validation and migration probes** have rejections of their own (`RejectMigrationProbe`).
 
-So the owner builds such a probe only when its writer has nothing outstanding on that socket. It then writes the probe inline and handles the result there, as now. While entries are outstanding, a due probe waits for them, which is at most a queue's worth of writes. Neither kind is urgent:
+So the owner builds such a probe only when its writer has nothing outstanding on that socket. It then writes the probe inline and handles the result there, as now.
+
+**A drain barrier.** Waiting for an empty queue isn't enough on its own: other connections on the same owner could keep refilling it as it drains, and a probe could wait until validation timed out. So when any connection on the owner has a synchronous probe due on a socket:
+1. The owner raises a barrier on that socket and stops queueing new entries there.
+2. Writes for other connections wait behind the barrier; inline writes have to anyway, to keep the order.
+3. Once the queue drains, the probe goes out inline.
+4. The barrier drops and offloading resumes.
+
+A due probe therefore waits at most the 8 entries queued when it fell due. Neither kind is urgent:
 - discovery spaces its probes at least a second apart;
 - validation's timers run in round trips.
 
@@ -79,14 +87,21 @@ The owner therefore remembers each queued batch until its result arrives:
 - its connection;
 - the recovery instance it was built against, which belongs to one path and one network generation.
 
-A completion is applied only if that connection still exists and its path still uses that same recovery instance. Otherwise it's discarded:
-- if the path was abandoned, `Abandon` has already taken its packets back;
-- if a migration replaced the path's recovery, the old one's accounting is gone.
+Each batch also records the path's **network generation**, a counter that every migration commit or recovery reset increments. The counter is needed because a recovery instance's identity alone isn't enough: `resetMigrationRecovery` resets a path's recovery in place, keeping its packet numbers and cumulative ECN evidence.
+
+**Migration waits for its connection's writes.** While a connection has a migration in progress, from its first probe to its commit or cancellation, its writes are inline only, and the commit waits until the connection's outstanding entries have completed and been settled. So in the ordinary course, no completion crosses a migration.
+
+The generation is the backstop. A completion is handled in one of three ways:
+- **Its connection is gone, or the path was replaced:** it's discarded.
+  - If the path was abandoned, `Abandon` has already taken its packets back.
+  - If a migration replaced the path's recovery object, the old one's accounting is gone.
+- **Same recovery instance, older generation:** the per-packet accounting is still settled, since the packets are still in that recovery. So an `EMSGSIZE` still cancels the range, and an ECN rejection still withdraws the markings. The path-level effects aren't applied: no MTU fallback, and ECN isn't failed on the new network, where neither result says anything.
+- **Same instance, current generation:** handled in full, as follows.
 
 Each kind of result is handled like this:
 - **Success:** release the buffer and the descriptors.
 - **`EIO`, a device that can't segment:** the writer handles it alone, as `writeBatch` does now. It turns GSO off for the socket and writes the segments one at a time. The owner's view of the flag becomes atomic. If a single write fails partway through, the connection is removed, as today.
-- **A rejected ECN marking (`EINVAL` on a marked batch):** the writer posts the completion, and only then resends the batch unmarked. The owner withdraws the marking from those packets, and fails ECN on the path, with a new recovery operation that doesn't require them to be the newest (phase 1).
+- **A rejected ECN marking (`EINVAL` on a marked batch):** the writer posts the completion, and only then resends the batch unmarked. The owner withdraws the marking from those packets, and fails ECN on the path, with a new recovery operation that doesn't require them to be the newest (phase 1). For an older generation, the path's ECN state is left alone, so phase 2 needs the withdrawal without its path effect.
 - **`EMSGSIZE`, a path smaller than the batch's segment:** the packets never left.
   - **The packets:** they're **declared lost now**, by a new recovery operation for a range anywhere in the ledger (phase 1), which re-queues their frames through the ordinary loss path. Like a lost MTU probe, this loss doesn't count as congestion. The numbers also join the rejected set, so an ACK naming them fails (`rejectedNumbers` gains out-of-order insertion).
   - **The path:** it falls back to the minimum size and validates it, as the synchronous rollback does.
@@ -128,7 +143,7 @@ Linux GSO batches come first, since that's where the measured gap is. Two extens
 | Phase | Delivers | Verified by |
 |---|---|---|
 | 1 | Recovery operations for packets that aren't the newest: declare a range lost without counting it as congestion; withdraw a range's ECN marking; out-of-order insertion into `rejectedNumbers`. The backstop for ranges partly out of the ledger. | Recovery unit and model tests: ranges below newer packets; accounting (bytes in flight, ECN counters, history) equal to an independent model; ACKs naming the range fail; a range partly retired. |
-| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering with in-flight writes, lifecycle, async error handling, shutdown, sharded owners. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. An ACK arriving right after a failed batch's completion. Stale `EMSGSIZE` failures after a fallback. An MTU probe falling due with entries outstanding, deferred and then written inline. A completion arriving after the path's recovery was replaced or its connection removed. Ordering of inline writes against queued and in-flight ones. Backpressure. Close with entries queued. A connection removed with entries queued. An enqueue racing the idle exit, and a send after an idle exit. Two sharded owners on one socket. Suites on macOS and Linux, with `-race`. |
+| 2 | The writer: queue, completions, `available`, the offload rule, FIFO ordering with in-flight writes, lifecycle, async error handling, shutdown, sharded owners. | Transport tests with a fake writer that completes later and out of step with the owner. Each error kind with packets built after the batch. An ACK arriving right after a failed batch's completion. Stale `EMSGSIZE` failures after a fallback. An MTU probe falling due with entries outstanding, deferred and then written inline. A validation probe that still goes out while another connection on the owner keeps producing batches (the drain barrier). A completion arriving after the path's recovery was replaced or its connection removed. A delayed failure across an in-place migration reset: its packets settled, the new network's MTU and ECN untouched. A migration commit waiting for its connection's outstanding writes. Ordering of inline writes against queued and in-flight ones. Backpressure. Close with entries queued. A connection removed with entries queued. An enqueue racing the idle exit, and a send after an idle exit. Two sharded owners on one socket. Suites on macOS and Linux, with `-race`. |
 | 3 | Measurement | Droplet scoreboard. Success: Bulk keeps more than 3 cores busy and gains at least 25%; the 100-connection row gains; RPC no worse. |
 
 ## Alternatives considered
