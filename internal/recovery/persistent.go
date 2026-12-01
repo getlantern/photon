@@ -65,6 +65,12 @@ type congestionHistory struct {
 	index    [3]recordRing     // each space's records, by packet number
 	lostSet  [3]numberSet      // each space's lost records, which a late ACK can recover
 	capacity int
+	// newestLost is the latest send time of any record declared lost, and
+	// lastSent the latest of any record. detect uses them to skip its scan
+	// when no lost run could span long enough, unless a send time ever went
+	// backwards (regressed), which the scan's barriers handle.
+	newestLost, lastSent time.Time
+	regressed            bool
 }
 
 // lookup returns id's record, or nil.
@@ -94,6 +100,11 @@ func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
 		r = new(congestionRecord)
 	}
 	*r = congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe, sampled: sampled, bytes: uint16(p.Bytes)}
+	if p.SentAt.Before(h.lastSent) {
+		h.regressed = true
+	} else {
+		h.lastSent = p.SentAt
+	}
 	h.order.PushBack(r)
 	// Numbers ascend within a space, from a counter, so this always holds
 	// in practice; if it didn't, the record would stay unindexed, unresolved
@@ -159,10 +170,22 @@ func (h *congestionHistory) lost(space Space, packets []Packet) {
 		if e := h.index[space].get(p.Number); e != nil && e.state != 1 {
 			e.state = 1
 			h.lostSet[space].add(p.Number)
+			if e.sent.After(h.newestLost) {
+				h.newestLost = e.sent
+			}
 		}
 	}
 }
 func (h *congestionHistory) detect(duration time.Duration) bool {
+	// A reportable run lies between two lost records more than duration
+	// apart, none sent before the oldest record held. With send times in
+	// order, none can exist unless the newest loss was sent that long after
+	// the history's front: then there's nothing to scan. A bulk sender's
+	// front is recent, so this skips nearly every call, each of which
+	// would otherwise walk every packet in flight.
+	if front := h.order.Front(); front == nil || (!h.regressed && h.newestLost.Sub(front.sent) <= duration) {
+		return false
+	}
 	var first, previous time.Time
 	var through *congestionRecord
 	for e := h.order.Front(); e != nil; e = e.Next() {
