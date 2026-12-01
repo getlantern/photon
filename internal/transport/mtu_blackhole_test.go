@@ -228,3 +228,50 @@ func TestMTUBlackholeLateProbeACK(t *testing.T) {
 		t.Fatal("a late ACK for a lost confirmation probe left the suspicion", a.mtuBlackhole)
 	}
 }
+
+// A late ACK for a larger search probe, which recovery declared lost while a
+// suspicion was active, confirms its size and clears the suspicion.
+func TestMTUBlackholeLateSearchProbeACK(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	a := c.multipath.paths[1].application
+	useNewReno(t, c)
+	a.validation.state = PathValidated
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	a.mtu.confirmed = 1400
+	now := time.Unix(101, 0)
+	size, ok := a.mtu.next()
+	if !ok {
+		t.Fatal("no search probe")
+	}
+	probe := a.space.nextPN
+	if err := a.recordSent(recovery.Packet{Number: probe, SentAt: now, Bytes: size, AckEliciting: true, InFlight: true, MTUProbe: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.mtu.sent(probe, size); err != nil {
+		t.Fatal(err)
+	}
+	a.mtuBlackhole.confirming = true
+	for i := 0; i < 3; i++ {
+		if err := a.recordSent(recovery.Packet{Number: a.space.nextPN, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(time.Millisecond)
+	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: probe + 1, Largest: probe + 3}}}}
+	if events, err := c.multipath.receiveACK(ack, now, 0, 0, false); err != nil || len(events.Lost) != 1 {
+		t.Fatal("search probe not declared lost", events.Lost, err)
+	}
+	if !a.mtuBlackhole.confirming {
+		t.Fatal("suspicion cleared too early")
+	}
+	now = now.Add(time.Millisecond)
+	ack.AckFrame.Ranges = []wire.AckRange{{Smallest: probe, Largest: probe + 3}}
+	if _, err := c.multipath.receiveACK(ack, now, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if a.mtu.confirmed != size || a.mtuBlackhole.confirming {
+		t.Fatal("a late ACK for a larger search probe left the suspicion", a.mtu.confirmed, a.mtuBlackhole)
+	}
+}

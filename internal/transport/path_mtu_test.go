@@ -327,3 +327,43 @@ func TestPathMTUSchedulerSendsDueProbeAheadOfOwnData(t *testing.T) {
 		t.Fatal("the scheduler starved a due probe behind a busy path's own data")
 	}
 }
+
+// A probe already due when another path's data is borrowed goes first, and
+// the borrowed data stays owned by its own queue until a packet carrying it
+// is committed: it is sent next, not lost.
+func TestPathMTUDueProbeKeepsBorrowedData(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	app := c.multipath.paths[1].application
+	app.validation.state = PathValidated
+	app.budget.Validate()
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.queueFrameOnPath(0, wire.StreamFrame{StreamID: 0, Data: []byte("borrowed data")}); err != nil {
+		t.Fatal(err)
+	}
+	c.budget = Amplification{}
+	now := time.Unix(101, 0)
+	app.mtuNextProbe = now.Add(-time.Millisecond) // already due
+	source := c.multipath.paths[0].application.space
+	id, b, err := c.nextMultipathPacket(now)
+	if err != nil || id != 1 || len(b) != 1350 || !app.mtu.pending {
+		t.Fatal("due probe", id, len(b), err)
+	}
+	if len(source.queue) != 1 || len(app.space.queue) != 0 {
+		t.Fatal("borrowed data left its queue without being sent", len(source.queue), len(app.space.queue))
+	}
+	id, b, err = c.nextMultipathPacket(now)
+	if err != nil || id != 1 || b == nil || len(b) > 1200 || len(source.queue) != 0 {
+		t.Fatal("borrowed data not sent next", id, len(b), err)
+	}
+	sent := false
+	for _, item := range app.space.sent {
+		if f, ok := item.frame.(wire.StreamFrame); ok && string(f.Data) == "borrowed data" {
+			sent = true
+		}
+	}
+	if !sent {
+		t.Fatal("borrowed data missing from the path's sent packets")
+	}
+}
