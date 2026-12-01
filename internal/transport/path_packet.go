@@ -48,7 +48,10 @@ func (c *Conn) decodeMultipathPacketECN(raw []byte, now time.Time, marking ECN) 
 	// CID past the caller's dispatch, which copies any data it keeps as the
 	// base path's does (decodeScratch), so they live in the connection's
 	// receive storage.
-	clear(c.received.frames[:cap(c.received.frames)])
+	// Only the last packet's frames: a parse failing partway may leave more
+	// in the array, but it fails the connection, whose teardown clears it all
+	// (receivedPathStorage.release).
+	clear(c.received.frames)
 	c.received.packet = authenticatedPathPacket{}
 	if cap(c.received.plain) < len(raw) {
 		c.received.plain = make([]byte, len(raw))
