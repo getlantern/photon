@@ -17,6 +17,11 @@ type resetTokenIndex struct {
 	scratch     map[[sha256.Size]byte]struct{}
 	tokens      map[[sha256.Size]byte]map[*Conn]struct{}
 	connections map[*Conn]map[[sha256.Size]byte]struct{}
+	// synced holds each connection's raw tokens as of its last sync, and raw
+	// collects the current ones: sync runs about twice a packet, its result
+	// depends on nothing else, and recomputing it takes an HMAC per token.
+	synced map[*Conn][][16]byte
+	raw    [][16]byte
 	// shared, when set, learns every key this index gains or loses, as shard's,
 	// so other shards of a listener can find which one holds a token.
 	shared *shardResetIndex
@@ -87,6 +92,29 @@ func (index *resetTokenIndex) remove(c *Conn) {
 		index.forget(key, c)
 	}
 	delete(index.connections, c)
+	delete(index.synced, c)
+}
+
+// sameTokens reports whether a and b hold the same set of tokens, in any
+// order. A connection has a handful at most.
+func sameTokens(a, b [][16]byte) bool {
+	return len(a) == len(b) && containsTokens(a, b) && containsTokens(b, a)
+}
+
+func containsTokens(a, b [][16]byte) bool {
+	for _, token := range a {
+		found := false
+		for _, other := range b {
+			if token == other {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func (index *resetTokenIndex) sync(c *Conn) {
@@ -94,27 +122,41 @@ func (index *resetTokenIndex) sync(c *Conn) {
 		index.remove(c)
 		return
 	}
-	clear(index.scratch)
+	index.raw = index.raw[:0]
 	add := func(ids *peerIDs) {
 		if ids == nil {
 			return
 		}
 		for _, entry := range ids.active {
-			if !entry.used || !entry.hasToken {
-				continue
+			if entry.used && entry.hasToken {
+				index.raw = append(index.raw, entry.token)
 			}
-			index.token = entry.token
-			index.scratch[index.key(index.token[:])] = struct{}{}
 		}
 	}
 	if c.multipath == nil {
 		add(c.peerIDs)
+	} else if state, ok := c.multipath.only(); ok {
+		if c.multipath.abandoned[0] == nil {
+			add(state.peer)
+		}
 	} else {
 		for id, state := range c.multipath.paths {
 			if c.multipath.abandoned[id] == nil {
 				add(state.peer)
 			}
 		}
+	}
+	if synced, ok := index.synced[c]; ok && sameTokens(synced, index.raw) {
+		return
+	}
+	if index.synced == nil {
+		index.synced = make(map[*Conn][][16]byte)
+	}
+	index.synced[c] = append(index.synced[c][:0], index.raw...)
+	clear(index.scratch)
+	for _, token := range index.raw {
+		index.token = token
+		index.scratch[index.key(index.token[:])] = struct{}{}
 	}
 	old := index.connections[c]
 	for key := range old {

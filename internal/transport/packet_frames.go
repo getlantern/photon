@@ -16,6 +16,20 @@ func parsePacketFrames(plain []byte, ctx wire.FrameContext) ([]wire.Frame, bool,
 	var frames []wire.Frame
 	eliciting := false
 	for len(plain) > 0 {
+		if plain[0] == 0 {
+			// A run of PADDING frames, one byte each, is checked once and
+			// skipped together: a padded packet carries dozens of them, and
+			// a GSO sender pads every full packet (batch_send.go).
+			if err := wire.ValidateFrame(wire.PaddingFrame{}, ctx, 1); err != nil {
+				return nil, false, &TransportError{Code: 0xa, Reason: err.Error()}
+			}
+			n := 1
+			for n < len(plain) && plain[n] == 0 {
+				n++
+			}
+			plain = plain[n:]
+			continue
+		}
 		f, n, err := wire.ConsumeFrame(plain)
 		if err != nil {
 			var fe *wire.FrameError

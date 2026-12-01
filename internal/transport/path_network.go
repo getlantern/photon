@@ -221,32 +221,22 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 	if err := c.updateKeysBeforeLimit(now); err != nil {
 		return 0, pathTuple{}, nil, c.fail(err)
 	}
-	for id, state := range c.multipath.paths {
-		if state.application != nil {
-			state.application.routeBlocked = false
+	if state, ok := c.multipath.only(); ok {
+		// One path: look it up rather than iterate, on every packet.
+		if err := c.prepareBoundPath(0, state); err != nil {
+			return 0, pathTuple{}, nil, err
 		}
-		if c.multipath.abandoned[id] == nil && state.application != nil && len(state.peer.active[state.peer.current].cid) > 0 && state.application.network == nil {
-			return 0, pathTuple{}, nil, errPathBinding
+		if raw, tuple, err := c.nextBoundProbe(0, state, now); err != nil || raw != nil {
+			return 0, tuple, raw, err
 		}
-	}
-	for id, state := range c.multipath.paths {
-		if state.application == nil || c.multipath.abandoned[id] != nil {
-			continue
-		}
-		if state.application.localMigration != nil {
-			raw, tuple, err := c.nextLocalMigrationProbe(id, now)
-			if err != nil || raw != nil {
-				return id, tuple, raw, err
+	} else {
+		for id, state := range c.multipath.paths {
+			if err := c.prepareBoundPath(id, state); err != nil {
+				return 0, pathTuple{}, nil, err
 			}
 		}
-		if !c.config.allowCandidateMigration {
-			if err := c.retireMigrationReservations(id, nil); err != nil && !errors.Is(err, ErrSendBuffer) {
-				return id, pathTuple{}, nil, err
-			}
-		}
-		if c.config.allowCandidateMigration {
-			raw, tuple, err := c.nextMigrationProbe(id, now)
-			if err != nil || raw != nil {
+		for id, state := range c.multipath.paths {
+			if raw, tuple, err := c.nextBoundProbe(id, state, now); err != nil || raw != nil {
 				return id, tuple, raw, err
 			}
 		}
@@ -259,4 +249,37 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 		return id, pathTuple{}, raw, err
 	}
 	return id, *c.multipath.paths[id].application.network, raw, nil
+}
+
+// prepareBoundPath clears a path's route block for this send pass and checks
+// that a path able to send has its network binding.
+func (c *Conn) prepareBoundPath(id uint64, state *pathCIDState) error {
+	if state.application != nil {
+		state.application.routeBlocked = false
+	}
+	if c.multipath.abandoned[id] == nil && state.application != nil && len(state.peer.active[state.peer.current].cid) > 0 && state.application.network == nil {
+		return errPathBinding
+	}
+	return nil
+}
+
+// nextBoundProbe builds a path's pending migration probe, if it has one,
+// before any ordinary packet, and retires stale migration reservations.
+func (c *Conn) nextBoundProbe(id uint64, state *pathCIDState, now time.Time) ([]byte, pathTuple, error) {
+	if state.application == nil || c.multipath.abandoned[id] != nil {
+		return nil, pathTuple{}, nil
+	}
+	if state.application.localMigration != nil {
+		raw, tuple, err := c.nextLocalMigrationProbe(id, now)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
+	if !c.config.allowCandidateMigration {
+		if err := c.retireMigrationReservations(id, nil); err != nil && !errors.Is(err, ErrSendBuffer) {
+			return nil, pathTuple{}, err
+		}
+		return nil, pathTuple{}, nil
+	}
+	return c.nextMigrationProbe(id, now)
 }

@@ -564,6 +564,7 @@ func (c *Conn) retirePathFrames(space *numberSpace, same func(wire.Frame) bool) 
 	}
 	clear(space.queue[len(queue):])
 	space.queue = queue
+	space.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 }
 
 func (c *Conn) extendQueuedStreamIf(extend bool, id uint64, s *streamState, data []byte, fin bool, payloadLimit int) (int, bool, error) {

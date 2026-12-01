@@ -275,3 +275,40 @@ func TestRouterResetIndexPopulationTransitions(t *testing.T) {
 	}
 	check(next, nil, true)
 }
+
+// A sync that finds a connection's tokens unchanged keeps the index as it
+// is, without recomputing a key, and one that finds them changed updates it:
+// a token becoming used, and a token replaced.
+func TestResetTokenIndexResyncs(t *testing.T) {
+	index, err := newResetTokenIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := [16]byte{1}, [16]byte{2}
+	c := indexedResetConn("localcid", first, false)
+	index.sync(c)
+	if len(index.candidates(resetDatagram(first))) != 0 {
+		t.Fatal("an unused token was indexed")
+	}
+	entry := c.peerIDs.active[0]
+	entry.used = true
+	c.peerIDs.active[0] = entry
+	index.sync(c)
+	if len(index.candidates(resetDatagram(first))) != 1 {
+		t.Fatal("a token that became used wasn't indexed")
+	}
+	if allocations := testing.AllocsPerRun(100, func() { index.sync(c) }); allocations != 0 {
+		t.Fatalf("an unchanged sync allocated %g times", allocations)
+	}
+	entry.token = second
+	c.peerIDs.active[0] = entry
+	index.sync(c)
+	if len(index.candidates(resetDatagram(first))) != 0 || len(index.candidates(resetDatagram(second))) != 1 {
+		t.Fatal("a replaced token wasn't swapped in the index")
+	}
+	index.remove(c)
+	index.sync(c)
+	if len(index.candidates(resetDatagram(second))) != 1 {
+		t.Fatal("a removed connection's next sync didn't index it again")
+	}
+}

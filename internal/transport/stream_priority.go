@@ -146,6 +146,12 @@ func (c *Conn) queuedFrames() int {
 	if c.multipath == nil {
 		return len(c.spaces[applicationSpace].queue)
 	}
+	if state, ok := c.multipath.only(); ok {
+		if state.application == nil {
+			return 0
+		}
+		return len(state.application.space.queue)
+	}
 	n := 0
 	for _, state := range c.multipath.paths {
 		if state.application != nil {
@@ -168,12 +174,28 @@ func (c *Conn) prioritizeStreams(s *numberSpace) {
 	if _, ok := s.queue[0].frame.(wire.StreamFrame); !ok {
 		return
 	}
-	if index := c.prioritizedStreamIndex(s); index >= 0 {
+	tail := s.queue[len(s.queue)-1]
+	// A lost item is requeued under the same pointer, as a retransmission
+	// that must go first: the remembered tail only stands while unsent.
+	if s.uniformTail == tail && !tail.transmitted && !s.queue[0].acked {
+		return
+	}
+	index, uniform := c.prioritizedStreamIndex(s)
+	if index >= 0 {
 		moveQueueHead(s, index)
+	}
+	s.uniformTail = nil
+	if uniform {
+		s.uniformTail = tail
 	}
 }
 
-func (c *Conn) prioritizedStreamIndex(s *numberSpace) int {
+// prioritizedStreamIndex also reports whether the queue holds one stream's
+// data with no retransmission among it, so no later pop can change the
+// choice, only something appended.
+func (c *Conn) prioritizedStreamIndex(s *numberSpace) (int, bool) {
+	uniform, haveID := true, false
+	var uniformID uint64
 	bestClass := 16
 	var cursor streamPriorityCursor
 	first, after, nonIncremental := -1, -1, -1
@@ -194,6 +216,10 @@ func (c *Conn) prioritizedStreamIndex(s *numberSpace) int {
 		if !ok {
 			continue
 		}
+		if item.transmitted || (haveID && frame.StreamID != uniformID) {
+			uniform = false
+		}
+		uniformID, haveID = frame.StreamID, true
 		priority := c.streamPriority(frame.StreamID)
 		class := int(priority.urgency)
 		if !item.transmitted {
@@ -219,7 +245,7 @@ func (c *Conn) prioritizedStreamIndex(s *numberSpace) int {
 	if after >= 0 {
 		first = after
 	}
-	return first
+	return first, uniform
 }
 
 func moveQueueHead(s *numberSpace, index int) {

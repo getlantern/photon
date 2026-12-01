@@ -9,6 +9,9 @@ import (
 // survivingPath selects a prepared context other than the path being stopped.
 // Validation and credit are still enforced when its queued packets are sent.
 func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
+	if state, ok := c.multipath.only(); ok {
+		return 0, exclude != 0 && state.application != nil && c.multipath.abandoned[0] == nil && len(state.peer.active[state.peer.current].cid) != 0
+	}
 	var selected uint64
 	found := false
 	for id, state := range c.multipath.paths {

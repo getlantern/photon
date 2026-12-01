@@ -183,6 +183,7 @@ func (c *Conn) rewritePartialStreamQueues() {
 		}
 		clear(s.queue[len(queue):])
 		s.queue = queue
+		s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 		pruneAcknowledged(s)
 	}
 	rewrite(&c.spaces[applicationSpace])

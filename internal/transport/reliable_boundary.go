@@ -28,6 +28,12 @@ func (c *Conn) availableStreamBytes() int {
 func (c *Conn) streamSendLimit() int {
 	var window uint64
 	if c.multipath != nil {
+		if state, ok := c.multipath.only(); ok {
+			if state.application != nil && c.multipath.abandoned[0] == nil {
+				window = state.application.congestion.Window()
+			}
+			return int(min(max(streamSendWindows*window, minStreamSendBytes), maxSendBytes-controlReserve))
+		}
 		for id, state := range c.multipath.paths {
 			// An abandoned path keeps its state until retention ends but
 			// carries no new data.

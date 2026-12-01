@@ -209,3 +209,14 @@ func (p *pathCIDs) updatePeerMaximum(f wire.MaxPathIDFrame) error {
 	p.peerMax = max(p.peerMax, f.Maximum)
 	return nil
 }
+
+// only returns path zero when it is the connection's only path, as in base
+// mode, so a loop over paths run for every packet can look it up instead of
+// iterating the map.
+func (p *pathCIDs) only() (*pathCIDState, bool) {
+	if !p.baseOnly || len(p.paths) != 1 {
+		return nil, false
+	}
+	state := p.paths[0]
+	return state, state != nil
+}

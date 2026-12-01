@@ -7,6 +7,11 @@ package transport
 // The packet scheduler can borrow queued data when another validated path is idle.
 func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 	p := c.multipath
+	if state, ok := p.only(); ok {
+		app := state.application
+		usable := app != nil && p.abandoned[0] == nil && len(state.peer.active[state.peer.current].cid) != 0 && !app.mtuNeedsValidation
+		return 0, usable
+	}
 	for _, backup := range []bool{false, true} {
 		var first, next uint64
 		haveFirst, haveNext := false, false

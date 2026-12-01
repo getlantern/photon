@@ -139,6 +139,12 @@ func (r *Router) Sync(c *Conn) (result error) {
 	// for every local-ID owner. Snapshot membership also detects path collection
 	// and replacement even when the number of paths does not change.
 	if c.multipath != nil && route.synced && route.multipath == c.multipath && len(route.paths) == len(c.multipath.paths) {
+		if state, ok := c.multipath.only(); ok {
+			saved, ok := route.paths[0]
+			if ok && saved.local == state.local && saved.highest == state.local.highest && saved.activeCount == len(state.local.active) {
+				return nil
+			}
+		}
 		unchanged := true
 		for id, state := range c.multipath.paths {
 			saved, ok := route.paths[id]
