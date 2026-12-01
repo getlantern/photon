@@ -178,7 +178,9 @@ func newShortHeaderRelay(t *testing.T, server string) *shortHeaderRelay {
 // still routes it there) and not unkeyed ones.
 func TestWaitIgnoresUnauthenticatedDatagrams(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, nil)
+	// Path MTU discovery is off, as in TestWaitIgnoresOtherConnections: its
+	// probes are the connection's own activity, not the corrupt datagrams'.
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +188,7 @@ func TestWaitIgnoresUnauthenticatedDatagrams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	relay := newShortHeaderRelay(t, l.Addr().String())
-	client, err := DialAddr(ctx, relay.conn.LocalAddr().String(), clientTLS, nil)
+	client, err := DialAddr(ctx, relay.conn.LocalAddr().String(), clientTLS, &Config{DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}
