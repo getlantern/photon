@@ -49,6 +49,10 @@ func batchTestPair(t *testing.T, v wire.Version, owned ...bool) (c, peer *Conn, 
 			c.multipath.paths[0].application.mtu.upper = 1452
 		}
 	}
+	// A packet-number skip falling due, at random, ends a batch early: keep
+	// the next one out of the way of tests that count packets.
+	space, _ := batchSpace(c)
+	space.skip.period, space.skip.at = pnSkipInitialPeriod, 1<<40
 	return c, peer, e
 }
 
