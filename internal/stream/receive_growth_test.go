@@ -135,3 +135,56 @@ func FuzzReceiveGrowth(f *testing.F) {
 		}
 	})
 }
+
+// A full window whose read position is mid-ring holds its last byte just
+// before that position and its first at it: contiguous in the ring, far
+// apart in the stream. Growing the ring must move them apart, and every
+// byte to its own place, whatever the offsets.
+func TestReceiveGrowFullWrappedWindow(t *testing.T) {
+	for _, read := range []int{1, 63, 64, 100, 511} {
+		t.Run(fmt.Sprint(read), func(t *testing.T) {
+			const ring = minReceiveStorage
+			flow, _ := NewFlow(1 << 20)
+			r, err := NewReceive(flow, ring, ring)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := make([]byte, read+ring+300)
+			for i := range stream {
+				stream[i] = byte(i*7 + i/251)
+			}
+			if err := r.Push(0, stream[:read], false); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := r.Read(make([]byte, read)); n != read || err != nil {
+				t.Fatal(n, err)
+			}
+			if err := r.SetLimit(uint64(read + ring)); err != nil {
+				t.Fatal(err)
+			}
+			// Fill the whole ring from the read position, out of order.
+			half := read + ring/2
+			if err := r.Push(uint64(half), stream[half:read+ring], false); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Push(uint64(read), stream[read:half], false); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Grow(4 * ring); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.SetLimit(uint64(len(stream))); err != nil {
+				t.Fatal(err)
+			}
+			// This push needs a larger ring: everything buffered moves.
+			if err := r.Push(uint64(read+ring), stream[read+ring:], true); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(stream))
+			n, err := r.Read(got)
+			if err != io.EOF || !bytes.Equal(got[:n], stream[read:]) {
+				t.Fatalf("read %d bytes, %v: the moved window differs", n, err)
+			}
+		})
+	}
+}

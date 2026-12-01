@@ -296,8 +296,10 @@ func (r *Receive) setLimitLocked(limit uint64) error {
 // Grow raises the receive window capacity without granting additional credit
 // or allocating payload storage.
 // The owner must separately advertise and install a new limit. Unread bytes,
-// gaps, final size and shared flow accounting are preserved. Storage stays lazy
-// when there are no retained bytes. Shrinking is not supported.
+// gaps, final size and shared flow accounting are preserved. A ring the stream
+// has keeps serving it, and grows when a push needs more: dropping an empty
+// one made each growth of an autotuned window rebuild it from the smallest
+// size, allocating afresh past the pooled sizes. Shrinking is not supported.
 func (r *Receive) growLocked(capacity int) error {
 	if capacity < r.capacity || capacity > 16<<20 {
 		return ErrReceiveWindow
@@ -306,9 +308,6 @@ func (r *Receive) growLocked(capacity int) error {
 		return nil
 	}
 	r.capacity = capacity
-	if r.buffered == 0 {
-		r.releaseStorageLocked()
-	}
 	return nil
 }
 
@@ -332,15 +331,28 @@ func (r *Receive) ensureStorage(span int) {
 	storage := getRing(size)
 	data, present := storage.data, storage.present
 	if r.buffered != 0 {
+		// Move each run of present bytes whole.
 		start := int(r.next % uint64(oldSize))
 		for word, occupied := range r.present {
 			for occupied != 0 {
-				index := word*64 + bits.TrailingZeros64(occupied)
+				bit := bits.TrailingZeros64(occupied)
+				run := min(bits.TrailingZeros64(^(occupied >> uint(bit))), 64-bit)
+				index := word*64 + bit
+				// A full window's last byte sits just before start, and
+				// its first at start: a run crossing start is two runs.
+				if index < start && index+run > start {
+					run = start - index
+				}
+				occupied &^= receiveMask(bit, run)
 				distance := (index - start + oldSize) % oldSize
 				next := int((r.next + uint64(distance)) % uint64(size))
-				data[next] = r.data[index]
-				present[next/64] |= uint64(1) << uint(next%64)
-				occupied &= occupied - 1
+				first := min(run, size-next)
+				copy(data[next:next+first], r.data[index:index+first])
+				markPresent(present, next, first)
+				if first < run {
+					copy(data, r.data[index+first:index+run])
+					markPresent(present, 0, run-first)
+				}
 			}
 		}
 	}
@@ -433,19 +445,16 @@ func (r *Receive) pushLocked(offset uint64, data []byte, fin bool) error {
 		}
 	}
 	r.commit(end, fin)
+	// Overlaps matched above, so the whole range is copied in at most two
+	// pieces (the ring may wrap), and its bits set a word at a time.
 	index = int(offset % uint64(ringSize))
-	for pos := 0; pos < len(data); {
-		n := min(len(data)-pos, ringSize-index, 64-index%64)
-		mask := receiveMask(index%64, n)
-		r.buffered += uint64(bits.OnesCount64(mask &^ r.present[index/64]))
-		copy(r.data[index:index+n], data[pos:pos+n])
-		r.present[index/64] |= mask
-		pos, index = pos+n, index+n
-		if index == ringSize {
-			index = 0
-		}
+	first := min(len(data), ringSize-index)
+	copy(r.data[index:index+first], data[:first])
+	r.buffered += uint64(markPresent(r.present, index, first))
+	if first < len(data) {
+		copy(r.data, data[first:])
+		r.buffered += uint64(markPresent(r.present, 0, len(data)-first))
 	}
-
 	return nil
 }
 
@@ -532,14 +541,12 @@ func (r *Receive) readLocked(dst []byte) (int, error) {
 		index = int(r.next % uint64(ringSize))
 	}
 	for n < len(dst) && r.buffered > 0 {
-		shift := index % 64
-		contiguous := bits.TrailingZeros64(^(r.present[index/64] >> uint(shift)))
-		count := min(contiguous, 64-shift, ringSize-index, len(dst)-n)
+		count := presentRun(r.present, index, min(ringSize-index, len(dst)-n))
 		if count == 0 {
 			break
 		}
 		copy(dst[n:n+count], r.data[index:index+count])
-		r.present[index/64] &^= receiveMask(shift, count)
+		clearPresent(r.present, index, count)
 		index += count
 		if index == ringSize {
 			index = 0
@@ -584,6 +591,46 @@ func (r *Receive) discardCompleteLocked() error {
 // receiveMask covers a nonempty span contained within one bitmap word.
 func receiveMask(shift, n int) uint64 {
 	return (^uint64(0) >> uint(64-n)) << uint(shift)
+}
+
+// markPresent sets the bits of n positions from index, a word at a time,
+// and returns how many were not set before.
+func markPresent(present []uint64, index, n int) (added int) {
+	for n > 0 {
+		shift := index % 64
+		c := min(n, 64-shift)
+		mask := receiveMask(shift, c)
+		w := &present[index/64]
+		added += bits.OnesCount64(mask &^ *w)
+		*w |= mask
+		index, n = index+c, n-c
+	}
+	return added
+}
+
+// clearPresent clears the bits of n positions from index.
+func clearPresent(present []uint64, index, n int) {
+	for n > 0 {
+		shift := index % 64
+		c := min(n, 64-shift)
+		present[index/64] &^= receiveMask(shift, c)
+		index, n = index+c, n-c
+	}
+}
+
+// presentRun returns how many consecutive positions from index, up to limit,
+// have their bits set.
+func presentRun(present []uint64, index, limit int) int {
+	run := 0
+	for run < limit {
+		shift := (index + run) % 64
+		ones := min(bits.TrailingZeros64(^(present[(index+run)/64] >> uint(shift))), 64-shift)
+		run += ones
+		if ones < 64-shift {
+			break
+		}
+	}
+	return min(run, limit)
 }
 
 // TerminalError reports the completed receive outcome without consuming data.
