@@ -52,16 +52,13 @@ func (r *Sent) batchRange(n int) (uint64, bool) {
 func (r *Sent) RejectBatch(n int) bool {
 	from, ok := r.batchRange(n)
 	s := &r.spaces[Application]
-	if !ok || len(s.rejected)+n > r.capacity {
+	if !ok || s.rejected.total+n > r.capacity {
 		return false
 	}
-	if s.rejected == nil {
-		s.rejected = make(map[uint64]struct{})
-	}
+	s.rejected.add(from, s.next-1)
 	for pn := s.next; pn > from; {
 		pn--
 		p := s.packets[pn]
-		s.rejected[pn] = struct{}{}
 		if marking, ok := s.ecnPending[pn]; ok {
 			s.ecnSent[marking.marking.index()]--
 			r.ecnPath.forget(Application, pn)

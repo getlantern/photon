@@ -80,8 +80,8 @@ type packetSpace struct {
 	sendNodes         map[uint64]*packetNode
 	eliciting         int // ack-eliciting packets in packets
 	packets           map[uint64]Packet
-	rejected          map[uint64]struct{} // locally rejected packets; never ACKable
-	skipped           []uint64            // the latest skipped packet numbers, ascending; never ACKable
+	rejected          rejectedNumbers // locally rejected packets; never ACKable
+	skipped           []uint64        // the latest skipped packet numbers, ascending; never ACKable
 	next              uint64
 	largestAcked      uint64
 	hasAck            bool
@@ -253,21 +253,6 @@ func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 	return n
 }
 
-// rejectedBetween counts the rejected packet numbers strictly between lo and
-// hi. Like skipped numbers, no packet carried them on the wire, so they
-// mustn't count toward the packet-reordering threshold: a rejected GSO batch
-// would otherwise make an older packet look lost as soon as anything after
-// the batch is acknowledged.
-func (s *packetSpace) rejectedBetween(lo, hi uint64) uint64 {
-	var n uint64
-	for pn := range s.rejected {
-		if lo < pn && pn < hi {
-			n++
-		}
-	}
-	return n
-}
-
 // ackCursor reports whether f acknowledges each packet number of an
 // ascending sequence, advancing through f's ranges as the numbers grow.
 func ackCursor(f wire.AckFrame) func(uint64) bool {
@@ -335,10 +320,8 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		return events, ErrACK
 	}
 	s := &r.spaces[space]
-	for pn := range s.rejected {
-		if f.Acknowledges(pn) {
-			return events, ErrACK
-		}
+	if s.rejected.acknowledgedBy(f) {
+		return events, ErrACK
 	}
 	for _, pn := range s.skipped {
 		if f.Acknowledges(pn) {
@@ -445,8 +428,8 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 		p := s.packets[node.number]
 		at := p.SentAt.Add(delay)
 		gap := s.largestAcked - p.Number - s.skippedBetween(p.Number, s.largestAcked)
-		if gap >= 3 && len(s.rejected) != 0 {
-			gap -= s.rejectedBetween(p.Number, s.largestAcked)
+		if gap >= 3 {
+			gap -= s.rejected.between(p.Number, s.largestAcked)
 		}
 		if gap < 3 && at.After(now) {
 			s.lossTime = at
@@ -512,7 +495,7 @@ func (r *Sent) Discard(space Space) {
 // continuity. A Retry is not an acknowledgment of any individual packet.
 func (r *Sent) ResetForRetry() {
 	previousECN := r.ecnPath.State()
-	var rejected [3]map[uint64]struct{}
+	var rejected [3]rejectedNumbers
 	var skipped [3][]uint64
 	var next [3]uint64
 	for i := range r.spaces {
@@ -613,13 +596,10 @@ func (r *Sent) RejectMigrationProbe(number uint64) bool {
 func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
 	s := &r.spaces[Application]
 	p, ok := s.packets[number]
-	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || len(s.rejected) >= r.capacity {
+	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
 		return false
 	}
-	if s.rejected == nil {
-		s.rejected = make(map[uint64]struct{})
-	}
-	s.rejected[number] = struct{}{}
+	s.rejected.add(number, number)
 	if marking, ok := s.ecnPending[number]; ok {
 		s.ecnSent[marking.marking.index()]--
 		r.ecnPath.forget(Application, number)

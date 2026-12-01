@@ -63,7 +63,7 @@ func TestRejectBatchRestoresTheCheckpoint(t *testing.T) {
 		t.Fatalf("after rollback %+v, before the batch %+v", got, before)
 	}
 	for pn := first; pn < first+4; pn++ {
-		if _, ok := r.spaces[Application].rejected[pn]; !ok {
+		if !r.spaces[Application].rejected.contains(pn) {
 			t.Fatal("packet", pn, "not marked rejected")
 		}
 	}
