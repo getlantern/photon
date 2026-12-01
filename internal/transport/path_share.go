@@ -45,7 +45,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 				}
 				item = queue.queue[index]
 			}
-			target.space.queue = append(target.space.queue, item)
+			target.space.appendQueue(item)
 			packet, err := c.nextPacketOnPath(dest, now)
 			if err != nil || packet == nil {
 				// The item stays owned by its original queue until a packet is committed.

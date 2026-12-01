@@ -53,7 +53,7 @@ func (c *Conn) releaseTransportBuffers() {
 	c.initialRead, c.initialWrite, c.originalInitialRead = nil, nil, nil
 	c.applicationKeys = applicationKeys{}
 	for i := range c.spaces {
-		c.spaces[i].queue = nil
+		c.spaces[i].releaseQueue()
 		c.spaces[i].sent, c.spaces[i].untracked = nil, nil
 		c.spaces[i].received = nil
 		c.spaces[i].clearACK()

@@ -73,15 +73,14 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		}
 		if !item.queued {
 			item.queued = true
-			destination.queue = append(destination.queue, item)
+			destination.appendQueue(item)
 		}
 	}
 	for _, item := range app.space.queue {
 		item.queued = false
 		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
 	}
-	clear(app.space.queue)
-	app.space.queue = nil
+	app.space.releaseQueue()
 	if app.evacuated {
 		// A copy already sent on a survivor is unqueued but still outstanding
 		// there; only that path's loss detection or PTO may queue it again.

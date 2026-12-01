@@ -94,7 +94,7 @@ func (c *Conn) rejectEarlyStreams() {
 		// metadata charge. Retire the logical group once, not each wire image.
 		c.queuedBytes -= retireSendItem(item)
 	}
-	s.queue = nil
+	s.releaseQueue()
 	s.sent, s.untracked = make(map[uint64]*sendItem), nil
 	c.recovery.Discard(recovery.Application)
 	c.probeAllowance[applicationSpace] = false

@@ -199,7 +199,12 @@ var levels = [3]tls.QUICEncryptionLevel{tls.QUICEncryptionLevelInitial, tls.QUIC
 var packetTypes = [3]wire.PacketType{wire.Initial, wire.Handshake, wire.OneRTT}
 
 type sendItem struct {
-	delivery      *streamItemDelivery
+	delivery *streamItemDelivery
+	// ownDelivery is the storage reserveStreamItem gives delivery: a
+	// full-size stream item has one from the start, and embedding it spares
+	// an allocation per item. A sendItem is never copied, so the pointer
+	// stays good; a split's children share it with their root.
+	ownDelivery   streamItemDelivery
 	frame         wire.Frame
 	queued, acked bool
 	transmitted   bool
@@ -222,6 +227,7 @@ type numberSpace struct {
 	untracked map[uint64]struct{}
 	skip      pnSkipper
 	queue     []*sendItem
+	queueBase []*sendItem // the start of queue's array, for push to reuse
 	// uniformTail is the queue's last item when a priority scan last found
 	// nothing that could outrank its head: one stream's data, none of it a
 	// retransmission. Until the tail changes, which anything appended does,
@@ -270,6 +276,10 @@ type Conn struct {
 	// padFullPackets pads full-size 1-RTT packets to the packet limit, so
 	// they can share a GSO batch's segment size (batch_send.go).
 	padFullPackets bool
+	// protection is the scratch the owner lends packet protection, which
+	// would otherwise allocate per packet sealed or opened: the owner
+	// protects one packet at a time.
+	protection packet.Scratch
 	// lastBaseACK records whether the last base-path packet carried a bundled
 	// ACK, and lastBaseACKSent the key-phase ackSent before it, so a write
 	// rejection that requeues the packet's data can restore both.
@@ -767,7 +777,7 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	if _, ok := f.(wire.DatagramFrame); ok {
 		c.pendingDatagrams++
 	}
-	destination.queue = append(destination.queue, item)
+	destination.push(item)
 	c.countRetire(item)
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
 		switch f.(type) {
@@ -900,7 +910,7 @@ func (c *Conn) discard(space int) {
 			c.queuedBytes -= retireSendItem(item)
 		}
 	}
-	s.queue = nil
+	s.releaseQueue()
 	s.sent, s.untracked = nil, nil
 	if space == initialSpace {
 		c.originalInitialRead = nil
@@ -1070,7 +1080,7 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 	if h.Type == wire.OneRTT {
 		header, plain, pn, err = c.openApplicationPathInto(decode, 0, raw, h.PNOffset, max(s.authenticatedExpected, s.received.Expected()), now)
 	} else {
-		header, plain, pn, err = keys.OpenInto(decode, raw, h.PNOffset, max(s.authenticatedExpected, s.received.Expected()))
+		header, plain, pn, err = keys.OpenIntoScratch(&c.protection, decode, raw, h.PNOffset, max(s.authenticatedExpected, s.received.Expected()))
 	}
 	if err != nil {
 		return true, c.packetOpenFailure(err)
@@ -1592,7 +1602,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			// only numbers that were sent.
 			c.recovery.CheckpointBatch()
 		}
-		out, err := keys.SealInto(c.sealStorage, header, payload, s.nextPN)
+		out, err := keys.SealIntoScratch(&c.protection, c.sealStorage, header, payload, s.nextPN)
 		if err != nil {
 			return nil, c.fail(err)
 		}
@@ -1749,7 +1759,7 @@ func (c *Conn) QueueProbe() error {
 				break
 			}
 			oldest.queued = true
-			s.queue = append(s.queue, oldest)
+			s.appendQueue(oldest)
 			count++
 		}
 		if count > 0 {
@@ -1827,7 +1837,7 @@ func (c *Conn) RotatePeerID() error {
 	}
 	*c.peerIDs = staged
 	c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
-	destination.queue = append(destination.queue, items...)
+	destination.appendQueue(items...)
 	for _, item := range items {
 		c.countRetire(item)
 	}

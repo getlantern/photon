@@ -64,7 +64,7 @@ func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
 				item.queued = true
-				destination.queue = append(destination.queue, item)
+				destination.appendQueue(item)
 			}
 			return false
 		})
@@ -91,8 +91,7 @@ func detachItems(s *numberSpace) []*sendItem {
 		visitSendLeaves(item, func(part *sendItem) bool { add(part); return false })
 	}
 	clear(s.sent)
-	clear(s.queue)
-	s.queue = nil
+	s.releaseQueue()
 	return out
 }
 
@@ -128,5 +127,40 @@ func noteUntracked(s *numberSpace, lost []recovery.Packet) {
 			}
 			s.untracked[packet.Number] = struct{}{}
 		}
+	}
+}
+
+// push appends item to the queue. Items leave from the front by reslicing,
+// so an array is never reused by append and every one would end up garbage:
+// when the queue's array is full and the array it started in has room for
+// twice what's queued, push moves the queue back to that array's start.
+// releaseQueue drops the queue and the array push reuses, so neither keeps
+// a discarded item reachable.
+func (s *numberSpace) releaseQueue() {
+	clear(s.queue)
+	clear(s.queueBase[:cap(s.queueBase)])
+	s.queue, s.queueBase = nil, nil
+}
+
+// appendQueue appends to the queue, moving queueBase to the queue's array
+// when the append reallocates it, so the old array keeps nothing reachable.
+func (s *numberSpace) appendQueue(items ...*sendItem) {
+	before := cap(s.queue)
+	s.queue = append(s.queue, items...)
+	if cap(s.queue) != before {
+		s.queueBase = s.queue[:0]
+	}
+}
+
+func (s *numberSpace) push(item *sendItem) {
+	if n := len(s.queue); n == cap(s.queue) && cap(s.queueBase) > 0 && cap(s.queueBase) >= 2*n {
+		moved := copy(s.queueBase[:n], s.queue)
+		clear(s.queueBase[moved:cap(s.queueBase)])
+		s.queue = s.queueBase[:moved]
+	}
+	before := cap(s.queue)
+	s.queue = append(s.queue, item)
+	if cap(s.queue) != before {
+		s.queueBase = s.queue[:0]
 	}
 }

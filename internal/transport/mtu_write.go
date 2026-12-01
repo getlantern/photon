@@ -134,7 +134,10 @@ type outboundLargeStream struct {
 	item *sendItem
 }
 
-func (c *Conn) outboundLargeStream(id uint64, size int) *outboundLargeStream {
+// outboundLargeStream describes the last packet for a write rejection, in
+// storage when given: a borrowed descriptor's, which lives as long as its
+// Outbound (nextDatagramInto). Otherwise it allocates.
+func (c *Conn) outboundLargeStream(id uint64, size int, storage *outboundLargeStream) *outboundLargeStream {
 	if size <= minimumQUICMTU || c.multipath == nil || c.Closing() {
 		return nil
 	}
@@ -156,10 +159,15 @@ func (c *Conn) outboundLargeStream(id uint64, size int) *outboundLargeStream {
 	}
 	probe := c.lastPathACKProbe(id, number)
 	probe.app, probe.size = app, size
-	return &outboundLargeStream{outboundMTUProbe: probe, item: item}
+	if storage == nil {
+		storage = new(outboundLargeStream)
+	}
+	*storage = outboundLargeStream{outboundMTUProbe: probe, item: item}
+	return storage
 }
 
-func (c *Conn) outboundLargeDatagram(id uint64, size int) *outboundMTUProbe {
+// outboundLargeDatagram is outboundLargeStream for a large DATAGRAM packet.
+func (c *Conn) outboundLargeDatagram(id uint64, size int, storage *outboundMTUProbe) *outboundMTUProbe {
 	if size <= minimumQUICMTU || c.multipath == nil || c.Closing() {
 		return nil
 	}
@@ -173,7 +181,11 @@ func (c *Conn) outboundLargeDatagram(id uint64, size int) *outboundMTUProbe {
 	}
 	probe := c.lastPathACKProbe(id, app.space.nextPN-1)
 	probe.app, probe.size = app, size
-	return &probe
+	if storage == nil {
+		storage = new(outboundMTUProbe)
+	}
+	*storage = probe
+	return storage
 }
 
 // lastPathACKProbe describes the last multipath packet for a write-rejection

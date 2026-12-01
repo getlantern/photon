@@ -18,7 +18,7 @@ import (
 // packets through a client endpoint, as the GSO send pass sees them. Owned,
 // the endpoint is address-aware, as every public one is, so c sends through
 // the path engine on path zero alone (activateBasePath).
-func batchTestPair(t *testing.T, v wire.Version, owned ...bool) (c, peer *Conn, e *ServerEndpoint) {
+func batchTestPair(t testing.TB, v wire.Version, owned ...bool) (c, peer *Conn, e *ServerEndpoint) {
 	t.Helper()
 	p := streamParameters()
 	p.MaxDatagramFrameSize = 65535
