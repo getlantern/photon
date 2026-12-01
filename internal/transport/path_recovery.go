@@ -130,11 +130,17 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 		// Recovery can have discarded a previously lost probe's packet metadata;
 		// the bounded search ledger still permits its authenticated late ACK.
 		for i := 0; i < a.mtu.attempts; i++ {
-			if ack.Acknowledges(a.mtu.numbers[i]) {
-				a.mtu.acknowledged(a.mtu.numbers[i])
+			if n := a.mtu.numbers[i]; ack.Acknowledges(n) {
+				// A larger probe got through: like any large packet
+				// acknowledged, that clears black-hole evidence, even when
+				// recovery had already declared it lost.
+				if a.mtu.acknowledged(n) {
+					a.mtuBlackhole = mtuBlackholeState{floor: max(a.mtuBlackhole.floor, n+1)}
+				}
 				break
 			}
 		}
+		a.blackholeProbeAcknowledged(ack.Acknowledges)
 		a.noteMTULoss(events.Lost)
 		a.observeMTUBlackhole(events.Acked, events.Lost, now)
 		a.updateMTURaise(now)

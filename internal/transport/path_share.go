@@ -47,8 +47,10 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 			}
 			target.space.appendQueue(item)
 			packet, err := c.nextPacketOnPath(dest, now)
-			if err != nil || packet == nil {
-				// The item stays owned by its original queue until a packet is committed.
+			if err != nil || packet == nil || (len(target.space.queue) != 0 && target.space.queue[0] == item) {
+				// The item stays owned by its original queue until a packet
+				// carrying it is committed: a packet that took something else
+				// ahead of it, such as a due MTU probe, leaves it there.
 				clear(target.space.queue)
 				target.space.queue = target.space.queue[:0]
 				return packet, err

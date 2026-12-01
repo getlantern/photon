@@ -590,6 +590,7 @@ func TestMultipathControlFrameBundleStaysWithinMinimumMTU(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.mtu.confirmed = 1452
+	app.mtuNextProbe = now.Add(time.Hour) // this test is about bundling, not probing
 	peer := server.multipath.paths[1].peer
 	f := newTokenOfPacketSize(minimumQUICMTU-2, len(peer.active[peer.current].cid))
 	if err := server.queueFrameOnPath(1, f); err != nil {
@@ -642,6 +643,7 @@ func TestMultipathDatagramBundleStaysWithinMinimumMTU(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.mtu.confirmed = 1452
+	app.mtuNextProbe = now.Add(time.Hour) // this test is about bundling, not probing
 	peer := server.multipath.paths[1].peer
 	// Alone, the packet is 2 bytes short of the minimum MTU: header, the type
 	// byte of a DATAGRAM without a length, payload, AEAD tag.

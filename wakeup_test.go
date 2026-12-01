@@ -19,7 +19,10 @@ import (
 func TestWaitIgnoresOtherConnections(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
 	// Both connections must share one owner, which sharding would not ensure.
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 1})
+	// Path MTU discovery is off on both ends: its probes are A's own
+	// activity, which this test doesn't measure, and on a slow runner they
+	// alone could use up its allowance.
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{ListenerShards: 1, DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +40,7 @@ func TestWaitIgnoresOtherConnections(t *testing.T) {
 		}
 	}()
 	dial := func() (*Conn, *Conn) {
-		c, err := DialAddr(ctx, l.Addr().String(), clientTLS, nil)
+		c, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{DisablePathMTUDiscovery: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +178,9 @@ func newShortHeaderRelay(t *testing.T, server string) *shortHeaderRelay {
 // still routes it there) and not unkeyed ones.
 func TestWaitIgnoresUnauthenticatedDatagrams(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, nil)
+	// Path MTU discovery is off, as in TestWaitIgnoresOtherConnections: its
+	// probes are the connection's own activity, not the corrupt datagrams'.
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +188,7 @@ func TestWaitIgnoresUnauthenticatedDatagrams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	relay := newShortHeaderRelay(t, l.Addr().String())
-	client, err := DialAddr(ctx, relay.conn.LocalAddr().String(), clientTLS, nil)
+	client, err := DialAddr(ctx, relay.conn.LocalAddr().String(), clientTLS, &Config{DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}

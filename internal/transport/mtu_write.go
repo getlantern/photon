@@ -15,6 +15,7 @@ type outboundMTUProbe struct {
 	pathID, number uint64
 	app            *pathApplication
 	size           int
+	confirm        bool   // a black-hole confirmation probe, at the current size
 	ack, ackSent   bool   // a bundled ACK, and the key-phase ackSent before it
 	ackGeneration  uint64 // key generation the packet used
 }
@@ -29,6 +30,9 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 	}
 	app := state.application
 	m := app.mtu
+	if b := &app.mtuBlackhole; m != nil && b.probing && size == m.confirmed && app.space.nextPN == b.probe+1 {
+		return &outboundMTUProbe{idleRevision: c.idleRevision, pathID: id, number: b.probe, app: app, size: size, confirm: true}
+	}
 	if m == nil || !m.pending || m.candidate != size || app.space.nextPN != m.lastNumber+1 {
 		return nil
 	}
@@ -47,11 +51,37 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if out == nil || err == nil {
 		return
 	}
-	if probe := out.mtu; probe != nil && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
+	if probe := out.mtu; probe != nil && probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
+		// The probe's size no longer fits locally. The descriptor, not the
+		// suspicion, decides: an ACK for another large packet may have
+		// cleared the suspicion while this write was in progress, and the
+		// rejection is definitive either way. While that size is still in
+		// use, fall back as an oversized ordinary packet does; if it no
+		// longer is, the probe is simply withdrawn.
+		app := probe.app
+		if app.mtu != nil && app.sent.RejectMTUProbe(probe.number) {
+			if b := &app.mtuBlackhole; b.probing && b.probe == probe.number {
+				b.probing = false
+			}
+			if app.mtu.confirmed >= probe.size {
+				app.resetMTU()
+				app.mtuNeedsValidation = true
+				app.mtu.upper = minimumQUICMTU
+				app.updateMTURaise(now)
+			}
+			out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
+			out.Conn.armPathRecovery(probe.pathID, now)
+			return
+		}
+	}
+	if probe := out.mtu; probe != nil && !probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
 		app := probe.app
 		m := app.mtu
 		if m != nil && m.pending && m.lastNumber == probe.number && m.candidate == probe.size && app.sent.RejectMTUProbe(probe.number) {
 			m.tooLarge(probe.number)
+			// A local rejection is certain and immediate, unlike a loss:
+			// the next, smaller probe need not wait out the spacing.
+			app.mtuNextProbe = now
 			app.updateMTURaise(now)
 			out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
 			out.Conn.armPathRecovery(probe.pathID, now)

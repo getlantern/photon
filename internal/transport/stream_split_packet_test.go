@@ -40,6 +40,7 @@ func TestEncryptedStreamSplitAfterMTUFallback(t *testing.T) {
 			if a.mtu.confirmed != 3000 {
 				t.Fatal("size not authenticated")
 			}
+			a.mtuNextProbe = now.Add(time.Hour) // this test is about splitting, not probing
 			payload := bytes.Repeat([]byte{37}, 2500)
 			c.multipath.paths[0].backup = true
 			streamID, err := c.OpenStream(false)
