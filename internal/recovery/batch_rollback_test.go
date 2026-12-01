@@ -167,3 +167,33 @@ func TestRejectedBatchDoesNotWidenTheLossGap(t *testing.T) {
 		t.Fatal("packet", before, "left the ledger")
 	}
 }
+
+// A batch that takes the path to its tenth ECN probe ends testing. Rejecting
+// it gives the probes back: the path is testing again with its earlier seven,
+// so unsent packets don't spend the probing budget.
+func TestRejectBatchRestoresTheECNProbeBudget(t *testing.T) {
+	r, _ := NewSent(64)
+	r.EnableECN()
+	at := time.Unix(1000, 0)
+	marked := Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0}
+	for range 7 {
+		sendTest(t, r, marked)
+	}
+	before := snapshotSent(r)
+	r.CheckpointBatch()
+	for range 4 {
+		sendTest(t, r, marked)
+	}
+	if r.ecnPath.state != ECNUnknown || r.ecnPath.count != 10 {
+		t.Fatal("the batch didn't end ECN testing:", r.ecnPath.state, r.ecnPath.count)
+	}
+	if !r.RejectBatch(4) {
+		t.Fatal("batch refused")
+	}
+	if got := snapshotSent(r); got != before {
+		t.Fatalf("after rollback %+v, before the batch %+v", got, before)
+	}
+	if r.ecnPath.state != ECNTesting || r.ecnPath.count != 7 {
+		t.Fatal("probe budget not restored:", r.ecnPath.state, r.ecnPath.count)
+	}
+}
