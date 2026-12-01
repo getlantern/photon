@@ -76,13 +76,19 @@ func (f *Flow) SetLimit(limit uint64) error {
 type Receive struct {
 	// mu guards every field: the connection owner pushes data and terminal
 	// state, while the application reads on its own goroutine (ReadWait).
-	mu                            sync.Mutex
-	ready                         chan struct{} // closed when a waiting reader may progress
-	nudgeAt                       uint64        // offset at which a reader asks for stream credit; MaxUint64 disables
-	canceled                      error         // set by Cancel: every later read returns it
-	drainNoted                    bool          // a reader has reported the stream drained
-	read                          uint64        // bytes read (not reset or discarded): window growth samples these
-	buffered                      uint64
+	mu         sync.Mutex
+	ready      chan struct{} // closed when a waiting reader may progress
+	nudgeAt    uint64        // offset at which a reader asks for stream credit; MaxUint64 disables
+	canceled   error         // set by Cancel: every later read returns it
+	drainNoted bool          // a reader has reported the stream drained
+	read       uint64        // bytes read (not reset or discarded): window growth samples these
+	buffered   uint64
+	// inOrder bytes from next are all present, and their bits stay clear:
+	// in-order data, the common case, costs no bitmap work. Bits mark only
+	// outOfOrder bytes beyond them, and never the byte at next+inOrder,
+	// which joins the in-order run as soon as it arrives. buffered is
+	// inOrder+outOfOrder.
+	inOrder, outOfOrder           uint64
 	capacity                      int
 	flow                          *Flow
 	data                          []byte
@@ -330,8 +336,11 @@ func (r *Receive) ensureStorage(span int) {
 	}
 	storage := getRing(size)
 	data, present := storage.data, storage.present
-	if r.buffered != 0 {
-		// Move each run of present bytes whole.
+	if r.inOrder != 0 {
+		copyRing(data, int(r.next%uint64(size)), r.data, int(r.next%uint64(oldSize)), int(r.inOrder))
+	}
+	if r.outOfOrder != 0 {
+		// Move each run of out-of-order bytes whole.
 		start := int(r.next % uint64(oldSize))
 		for word, occupied := range r.present {
 			for occupied != 0 {
@@ -424,36 +433,67 @@ func (r *Receive) pushLocked(offset uint64, data []byte, fin bool) error {
 	}
 	r.ensureStorage(int(offset + uint64(len(data)) - r.next))
 	ringSize := len(r.data)
-	// Inspect only occupied positions, but validate every overlap before
-	// committing either flow accounting or new bytes.
-	index := int(offset % uint64(ringSize))
-	for pos := 0; pos < len(data); {
-		shift := index % 64
-		n := min(len(data)-pos, ringSize-index, 64-shift)
-		mask := receiveMask(shift, n)
-		occupied := r.present[index/64] & mask
-		for occupied != 0 {
-			bit := bits.TrailingZeros64(occupied)
-			if r.data[index+bit-shift] != data[pos+bit-shift] {
-				return ErrDataConflict
-			}
-			occupied &= occupied - 1
+	// Validate every overlap before committing either flow accounting or new
+	// bytes. Below the in-order frontier every byte is present.
+	contig := r.next + r.inOrder
+	if offset < contig {
+		n := int(min(offset+uint64(len(data)), contig) - offset)
+		if !ringEqual(r.data, int(offset%uint64(ringSize)), data[:n]) {
+			return ErrDataConflict
 		}
-		pos, index = pos+n, index+n
-		if index == ringSize {
-			index = 0
+	}
+	from := max(offset, contig)
+	tail := data[min(from-offset, uint64(len(data))):]
+	if r.outOfOrder != 0 {
+		// Beyond it, inspect only occupied positions.
+		index := int(from % uint64(ringSize))
+		for pos := 0; pos < len(tail); {
+			shift := index % 64
+			n := min(len(tail)-pos, ringSize-index, 64-shift)
+			occupied := r.present[index/64] & receiveMask(shift, n)
+			for occupied != 0 {
+				bit := bits.TrailingZeros64(occupied)
+				if r.data[index+bit-shift] != tail[pos+bit-shift] {
+					return ErrDataConflict
+				}
+				occupied &= occupied - 1
+			}
+			pos, index = pos+n, index+n
+			if index == ringSize {
+				index = 0
+			}
 		}
 	}
 	r.commit(end, fin)
-	// Overlaps matched above, so the whole range is copied in at most two
-	// pieces (the ring may wrap), and its bits set a word at a time.
-	index = int(offset % uint64(ringSize))
-	first := min(len(data), ringSize-index)
-	copy(r.data[index:index+first], data[:first])
-	r.buffered += uint64(markPresent(r.present, index, first))
-	if first < len(data) {
-		copy(r.data, data[first:])
-		r.buffered += uint64(markPresent(r.present, 0, len(data)-first))
+	if len(tail) == 0 {
+		return nil
+	}
+	index := int(from % uint64(ringSize))
+	copyRing(r.data, index, tail, 0, len(tail))
+	if from != contig {
+		added := uint64(markRing(r.present, ringSize, index, len(tail)))
+		r.outOfOrder += added
+		r.buffered += added
+		return nil
+	}
+	// The frontier advances over the new bytes, and then over any
+	// out-of-order run they now reach.
+	var already uint64
+	if r.outOfOrder != 0 {
+		already = uint64(clearRing(r.present, ringSize, index, len(tail)))
+		r.outOfOrder -= already
+	}
+	r.inOrder += uint64(len(tail))
+	r.buffered += uint64(len(tail)) - already
+	for r.outOfOrder != 0 {
+		p := int((r.next + r.inOrder) % uint64(ringSize))
+		run := presentRun(r.present, p, ringSize-p)
+		if run == 0 {
+			break
+		}
+		clearPresent(r.present, p, run)
+		r.outOfOrder -= uint64(run)
+		r.inOrder += uint64(run)
 	}
 	return nil
 }
@@ -501,6 +541,10 @@ func (r *Receive) resetAt(final, reliable, code uint64, partial bool) error {
 	if r.buffered == 0 {
 		return nil
 	}
+	if contig := r.next + r.inOrder; contig > r.reliable {
+		r.buffered -= contig - r.reliable
+		r.inOrder -= contig - r.reliable
+	}
 	ringSize := len(r.data)
 	start := int(r.next % uint64(ringSize))
 	for word, occupied := range r.present {
@@ -511,6 +555,7 @@ func (r *Receive) resetAt(final, reliable, code uint64, partial bool) error {
 			if r.next+uint64(distance) >= r.reliable {
 				r.present[word] &^= uint64(1) << uint(bit)
 				r.buffered--
+				r.outOfOrder--
 			}
 			occupied &= occupied - 1
 		}
@@ -534,26 +579,13 @@ func (r *Receive) readLocked(dst []byte) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
 	}
-	n := 0
-	ringSize := len(r.data)
-	index := 0
-	if r.buffered != 0 {
-		index = int(r.next % uint64(ringSize))
-	}
-	for n < len(dst) && r.buffered > 0 {
-		count := presentRun(r.present, index, min(ringSize-index, len(dst)-n))
-		if count == 0 {
-			break
-		}
-		copy(dst[n:n+count], r.data[index:index+count])
-		clearPresent(r.present, index, count)
-		index += count
-		if index == ringSize {
-			index = 0
-		}
-		r.buffered -= uint64(count)
-		r.next += uint64(count)
-		n += count
+	// Only the in-order run is readable, and it needs no bitmap work.
+	n := int(min(uint64(len(dst)), r.inOrder))
+	if n > 0 {
+		copyRing(dst, 0, r.data, int(r.next%uint64(len(r.data))), n)
+		r.inOrder -= uint64(n)
+		r.buffered -= uint64(n)
+		r.next += uint64(n)
 	}
 
 	r.flow.consumed.Add(uint64(n))
@@ -591,6 +623,54 @@ func (r *Receive) discardCompleteLocked() error {
 // receiveMask covers a nonempty span contained within one bitmap word.
 func receiveMask(shift, n int) uint64 {
 	return (^uint64(0) >> uint(64-n)) << uint(shift)
+}
+
+// copyRing copies n bytes from src at srcStart to dst at dstStart, either of
+// which may be a ring (it wraps at its length) or a plain slice (n fits).
+func copyRing(dst []byte, dstStart int, src []byte, srcStart, n int) {
+	for n > 0 {
+		c := min(n, len(dst)-dstStart, len(src)-srcStart)
+		copy(dst[dstStart:dstStart+c], src[srcStart:srcStart+c])
+		dstStart, srcStart, n = dstStart+c, srcStart+c, n-c
+		if dstStart == len(dst) {
+			dstStart = 0
+		}
+		if srcStart == len(src) {
+			srcStart = 0
+		}
+	}
+}
+
+// ringEqual reports whether ring holds b from index, wrapping at its end.
+func ringEqual(ring []byte, index int, b []byte) bool {
+	first := min(len(b), len(ring)-index)
+	return string(ring[index:index+first]) == string(b[:first]) && string(ring[:len(b)-first]) == string(b[first:])
+}
+
+// markRing is markPresent over a ring of size positions, wrapping.
+func markRing(present []uint64, size, index, n int) int {
+	first := min(n, size-index)
+	return markPresent(present, index, first) + markPresent(present, 0, n-first)
+}
+
+// clearRing clears n positions' bits from index in a ring of size
+// positions, wrapping, and returns how many were set.
+func clearRing(present []uint64, size, index, n int) int {
+	first := min(n, size-index)
+	return clearCounted(present, index, first) + clearCounted(present, 0, n-first)
+}
+
+func clearCounted(present []uint64, index, n int) (cleared int) {
+	for n > 0 {
+		shift := index % 64
+		c := min(n, 64-shift)
+		mask := receiveMask(shift, c)
+		w := &present[index/64]
+		cleared += bits.OnesCount64(*w & mask)
+		*w &^= mask
+		index, n = index+c, n-c
+	}
+	return cleared
 }
 
 // markPresent sets the bits of n positions from index, a word at a time,

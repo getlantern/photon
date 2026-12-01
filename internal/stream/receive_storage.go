@@ -59,4 +59,5 @@ func putRing(s *ringStorage) {
 func (r *Receive) releaseStorageLocked() {
 	putRing(r.storage)
 	r.storage, r.data, r.present = nil, nil, nil
+	r.inOrder, r.outOfOrder = 0, 0
 }
