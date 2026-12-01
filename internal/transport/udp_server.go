@@ -308,10 +308,31 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	var scratch *[65535]byte // for raw reception only (largeReads)
 	udp, _ := socket.(*net.UDPConn)
 	controlSocket, _ := socket.(OOBCapablePacketConn)
+	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
+	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
+	batch := newBatchReader(udp)
+	defer batch.release()
 	for {
 		var buffer []byte
 		var pooled *readBuffer
-		if s.largeReads.Load() {
+		var control []byte
+		var n, oobn, flags int
+		var peer netip.AddrPort
+		var err error
+		// Datagrams a batch has already read are handed out even after raw
+		// reception switches reads to the scratch array, or they'd be lost.
+		batched := batch != nil && (batch.pending() || !s.largeReads.Load())
+		if batched {
+			pooled, n, control, flags, peer, err = batch.read()
+			if errors.Is(err, errBatchUnsupported) {
+				batch.release()
+				batch = nil
+				continue
+			}
+			if pooled != nil {
+				buffer = pooled[:]
+			}
+		} else if s.largeReads.Load() {
 			if scratch == nil {
 				scratch = new([65535]byte)
 			}
@@ -320,17 +341,18 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			pooled = udpReadBuffers.Get().(*readBuffer)
 			buffer = pooled[:]
 		}
-		var n, oobn, flags int
-		var peer netip.AddrPort
-		var err error
-		if udp != nil {
+		if batched {
+			// Read by the batch reader above.
+		} else if udp != nil {
 			n, oobn, flags, peer, err = udp.ReadMsgUDPAddrPort(buffer[:], oob[:])
+			control = oob[:oobn]
 		} else {
 			var address net.Addr
 			if controlSocket != nil {
 				var udpAddress *net.UDPAddr
 				n, oobn, flags, udpAddress, err = controlSocket.ReadMsgUDP(buffer[:], oob[:])
 				address = udpAddress
+				control = oob[:max(0, min(oobn, len(oob)))]
 			} else {
 				n, address, err = socket.ReadFrom(buffer[:])
 			}
@@ -355,12 +377,12 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 		// Some platforms return negative lengths when the socket is closed.
 		if err != nil {
-			n, oobn, flags = 0, 0, 0
+			n, flags, control = 0, 0, nil
 		}
 		if udpPayloadTruncated(flags) {
 			n = 0
 		}
-		marking := receivedECN(oob[:oobn], flags)
+		marking := receivedECN(control, flags)
 		owned, data := pooled, buffer[:n]
 		if pooled == nil {
 			// Raw reception: copy out of the scratch array.
