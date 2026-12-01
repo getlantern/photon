@@ -502,3 +502,33 @@ func TestFullPacketPaddingKeepsDatagrams(t *testing.T) {
 		t.Fatal("datagram changed by padding:", len(got), len(payload), err)
 	}
 }
+
+// An ACK-only packet's rollback description records its ACK, as a bundled
+// ACK's does, so a rejected batch whose tail it is owes the ACK again.
+func TestBatchPacketRecordsAnACKOnlyPacket(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			c, peer, e := batchTestPair(t, wire.Version1, owned)
+			now := time.Unix(101, 0)
+			if err := peer.enqueue(applicationSpace, wire.PingFrame{}, 1); err != nil {
+				t.Fatal(err)
+			}
+			b, err := peer.NextDatagram(now)
+			if err != nil || b == nil {
+				t.Fatal("no PING", err)
+			}
+			if err := c.HandleDatagram(b, now); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := batchSpace(c)
+			s.ackPending = true // owe it now, not at the ACK delay
+			out, err := e.NextDatagram(now)
+			if err != nil || out == nil {
+				t.Fatal("no ACK", err)
+			}
+			if p := c.lastBatchPacket(); p.item != nil || !p.ack {
+				t.Fatal("ACK-only packet described as", p)
+			}
+		})
+	}
+}
