@@ -39,6 +39,7 @@ func (c *Conn) selectPublishedQueue(s *numberSpace) bool {
 		if i > 0 {
 			copy(s.queue[1:i+1], s.queue[:i])
 			s.queue[0] = item
+			s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 		}
 		return true
 	}

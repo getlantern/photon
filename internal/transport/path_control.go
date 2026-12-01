@@ -67,6 +67,7 @@ func (c *Conn) queueFrameOnPath(selected uint64, frame wire.Frame) error {
 		}
 		copy(s.queue[index+1:], s.queue[index:len(s.queue)-1])
 		s.queue[index] = item
+		s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	}
 	c.queuedBytes += size
 	return nil

@@ -134,3 +134,40 @@ func FuzzStreamPrioritySelection(f *testing.F) {
 		}
 	})
 }
+
+// A probe that moves a short frame from the queue's tail to its head can
+// bring back the tail a uniform scan remembered; the choice is made afresh,
+// not skipped. Two full packets of a high-priority stream are queued and
+// the scan remembered, a short frame of a lower-priority stream appended,
+// and the PTO probe, which needs a frame under 1200 bytes, takes it.
+func TestProbeReorderClearsTheRememberedTail(t *testing.T) {
+	c, _, _ := batchTestPair(t, wire.Version1, true)
+	app := c.batchPath()
+	s := app.space
+	high, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetStreamPriority(high, 0, false)
+	c.SetStreamPriority(low, 7, false)
+	writeQueued(t, c, high, make([]byte, 2*1392), false)
+	c.prioritizeStreams(s)
+	if s.uniformTail == nil {
+		t.Fatal("a one-stream queue wasn't remembered")
+	}
+	if _, err := c.WriteStream(low, []byte("short"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.queuePathProbe(0); err != nil {
+		t.Fatal(err)
+	}
+	c.prioritizeStreams(s)
+	want, _ := c.prioritizedStreamIndex(s)
+	if frame := s.queue[0].frame.(wire.StreamFrame); frame.StreamID != high || want != 0 {
+		t.Fatal("after the probe's reorder the head is stream", frame.StreamID, "and a fresh scan picks index", want)
+	}
+}

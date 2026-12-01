@@ -224,6 +224,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	s.queue = append(queue, nil)
 	copy(s.queue[1:], s.queue[:len(s.queue)-1])
 	s.queue[0] = chosen
+	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
 	return nil
 }

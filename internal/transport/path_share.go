@@ -56,6 +56,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 			copy(queue.queue[index:], queue.queue[index+1:])
 			queue.queue[len(queue.queue)-1] = nil
 			queue.queue = queue.queue[:len(queue.queue)-1]
+			queue.uniformTail, target.space.uniformTail = nil, nil // reordered: choose afresh (prioritizeStreams)
 			return packet, nil
 		}
 	}

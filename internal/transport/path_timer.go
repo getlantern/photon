@@ -153,5 +153,6 @@ func (c *Conn) queuePathProbe(id uint64) error {
 	queue[0] = chosen
 	chosen.queued = true
 	app.space.queue = queue
+	app.space.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	return nil
 }

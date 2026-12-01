@@ -226,7 +226,9 @@ type numberSpace struct {
 	// nothing that could outrank its head: one stream's data, none of it a
 	// retransmission. Until the tail changes, which anything appended does,
 	// the head stays the right choice and the scan is skipped (it would cost
-	// a pass over up to maxQueuedFrames items per packet).
+	// a pass over up to maxQueuedFrames items per packet). Anything that
+	// reorders or rebuilds the queue, rather than appending or popping its
+	// head, must clear it: a reorder can bring the remembered tail back.
 	uniformTail           *sendItem
 	ackPending, discarded bool
 	unackedEliciting      int       // ack-eliciting packets since the last ACK
