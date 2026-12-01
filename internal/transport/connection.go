@@ -219,9 +219,15 @@ type numberSpace struct {
 	// tracks (declared lost, or abandoned on a path change), kept so a late
 	// ACK can still mark their items delivered. ACK processing visits these
 	// and the packets recovery reports newly acknowledged, never all of sent.
-	untracked             map[uint64]struct{}
-	skip                  pnSkipper
-	queue                 []*sendItem
+	untracked map[uint64]struct{}
+	skip      pnSkipper
+	queue     []*sendItem
+	// uniformTail is the queue's last item when a priority scan last found
+	// nothing that could outrank its head: one stream's data, none of it a
+	// retransmission. Until the tail changes, which anything appended does,
+	// the head stays the right choice and the scan is skipped (it would cost
+	// a pass over up to maxQueuedFrames items per packet).
+	uniformTail           *sendItem
 	ackPending, discarded bool
 	unackedEliciting      int       // ack-eliciting packets since the last ACK
 	ackDueAt              time.Time // when a delayed ACK must be sent; zero if none

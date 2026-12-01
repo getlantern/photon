@@ -91,7 +91,7 @@ func FuzzStreamPrioritySelection(f *testing.F) {
 				c.SetStreamPriority(id, int8(data[round%len(data)]), round%2 == 0)
 			}
 			expected := referencePriorityIndex(c, q)
-			if got := c.prioritizedStreamIndex(q); got != expected {
+			if got, _ := c.prioritizedStreamIndex(q); got != expected {
 				t.Fatalf("selected %d, want %d", got, expected)
 			}
 			before := append([]*sendItem(nil), q.queue...)
@@ -122,6 +122,15 @@ func FuzzStreamPrioritySelection(f *testing.F) {
 				c.commitStreamPriority(q.queue[0])
 			}
 			q.queue = q.queue[1:]
+			// Now and then something is appended, a retransmission or
+			// another stream's data, which a remembered choice must see.
+			if b := data[round%len(data)]; b%5 == 0 && round < 4*len(data) {
+				id := uint64(b>>4&3) * 4
+				if c.streams.objects[id] == nil {
+					c.streams.objects[id] = &streamState{send: &stream.Send{}, priority: streamPriority{3, true}}
+				}
+				q.queue = append(q.queue, &sendItem{queued: true, transmitted: b&8 != 0, frame: wire.StreamFrame{StreamID: id, Data: []byte{b}}})
+			}
 		}
 	})
 }

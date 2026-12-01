@@ -23,7 +23,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 		}
 		state := p.paths[source]
 		queue := state.application.space
-		preferred := c.prioritizedStreamIndex(queue)
+		preferred, _ := c.prioritizedStreamIndex(queue)
 		for offset := 0; offset < len(queue.queue); offset++ {
 			index := offset
 			if preferred >= 0 {
