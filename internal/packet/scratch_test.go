@@ -42,10 +42,13 @@ func TestScratchReuse(t *testing.T) {
 				if err != nil || !bytes.Equal(got, want) {
 					t.Fatal("packet", pn, "sealed differently with reused scratch", err)
 				}
-				if pathID != 0 {
-					continue // OpenIntoScratch covers path zero
+				var gotHeader, gotPayload []byte
+				var gotPN uint64
+				if pathID == 0 {
+					gotHeader, gotPayload, gotPN, err = k.OpenIntoScratch(&scratch, decode, got, 1, pn)
+				} else {
+					gotHeader, gotPayload, gotPN, err = k.OpenPathIntoScratch(&scratch, decode, got, 1, pn, pathID)
 				}
-				gotHeader, gotPayload, gotPN, err := k.OpenIntoScratch(&scratch, decode, got, 1, pn)
 				if err != nil || gotPN != pn || !bytes.Equal(gotHeader, header) || !bytes.Equal(gotPayload, payload) {
 					t.Fatal("packet", pn, "opened wrongly with reused scratch", err)
 				}
