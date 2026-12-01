@@ -63,16 +63,23 @@ func newBatchReader(socket *net.UDPConn) *batchReader {
 
 // recvmmsg is the RawConn.Read callback: false asks the poller to wait.
 func (b *batchReader) recvmmsg(fd uintptr) bool {
-	r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
-	switch errno {
-	case 0:
-		b.got = int(r)
-	case unix.EAGAIN, unix.EINTR:
-		return false // nothing queued, or interrupted: wait in the poller
-	default:
-		b.callErr = errno
+	for {
+		r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
+		switch errno {
+		case 0:
+			b.got = int(r)
+		case unix.EINTR:
+			// Interrupted, maybe with datagrams still queued: try again, as
+			// the net package does. Waiting in the edge-triggered poller
+			// instead could stall until new traffic arrived.
+			continue
+		case unix.EAGAIN:
+			return false // nothing queued: wait in the poller
+		default:
+			b.callErr = errno
+		}
+		return true
 	}
-	return true
 }
 
 // errBatchUnsupported reports a kernel without recvmmsg: the caller falls
