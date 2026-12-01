@@ -102,6 +102,7 @@ type Sent struct {
 	spaces        [3]packetSpace
 	BytesInFlight uint64
 	capacity      int
+	batch         batchCheckpoint // the application space before a GSO batch (batch_rollback.go)
 }
 
 func NewSent(capacity int) (*Sent, error) {
