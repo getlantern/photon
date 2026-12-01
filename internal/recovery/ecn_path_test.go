@@ -436,3 +436,43 @@ func TestECNOldPathAllowanceNotDrainedByCE(t *testing.T) {
 		t.Fatal("the old packet's ECT validated a remarking new path")
 	}
 }
+
+// Freeing a probe resumes ECN testing only if a full test flight is what
+// stopped it: once the testing deadline has passed, a forgotten probe (a
+// rejected write, say) leaves testing over, and no more packets are marked.
+func TestForgottenProbeAfterTheTestingDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		probes  int
+		expire  bool
+		resumed bool
+	}{
+		{"a full flight", 10, false, true},
+		{"the deadline, one probe", 1, true, false},
+		{"the deadline, some probes", 4, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := NewSent(64)
+			r.EnableECN()
+			at := time.Unix(1000, 0)
+			for range tc.probes {
+				sendTest(t, r, Packet{SentAt: at, Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0})
+			}
+			if tc.expire {
+				if r.ECNMarkingAt(Application, r.ecnTestUntil) != NotECT {
+					t.Fatal("still marking at the deadline")
+				}
+			}
+			if r.ecnPath.state != ECNUnknown {
+				t.Fatal("testing didn't stop:", r.ecnPath.state)
+			}
+			r.ecnPath.forget(Application, r.spaces[Application].next-1)
+			if resumed := r.ecnPath.state == ECNTesting; resumed != tc.resumed {
+				t.Fatal("testing resumed:", resumed)
+			}
+			if !tc.resumed && r.ECNMarkingAt(Application, r.ecnTestUntil.Add(time.Second)) != NotECT {
+				t.Fatal("marking after the deadline")
+			}
+		})
+	}
+}

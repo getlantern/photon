@@ -22,6 +22,9 @@ type ECNPath struct {
 	state  ECNPathState
 	probes [10]ecnProbe
 	count  int
+	// expired: testing ended at its deadline (endTesting), not because the
+	// probes ran out, so freeing a probe mustn't resume it.
+	expired bool
 }
 
 type ecnProbe struct {
@@ -163,7 +166,11 @@ func (p *ECNPath) forget(space Space, number uint64) {
 			copy(p.probes[i:], p.probes[i+1:p.count])
 			p.count--
 			p.probes[p.count] = ecnProbe{}
-			p.state = ECNTesting
+			// A full test flight stopped testing, and this frees a probe:
+			// resume. A deadline that stopped it still stands.
+			if !p.expired {
+				p.state = ECNTesting
+			}
 			return
 		}
 	}
@@ -176,5 +183,6 @@ func (p *ECNPath) endTesting() {
 		return
 	}
 	p.state = ECNUnknown
+	p.expired = true
 	p.Lost(Space(255), 0)
 }
