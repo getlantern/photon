@@ -55,7 +55,12 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	}
 	first.Conn.padFullPackets = true
 	storage := batchStorage.Get().(*batchBuffers)
-	defer batchStorage.Put(storage)
+	defer func() {
+		// The descriptors point at send items: let them go with their
+		// connection, not live on in the pool.
+		clear(storage.packets[:])
+		batchStorage.Put(storage)
+	}()
 	segment := len(first.Data)
 	batch, packets, err := s.endpoint.extendBatch(first, limit, packetStorage, storage.data[:0], storage.packets[:0], now)
 	if len(packets) == 1 {

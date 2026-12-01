@@ -144,6 +144,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 			return nil, nil
 		}
 	}
+	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || f.Type() == 0x1a || f.Type() == 0x1b) {
+		return c.declineForBatch() // probes and responses are sent alone
+	}
 	if frame, ok := f.(wire.StreamFrame); ok && len(frame.Data) > app.streamPayloadLimit() {
 		if err := c.splitQueuedStream(s, 0, portableStreamPayload); err != nil {
 			return nil, c.fail(err)
@@ -168,6 +171,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	pn := s.nextPacketNumber()
 	if pn >= wire.MaxVarint {
 		return nil, c.exhaustPacketNumbers()
+	}
+	if c.batch.open && pn != s.nextPN {
+		return c.declineForBatch() // a skip would put an unsent number in the batch
 	}
 	// A blocked response, by the ledger or congestion, must not suppress non-congestion-controlled ACKs.
 	fallbackACK := func() ([]byte, error) {
@@ -219,6 +225,12 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		payload = append(payload, make([]byte, 1200-size)...)
 		size = 1200
 	}
+	if limit := app.packetPayloadLimit(); c.padFullPackets && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
+		payload, size = padFullPacket(payload, size, limit)
+	}
+	if c.batch.open && size > c.batch.segment {
+		return c.declineForBatch()
+	}
 	// Only probes may use recovery's headroom beyond maxSentPackets.
 	if !app.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, inFlight, probe) || !app.sent.CanRecord(recovery.Application, inFlight) || inFlight && !probe && app.sent.Outstanding(recovery.Application) >= maxSentPackets {
 		return fallbackACK()
@@ -234,8 +246,16 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		app.routeBlocked = true
 		return nil, nil
 	}
+	if c.batch.open && app.sent.ECNMarkingAt(recovery.Application, now) != c.batch.ecn {
+		return c.declineForBatch() // one control message marks every segment
+	}
 	if err := commitPacketNumber(s, app.sent, pn); err != nil {
 		return nil, c.fail(err)
+	}
+	if !c.batch.open {
+		// After the skip above, so a batch opened by this packet holds only
+		// numbers that were sent.
+		app.sent.CheckpointBatch()
 	}
 	out, err := keys.SealPathInto(c.sealStorage, header, payload, pn, uint32(id))
 	if err != nil {
@@ -270,7 +290,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	peer.used = true
 	state.peer.active[state.peer.current] = peer
 	c.noteKeyPhaseACK(f)
-	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled, c.applicationKeys.ackSent, id, pn, c.applicationKeys.generation
+	_, ackOnly := f.(wire.AckFrame)
+	// The ACK an ACK-only packet carries is owed again if a write rejects it,
+	// just as a bundled one is.
+	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled || ackOnly, c.applicationKeys.ackSent, id, pn, c.applicationKeys.generation
+	c.lastPathACK.batchable = mtuSize == 0 && !response && !reservedResponse && f.Type() != 0x1a && f.Type() != 0x1b
 	if bundled {
 		ackApp.space.clearACK()
 		c.noteKeyPhaseACKLargest(ackPath, bundledLargest)

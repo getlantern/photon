@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -26,6 +28,18 @@ const maxBatchBytes = 20 << 10
 // for a batch rather than a system call per packet.
 const fullPacketSlack = minimumQUICMTU - portableStreamPayload
 
+// padFullPacket pads a packet of size to limit. The PADDING goes ahead of
+// the frames: a last DATAGRAM or STREAM frame without a length field runs to
+// the end of the packet. A short header has no length field either, so it
+// stays as it is.
+func padFullPacket(payload []byte, size, limit int) ([]byte, int) {
+	pad, frames := limit-size, len(payload)
+	payload = slices.Grow(payload, pad)[:frames+pad]
+	copy(payload[pad:], payload[:frames])
+	clear(payload[:pad])
+	return payload, limit
+}
+
 // batchConstraint is what a packet must meet to join the open batch: at
 // most the segment size (shorter only as the batch's last), the batch's ECN
 // marking, in the application space with no packet-number skip due, and not
@@ -45,7 +59,7 @@ func (c *Conn) declineForBatch() ([]byte, error) {
 
 // batchPacket is what rolling back one packet of a batch needs: its number,
 // the item it carried (nil for a DATAGRAM, an ACK or nothing retransmittable),
-// and the ACK it bundled.
+// and the ACK it carried, bundled or alone.
 type batchPacket struct {
 	number        uint64
 	item          *sendItem
@@ -53,40 +67,84 @@ type batchPacket struct {
 	ackGeneration uint64
 }
 
-// lastBatchPacket describes the base-path packet just built.
+// batchPath is the path zero application state of a connection that sends
+// through the path engine with one path, as every connection of an
+// address-aware endpoint does once confirmed (activateBasePath), or nil.
+func (c *Conn) batchPath() *pathApplication {
+	if c.multipath == nil || !c.multipath.baseOnly {
+		return nil
+	}
+	state := c.multipath.paths[0]
+	if state == nil || state.application == nil {
+		return nil
+	}
+	return state.application
+}
+
+// lastBatchPacket describes the packet just built.
 func (c *Conn) lastBatchPacket() batchPacket {
+	if app := c.batchPath(); app != nil {
+		number := app.space.nextPN - 1
+		last := c.lastPathACK
+		p := batchPacket{number: number, item: app.space.sent[number]}
+		if last.pathID == 0 && last.number == number {
+			p.ack, p.ackSent, p.ackGeneration = last.bundled, last.ackSent, last.generation
+		}
+		return p
+	}
 	s := &c.spaces[applicationSpace]
 	number := s.nextPN - 1
 	return batchPacket{number: number, item: s.sent[number], ack: c.lastBaseACK, ackSent: c.lastBaseACKSent, ackGeneration: c.lastBaseACKGeneration}
 }
 
-// batchable reports whether out may open a batch: a confirmed base-path
-// connection's 1-RTT packet, written directly by the owner on the
-// connection's primary path, that isn't a probe of any kind.
+// batchable reports whether out may open a batch: a confirmed connection's
+// ordinary 1-RTT packet on its only path, written directly by the owner,
+// that isn't a probe or response of any kind.
 func (e *ServerEndpoint) batchable(out *Outbound) bool {
 	c := out.Conn
-	return c != nil && out.mtu == nil && out.migration == nil && out.large == nil && out.datagram == nil &&
-		c.multipath == nil && c.confirmed && !c.Closing() && c.pendingWrite == nil &&
-		c.lastBaseBatchable && c.baseMTUChallenge == nil && !c.baseMTUNeedsValidation &&
-		e.onPrimaryPath(c, out)
+	if c == nil || out.mtu != nil || out.migration != nil || !c.confirmed || c.Closing() || c.pendingWrite != nil || !e.onPrimaryPath(c, out) {
+		return false
+	}
+	if c.multipath == nil {
+		return out.large == nil && out.datagram == nil && c.lastBaseBatchable && c.baseMTUChallenge == nil && !c.baseMTUNeedsValidation
+	}
+	app := c.batchPath()
+	last := c.lastPathACK
+	return app != nil && app.network != nil && *app.network == (pathTuple{out.Local, out.Peer}) && last.batchable && last.pathID == 0 && last.number+1 == app.space.nextPN &&
+		app.mtuChallenge == nil && !app.mtuNeedsValidation && !app.migrating()
+}
+
+// migrating reports whether the path has a migration under way, whose
+// probes and switch a batch mustn't straddle.
+func (a *pathApplication) migrating() bool {
+	return a.localMigration != nil || (a.migration != nil && a.migration.candidate != nil)
 }
 
 // onPrimaryPath reports whether out is on the path c's packets take: for a
-// connection a network owner routes (every connection of an address-aware
-// endpoint), the owner's primary path, with no foreign writer attached that
-// could route a packet elsewhere.
+// connection a network owner routes, the owner's primary path, with no
+// foreign writer attached that could route a packet elsewhere.
 func (e *ServerEndpoint) onPrimaryPath(c *Conn, out *Outbound) bool {
 	owner := e.networks[c]
 	if owner == nil {
 		return true
 	}
-	return len(e.foreignWriters[c]) == 0 && owner.primary.local == out.Local && owner.primary.remote == out.Peer
+	if len(e.foreignWriters[c]) != 0 {
+		return false
+	}
+	if app := c.batchPath(); app != nil {
+		return app.network != nil && app.network.local == out.Local && app.network.remote == out.Peer
+	}
+	return owner.primary.local == out.Local && owner.primary.remote == out.Peer
 }
 
 // nextBatchPacket asks c, and only c, for a packet to join the batch first
 // opened. Nil means c has none ready or declined one that couldn't join.
 func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time, storage []byte) ([]byte, error) {
 	if c.closed || c.pendingWrite != nil || !e.onPrimaryPath(c, first) {
+		return nil, nil
+	}
+	app := c.batchPath()
+	if c.multipath != nil && (app == nil || app.migrating()) {
 		return nil, nil
 	}
 	e.refreshForwardPublication(c)
@@ -98,7 +156,21 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 		}
 	}
 	c.sealStorage = storage
-	data, err := c.NextDatagram(now)
+	var data []byte
+	var err error
+	if app != nil {
+		var id uint64
+		var tuple pathTuple
+		id, tuple, data, err = c.nextBoundMultipathPacket(now)
+		if err == nil && data != nil && (id != 0 || tuple != *app.network) {
+			// Unreachable while the path is alone and not migrating, which
+			// was checked above; the packet is committed, so fail loudly.
+			err = c.fail(errors.New("quic: a GSO batch's packet left its path"))
+			data = nil
+		}
+	} else {
+		data, err = c.NextDatagram(now)
+	}
 	c.sealStorage = nil
 	if syncErr := e.syncAt(c, now); syncErr != nil {
 		return nil, syncErr
@@ -136,14 +208,25 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 }
 
 // rejectBatch rolls back a batch that a write rejected with EMSGSIZE, as
-// HandleWriteError's baseLarge case rolls back one packet: every packet is
-// cancelled in recovery, its retransmittable frames are queued again and
-// its DATAGRAM frames dropped, bundled ACKs are owed again, and the path
-// falls back to the minimum size and validates it. It reports false, having
-// changed nothing, unless packets are exactly the application space's latest.
+// HandleWriteError rolls back one packet (its baseLarge case on the base
+// path, its large case on path zero): every packet is cancelled in
+// recovery, its retransmittable frames are queued again and its DATAGRAM
+// frames dropped, carried ACKs are owed again, and the path falls back to
+// the minimum size and validates it. It reports false, having changed
+// nothing, unless packets are exactly the application space's latest.
 func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int, idleBefore idleActivity, idleRevision uint64, now time.Time) bool {
-	s := &c.spaces[applicationSpace]
-	if c.multipath != nil || len(packets) == 0 || segment <= minimumQUICMTU || s.nextPN != packets[len(packets)-1].number+1 {
+	if len(packets) == 0 || segment <= minimumQUICMTU {
+		return false
+	}
+	app := c.batchPath()
+	if c.multipath != nil && (app == nil || app.mtu == nil) {
+		return false
+	}
+	s, sent := &c.spaces[applicationSpace], c.recovery
+	if app != nil {
+		s, sent = app.space, app.sent
+	}
+	if s.nextPN != packets[len(packets)-1].number+1 {
 		return false
 	}
 	for _, p := range packets {
@@ -151,7 +234,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 			return false
 		}
 	}
-	if !c.recovery.RejectBatch(len(packets)) {
+	if !sent.RejectBatch(len(packets)) {
 		return false
 	}
 	lost := make([]recovery.Packet, 0, len(packets))
@@ -160,7 +243,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 			lost = append(lost, recovery.Packet{Number: p.number})
 		}
 	}
-	c.queueLost(applicationSpace, lost)
+	queueLostItems(s, s, lost)
 	for _, p := range lost {
 		delete(s.sent, p.Number)
 		delete(s.untracked, p.Number)
@@ -170,9 +253,17 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 			c.restoreBundledACK(s, p.ackSent, p.ackGeneration)
 		}
 	}
+	c.restoreIdleActivity(idleBefore, idleRevision)
+	if app != nil {
+		app.resetMTU()
+		app.mtuNeedsValidation = true
+		app.mtu.upper = minimumQUICMTU
+		app.updateMTURaise(now)
+		c.armPathRecovery(0, now)
+		return true
+	}
 	c.basePacketLimit, c.baseMTUNeedsValidation = minimumQUICMTU, true
 	c.baseMTUFallbackAt = now
-	c.restoreIdleActivity(idleBefore, idleRevision)
 	c.retirePathChallenges()
 	c.validation = pathValidation{}
 	if err := c.ValidatePath(); err != nil {

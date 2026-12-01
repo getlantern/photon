@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -271,7 +270,8 @@ type Conn struct {
 	// lastPathACK is lastBaseACK for the last multipath packet sent: its path
 	// and packet number, and whether it carried a bundled ACK.
 	lastPathACK struct {
-		bundled, ackSent           bool
+		bundled, ackSent           bool // bundled: the packet carried an ACK
+		batchable                  bool // the packet may open or join a GSO batch
 		pathID, number, generation uint64
 	}
 
@@ -1546,14 +1546,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
 		if c.padFullPackets && space == applicationSpace && !early && size < packetLimit && size >= packetLimit-fullPacketSlack {
-			// PADDING goes ahead of the frames: a last DATAGRAM or STREAM
-			// frame without a length field runs to the end of the packet.
-			// A short header has no length field either, so it stays.
-			pad, frames := packetLimit-size, len(payload)
-			payload = slices.Grow(payload, pad)[:frames+pad]
-			copy(payload[pad:], payload[:frames])
-			clear(payload[:pad])
-			size = packetLimit
+			payload, size = padFullPacket(payload, size, packetLimit)
 		}
 		if c.batch.open && size > c.batch.segment {
 			return c.declineForBatch()
@@ -1624,7 +1617,10 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			c.lastBaseBatchable = false
 		}
 		_, c.lastBaseDatagram = f.(wire.DatagramFrame)
-		c.lastBaseACK, c.lastBaseACKSent, c.lastBaseACKGeneration = bundled, c.applicationKeys.ackSent, c.applicationKeys.generation
+		_, ackOnly := f.(wire.AckFrame)
+		// The ACK an ACK-only packet carries is owed again if a write
+		// rejects it, just as a bundled one is.
+		c.lastBaseACK, c.lastBaseACKSent, c.lastBaseACKGeneration = bundled || ackOnly, c.applicationKeys.ackSent, c.applicationKeys.generation
 		c.datagramECN = marking
 		c.datagramECNCommit = ecnCommit{c.recovery, recovery.Space(space), s.nextPN}
 		if space == applicationSpace && !early {
