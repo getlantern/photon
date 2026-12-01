@@ -180,14 +180,51 @@ func (c *Conn) prioritizeStreams(s *numberSpace) {
 	if s.uniformTail == tail && !tail.transmitted && !s.queue[0].acked {
 		return
 	}
+	// A bulk sender appends to a uniform queue between nearly every packet;
+	// rescanning all of it each time cost O(queue) per packet. If only that
+	// stream's unsent data was appended, the queue is still uniform.
+	if s.uniformTail != nil && !s.queue[0].acked && s.uniformAppended() {
+		s.uniformTail = tail
+		return
+	}
 	index, uniform := c.prioritizedStreamIndex(s)
 	if index >= 0 {
 		moveQueueHead(s, index)
 	}
 	s.uniformTail = nil
 	if uniform {
-		s.uniformTail = tail
+		for _, item := range s.queue {
+			if frame, ok := item.frame.(wire.StreamFrame); ok && !item.acked {
+				s.uniformTail, s.uniformStream = tail, frame.StreamID
+				break
+			}
+		}
 	}
+}
+
+// uniformAppended reports whether what was queued after the remembered
+// uniform tail leaves the queue uniform: unsent data of the same stream, or
+// what the priority scan skips (acknowledged items, other frames). A lost
+// item is requeued at the end as transmitted, and a tail that has left the
+// queue can't anchor the check, so both send it back to a full scan.
+func (s *numberSpace) uniformAppended() bool {
+	for i := len(s.queue) - 1; i >= 0; i-- {
+		item := s.queue[i]
+		if item == s.uniformTail {
+			return !item.transmitted
+		}
+		if item.acked {
+			continue
+		}
+		frame, ok := item.frame.(wire.StreamFrame)
+		if !ok {
+			continue
+		}
+		if item.transmitted || frame.StreamID != s.uniformStream {
+			return false
+		}
+	}
+	return false
 }
 
 // prioritizedStreamIndex also reports whether the queue holds one stream's

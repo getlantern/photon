@@ -236,6 +236,7 @@ type numberSpace struct {
 	// reorders or rebuilds the queue, rather than appending or popping its
 	// head, must clear it: a reorder can bring the remembered tail back.
 	uniformTail           *sendItem
+	uniformStream         uint64 // the stream a uniform queue's data belongs to
 	ackPending, discarded bool
 	unackedEliciting      int       // ack-eliciting packets since the last ACK
 	elicitingReceived     int       // ack-eliciting packets received, up to ackDecimationAfter
