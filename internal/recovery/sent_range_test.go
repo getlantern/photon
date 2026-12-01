@@ -204,3 +204,49 @@ func TestCancelSentRangeRespectsCapacity(t *testing.T) {
 		t.Fatal("a refusal changed state")
 	}
 }
+
+// Cancelling a packet already declared lost removes what loss left behind:
+// its ECN evidence and its lost history record, so it counts neither in ECN
+// totals nor toward persistent congestion.
+func TestCancelSentRangeClearsALostPacketsRecords(t *testing.T) {
+	r, _ := NewSent(64)
+	r.EnableECN()
+	at := time.Unix(1000, 0)
+	for range 6 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
+	}
+	// Acknowledge 4: 0 and 1 are declared lost, three packets behind.
+	ev, err := r.OnACK(Application, ack(4, 4), at.Add(time.Millisecond), 0, 0, true)
+	if err != nil || len(ev.Lost) != 2 {
+		t.Fatal("setup:", len(ev.Lost), err)
+	}
+	s := &r.spaces[Application]
+	if _, kept := s.ecnPending[0]; !kept || r.history.lookup(transmissionID{Application, 0}) == nil || !setHas(&r.history.lostSet[Application], 0) {
+		t.Fatal("setup: a lost packet's records weren't kept")
+	}
+	ect0 := s.ecnSent[ECT0.index()]
+	if !r.CancelSentRange(0, 2) {
+		t.Fatal("refused")
+	}
+	for pn := uint64(0); pn < 2; pn++ {
+		if _, kept := s.ecnPending[pn]; kept || setHas(&s.ecnLost, pn) {
+			t.Fatal("packet", pn, "kept its ECN evidence")
+		}
+		if r.history.lookup(transmissionID{Application, pn}) != nil || setHas(&r.history.lostSet[Application], pn) {
+			t.Fatal("packet", pn, "kept its lost history record")
+		}
+	}
+	if s.ecnSent[ECT0.index()] != ect0-2 {
+		t.Fatal("ECT(0) sent", s.ecnSent[ECT0.index()], "want", ect0-2)
+	}
+}
+
+// setHas reports whether set holds pn.
+func setHas(set *numberSet, pn uint64) bool {
+	found := false
+	set.covered(ack(pn, pn), func(n uint64) bool {
+		found = found || n == pn
+		return true
+	})
+	return found
+}

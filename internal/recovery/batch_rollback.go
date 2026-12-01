@@ -148,16 +148,20 @@ func (r *Sent) cancelRange(first, end uint64) {
 	s.rejected.add(first, end-1)
 	for pn := end; pn > first; {
 		pn--
-		p, tracked := s.ledger.packet(pn)
-		if !tracked {
-			continue
-		}
+		// A packet declared lost has left the ledger but keeps its ECN
+		// evidence and its lost history record: those go too, or the
+		// cancelled packet would still count in ECN totals and toward
+		// persistent congestion.
 		if marking, ok := s.ecnPending[pn]; ok {
 			s.ecnSent[marking.marking.index()]--
 			r.ecnPath.forget(Application, pn)
 			delete(s.ecnPending, pn)
+			s.ecnLost.remove(pn)
+			s.ecnDropped.remove(pn)
 		}
-		r.remove(s, p)
+		if p, tracked := s.ledger.packet(pn); tracked {
+			r.remove(s, p)
+		}
 		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
 			r.history.forget(e)
 		}
