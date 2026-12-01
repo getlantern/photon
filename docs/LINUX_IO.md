@@ -47,7 +47,7 @@ The `syscall.RawConn` is the only Linux-specific dependency. The `SYS_RECVMMSG` 
 - the same connection, path and packet-number space, with no packet built in that space between them, so a batch is always the space's latest packets (this is what makes rolling the batch back possible, below);
 - the same socket (`Outbound.Local`), peer and ECN marking (one `IP_TOS` control message covers every segment);
 - every segment the same size, except that the last may be shorter;
-- no more than 20 KiB, matching quic-go's batch, or 64 segments, the kernel's limit.
+- no more than 63 KiB (open question 1), or 64 segments, the kernel's limit.
 
 **The batch invariant.** A batch is the latest packets of its packet-number space, with nothing committed in that space after them, until it is written and its errors are handled. Rollback depends on it, so three rules keep it:
 - **Eligibility before commitment.** `nextDatagramInto` returns a packet already committed to recovery, so an incompatible packet would advance the space past the batch. The send pass instead passes the batch's constraints with its request: path, space, segment size and ECN marking. The connection builds a packet only if it can meet them: exactly the segment size, or shorter as the batch's last. Otherwise it declines without committing anything, and the send pass writes the batch and then asks again without constraints.
@@ -129,7 +129,11 @@ A server whose send pass alternates between many peers may form short GSO batche
 
 ## Open questions
 
-1. **Batch size.** 20 KiB matches quic-go and bounds the latency a burst adds. 64 KiB, the kernel's limit, halves the system calls again for bulk senders.
+1. **Batch size.** Settled at 63 KiB, just under the kernel's limit. On a c-4 droplet against 20 KiB, it took the 100-connection row from 123–134 to 144–146 MB/s, and left Bulk (103–107 MB/s) and RPC unchanged. Batches averaged 20–23 packets rather than 12. Two other changes measured no gain, so they weren't kept:
+   - topping a stream's short tail frame up with the next write, so a write boundary doesn't end a batch;
+   - quic-go's pacing bursts: waking at least 1 ms apart rather than for each packet's worth of tokens.
+
+   Batch size isn't what holds photon back now. A Bulk CPU profile puts receives at 9% and sends at 8%; the rest is the engine's work per packet, from frame parsing and stream prioritisation to per-packet path bookkeeping and map iteration.
 2. **Burst fairness.** A burst of one batch per connection per visit is proposed. Servers with many busy connections may want a smaller burst, or `sendmmsg`.
 3. **The `recvmmsg` batch.** quic-go uses 8. A larger batch saves system calls under load and costs buffers held per reader.
 4. **A switch.** An environment variable alone, as quic-go has, or also a `Config` field to turn GSO off, for debugging or for paths where segmentation misbehaves.

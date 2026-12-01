@@ -15,9 +15,12 @@ import (
 // and its errors handled, so a rejected batch can be rolled back whole
 // (recovery.Sent.RejectBatch).
 
-// maxBatchBytes bounds a batch, as quic-go does: the latency a burst adds,
-// and the owner's batch buffer.
-const maxBatchBytes = 20 << 10
+// maxBatchBytes bounds a batch, and so the latency a burst adds and the
+// pooled batch buffer. It stays under the kernel's 64 KiB limit on one
+// segmented send, with room for the IP and UDP headers. On a c-4 droplet it
+// carried the 100-connection scoreboard row about 10% beyond quic-go's
+// 20 KiB, and left Bulk and RPC as they were (docs/LINUX_IO.md).
+const maxBatchBytes = 63 << 10
 
 // fullPacketSlack is the space a full-size packet may leave unused: stream
 // data is queued in pieces sized for the largest headers a packet could
