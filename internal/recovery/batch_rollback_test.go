@@ -13,6 +13,8 @@ type sentSnapshot struct {
 	eliciting         int
 	packets           int
 	ecnSent           [2]uint64
+	ecnPending        int
+	ecnPath           ECNPath
 	history           int
 	lastEliciting     time.Time
 	previousEliciting time.Time
@@ -20,7 +22,7 @@ type sentSnapshot struct {
 
 func snapshotSent(r *Sent) sentSnapshot {
 	s := &r.spaces[Application]
-	return sentSnapshot{r.BytesInFlight, s.eliciting, len(s.packets), s.ecnSent, len(r.history.index), s.lastEliciting, s.previousEliciting}
+	return sentSnapshot{r.BytesInFlight, s.eliciting, len(s.packets), s.ecnSent, len(s.ecnPending), r.ecnPath, len(r.history.index), s.lastEliciting, s.previousEliciting}
 }
 
 func sendTest(t *testing.T, r *Sent, p Packet) {
@@ -39,10 +41,14 @@ func TestRejectBatchRestoresTheCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.EnableECN()
 	start := time.Unix(1000, 0)
-	sendTest(t, r, Packet{SentAt: start, Bytes: 1280, AckEliciting: true, InFlight: true})
+	sendTest(t, r, Packet{SentAt: start, Bytes: 1280, AckEliciting: true, InFlight: true, ECN: ECT0})
 	sendTest(t, r, Packet{SentAt: start.Add(time.Millisecond), Bytes: 1280, AckEliciting: true, InFlight: true})
 	before := snapshotSent(r)
+	if before.ecnPending != 1 || before.ecnPath.count != 1 || before.ecnPath.state != ECNTesting {
+		t.Fatal("ECN isn't testing with one probe before the batch:", before.ecnPending, before.ecnPath.count, before.ecnPath.state)
+	}
 	r.CheckpointBatch()
 	first := r.spaces[Application].next
 	at := start.Add(2 * time.Millisecond)
