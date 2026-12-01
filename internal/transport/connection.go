@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -252,6 +253,16 @@ type Conn struct {
 	baseMTUNeedsValidation                bool
 	baseMTUChallenge                      *wire.PathChallengeFrame
 	lastBaseApplication, lastBaseDatagram bool
+	// lastBaseBatchable records whether the last base-path packet may open
+	// or join a GSO batch: a 1-RTT application packet that isn't a path
+	// challenge or response.
+	lastBaseBatchable bool
+	// batch constrains the base-path packet builder while the owner holds a
+	// GSO batch open for this connection (batch_send.go).
+	batch batchConstraint
+	// padFullPackets pads full-size 1-RTT packets to the packet limit, so
+	// they can share a GSO batch's segment size (batch_send.go).
+	padFullPackets bool
 	// lastBaseACK records whether the last base-path packet carried a bundled
 	// ACK, and lastBaseACKSent the key-phase ackSent before it, so a write
 	// rejection that requeues the packet's data can restore both.
@@ -1331,8 +1342,9 @@ func (c *Conn) RTTStats() recovery.RTT { return c.recovery.RTT }
 func (c *Conn) NextDatagram(now time.Time) ([]byte, error) {
 	b, err := c.nextBaseDatagram(now)
 	// A pending foreign write holds a packet in the host send path: the
-	// sender is limited by the socket then, not the application.
-	if b == nil && err == nil && c.pendingWrite == nil {
+	// sender is limited by the socket then, not the application. A packet
+	// declined for a batch isn't idleness either.
+	if b == nil && err == nil && c.pendingWrite == nil && !c.batch.declined {
 		c.noteBaseSendIdle()
 	}
 	return b, err
@@ -1356,7 +1368,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 	}
 	c.datagramECN = recovery.NotECT
 	c.pacingAt = time.Time{}
+	c.batch.declined = false
 	if c.Closing() {
+		if c.batch.open {
+			return c.declineForBatch()
+		}
 		return c.nextClosingDatagram(now)
 	}
 	if err := c.check(); err != nil {
@@ -1381,6 +1397,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 	}
 	for space := range c.spaces {
+		if c.batch.open && space != applicationSpace {
+			continue // a batch holds only application packets
+		}
 		s := &c.spaces[space]
 		keys := c.writeKeys(space)
 		if keys == nil {
@@ -1414,6 +1433,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		var f wire.Frame
 		var item *sendItem
 		early := space == applicationSpace && c.sendingEarly()
+		if early && c.batch.open {
+			return c.declineForBatch()
+		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
 		if s.ackPending && !early && !(c.probeAllowance[space] && haveQueued) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
@@ -1436,6 +1458,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			switch f.(type) {
 			case wire.StreamFrame, wire.DatagramFrame:
 				continue
+			}
+		}
+		if c.batch.open {
+			switch f.(type) {
+			case wire.PathChallengeFrame, wire.PathResponseFrame:
+				return c.declineForBatch() // path validation is sent alone
 			}
 		}
 		if frame, ok := f.(wire.StreamFrame); ok && !early && len(frame.Data) > portableStreamPayload+c.basePacketPayloadLimit()-minimumQUICMTU {
@@ -1468,6 +1496,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		pn := s.nextPN
 		if space == applicationSpace && !early {
 			pn = s.nextPacketNumber()
+		}
+		if c.batch.open && pn != s.nextPN {
+			// A skip would put an unsent number inside the batch, which
+			// then couldn't be rolled back: write the batch first.
+			return c.declineForBatch()
 		}
 		if pn >= wire.MaxVarint {
 			return nil, c.exhaustPacketNumbers()
@@ -1512,6 +1545,19 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if size > packetLimit {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
+		if c.padFullPackets && space == applicationSpace && !early && size < packetLimit && size >= packetLimit-fullPacketSlack {
+			// PADDING goes ahead of the frames: a last DATAGRAM or STREAM
+			// frame without a length field runs to the end of the packet.
+			// A short header has no length field either, so it stays.
+			pad, frames := packetLimit-size, len(payload)
+			payload = slices.Grow(payload, pad)[:frames+pad]
+			copy(payload[pad:], payload[:frames])
+			clear(payload[:pad])
+			size = packetLimit
+		}
+		if c.batch.open && size > c.batch.segment {
+			return c.declineForBatch()
+		}
 		inFlight := space == initialSpace || wire.InFlightFrame(f)
 		probe := c.probeAllowance[space] && wire.AckEliciting(f)
 		if !c.congestion.CanSend(c.recovery.BytesInFlight, size, inFlight, probe) {
@@ -1534,8 +1580,16 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if !c.budget.CanSend(size) {
 			continue
 		}
+		if c.batch.open && c.recovery.ECNMarkingAt(recovery.Space(space), now) != c.batch.ecn {
+			return c.declineForBatch() // one control message marks every segment
+		}
 		if err := commitPacketNumber(s, c.recovery, pn); err != nil {
 			return nil, c.fail(err)
+		}
+		if space == applicationSpace && !early && !c.batch.open {
+			// After the skip above, so a batch opened by this packet holds
+			// only numbers that were sent.
+			c.recovery.CheckpointBatch()
 		}
 		out, err := keys.SealInto(c.sealStorage, header, payload, s.nextPN)
 		if err != nil {
@@ -1564,6 +1618,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			c.congestion.OnPacketSent(sent)
 		}
 		c.lastBaseApplication = space == applicationSpace && !early
+		c.lastBaseBatchable = c.lastBaseApplication
+		switch f.(type) {
+		case wire.PathChallengeFrame, wire.PathResponseFrame:
+			c.lastBaseBatchable = false
+		}
 		_, c.lastBaseDatagram = f.(wire.DatagramFrame)
 		c.lastBaseACK, c.lastBaseACKSent, c.lastBaseACKGeneration = bundled, c.applicationKeys.ackSent, c.applicationKeys.generation
 		c.datagramECN = marking

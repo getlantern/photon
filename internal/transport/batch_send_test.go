@@ -1,0 +1,407 @@
+package transport
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// batchTestPair is a settled pair whose client c sends full-size 1452-byte
+// packets through a client endpoint, as the GSO send pass sees them.
+func batchTestPair(t *testing.T, v wire.Version) (c, peer *Conn, e *ServerEndpoint) {
+	t.Helper()
+	p := streamParameters()
+	p.MaxDatagramFrameSize = 65535
+	p.InitialMaxData = 1 << 21
+	p.InitialMaxStreamDataBidiLocal, p.InitialMaxStreamDataBidiRemote = 1<<20, 1<<20
+	c, peer = testPair(t, v, p)
+	c.config.InitialPacketSize = 1452
+	useNewReno(t, c) // a rejected write mustn't cut the window
+	drivePair(t, c, peer, false, false)
+	c.padFullPackets = true // as on a GSO socket
+	e, err := NewClientEndpoint(c, netip.MustParseAddrPort("127.0.0.1:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return c, peer, e
+}
+
+// openBatch builds the packet that opens a batch and extends it.
+func openBatch(t *testing.T, e *ServerEndpoint, limit int, now time.Time) (*Outbound, []byte, []batchPacket) {
+	t.Helper()
+	first, err := e.NextDatagram(now)
+	if err != nil || first == nil {
+		t.Fatal("no packet to open a batch", err)
+	}
+	if !e.batchable(first) {
+		t.Fatal("packet can't open a batch")
+	}
+	first.Data = bytes.Clone(first.Data)
+	batch, packets, err := e.extendBatch(first, limit, nil, nil, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return first, batch, packets
+}
+
+// A batch holds whole segments, each the first packet's size, except a
+// shorter last one that ends it; and it stops at its packet limit and at
+// maxBatchBytes.
+func TestBatchKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload int
+		limit   int
+		want    int // packets; 0 means up to maxBatchBytes
+	}{
+		{"short tail", 3*1400 + 300, 64, 4},
+		{"packet limit", 64 << 10, 3, 3},
+		{"byte limit", 64 << 10, 64, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1)
+			c.congestion = openController{c.congestion} // keep the window and pacing out of it
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, tc.payload), true)
+			first, batch, packets := openBatch(t, e, tc.limit, time.Unix(101, 0))
+			segment := len(first.Data)
+			want := tc.want
+			if want == 0 {
+				want = maxBatchBytes / segment
+			}
+			if len(packets) != want || len(batch) > maxBatchBytes {
+				t.Fatal("batch of", len(packets), "packets,", len(batch), "bytes; want", want, "packets of", segment)
+			}
+			if tc.name != "short tail" && len(batch) != want*segment {
+				t.Fatal("a full batch had a short segment:", len(batch), want*segment)
+			}
+			if tc.name == "short tail" && len(batch)%segment == 0 {
+				t.Fatal("no short tail")
+			}
+			for i, p := range packets {
+				if p.number != packets[0].number+uint64(i) {
+					t.Fatal("batch numbers not consecutive", packets)
+				}
+			}
+			if c.batch.open {
+				t.Fatal("the batch was left open")
+			}
+		})
+	}
+}
+
+// A packet that can't join the open batch is declined before anything is
+// committed: no packet number, recovery entry or queue change.
+func TestBatchDeclines(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*Conn, *batchConstraint)
+	}{
+		{"larger than the segment", func(_ *Conn, b *batchConstraint) { b.segment = 1000 }},
+		{"another ECN marking", func(_ *Conn, b *batchConstraint) { b.ecn = recovery.ECT0 }},
+		{"a packet-number skip due", func(c *Conn, _ *batchConstraint) {
+			s := &c.spaces[applicationSpace]
+			s.skip.period, s.skip.at = pnSkipInitialPeriod, s.nextPN
+		}},
+		{"a path challenge", func(c *Conn, _ *batchConstraint) {
+			c.baseMTUChallenge = &wire.PathChallengeFrame{Data: [8]byte{1}} // sent before queued data
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1)
+			c.congestion = openController{c.congestion}
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8000), true)
+			now := time.Unix(101, 0)
+			first, err := e.NextDatagram(now)
+			if err != nil || first == nil || !e.batchable(first) {
+				t.Fatal("no batchable packet", err)
+			}
+			constraint := batchConstraint{open: true, segment: len(first.Data), ecn: first.ECN}
+			tc.setup(c, &constraint)
+			c.batch = constraint
+			s := &c.spaces[applicationSpace]
+			next, inFlight, queued, sealed := s.nextPN, c.recovery.BytesInFlight, len(s.queue), c.sealed[applicationSpace]
+			data, err := e.nextBatchPacket(c, now, nil)
+			if err != nil || data != nil || !c.batch.declined {
+				t.Fatal("not declined:", len(data), err, c.batch.declined)
+			}
+			if s.nextPN != next || c.recovery.BytesInFlight != inFlight || len(s.queue) != queued || c.sealed[applicationSpace] != sealed {
+				t.Fatal("a declined packet committed state")
+			}
+			c.batch = batchConstraint{}
+			if out, err := e.NextDatagram(now); err != nil || out == nil {
+				t.Fatal("the declined packet wasn't sent after the batch", err)
+			}
+		})
+	}
+}
+
+// A batch rejected with EMSGSIZE is rolled back whole, as rejecting each
+// packet alone would: recovery forgets every packet, retransmittable data is
+// re-sent at the minimum size once the path is validated, DATAGRAM frames
+// are dropped, and nothing else moves.
+func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
+	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
+		for _, datagram := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%x/datagram=%t", v, datagram), func(t *testing.T) {
+				c, peer, e := batchTestPair(t, v)
+				payload := bytes.Repeat([]byte{43}, 3*1400+300)
+				var id uint64
+				if datagram {
+					for range 3 {
+						if err := c.SendDatagram(payload[:1300]); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else {
+					var err error
+					if id, err = c.OpenStream(false); err != nil {
+						t.Fatal(err)
+					}
+					writeQueued(t, c, id, payload, true)
+				}
+				now := time.Unix(101, 0)
+				idle, window := c.idle, c.congestion.Window()
+				first, _, packets := openBatch(t, e, 64, now)
+				if len(packets) < 3 {
+					t.Fatal("batch of", len(packets))
+				}
+				last, sealed := packets[len(packets)-1].number, c.sealed[applicationSpace]
+				if !e.rejectBatch(c, packets, len(first.Data), first.idleBefore, c.idleRevision, now) {
+					t.Fatal("batch rollback refused")
+				}
+				if c.closed || !c.baseMTUNeedsValidation || c.basePacketPayloadLimit() != 1200 || c.recovery.BytesInFlight != 0 || c.congestion.Window() != window || c.idle != idle {
+					t.Fatal("fallback accounting")
+				}
+				if c.spaces[applicationSpace].nextPN != last+1 || c.sealed[applicationSpace] != sealed {
+					t.Fatal("send counters rewound")
+				}
+				for _, p := range packets {
+					if _, err := c.recovery.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: p.number, Largest: p.number}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {
+						t.Fatal("rejected packet", p.number, "acknowledged:", err)
+					}
+				}
+				if datagram {
+					if c.pendingDatagrams != 0 || len(c.spaces[applicationSpace].sent) != 0 {
+						t.Fatal("rejected DATAGRAM frames were kept", c.pendingDatagrams)
+					}
+					if err := c.SendDatagram([]byte("after fallback")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i := 0; i < 60; i++ {
+					now = now.Add(time.Millisecond)
+					if b, err := peer.NextDatagram(now); err != nil {
+						t.Fatal(err)
+					} else if b != nil {
+						if err := c.HandleDatagram(b, now); err != nil {
+							t.Fatal(err)
+						}
+					}
+					out, err := e.NextDatagram(now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if out != nil {
+						if len(out.Data) > 1200 {
+							t.Fatal("fallback exceeded baseline")
+						}
+						if err := peer.HandleDatagram(out.Data, now); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if c.baseMTUNeedsValidation || c.validation.state != PathValidated {
+					t.Fatal("validation did not finish")
+				}
+				if datagram {
+					got, err := peer.ReceiveDatagram()
+					if err != nil || string(got) != "after fallback" || len(peer.datagrams.queue) != 0 {
+						t.Fatal("datagram delivery after fallback", string(got), err)
+					}
+				} else {
+					got := make([]byte, len(payload)+1)
+					n, err := io.ReadFull(readerFunc(func(b []byte) (int, error) { return peer.ReadStream(id, b) }), got[:len(payload)])
+					if n != len(payload) || !bytes.Equal(got[:n], payload) || (err != nil && err != io.EOF) {
+						t.Fatal("stream delivery after fallback", n, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A batch rollback refuses, changing nothing, unless the packets are exactly
+// the application space's latest.
+func TestBatchRollbackRefusesAStaleBatch(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1)
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8000), false)
+	now := time.Unix(101, 0)
+	first, _, packets := openBatch(t, e, 3, now)
+	if out, err := e.NextDatagram(now); err != nil || out == nil {
+		t.Fatal("no packet after the batch", err)
+	}
+	inFlight := c.recovery.BytesInFlight
+	if e.rejectBatch(c, packets, len(first.Data), first.idleBefore, c.idleRevision, now) {
+		t.Fatal("rolled back a batch with a packet after it")
+	}
+	if c.recovery.BytesInFlight != inFlight || c.baseMTUNeedsValidation || c.closed {
+		t.Fatal("a refused rollback changed state")
+	}
+}
+
+// writeQueued queues all of data on stream id, which WriteStream admits a
+// piece at a time.
+func writeQueued(t *testing.T, c *Conn, id uint64, data []byte, fin bool) {
+	t.Helper()
+	for len(data) > 0 {
+		n, err := c.WriteStream(id, data, fin)
+		if err != nil || n == 0 {
+			t.Fatal("queued", n, err)
+		}
+		data = data[n:]
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(b []byte) (int, error) { return f(b) }
+
+// fakeBatchWriter fails segmented writes with each of segmented in turn,
+// then succeeds; and single datagrams likewise with datagram.
+type fakeBatchWriter struct {
+	segmented, datagram []error
+	markings            []recovery.ECNMark // of each segmented write
+	datagrams           int
+	disabled            bool
+}
+
+func (w *fakeBatchWriter) writeSegmented(_ []byte, _ int, marking recovery.ECNMark) error {
+	w.markings = append(w.markings, marking)
+	if len(w.segmented) == 0 {
+		return nil
+	}
+	err := w.segmented[0]
+	w.segmented = w.segmented[1:]
+	return err
+}
+
+func (w *fakeBatchWriter) writeDatagram([]byte, recovery.ECNMark) error {
+	w.datagrams++
+	if len(w.datagram) == 0 {
+		return nil
+	}
+	err := w.datagram[0]
+	w.datagram = w.datagram[1:]
+	return err
+}
+
+func (w *fakeBatchWriter) disableSegmentation() { w.disabled = true }
+
+// A batch write's failures are handled as each packet's own write failing
+// would be: a rejected ECN marking is withdrawn from every packet and the
+// batch sent unmarked; a device that can't segment gets the packets one at
+// a time; any other failure removes the connection.
+func TestWriteBatchFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ecn       bool
+		writer    fakeBatchWriter
+		ok        bool
+		removed   bool
+		datagrams int
+		skip      bool
+	}{
+		{name: "sent", writer: fakeBatchWriter{}, ok: true},
+		{name: "ECN rejected", ecn: true, writer: fakeBatchWriter{segmented: []error{syscall.EINVAL}}, ok: true, skip: !unsupportedECNError(syscall.EINVAL)},
+		{name: "no segmentation", writer: fakeBatchWriter{segmented: []error{syscall.EIO}}, ok: true, datagrams: 4, skip: !gsoUnsupportedError(syscall.EIO)},
+		{name: "no segmentation, then a failure", writer: fakeBatchWriter{segmented: []error{syscall.EIO}, datagram: []error{nil, syscall.ENOBUFS}}, removed: true, datagrams: 2, skip: !gsoUnsupportedError(syscall.EIO)},
+		{name: "other failure", writer: fakeBatchWriter{segmented: []error{syscall.ENOBUFS}}, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip {
+				t.Skip("not this platform's error")
+			}
+			c, _, e := batchTestPair(t, wire.Version1)
+			c.congestion = openController{c.congestion}
+			if tc.ecn {
+				c.config.enableECN = true
+				c.recovery.EnableECN()
+			}
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 3*1400+300), true)
+			now := time.Unix(101, 0)
+			first, batch, packets := openBatch(t, e, 64, now)
+			if len(packets) != 4 {
+				t.Fatal("batch of", len(packets))
+			}
+			if tc.ecn && first.ECN != recovery.ECT0 {
+				t.Fatal("batch not marked", first.ECN)
+			}
+			w := tc.writer
+			if got := e.writeBatch(&w, first, batch, len(first.Data), packets, now); got != tc.ok {
+				t.Fatal("write reported", got)
+			}
+			if c.closed != tc.removed {
+				t.Fatal("connection removed:", c.closed)
+			}
+			if w.datagrams != tc.datagrams || w.disabled != (tc.datagrams != 0) {
+				t.Fatal("single datagrams", w.datagrams, "segmentation disabled", w.disabled)
+			}
+			if tc.ecn {
+				if len(w.markings) != 2 || w.markings[1] != recovery.NotECT || c.recovery.ECNState() != recovery.ECNFailed {
+					t.Fatal("ECN fallback", w.markings, c.recovery.ECNState())
+				}
+				if sent := c.recovery.ECNSent(recovery.Application); sent != [2]uint64{} {
+					t.Fatal("the batch's markings are still counted", sent)
+				}
+			}
+		})
+	}
+}
+
+// Padding a full-size packet for a batch goes ahead of its frames, so a
+// last frame that runs to the end of the packet, as a DATAGRAM frame without
+// a length does, keeps its own bytes.
+func TestFullPacketPaddingKeepsDatagrams(t *testing.T) {
+	c, peer, e := batchTestPair(t, wire.Version1)
+	payload := bytes.Repeat([]byte{81}, 1452-60)
+	if err := c.SendDatagram(payload); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(101, 0)
+	out, err := e.NextDatagram(now)
+	if err != nil || out == nil || len(out.Data) != 1452 {
+		t.Fatal("packet not padded to the limit", err)
+	}
+	if err := peer.HandleDatagram(out.Data, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := peer.ReceiveDatagram()
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("datagram changed by padding:", len(got), len(payload), err)
+	}
+}

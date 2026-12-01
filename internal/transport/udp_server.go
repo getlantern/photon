@@ -116,6 +116,7 @@ type UDPServer struct {
 	// largeReads: raw (non-QUIC) reception is enabled, so readers take
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
 	largeReads atomic.Bool
+	gso        map[*net.UDPConn]bool // owner only: whether each socket segments sends
 }
 
 // NewUDPServer transfers exclusive ownership of socket and endpoint to the
@@ -589,13 +590,19 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			// make an unkeyed wait ready too (OpenPath waits for its path's
 			// connection-ID advertisement to be sent).
 			touch(out.Conn)
-			if _, err := s.writeOutbound(out); err != nil {
+			// The bound counts datagrams, so a batch takes its share of it.
+			if n, failed := s.sendBatch(out, 64-i, packetStorage[:], time.Now()); n > 0 {
+				if failed {
+					broadcast()
+				}
+				i += n - 1
+			} else if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())
 				broadcast()
 			}
 			outbound = Outbound{} // Release packet/connection references before waiting.
 			baseStorage = outboundBaseLarge{}
-			if i == 63 {
+			if i >= 63 {
 				more = true
 			}
 		}
@@ -1050,7 +1057,9 @@ func (s *UDPServer) closeSockets() {
 		}
 	}
 }
-func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
+
+// outboundSocket is the socket out is written on.
+func (s *UDPServer) outboundSocket(out *Outbound) net.PacketConn {
 	connection := s.packetConn
 	if connection == nil {
 		connection = s.socket
@@ -1058,6 +1067,11 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if out.Local.IsValid() {
 		connection = s.sockets[canonicalPeer(out.Local)]
 	}
+	return connection
+}
+
+func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
+	connection := s.outboundSocket(out)
 	if connection == nil {
 		return 0, errPathBinding
 	}

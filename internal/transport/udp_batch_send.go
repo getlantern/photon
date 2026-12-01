@@ -1,0 +1,144 @@
+package transport
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+)
+
+// gsoDisabled turns GSO off for every socket, for debugging or for paths
+// where segmentation misbehaves.
+var gsoDisabled = os.Getenv("PHOTON_DISABLE_GSO") != ""
+
+// gsoSocket returns out's socket if it segments sends, probing it once.
+func (s *UDPServer) gsoSocket(out *Outbound) *net.UDPConn {
+	if gsoDisabled {
+		return nil
+	}
+	socket, ok := s.outboundSocket(out).(*net.UDPConn)
+	if !ok || socket == nil {
+		return nil
+	}
+	on, probed := s.gso[socket]
+	if !probed {
+		if s.gso == nil {
+			s.gso = make(map[*net.UDPConn]bool)
+		}
+		on = gsoSupported(socket)
+		s.gso[socket] = on
+	}
+	if !on {
+		return nil
+	}
+	return socket
+}
+
+// sendBatch extends first, a packet the endpoint just built, into a GSO
+// batch of up to limit packets from the same connection, and writes it. It
+// reports how many packets it wrote, and whether the write failed, or 0 if
+// first can't open a batch, in which case the caller writes first as usual.
+// A batch of one packet is handed back the same way, so it keeps the
+// single-packet error handling.
+func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, now time.Time) (int, bool) {
+	if limit < 2 || !s.endpoint.batchable(first) {
+		return 0, false
+	}
+	socket := s.gsoSocket(first)
+	if socket == nil {
+		return 0, false
+	}
+	first.Conn.padFullPackets = true
+	storage := batchStorage.Get().(*batchBuffers)
+	defer batchStorage.Put(storage)
+	segment := len(first.Data)
+	batch, packets, err := s.endpoint.extendBatch(first, limit, packetStorage, storage.data[:0], storage.packets[:0], now)
+	if len(packets) == 1 {
+		// first.Data is still in packetStorage unless building the next
+		// packet failed part way: only then does it need a copy.
+		if err != nil {
+			first.Data = append([]byte(nil), batch...)
+		}
+		return 0, false
+	}
+	return len(packets), !s.endpoint.writeBatch(udpBatchWriter{s, socket, first.Peer}, first, batch, segment, packets, now)
+}
+
+// batchBuffers hold a batch while it is built and written, pooled rather
+// than kept per socket owner: a dialed connection has an owner of its own,
+// and most of them are idle most of the time.
+type batchBuffers struct {
+	data    [maxBatchBytes]byte
+	packets [maxGSOSegments]batchPacket
+}
+
+var batchStorage = sync.Pool{New: func() any { return new(batchBuffers) }}
+
+// batchWriter writes a batch to its peer: whole, segmented by the kernel,
+// or one datagram at a time once the device turns out unable to segment.
+type batchWriter interface {
+	writeSegmented(batch []byte, segment int, marking recovery.ECNMark) error
+	writeDatagram(datagram []byte, marking recovery.ECNMark) error
+	disableSegmentation()
+}
+
+type udpBatchWriter struct {
+	server *UDPServer
+	socket *net.UDPConn
+	peer   netip.AddrPort
+}
+
+func (w udpBatchWriter) writeSegmented(batch []byte, segment int, marking recovery.ECNMark) error {
+	_, err := writeGSO(w.socket, batch, segment, w.peer, marking)
+	return err
+}
+
+func (w udpBatchWriter) writeDatagram(datagram []byte, marking recovery.ECNMark) error {
+	var err error
+	if marking == recovery.NotECT {
+		_, err = w.socket.WriteToUDPAddrPort(datagram, w.peer)
+	} else {
+		_, err = writeECNDatagram(w.socket, datagram, w.peer, marking)
+	}
+	return err
+}
+
+func (w udpBatchWriter) disableSegmentation() { w.server.gso[w.socket] = false }
+
+// writeBatch writes a batch and handles its failure as each packet's own
+// write failing would have. It reports whether the write succeeded.
+func (e *ServerEndpoint) writeBatch(w batchWriter, first *Outbound, batch []byte, segment int, packets []batchPacket, now time.Time) bool {
+	c, marking := first.Conn, first.ECN
+	err := w.writeSegmented(batch, segment, marking)
+	if err != nil && marking != recovery.NotECT && unsupportedECNError(err) && c.recovery.RejectBatchECN(len(packets)) {
+		// The path can't carry the marking: send the batch again unmarked.
+		marking = recovery.NotECT
+		err = w.writeSegmented(batch, segment, marking)
+	}
+	if err == nil {
+		return true
+	}
+	if gsoUnsupportedError(err) {
+		// The device can't segment: stop batching on this socket and send
+		// the packets one at a time.
+		w.disableSegmentation()
+		for start := 0; start < len(batch); start += segment {
+			if err := w.writeDatagram(batch[start:min(start+segment, len(batch))], marking); err != nil {
+				// Some of the batch may be on the wire, so it can't be
+				// rolled back whole.
+				e.Remove(c)
+				return false
+			}
+		}
+		return true
+	}
+	if !errors.Is(err, syscall.EMSGSIZE) || !e.rejectBatch(c, packets, segment, first.idleBefore, c.idleRevision, now) {
+		e.Remove(c)
+	}
+	return false
+}

@@ -96,6 +96,12 @@ Only then does it move on. Pacing still governs: a connection the pacer holds ba
 
 **Detection.** GSO is on for a `*net.UDPConn` on Linux when `getsockopt(UDP_SEGMENT)` succeeds. It is off for borrowed `PacketConn`s that aren't `*net.UDPConn`, on other platforms, and when an environment variable or option disables it. `ConnectionState.GSO`, listed as missing in API_PARITY.md, reports whether it is in use.
 
+**As built (first slice).** The send pass batches base-path connections only. Multipath and migrating connections, and connections a network owner routes, still send one packet at a time. Batch assembly is in `internal/transport/batch_send.go`, and the owner's side in `udp_batch_send.go`. It differs from the plan above in four ways:
+- **Padding.** Stream data is queued in pieces sized for the largest headers a packet could need, so a full packet's size varies by a few bytes: a STREAM frame's offset widens, connection IDs change, an ACK is bundled. That would break GSO's equal segments on nearly every packet. On a GSO socket, a 1-RTT packet within that slack of the packet limit (`fullPacketSlack`, 60 bytes) is padded to the limit, with PADDING placed ahead of the frames so that a last frame with no length field keeps its bytes. That costs about 25 bytes a full packet, on Linux only.
+- **Checkpoints.** Every application packet built outside a batch takes `recovery.Sent.CheckpointBatch`, after any packet-number skip is committed. Whether a packet opens a batch is only known once it's built, and its checkpoint must come from before it.
+- **The `EIO` replay.** When a device can't segment, the packets are sent again one at a time. If one of those sends fails, the connection is removed rather than the rest rolled back: earlier datagrams of the batch may be on the wire, and the replay is rare.
+- **The switch** is the environment variable `PHOTON_DISABLE_GSO`. `ConnectionState.GSO` is still to come.
+
 ### Later: `sendmmsg` across connections
 
 A server whose send pass alternates between many peers may form short GSO batches. `sendmmsg` can carry several batches, to different peers, in one call. Measurements after phase B decide whether it's worth doing.
