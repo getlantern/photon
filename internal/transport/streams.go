@@ -579,16 +579,27 @@ func (c *Conn) extendQueuedStreamIf(extend bool, id uint64, s *streamState, data
 // The engine sends one queued frame per packet, so without this a small header
 // write, the body after it and a Close's FIN each took a packet of their own
 // once anything held them back from going out one by one (docs/ASYNC_WRITES.md).
-// It takes the write whole or not at all, so callers see the same result as a
-// new frame would give, and reports whether it did. Multipath connections
-// and frames that would outgrow one portable packet keep the normal path.
+// It reports whether it did. A write that fits takes the frame to at most
+// one packet's payload. A write too long for a new frame, which the caller
+// must continue anyway, tops the frame up to a full packet and takes the
+// rest as usual: a bulk writer's every write would otherwise leave a short
+// packet at its end, which also ends a GSO batch (batch_send.go). A write
+// that must be admitted whole (TryWriteStreamAll) is taken whole or not at
+// all. Connections with several paths keep the normal path.
 func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bool, payloadLimit int) (int, bool, error) {
 	// An empty write without FIN adds nothing to a frame; the normal path gives
 	// it its usual result (ErrWouldBlock) without touching the connection.
-	if c.multipath != nil || len(data) == 0 && !fin {
+	if len(data) == 0 && !fin {
 		return 0, false, nil
 	}
 	space := &c.spaces[applicationSpace]
+	if c.multipath != nil {
+		app := c.batchPath()
+		if app == nil {
+			return 0, false, nil
+		}
+		space = app.space
+	}
 	if len(space.queue) == 0 {
 		return 0, false, nil
 	}
@@ -600,8 +611,17 @@ func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bo
 	if tail.Offset+uint64(len(tail.Data)) != s.send.Offset() {
 		return 0, false, nil
 	}
+	if room := payloadLimit - len(tail.Data); len(data) > room {
+		if c.admittedWhole || len(data) <= payloadLimit || room <= 0 {
+			return 0, false, nil
+		}
+		data, fin = data[:room], false
+	}
 	need := len(tail.Data) + len(data)
-	if need > min(payloadLimit, portableStreamPayload) {
+	// A frame grown past the portable size is charged the reservation that
+	// lets a smaller path split it, as a new frame that size is (enqueue).
+	reservation := streamSplitReservation(need)
+	if reservation > c.availableSendBytes() {
 		return 0, false, nil
 	}
 	if uint64(len(data)) > min(s.send.Limit()-s.send.Offset(), c.streams.send.Limit()-c.streams.send.Used()) {
@@ -630,8 +650,13 @@ func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bo
 	tail.Data = buffer[:need]
 	tail.Fin = added.Fin
 	item.frame = tail
-	item.bytes += n
-	c.queuedBytes += n
+	item.bytes += n + reservation
+	c.queuedBytes += n + reservation
+	if reservation != 0 {
+		if err := reserveStreamItem(item, tail); err != nil {
+			return 0, true, c.fail(err)
+		}
+	}
 	s.finQueued = tail.Fin
 	if tail.Fin {
 		c.retireStreamDataBlocked(id)
