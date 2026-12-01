@@ -161,7 +161,8 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		c.closing.pathID, c.closing.network, c.closing.budget = closePath, app.network, app.budget
 		for _, state := range c.multipath.paths {
 			if app := state.application; app != nil {
-				app.space.queue, app.space.sent, app.space.untracked = nil, nil, nil
+				app.space.releaseQueue()
+				app.space.sent, app.space.untracked = nil, nil
 				app.space.clearACK()
 				app.sent.Discard(recovery.Application)
 				app.timer.DiscardKeys()

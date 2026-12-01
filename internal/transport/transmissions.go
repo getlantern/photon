@@ -64,7 +64,7 @@ func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
 				item.queued = true
-				destination.queue = append(destination.queue, item)
+				destination.appendQueue(item)
 			}
 			return false
 		})
@@ -140,6 +140,16 @@ func (s *numberSpace) releaseQueue() {
 	clear(s.queue)
 	clear(s.queueBase[:cap(s.queueBase)])
 	s.queue, s.queueBase = nil, nil
+}
+
+// appendQueue appends to the queue, moving queueBase to the queue's array
+// when the append reallocates it, so the old array keeps nothing reachable.
+func (s *numberSpace) appendQueue(items ...*sendItem) {
+	before := cap(s.queue)
+	s.queue = append(s.queue, items...)
+	if cap(s.queue) != before {
+		s.queueBase = s.queue[:0]
+	}
 }
 
 func (s *numberSpace) push(item *sendItem) {

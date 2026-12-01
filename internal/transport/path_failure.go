@@ -73,7 +73,7 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		}
 		if !item.queued {
 			item.queued = true
-			destination.queue = append(destination.queue, item)
+			destination.appendQueue(item)
 		}
 	}
 	for _, item := range app.space.queue {

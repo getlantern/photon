@@ -66,7 +66,7 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 		return errNoPathForControl
 	}
 	*state.peer = staged
-	space.queue = append(space.queue, items...)
+	space.appendQueue(items...)
 	for _, item := range items {
 		c.countRetire(item)
 	}

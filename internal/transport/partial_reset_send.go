@@ -80,7 +80,7 @@ func (c *Conn) CancelWriteAt(id, code, reliable uint64) error {
 	s.resetQueued = true
 	c.releaseResetReservation(s)
 	c.queuedBytes += partialResetControlCharge
-	destination.queue = append(destination.queue, &sendItem{frame: frame, queued: true, bytes: partialResetControlCharge})
+	destination.appendQueue(&sendItem{frame: frame, queued: true, bytes: partialResetControlCharge})
 	if s.outstandingData == 0 {
 		// Every retained logical item is covered: unlike a highest ACKed offset,
 		// this cannot skip holes between earlier writes or MTU-split fragments.

@@ -148,7 +148,9 @@ func (c *Conn) queuePathProbe(id uint64) error {
 			queue = append(queue, item)
 		}
 	}
-	queue = append(queue, nil)
+	app.space.queue = queue
+	app.space.appendQueue(nil)
+	queue = app.space.queue
 	copy(queue[1:], queue[:len(queue)-1])
 	queue[0] = chosen
 	chosen.queued = true

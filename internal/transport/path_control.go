@@ -52,7 +52,7 @@ func (c *Conn) queueFrameOnPath(selected uint64, frame wire.Frame) error {
 		return ErrSendBuffer
 	}
 	s := c.multipath.paths[selected].application.space
-	s.queue = append(s.queue, &sendItem{frame: frame, bytes: size, queued: true})
+	s.appendQueue(&sendItem{frame: frame, bytes: size, queued: true})
 	c.countRetire(s.queue[len(s.queue)-1])
 	if frame.Type() == 0x1a || frame.Type() == 0x1b {
 		item := s.queue[len(s.queue)-1]

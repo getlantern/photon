@@ -76,7 +76,7 @@ func (c *Conn) splitQueuedStream(s *numberSpace, index, maxPayload int) error {
 	group.reserved -= reserved
 	group.root.bytes += additional
 	c.queuedBytes += additional
-	s.queue = append(s.queue, nil)
+	s.appendQueue(nil)
 	copy(s.queue[index+2:], s.queue[index+1:len(s.queue)-1])
 	s.queue[index], s.queue[index+1] = left, right
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)

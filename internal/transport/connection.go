@@ -1759,7 +1759,7 @@ func (c *Conn) QueueProbe() error {
 				break
 			}
 			oldest.queued = true
-			s.queue = append(s.queue, oldest)
+			s.appendQueue(oldest)
 			count++
 		}
 		if count > 0 {
@@ -1837,7 +1837,7 @@ func (c *Conn) RotatePeerID() error {
 	}
 	*c.peerIDs = staged
 	c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
-	destination.queue = append(destination.queue, items...)
+	destination.appendQueue(items...)
 	for _, item := range items {
 		c.countRetire(item)
 	}
