@@ -30,6 +30,9 @@ type Outbound struct {
 	Conn      *Conn
 	Peer      netip.AddrPort
 	Data      []byte
+	// idleBefore is the connection's idle activity before this packet, for
+	// rolling back a GSO batch it opens.
+	idleBefore idleActivity
 }
 
 // ServerEndpoint combines fixed-path routing, Retry admission and scheduling.
@@ -329,7 +332,7 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			if out == nil {
 				out = new(Outbound)
 			}
-			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data}
+			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore}
 			out.mtu = c.outboundMTUProbe(pathID, len(data))
 			if out.mtu != nil {
 				out.mtu.idleBefore = idleBefore
