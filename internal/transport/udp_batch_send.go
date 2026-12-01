@@ -46,7 +46,7 @@ func (s *UDPServer) gsoSocket(out *Outbound) *net.UDPConn {
 // A batch of one packet is handed back the same way, so it keeps the
 // single-packet error handling.
 func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, now time.Time) (int, bool) {
-	if limit < 2 || !s.endpoint.batchable(first) {
+	if limit < 2 || first.Conn == nil || !first.Conn.moreToSend() || !s.endpoint.batchable(first) {
 		return 0, false
 	}
 	socket := s.gsoSocket(first)

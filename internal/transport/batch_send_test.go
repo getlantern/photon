@@ -15,8 +15,10 @@ import (
 )
 
 // batchTestPair is a settled pair whose client c sends full-size 1452-byte
-// packets through a client endpoint, as the GSO send pass sees them.
-func batchTestPair(t *testing.T, v wire.Version) (c, peer *Conn, e *ServerEndpoint) {
+// packets through a client endpoint, as the GSO send pass sees them. Owned,
+// the endpoint is address-aware, as every public one is, so c sends through
+// the path engine on path zero alone (activateBasePath).
+func batchTestPair(t *testing.T, v wire.Version, owned ...bool) (c, peer *Conn, e *ServerEndpoint) {
 	t.Helper()
 	p := streamParameters()
 	p.MaxDatagramFrameSize = 65535
@@ -32,6 +34,21 @@ func batchTestPair(t *testing.T, v wire.Version) (c, peer *Conn, e *ServerEndpoi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
+	if len(owned) != 0 && owned[0] {
+		c.config.EnableMigration = true
+		if err := e.bindNetworkOwner(netip.MustParseAddrPort("127.0.0.1:5000")); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.networks[c].activate(time.Unix(100, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if c.batchPath() == nil {
+			t.Fatal("not on the path engine")
+		}
+		if c.multipath.paths[0].application.mtu != nil {
+			c.multipath.paths[0].application.mtu.upper = 1452
+		}
+	}
 	return c, peer, e
 }
 
@@ -67,38 +84,40 @@ func TestBatchKeys(t *testing.T) {
 		{"packet limit", 64 << 10, 3, 3},
 		{"byte limit", 64 << 10, 64, 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _, e := batchTestPair(t, wire.Version1)
-			c.congestion = openController{c.congestion} // keep the window and pacing out of it
-			id, err := c.OpenStream(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeQueued(t, c, id, bytes.Repeat([]byte{7}, tc.payload), true)
-			first, batch, packets := openBatch(t, e, tc.limit, time.Unix(101, 0))
-			segment := len(first.Data)
-			want := tc.want
-			if want == 0 {
-				want = maxBatchBytes / segment
-			}
-			if len(packets) != want || len(batch) > maxBatchBytes {
-				t.Fatal("batch of", len(packets), "packets,", len(batch), "bytes; want", want, "packets of", segment)
-			}
-			if tc.name != "short tail" && len(batch) != want*segment {
-				t.Fatal("a full batch had a short segment:", len(batch), want*segment)
-			}
-			if tc.name == "short tail" && len(batch)%segment == 0 {
-				t.Fatal("no short tail")
-			}
-			for i, p := range packets {
-				if p.number != packets[0].number+uint64(i) {
-					t.Fatal("batch numbers not consecutive", packets)
+		for _, owned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/owned=%t", tc.name, owned), func(t *testing.T) {
+				c, _, e := batchTestPair(t, wire.Version1, owned)
+				openWindow(c)
+				id, err := c.OpenStream(false)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if c.batch.open {
-				t.Fatal("the batch was left open")
-			}
-		})
+				writeQueued(t, c, id, bytes.Repeat([]byte{7}, tc.payload), true)
+				first, batch, packets := openBatch(t, e, tc.limit, time.Unix(101, 0))
+				segment := len(first.Data)
+				want := tc.want
+				if want == 0 {
+					want = maxBatchBytes / segment
+				}
+				if len(packets) != want || len(batch) > maxBatchBytes {
+					t.Fatal("batch of", len(packets), "packets,", len(batch), "bytes; want", want, "packets of", segment)
+				}
+				if tc.name != "short tail" && len(batch) != want*segment {
+					t.Fatal("a full batch had a short segment:", len(batch), want*segment)
+				}
+				if tc.name == "short tail" && len(batch)%segment == 0 {
+					t.Fatal("no short tail")
+				}
+				for i, p := range packets {
+					if p.number != packets[0].number+uint64(i) {
+						t.Fatal("batch numbers not consecutive", packets)
+					}
+				}
+				if c.batch.open {
+					t.Fatal("the batch was left open")
+				}
+			})
+		}
 	}
 }
 
@@ -112,44 +131,67 @@ func TestBatchDeclines(t *testing.T) {
 		{"larger than the segment", func(_ *Conn, b *batchConstraint) { b.segment = 1000 }},
 		{"another ECN marking", func(_ *Conn, b *batchConstraint) { b.ecn = recovery.ECT0 }},
 		{"a packet-number skip due", func(c *Conn, _ *batchConstraint) {
-			s := &c.spaces[applicationSpace]
+			s, _ := batchSpace(c)
 			s.skip.period, s.skip.at = pnSkipInitialPeriod, s.nextPN
 		}},
 		{"a path challenge", func(c *Conn, _ *batchConstraint) {
-			c.baseMTUChallenge = &wire.PathChallengeFrame{Data: [8]byte{1}} // sent before queued data
+			challenge := &wire.PathChallengeFrame{Data: [8]byte{1}} // sent before queued data
+			if app := c.batchPath(); app != nil {
+				app.mtuChallenge = challenge
+			} else {
+				c.baseMTUChallenge = challenge
+			}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _, e := batchTestPair(t, wire.Version1)
-			c.congestion = openController{c.congestion}
-			id, err := c.OpenStream(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8000), true)
-			now := time.Unix(101, 0)
-			first, err := e.NextDatagram(now)
-			if err != nil || first == nil || !e.batchable(first) {
-				t.Fatal("no batchable packet", err)
-			}
-			constraint := batchConstraint{open: true, segment: len(first.Data), ecn: first.ECN}
-			tc.setup(c, &constraint)
-			c.batch = constraint
-			s := &c.spaces[applicationSpace]
-			next, inFlight, queued, sealed := s.nextPN, c.recovery.BytesInFlight, len(s.queue), c.sealed[applicationSpace]
-			data, err := e.nextBatchPacket(c, first, now, nil)
-			if err != nil || data != nil || !c.batch.declined {
-				t.Fatal("not declined:", len(data), err, c.batch.declined)
-			}
-			if s.nextPN != next || c.recovery.BytesInFlight != inFlight || len(s.queue) != queued || c.sealed[applicationSpace] != sealed {
-				t.Fatal("a declined packet committed state")
-			}
-			c.batch = batchConstraint{}
-			if out, err := e.NextDatagram(now); err != nil || out == nil {
-				t.Fatal("the declined packet wasn't sent after the batch", err)
-			}
-		})
+		for _, owned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/owned=%t", tc.name, owned), func(t *testing.T) {
+				c, _, e := batchTestPair(t, wire.Version1, owned)
+				openWindow(c)
+				id, err := c.OpenStream(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8000), true)
+				now := time.Unix(101, 0)
+				first, err := e.NextDatagram(now)
+				if err != nil || first == nil || !e.batchable(first) {
+					t.Fatal("no batchable packet", err)
+				}
+				constraint := batchConstraint{open: true, segment: len(first.Data), ecn: first.ECN}
+				tc.setup(c, &constraint)
+				c.batch = constraint
+				s, sent := batchSpace(c)
+				next, inFlight, queued, sealed := s.nextPN, sent.BytesInFlight, len(s.queue), c.sealed[applicationSpace]
+				data, err := e.nextBatchPacket(c, first, now, nil)
+				if err != nil || data != nil || !c.batch.declined {
+					t.Fatal("not declined:", len(data), err, c.batch.declined)
+				}
+				if s.nextPN != next || sent.BytesInFlight != inFlight || len(s.queue) != queued || c.sealed[applicationSpace] != sealed {
+					t.Fatal("a declined packet committed state")
+				}
+				c.batch = batchConstraint{}
+				if out, err := e.NextDatagram(now); err != nil || out == nil {
+					t.Fatal("the declined packet wasn't sent after the batch", err)
+				}
+			})
+		}
 	}
+}
+
+// openWindow keeps the congestion window and pacing out of a test.
+func openWindow(c *Conn) {
+	c.congestion = openController{c.congestion}
+	if app := c.batchPath(); app != nil {
+		app.congestion = openController{app.congestion}
+	}
+}
+
+// batchSpace is the packet-number space and recovery a batch of c's uses.
+func batchSpace(c *Conn) (*numberSpace, *recovery.Sent) {
+	if app := c.batchPath(); app != nil {
+		return app.space, app.sent
+	}
+	return &c.spaces[applicationSpace], c.recovery
 }
 
 // A batch rejected with EMSGSIZE is rolled back whole, as rejecting each
@@ -158,9 +200,10 @@ func TestBatchDeclines(t *testing.T) {
 // are dropped, and nothing else moves.
 func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
-		for _, datagram := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%x/datagram=%t", v, datagram), func(t *testing.T) {
-				c, peer, e := batchTestPair(t, v)
+		for _, tc := range []struct{ datagram, owned bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+			datagram, owned := tc.datagram, tc.owned
+			t.Run(fmt.Sprintf("%x/datagram=%t/owned=%t", v, datagram, owned), func(t *testing.T) {
+				c, peer, e := batchTestPair(t, v, owned)
 				payload := bytes.Repeat([]byte{43}, 3*1400+300)
 				var id uint64
 				if datagram {
@@ -177,33 +220,58 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 					writeQueued(t, c, id, payload, true)
 				}
 				now := time.Unix(101, 0)
-				idle, window := c.idle, c.congestion.Window()
+				s, sent := batchSpace(c)
+				congestion := c.congestion
+				if app := c.batchPath(); app != nil {
+					congestion = app.congestion
+				}
+				idle, window := c.idle, congestion.Window()
 				first, _, packets := openBatch(t, e, 64, now)
 				if len(packets) < 3 {
 					t.Fatal("batch of", len(packets))
 				}
 				last, sealed := packets[len(packets)-1].number, c.sealed[applicationSpace]
+				_, unsentDatagrams := liveQueued(s) // a rejected DATAGRAM mustn't join them
 				if !e.rejectBatch(c, packets, len(first.Data), first.idleBefore, c.idleRevision, now) {
 					t.Fatal("batch rollback refused")
 				}
-				if c.closed || !c.baseMTUNeedsValidation || c.basePacketPayloadLimit() != 1200 || c.recovery.BytesInFlight != 0 || c.congestion.Window() != window || c.idle != idle {
+				if c.closed || !mtuFellBack(c) || sent.BytesInFlight != 0 || congestion.Window() != window || c.idle != idle {
 					t.Fatal("fallback accounting")
 				}
-				if c.spaces[applicationSpace].nextPN != last+1 || c.sealed[applicationSpace] != sealed {
+				if s.nextPN != last+1 || c.sealed[applicationSpace] != sealed {
 					t.Fatal("send counters rewound")
 				}
 				for _, p := range packets {
-					if _, err := c.recovery.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: p.number, Largest: p.number}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {
+					if _, err := sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: p.number, Largest: p.number}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {
 						t.Fatal("rejected packet", p.number, "acknowledged:", err)
 					}
 				}
 				if datagram {
-					if c.pendingDatagrams != 0 || len(c.spaces[applicationSpace].sent) != 0 {
+					if c.pendingDatagrams != 0 || len(s.sent) != 0 {
 						t.Fatal("rejected DATAGRAM frames were kept", c.pendingDatagrams)
 					}
 					if err := c.SendDatagram([]byte("after fallback")); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if owned {
+					// The peer's PATH_RESPONSE can't reach the path engine in
+					// this harness, so check as the single-packet test does
+					// that validation starts at the minimum size, with the
+					// stream's data queued again behind it.
+					out, err := e.NextDatagram(now.Add(time.Millisecond))
+					app := c.batchPath()
+					if err != nil || out == nil || len(out.Data) != minimumQUICMTU || app.validation.state != PathValidating {
+						t.Fatal("no baseline validation after the rollback", err)
+					}
+					streams, datagrams := liveQueued(s)
+					if datagram {
+						unsentDatagrams++ // "after fallback", queued above
+					}
+					if datagrams != unsentDatagrams || (streams != 0) == datagram {
+						t.Fatal("queued after the rollback:", streams, "STREAM,", datagrams, "DATAGRAM; unsent before it", unsentDatagrams)
+					}
+					return
 				}
 				for i := 0; i < 60; i++ {
 					now = now.Add(time.Millisecond)
@@ -227,7 +295,7 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 						}
 					}
 				}
-				if c.baseMTUNeedsValidation || c.validation.state != PathValidated {
+				if mtuFellBack(c) {
 					t.Fatal("validation did not finish")
 				}
 				if datagram {
@@ -245,6 +313,32 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 			})
 		}
 	}
+}
+
+// liveQueued counts the STREAM and DATAGRAM items queued in s, skipping
+// dropped ones awaiting the queue's prune.
+func liveQueued(s *numberSpace) (streams, datagrams int) {
+	for _, item := range s.queue {
+		if item.acked {
+			continue
+		}
+		switch item.frame.(type) {
+		case wire.StreamFrame:
+			streams++
+		case wire.DatagramFrame:
+			datagrams++
+		}
+	}
+	return streams, datagrams
+}
+
+// mtuFellBack reports whether c's path is at the minimum size awaiting
+// validation, as a rejected large write leaves it.
+func mtuFellBack(c *Conn) bool {
+	if app := c.batchPath(); app != nil {
+		return app.mtuNeedsValidation && app.packetPayloadLimit() == minimumQUICMTU
+	}
+	return c.baseMTUNeedsValidation && c.basePacketPayloadLimit() == minimumQUICMTU
 }
 
 // A batch rollback refuses, changing nothing, unless the packets are exactly
@@ -338,48 +432,51 @@ func TestWriteBatchFailures(t *testing.T) {
 		{name: "no segmentation, then a failure", writer: fakeBatchWriter{segmented: []error{syscall.EIO}, datagram: []error{nil, syscall.ENOBUFS}}, removed: true, datagrams: 2, skip: !gsoUnsupportedError(syscall.EIO)},
 		{name: "other failure", writer: fakeBatchWriter{segmented: []error{syscall.ENOBUFS}}, removed: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.skip {
-				t.Skip("not this platform's error")
-			}
-			c, _, e := batchTestPair(t, wire.Version1)
-			c.congestion = openController{c.congestion}
-			if tc.ecn {
-				c.config.enableECN = true
-				c.recovery.EnableECN()
-			}
-			id, err := c.OpenStream(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 3*1400+300), true)
-			now := time.Unix(101, 0)
-			first, batch, packets := openBatch(t, e, 64, now)
-			if len(packets) != 4 {
-				t.Fatal("batch of", len(packets))
-			}
-			if tc.ecn && first.ECN != recovery.ECT0 {
-				t.Fatal("batch not marked", first.ECN)
-			}
-			w := tc.writer
-			if got := e.writeBatch(&w, first, batch, len(first.Data), packets, now); got != tc.ok {
-				t.Fatal("write reported", got)
-			}
-			if c.closed != tc.removed {
-				t.Fatal("connection removed:", c.closed)
-			}
-			if w.datagrams != tc.datagrams || w.disabled != (tc.datagrams != 0) {
-				t.Fatal("single datagrams", w.datagrams, "segmentation disabled", w.disabled)
-			}
-			if tc.ecn {
-				if len(w.markings) != 2 || w.markings[1] != recovery.NotECT || c.recovery.ECNState() != recovery.ECNFailed {
-					t.Fatal("ECN fallback", w.markings, c.recovery.ECNState())
+		for _, owned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/owned=%t", tc.name, owned), func(t *testing.T) {
+				if tc.skip {
+					t.Skip("not this platform's error")
 				}
-				if sent := c.recovery.ECNSent(recovery.Application); sent != [2]uint64{} {
-					t.Fatal("the batch's markings are still counted", sent)
+				c, _, e := batchTestPair(t, wire.Version1, owned)
+				openWindow(c)
+				_, sent := batchSpace(c)
+				if tc.ecn {
+					c.config.enableECN = true
+					sent.EnableECN()
 				}
-			}
-		})
+				id, err := c.OpenStream(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeQueued(t, c, id, bytes.Repeat([]byte{7}, 3*1400+300), true)
+				now := time.Unix(101, 0)
+				first, batch, packets := openBatch(t, e, 64, now)
+				if len(packets) != 4 {
+					t.Fatal("batch of", len(packets))
+				}
+				if tc.ecn && first.ECN != recovery.ECT0 {
+					t.Fatal("batch not marked", first.ECN)
+				}
+				w := tc.writer
+				if got := e.writeBatch(&w, first, batch, len(first.Data), packets, now); got != tc.ok {
+					t.Fatal("write reported", got)
+				}
+				if c.closed != tc.removed {
+					t.Fatal("connection removed:", c.closed)
+				}
+				if w.datagrams != tc.datagrams || w.disabled != (tc.datagrams != 0) {
+					t.Fatal("single datagrams", w.datagrams, "segmentation disabled", w.disabled)
+				}
+				if tc.ecn {
+					if len(w.markings) != 2 || w.markings[1] != recovery.NotECT || sent.ECNState() != recovery.ECNFailed {
+						t.Fatal("ECN fallback", w.markings, sent.ECNState())
+					}
+					if marked := sent.ECNSent(recovery.Application); marked != [2]uint64{} {
+						t.Fatal("the batch's markings are still counted", marked)
+					}
+				}
+			})
+		}
 	}
 }
 

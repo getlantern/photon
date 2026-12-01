@@ -114,6 +114,23 @@ func (e *ServerEndpoint) batchable(out *Outbound) bool {
 		app.mtuChallenge == nil && !app.mtuNeedsValidation && !app.migrating()
 }
 
+// moreToSend reports whether c has anything queued that a packet after the
+// one just built could carry. Asking for one costs a whole pass of the packet
+// builder, which a request-response exchange, a packet at a time, would pay
+// on every packet for nothing.
+func (c *Conn) moreToSend() bool {
+	s := &c.spaces[applicationSpace]
+	if app := c.batchPath(); app != nil {
+		s = app.space
+	}
+	for _, item := range s.queue {
+		if c.sendable(item) {
+			return true
+		}
+	}
+	return false
+}
+
 // migrating reports whether the path has a migration under way, whose
 // probes and switch a batch mustn't straddle.
 func (a *pathApplication) migrating() bool {
