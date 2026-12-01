@@ -55,20 +55,7 @@ func (r *Sent) RejectBatch(n int) bool {
 	if !ok || s.rejected.total+n > r.capacity {
 		return false
 	}
-	s.rejected.add(from, s.next-1)
-	for pn := s.next; pn > from; {
-		pn--
-		p, _ := s.ledger.packet(pn)
-		if marking, ok := s.ecnPending[pn]; ok {
-			s.ecnSent[marking.marking.index()]--
-			r.ecnPath.forget(Application, pn)
-			delete(s.ecnPending, pn)
-		}
-		r.remove(s, p)
-		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
-			r.history.forget(e)
-		}
-	}
+	r.cancelRange(from, s.next)
 	s.lastEliciting, s.previousEliciting = r.batch.lastEliciting, r.batch.previousEliciting
 	r.batch = batchCheckpoint{}
 	return true
@@ -86,12 +73,85 @@ func (r *Sent) RejectBatchECN(n int) bool {
 		return false
 	}
 	s := &r.spaces[Application]
-	for pn := from; pn < s.next; pn++ {
+	return r.withdrawECN(from, s.next)
+}
+
+// CancelSentRange cancels the n application packets from first that a write
+// rejected (EMSGSIZE), as RejectBatch does, when newer packets were built
+// before the rejection came back: a pipelined write's (docs/PIPELINED_SENDS.md).
+// Each becomes unacknowledgeable and leaves bytes in flight, its ECN evidence
+// and the congestion history, so the loss counts as neither congestion nor
+// persistent congestion. The newer packets, and the eliciting timestamps they
+// set, stand. It changes nothing and reports false unless every packet of the
+// range is in the ledger, none of them an MTU probe.
+func (r *Sent) CancelSentRange(first uint64, n int) bool {
+	end, ok := r.sentRange(first, n)
+	if !ok || r.spaces[Application].rejected.total+n > r.capacity {
+		return false
+	}
+	r.cancelRange(first, end)
+	return true
+}
+
+// WithdrawECNRange withdraws the ECN marking of the n application packets
+// from first, as RejectBatchECN does, when newer packets were built before
+// the path's rejection came back. The packets stay in flight. It changes
+// nothing and reports false unless every packet of the range is in the
+// ledger, none an MTU probe, each with current-path ECN evidence.
+func (r *Sent) WithdrawECNRange(first uint64, n int) bool {
+	end, ok := r.sentRange(first, n)
+	if !ok {
+		return false
+	}
+	return r.withdrawECN(first, end)
+}
+
+// sentRange returns the end of the n application packets from first, if
+// every one is in the ledger and none is an MTU probe.
+func (r *Sent) sentRange(first uint64, n int) (uint64, bool) {
+	s := &r.spaces[Application]
+	if n < 1 || first >= s.next || uint64(n) > s.next-first {
+		return 0, false
+	}
+	end := first + uint64(n)
+	for pn := first; pn < end; pn++ {
+		if p, ok := s.ledger.packet(pn); !ok || p.MTUProbe {
+			return 0, false
+		}
+	}
+	return end, true
+}
+
+// cancelRange cancels the application packets from first up to end, every
+// one in the ledger.
+func (r *Sent) cancelRange(first, end uint64) {
+	s := &r.spaces[Application]
+	s.rejected.add(first, end-1)
+	for pn := end; pn > first; {
+		pn--
+		p, _ := s.ledger.packet(pn)
+		if marking, ok := s.ecnPending[pn]; ok {
+			s.ecnSent[marking.marking.index()]--
+			r.ecnPath.forget(Application, pn)
+			delete(s.ecnPending, pn)
+		}
+		r.remove(s, p)
+		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
+			r.history.forget(e)
+		}
+	}
+}
+
+// withdrawECN withdraws the marking of the application packets from first
+// up to end, every one in the ledger, if each has current-path evidence.
+func (r *Sent) withdrawECN(first, end uint64) bool {
+	s := &r.spaces[Application]
+	for pn := first; pn < end; pn++ {
 		if evidence, ok := s.ecnPending[pn]; !ok || !evidence.currentPath {
 			return false
 		}
 	}
-	for pn := from; pn < s.next; pn++ {
+	for pn := first; pn < end; pn++ {
 		evidence := s.ecnPending[pn]
 		s.ecnSent[evidence.marking.index()]--
 		delete(s.ecnPending, pn)
