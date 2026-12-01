@@ -25,15 +25,16 @@ func (r *Sent) CheckpointBatch() {
 
 // batchRange returns the first packet number of a batch of n packets built
 // since the checkpoint, or false if the space has moved on by any other
-// number of packets, or any of them isn't in the ledger: the batch must be
-// exactly the space's latest packets.
+// number of packets, or any of them isn't in the ledger or is an MTU probe:
+// the batch must be exactly the space's latest packets, and probes are sent
+// alone.
 func (r *Sent) batchRange(n int) (uint64, bool) {
 	s := &r.spaces[Application]
 	if !r.batch.set || n < 1 || s.next < r.batch.next || s.next-r.batch.next != uint64(n) {
 		return 0, false
 	}
 	for pn := r.batch.next; pn < s.next; pn++ {
-		if _, ok := s.packets[pn]; !ok {
+		if p, ok := s.packets[pn]; !ok || p.MTUProbe {
 			return 0, false
 		}
 	}
@@ -53,11 +54,6 @@ func (r *Sent) RejectBatch(n int) bool {
 	s := &r.spaces[Application]
 	if !ok || len(s.rejected)+n > r.capacity {
 		return false
-	}
-	for pn := from; pn < s.next; pn++ {
-		if s.packets[pn].MTUProbe {
-			return false
-		}
 	}
 	if s.rejected == nil {
 		s.rejected = make(map[uint64]struct{})
@@ -86,7 +82,8 @@ func (r *Sent) RejectBatch(n int) bool {
 // the path rejected, as RejectECNMarking does for one, before the batch is
 // written again unmarked. The packets stay in flight. It changes nothing and
 // reports false unless the batch is exactly the application space's packets
-// since CheckpointBatch, each with current-path ECN evidence.
+// since CheckpointBatch, none of them an MTU probe, each with current-path
+// ECN evidence.
 func (r *Sent) RejectBatchECN(n int) bool {
 	from, ok := r.batchRange(n)
 	if !ok {

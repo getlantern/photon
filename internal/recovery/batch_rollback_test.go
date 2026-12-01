@@ -73,7 +73,7 @@ func TestRejectBatchRestoresTheCheckpoint(t *testing.T) {
 // that holds an MTU probe, is refused, and nothing changes.
 func TestRejectBatchRefuses(t *testing.T) {
 	at := time.Unix(1000, 0)
-	large := Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true}
+	large := Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0}
 	for _, tc := range []struct {
 		name  string
 		build func(*Sent)
@@ -82,7 +82,7 @@ func TestRejectBatchRefuses(t *testing.T) {
 		{"no checkpoint", func(r *Sent) { sendTest(t, r, large) }, 1},
 		{"more packets than the batch", func(r *Sent) { r.CheckpointBatch(); sendTest(t, r, large); sendTest(t, r, large) }, 1},
 		{"fewer packets than the batch", func(r *Sent) { r.CheckpointBatch(); sendTest(t, r, large) }, 2},
-		{"an MTU probe", func(r *Sent) {
+		{"an ECN-marked MTU probe", func(r *Sent) {
 			r.CheckpointBatch()
 			sendTest(t, r, large)
 			probe := large
