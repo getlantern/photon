@@ -42,10 +42,15 @@ The `syscall.RawConn` is the only Linux-specific dependency. The `mmsghdr` layou
 ### Phase B: send with GSO
 
 **Batches.** The owner's send pass collects consecutive packets that can share one `sendmsg` into a batch buffer, and sends the batch with a `UDP_SEGMENT` control message. Packets join a batch when all of these hold:
-- the same connection, path and packet-number space, so a batch's packets are the space's latest packets, numbered contiguously (this is what makes rolling the batch back possible, below);
+- the same connection, path and packet-number space, with no packet built in that space between them, so a batch is always the space's latest packets (this is what makes rolling the batch back possible, below);
 - the same socket (`Outbound.Local`), peer and ECN marking (one `IP_TOS` control message covers every segment);
 - every segment the same size, except that the last may be shorter;
 - no more than 20 KiB, matching quic-go's batch, or 64 segments, the kernel's limit.
+
+**The batch invariant.** A batch is the latest packets of its packet-number space, with nothing committed in that space after them, until it is written and its errors are handled. Rollback depends on it, so three rules keep it:
+- **Eligibility before commitment.** `nextDatagramInto` returns a packet already committed to recovery, so an incompatible packet would advance the space past the batch. The send pass instead passes the batch's constraints with its request: path, space, segment size and ECN marking. The connection builds a packet only if it can meet them: exactly the segment size, or shorter as the batch's last. Otherwise it declines without committing anything, and the send pass writes the batch and then asks again without constraints.
+- **Packet-number skips.** The connection skips application packet numbers on purpose, against optimistic ACKs (`pn_skip.go`). A skip falling due counts as incompatible, so the batch is written and handled before the skip is committed.
+- **Nothing else in the space while a batch is open.** That includes the per-datagram packets listed next.
 
 **What breaks a batch.** These packets are always sent on their own:
 - MTU probes (`Outbound.mtu`), migration probes and other path-validation packets;
@@ -61,7 +66,13 @@ Each of these keeps the per-datagram error handling it has today.
   These are ordinary full-size packets, nearly all bulk traffic at the default 1280-byte or a discovered larger size, not exceptions. Batching them without a batch-aware rollback would turn an `EMSGSIZE` fallback into removing the connection.
 - **ECN.** The ECN fallback rejects a packet's marking with `recovery.Sent.RejectECNMarking`, which also requires `number+1 == s.next`. With two packets of a space built, it refuses to roll back the first, even after the last is corrected, so a batch's ECN retry would either fail or leave recovery's accounting disagreeing with the unmarked packets.
 
-Phase B1 adds range forms of both: rejecting the space's latest packets from a given number to the last, write rejection for all three descriptors, and ECN markings, each validated to end at the space's next number. Each gets tests that roll back multi-packet ranges and check recovery, queue and MTU state against single-packet rejection repeated. Until B1 is in, packets carrying those descriptors are sent on their own. That would leave GSO almost nothing to batch, so B2 waits for B1.
+Phase B1 adds range forms of both, each validated to end at the space's next number:
+- **Write rejection for a range:** the space's latest packets from a given number to the last. It covers every packet in the range, not only those carrying the three descriptors. A batch's last segment may be shorter than 1200 bytes, where none applies and `RejectLargePacket` refuses today, yet `EMSGSIZE` leaves it unsent with the rest. Such a packet's frames are re-queued and its recovery entry removed, with no MTU state to reset. The path's MTU state is reset once for the range.
+- **ECN markings for a range.**
+
+Each gets tests that roll back multi-packet ranges and check recovery, queue and MTU state against single-packet rejection repeated. Among them: a mixed-size range (full-size packets, then a short tail); a range next to a skipped packet number; and a range that doesn't end at the space's next number, which is refused.
+
+Until B1 is in, packets carrying those descriptors are sent on their own. That would leave GSO almost nothing to batch, so B2 waits for B1.
 
 **Scheduling: bursts per connection.** The endpoint's scheduler moves to the next connection after every packet (`nextDatagramInto`'s cursor). With several connections sending, consecutive packets then never share a peer, and batches would hold one packet. The send pass will instead ask the same connection for packets until:
 - its burst reaches the batch's limits;
@@ -75,7 +86,7 @@ Only then does it move on. Pacing still governs: a connection the pacer holds ba
 **Errors.**
 - A batch rejected with `EMSGSIZE` is rolled back as a range (B1): every packet in it, with its MTU and recovery state, as rejecting each alone would have.
 - Other failures apply `HandleWriteError`'s handling to the batch as a whole, as each packet's individual send would have.
-- `EIO` turns GSO off for that socket, and the batch's packets are sent again one at a time from the batch buffer.
+- `EIO` turns GSO off for that socket, and the batch's packets are sent again one at a time from the batch buffer, before anything else is built. If one of those sends fails with `EMSGSIZE` or an ECN rejection, the packets already sent stand, and the failed packet together with the unsent rest, still the space's latest, is rolled back as a range (B1). Any other error applies as it would to the batch.
 - The ECN fallback (`writeWithECNFallback`) works per batch: a marking the path rejects is retried without it, for the whole batch, and every packet's commitment is corrected with B1's range rejection.
 
 **Detection.** GSO is on for a `*net.UDPConn` on Linux when `getsockopt(UDP_SEGMENT)` succeeds. It is off for borrowed `PacketConn`s that aren't `*net.UDPConn`, on other platforms, and when an environment variable or option disables it. `ConnectionState.GSO`, listed as missing in API_PARITY.md, reports whether it is in use.
@@ -96,8 +107,8 @@ A server whose send pass alternates between many peers may form short GSO batche
 | Phase | Delivers | Verified by |
 |---|---|---|
 | A | `recvmmsg` readers on Linux | The transport, root and interop suites on Linux (CI's ubuntu jobs run them). New tests: a batch's datagrams arrive with their own ECN markings and peers; truncation is reported per datagram; raw reception still reads datagrams of any size; a fallback socket reads one datagram at a time. Droplet scoreboard. |
-| B1 | Range rollbacks: write rejection (`datagram`, `baseLarge`, `large`) and ECN markings, for a space's latest packets | Recovery and transport tests: a multi-packet range rolled back leaves recovery, the send queue and MTU state as rejecting each packet in turn would; a range not ending at the space's next number is refused; ECN fallback across several packets. No change to sending yet. |
-| B2 | Per-connection bursts and GSO sends | The same suites. New tests: batch keys (a change of path, space, peer, size or ECN marking starts a batch; a short packet ends one); probes and resets are sent alone; `EMSGSIZE` on a batch rolls back every packet in it; ECN fallback across a batch; `EIO` turns GSO off and resends one at a time; fairness, with no connection holding the send pass beyond its burst. Droplet scoreboard, including 100 connections. |
+| B1 | Range rollbacks: write rejection (every packet in the range, including short tails and the `datagram`, `baseLarge` and `large` descriptors) and ECN markings, for a space's latest packets | Recovery and transport tests: a multi-packet range rolled back leaves recovery, the send queue and MTU state as rejecting each packet in turn would; a mixed-size range with a short tail; a range next to a skipped packet number; a range not ending at the space's next number is refused; ECN fallback across several packets. No change to sending yet. |
+| B2 | Per-connection bursts and GSO sends | The same suites. New tests: batch keys (a change of path, space, peer, size or ECN marking starts a batch; a short packet ends one); an incompatible packet is declined without committing, and the batch is written first; a due packet-number skip writes the batch first; probes and resets are sent alone; `EMSGSIZE` on a batch rolls back every packet in it; ECN fallback across a batch; `EIO` turns GSO off and resends one at a time, including a replay whose prefix is sent before `EMSGSIZE` or an ECN rejection, which rolls back only the rest; fairness, with no connection holding the send pass beyond its burst. Droplet scoreboard, including 100 connections. |
 | Later | `sendmmsg` across connections | Droplet scoreboard, 100 connections. |
 
 **Success.**
