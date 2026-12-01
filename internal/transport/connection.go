@@ -910,7 +910,7 @@ func (c *Conn) discard(space int) {
 			c.queuedBytes -= retireSendItem(item)
 		}
 	}
-	s.queue = nil
+	s.releaseQueue()
 	s.sent, s.untracked = nil, nil
 	if space == initialSpace {
 		c.originalInitialRead = nil

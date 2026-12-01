@@ -48,7 +48,7 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 		}
 	}
 	sort.Slice(frames, func(i, j int) bool { return frames[i].Offset < frames[j].Offset })
-	s.queue = nil
+	s.releaseQueue()
 	s.sent, s.untracked = make(map[uint64]*sendItem), nil
 	s.clearACK()
 	packetSize := c.basePacketPayloadLimit()

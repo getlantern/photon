@@ -281,7 +281,13 @@ func (e *ServerEndpoint) NextDatagram(now time.Time) (*Outbound, error) {
 func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetStorage []byte, baseStorage *outboundBaseLarge) (*Outbound, error) {
 	// A caller lending out lends its lifetime too: the descriptors' storage
 	// is reused for the next call, as baseStorage is.
+	// The previous call's lifetime has ended, so its descriptors are cleared
+	// first: on an idle server they would otherwise keep a connection and its
+	// payload reachable.
 	borrowed := out != nil
+	if borrowed {
+		e.largeScratch, e.datagramScratch = outboundLargeStream{}, outboundMTUProbe{}
+	}
 	if e.closed {
 		return nil, ErrEndpointClosed
 	}

@@ -181,7 +181,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	// No more stream or recovery work is useful. Retain keys only to recognize a
 	// peer close and transition to draining, plus routing IDs until retirement.
 	for i := range c.spaces {
-		c.spaces[i].queue = nil
+		c.spaces[i].releaseQueue()
 		c.spaces[i].sent, c.spaces[i].untracked = nil, nil
 		c.spaces[i].clearACK()
 		c.recovery.Discard(recovery.Space(i))

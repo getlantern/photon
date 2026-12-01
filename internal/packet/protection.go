@@ -4,6 +4,7 @@
 package packet
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -193,6 +194,9 @@ func (k *Keys) nonceForPath(pathID uint32, pn uint64) [12]byte {
 type protectionScratch struct {
 	mask  [16]byte
 	nonce [12]byte
+	// header holds a sealed packet's associated data. 64 bytes covers any
+	// short header and a long header without a long token.
+	header [64]byte
 }
 
 // Scratch is per-packet protection scratch a caller owns and lends to the
@@ -280,6 +284,14 @@ func (k *Keys) sealWith(scratch *protectionScratch, dst, header, payload []byte,
 	}
 	// Whole, not just the nonce: a ChaCha20 mask XORs into the mask bytes.
 	*scratch = protectionScratch{nonce: k.nonceForPath(pathID, pn)}
+	// The AEAD interface makes its arguments escape, so the associated data
+	// is a copy: a caller's header, built in a local array, stays there.
+	var ad []byte
+	if len(header) <= len(scratch.header) {
+		ad = append(scratch.header[:0], header...)
+	} else {
+		ad = bytes.Clone(header)
+	}
 	out := dst
 	if cap(out) < len(header)+len(payload)+k.aead.Overhead() {
 		out = make([]byte, len(header), len(header)+len(payload)+k.aead.Overhead())
@@ -287,7 +299,7 @@ func (k *Keys) sealWith(scratch *protectionScratch, dst, header, payload []byte,
 		out = out[:len(header)]
 	}
 	copy(out, header)
-	out = k.aead.Seal(out, scratch.nonce[:], payload, header)
+	out = k.aead.Seal(out, scratch.nonce[:], payload, ad)
 	k.maskInto(&scratch.mask, out[offset+4:])
 	bits := byte(0x1f)
 	if out[0]&0x80 != 0 {
