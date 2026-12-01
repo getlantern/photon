@@ -297,3 +297,28 @@ func TestBlackholeConfirmationProbeWriteRejection(t *testing.T) {
 		t.Fatal("no fallback after the current size was rejected", app.sent.BytesInFlight, app.mtu.confirmed, app.mtu.upper)
 	}
 }
+
+// The same rejection after an ACK for another large packet cleared the
+// suspicion while the write was in progress: the connection still survives
+// and falls back, since the size still in use doesn't fit.
+func TestBlackholeConfirmationProbeRejectedAfterSuspicionCleared(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	useNewReno(t, c)
+	app := c.multipath.paths[1].application
+	app.mtu.confirmed = 1400
+	app.mtuBlackhole.confirming = true
+	now := time.Unix(101, 0)
+	out, err := e.NextDatagram(now)
+	if err != nil || out == nil || out.mtu == nil || !out.mtu.confirm {
+		t.Fatalf("confirmation probe output: %+v %v", out, err)
+	}
+	app.mtuBlackhole = mtuBlackholeState{floor: app.space.nextPN} // as a large packet's ACK clears it
+	e.HandleWriteError(out, fmt.Errorf("write: %w", syscall.EMSGSIZE), now)
+	if c.closed || len(e.conns) != 1 {
+		t.Fatal("a rejected confirmation probe removed the connection after its suspicion cleared")
+	}
+	if app.sent.BytesInFlight != 0 || app.mtu.confirmed != minimumQUICMTU || app.mtuRaiseDeadline().IsZero() {
+		t.Fatal("no fallback although the size in use was rejected", app.sent.BytesInFlight, app.mtu.confirmed)
+	}
+}

@@ -52,15 +52,23 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		return
 	}
 	if probe := out.mtu; probe != nil && probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
-		// The current size no longer fits locally: that confirms the
-		// suspected black hole outright, so fall back as an oversized
-		// ordinary packet does.
+		// The probe's size no longer fits locally. The descriptor, not the
+		// suspicion, decides: an ACK for another large packet may have
+		// cleared the suspicion while this write was in progress, and the
+		// rejection is definitive either way. While that size is still in
+		// use, fall back as an oversized ordinary packet does; if it no
+		// longer is, the probe is simply withdrawn.
 		app := probe.app
-		if b := &app.mtuBlackhole; app.mtu != nil && b.probing && b.probe == probe.number && app.sent.RejectMTUProbe(probe.number) {
-			app.resetMTU()
-			app.mtuNeedsValidation = true
-			app.mtu.upper = minimumQUICMTU
-			app.updateMTURaise(now)
+		if app.mtu != nil && app.sent.RejectMTUProbe(probe.number) {
+			if b := &app.mtuBlackhole; b.probing && b.probe == probe.number {
+				b.probing = false
+			}
+			if app.mtu.confirmed >= probe.size {
+				app.resetMTU()
+				app.mtuNeedsValidation = true
+				app.mtu.upper = minimumQUICMTU
+				app.updateMTURaise(now)
+			}
 			out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
 			out.Conn.armPathRecovery(probe.pathID, now)
 			return
