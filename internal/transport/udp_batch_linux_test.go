@@ -137,3 +137,32 @@ func TestBatchReaderWaitsForData(t *testing.T) {
 		t.Fatal("a waiting read missed the datagram")
 	}
 }
+
+// Reading in batches allocates nothing per datagram once its buffers are
+// pooled.
+func TestBatchReaderDoesNotAllocate(t *testing.T) {
+	receiver := batchTestSocket(t)
+	to := receiver.LocalAddr().(*net.UDPAddr)
+	sender := batchTestSocket(t)
+	r := newBatchReader(receiver)
+	defer r.release()
+	payload := []byte("steady")
+	exchange := func() {
+		if _, err := sender.WriteToUDP(payload, to); err != nil {
+			t.Fatal(err)
+		}
+		buffer, _, _, _, _, err := r.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		releaseReadBuffer(buffer)
+	}
+	exchange()
+	limit := 0.0
+	if raceEnabled {
+		limit = 1 // the race detector's sync.Pool drops Puts at random
+	}
+	if allocations := testing.AllocsPerRun(100, exchange); allocations > limit {
+		t.Fatal("a batched read allocated", allocations)
+	}
+}
