@@ -238,6 +238,7 @@ type numberSpace struct {
 	uniformTail           *sendItem
 	ackPending, discarded bool
 	unackedEliciting      int       // ack-eliciting packets since the last ACK
+	elicitingReceived     int       // ack-eliciting packets received, up to ackDecimationAfter
 	ackDueAt              time.Time // when a delayed ACK must be sent; zero if none
 }
 type deferredPacket struct {
@@ -1144,7 +1145,7 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 		return true, nil
 	}
 	if eliciting {
-		s.scheduleACK(space, pn, previous, hadPrevious, marking, now, c.ackDelay())
+		s.scheduleACK(space, pn, previous, hadPrevious, marking, now, c.ackDelay(), minimumRTT(c.recovery))
 	}
 	if receipt == DuplicatePacket {
 		return true, nil

@@ -3,6 +3,7 @@ package transport
 import (
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -16,23 +17,68 @@ import (
 // deadline already due.
 const ackElicitingThreshold = 2
 
+// Past the start of a connection, a receiver acknowledging every second
+// packet sends a bulk transfer's sender one ACK per two data packets, each a
+// syscall here and a receive and ACK processing there: on Linux, Bulk sent
+// three times as many ACKs as quic-go, whose run loop drains every queued
+// packet before it sends. So, as Chromium's QUIC does (ACK decimation), once
+// ackDecimationAfter ack-eliciting packets have arrived in the application
+// space, the threshold is ackDecimationThreshold and an ACK waits at most a
+// quarter of the minimum RTT (within ackDecimationMinDelay and the
+// max_ack_delay this endpoint advertises). RFC 9000 section 13.2.2 permits
+// this; out-of-order and ECN-CE packets are still acknowledged at once, so
+// loss and congestion signals are not delayed, and the sender paces rather
+// than bursting on the rarer ACKs. The first ackDecimationAfter packets,
+// slow start's early rounds, keep the RFC's default.
+const (
+	ackDecimationAfter     = 100
+	ackDecimationThreshold = 10
+	ackDecimationMinDelay  = time.Millisecond
+)
+
 // scheduleACK records an ack-eliciting packet the space has just recorded and
 // decides when to acknowledge it: now (ackPending), or by ackDueAt. previous is
 // the largest packet number recorded before it, if any.
-func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay time.Duration) {
+// minRTT is the space's minimum RTT, zero if none is known.
+func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) {
+	// The regime comes from the packets before this one: the first
+	// ackDecimationAfter all keep the RFC's default.
+	decimate := space == applicationSpace && s.elicitingReceived >= ackDecimationAfter
+	if s.elicitingReceived < ackDecimationAfter {
+		s.elicitingReceived++
+	}
 	if s.ackPending {
 		return
 	}
 	s.unackedEliciting++
+	threshold := ackElicitingThreshold
+	if decimate {
+		threshold = ackDecimationThreshold
+		if minRTT > 0 {
+			delay = min(delay, max(minRTT/4, ackDecimationMinDelay))
+		}
+	}
 	outOfOrder := hadPrevious && pn != previous+1
-	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= ackElicitingThreshold {
+	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= threshold {
 		s.ackPending = true
 		s.ackDueAt = time.Time{}
 		return
 	}
-	if s.ackDueAt.IsZero() {
-		s.ackDueAt = now.Add(delay)
+	// A deadline only ever moves earlier: a lower minimum RTT, or the
+	// decimated delay starting, tightens a pending one.
+	if due := now.Add(delay); s.ackDueAt.IsZero() || due.Before(s.ackDueAt) {
+		s.ackDueAt = due
 	}
+}
+
+// minimumRTT is r's minimum RTT, or zero before its first sample. A sampled
+// minimum of zero, which a loopback path can measure, is reported as a
+// nanosecond, so it still means "known".
+func minimumRTT(r *recovery.Sent) time.Duration {
+	if r == nil || !r.RTT.Sampled {
+		return 0
+	}
+	return max(r.RTT.Minimum, time.Nanosecond)
 }
 
 // clearACK forgets any pending or delayed ACK, once an ACK is sent or the space
