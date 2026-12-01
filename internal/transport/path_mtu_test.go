@@ -291,3 +291,39 @@ func TestPathMTUProbeAheadOfQueuedData(t *testing.T) {
 		t.Fatal("the probe should have gone ahead of data still queued")
 	}
 }
+
+// Through the scheduler too: its ordinary pass doesn't offer idle probing,
+// but a due probe still goes ahead of a path's own queued data.
+func TestPathMTUSchedulerSendsDueProbeAheadOfOwnData(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	app := c.multipath.paths[1].application
+	app.validation.state = PathValidated
+	app.budget.Validate()
+	c.multipath.paths[0].backup = true
+	app.sent.RTT.Smoothed = 10 * time.Millisecond
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(101, 0)
+	offset := uint64(0)
+	probed := false
+	for i := 0; i < 50 && !probed; i++ {
+		for len(app.space.queue) < 4 {
+			if err := c.queueFrameOnPath(1, wire.StreamFrame{StreamID: 0, Offset: offset, Data: bytes.Repeat([]byte{1}, 100)}); err != nil {
+				t.Fatal(err)
+			}
+			offset += 100
+		}
+		id, b, err := c.nextMultipathPacket(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == 1 && len(b) == 1350 && app.mtu.pending {
+			probed = true
+		}
+		now = now.Add(5 * time.Millisecond)
+	}
+	if !probed {
+		t.Fatal("the scheduler starved a due probe behind a busy path's own data")
+	}
+}

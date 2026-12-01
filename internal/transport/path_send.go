@@ -121,10 +121,13 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
-	} else if size, confirm, ok := mtuProbeDue(app, allowMTU, id, haveQueued, now); ok {
-		// A due probe goes ahead of queued data, as quic-go's does: waiting
-		// for an empty queue kept a busy path's search, and with it every
-		// packet's size, stalled.
+	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
+		// A due probe goes ahead of queued data, as quic-go's does, even in
+		// the scheduler's ordinary pass (allowMTU false) when the data is
+		// this path's own: waiting for an empty queue kept a busy path's
+		// search, and with it every packet's size, stalled. allowMTU still
+		// alone decides idle probing, so a probe never displaces data
+		// another path's queue could lend.
 		mtuSize, confirmProbe = size, confirm
 		f = wire.PingFrame{}
 	} else if haveQueued {
@@ -286,7 +289,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	c.datagramECN = marking
 	c.datagramECNCommit = ecnCommit{app.sent, recovery.Application, pn}
 	if confirmProbe {
-		app.mtuBlackhole.probing, app.mtuBlackhole.probe = true, pn
+		app.sentBlackholeProbe(pn)
 	} else if mtuSize != 0 {
 		if err := app.mtu.sent(pn, mtuSize); err != nil {
 			return nil, c.fail(err)

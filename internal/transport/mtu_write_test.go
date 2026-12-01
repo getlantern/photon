@@ -273,3 +273,27 @@ func TestEndpointLargeStreamWriteFallbackTransfer(t *testing.T) {
 		}
 	}
 }
+
+// A confirmation probe rejected locally with EMSGSIZE proves the current
+// size no longer fits: the connection survives, the probe leaves flight,
+// and the path falls back to the baseline at once.
+func TestBlackholeConfirmationProbeWriteRejection(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	useNewReno(t, c)
+	app := c.multipath.paths[1].application
+	app.mtu.confirmed = 1400
+	app.mtuBlackhole.confirming = true
+	now := time.Unix(101, 0)
+	out, err := e.NextDatagram(now)
+	if err != nil || out == nil || out.mtu == nil || !out.mtu.confirm || len(out.Data) != 1400 {
+		t.Fatalf("confirmation probe output: %+v %v", out, err)
+	}
+	e.HandleWriteError(out, fmt.Errorf("write: %w", syscall.EMSGSIZE), now)
+	if c.closed || len(e.conns) != 1 {
+		t.Fatal("EMSGSIZE on a confirmation probe removed the connection")
+	}
+	if app.sent.BytesInFlight != 0 || app.mtu.confirmed != minimumQUICMTU || app.mtu.upper != minimumQUICMTU || app.mtuRaiseDeadline().IsZero() || app.mtuBlackhole.confirming {
+		t.Fatal("no fallback after the current size was rejected", app.sent.BytesInFlight, app.mtu.confirmed, app.mtu.upper)
+	}
+}

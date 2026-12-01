@@ -15,6 +15,7 @@ type outboundMTUProbe struct {
 	pathID, number uint64
 	app            *pathApplication
 	size           int
+	confirm        bool   // a black-hole confirmation probe, at the current size
 	ack, ackSent   bool   // a bundled ACK, and the key-phase ackSent before it
 	ackGeneration  uint64 // key generation the packet used
 }
@@ -29,6 +30,9 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 	}
 	app := state.application
 	m := app.mtu
+	if b := &app.mtuBlackhole; m != nil && b.probing && size == m.confirmed && app.space.nextPN == b.probe+1 {
+		return &outboundMTUProbe{idleRevision: c.idleRevision, pathID: id, number: b.probe, app: app, size: size, confirm: true}
+	}
 	if m == nil || !m.pending || m.candidate != size || app.space.nextPN != m.lastNumber+1 {
 		return nil
 	}
@@ -47,7 +51,22 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if out == nil || err == nil {
 		return
 	}
-	if probe := out.mtu; probe != nil && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
+	if probe := out.mtu; probe != nil && probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
+		// The current size no longer fits locally: that confirms the
+		// suspected black hole outright, so fall back as an oversized
+		// ordinary packet does.
+		app := probe.app
+		if b := &app.mtuBlackhole; app.mtu != nil && b.probing && b.probe == probe.number && app.sent.RejectMTUProbe(probe.number) {
+			app.resetMTU()
+			app.mtuNeedsValidation = true
+			app.mtu.upper = minimumQUICMTU
+			app.updateMTURaise(now)
+			out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
+			out.Conn.armPathRecovery(probe.pathID, now)
+			return
+		}
+	}
+	if probe := out.mtu; probe != nil && !probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
 		app := probe.app
 		m := app.mtu
 		if m != nil && m.pending && m.lastNumber == probe.number && m.candidate == probe.size && app.sent.RejectMTUProbe(probe.number) {

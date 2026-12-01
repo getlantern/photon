@@ -21,10 +21,13 @@ type mtuBlackholeState struct {
 	lastLost, lastSmallACK uint64
 	haveSmallACK           bool
 	// confirming: a suspected black hole awaits its probes. confirmLost of
-	// them are lost; probe is the one outstanding, if probing.
+	// them are lost; probe is the one outstanding, if probing. probes holds
+	// every one sent, so a late ACK for one already declared lost still
+	// clears the suspicion (receiveACK checks them, as it does the search's).
 	confirming, probing bool
-	confirmLost         uint8
+	confirmLost, sent   uint8
 	probe               uint64
+	probes              [mtuProbeAttempts]uint64
 }
 
 func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now time.Time) bool {
@@ -83,8 +86,31 @@ func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now
 // confirmation probe, at the current size.
 func (a *pathApplication) blackholeProbeDue() (int, bool) {
 	b := &a.mtuBlackhole
-	if a.mtu == nil || !b.confirming || b.probing {
+	if a.mtu == nil || !b.confirming || b.probing || b.sent == mtuProbeAttempts {
 		return 0, false
 	}
 	return a.mtu.confirmed, true
+}
+
+// sentBlackholeProbe records a confirmation probe committed as number.
+func (a *pathApplication) sentBlackholeProbe(number uint64) {
+	b := &a.mtuBlackhole
+	b.probing, b.probe = true, number
+	b.probes[b.sent] = number
+	b.sent++
+}
+
+// blackholeProbeAcknowledged clears a suspicion when ack covers any
+// confirmation probe sent for it, including one declared lost already.
+func (a *pathApplication) blackholeProbeAcknowledged(acknowledges func(uint64) bool) {
+	b := &a.mtuBlackhole
+	if !b.confirming {
+		return
+	}
+	for _, n := range b.probes[:b.sent] {
+		if acknowledges(n) {
+			*b = mtuBlackholeState{floor: max(b.floor, n+1)}
+			return
+		}
+	}
 }

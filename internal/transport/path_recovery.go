@@ -135,6 +135,7 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 				break
 			}
 		}
+		a.blackholeProbeAcknowledged(ack.Acknowledges)
 		a.noteMTULoss(events.Lost)
 		a.observeMTUBlackhole(events.Acked, events.Lost, now)
 		a.updateMTURaise(now)
