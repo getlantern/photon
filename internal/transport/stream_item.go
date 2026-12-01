@@ -183,6 +183,7 @@ func reserveStreamItem(item *sendItem, frame wire.StreamFrame) error {
 	if !validStreamDelivery(frame) {
 		return errStreamDelivery
 	}
-	item.delivery = &streamItemDelivery{root: item, reserved: streamSplitReservation(len(frame.Data))}
+	item.ownDelivery = streamItemDelivery{root: item, reserved: streamSplitReservation(len(frame.Data))}
+	item.delivery = &item.ownDelivery
 	return nil
 }

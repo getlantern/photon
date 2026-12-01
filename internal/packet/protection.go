@@ -195,6 +195,12 @@ type protectionScratch struct {
 	nonce [12]byte
 }
 
+// Scratch is per-packet protection scratch a caller owns and lends to the
+// ...Scratch variants, so a caller protecting packets one at a time, such
+// as a connection's owner, makes no allocation per packet. A Scratch must
+// not be used by two calls at once; Keys itself holds none.
+type Scratch struct{ s protectionScratch }
+
 func (k *Keys) mask(sample []byte) [16]byte {
 	var mask [16]byte
 	k.maskInto(&mask, sample)
@@ -245,6 +251,11 @@ func (k *Keys) SealPathInto(dst, header, payload []byte, pn uint64, pathID uint3
 }
 
 func (k *Keys) seal(dst, header, payload []byte, pn uint64, pathID uint32) ([]byte, error) {
+	var scratch protectionScratch
+	return k.sealWith(&scratch, dst, header, payload, pn, pathID)
+}
+
+func (k *Keys) sealWith(scratch *protectionScratch, dst, header, payload []byte, pn uint64, pathID uint32) ([]byte, error) {
 	if len(header) == 0 || pn > wire.MaxVarint {
 		return nil, ErrPacket
 	}
@@ -267,7 +278,8 @@ func (k *Keys) seal(dst, header, payload []byte, pn uint64, pathID uint32) ([]by
 	} else if header[0]&0x18 != 0 {
 		return nil, ErrReservedBits
 	}
-	scratch := protectionScratch{nonce: k.nonceForPath(pathID, pn)}
+	// Whole, not just the nonce: a ChaCha20 mask XORs into the mask bytes.
+	*scratch = protectionScratch{nonce: k.nonceForPath(pathID, pn)}
 	out := dst
 	if cap(out) < len(header)+len(payload)+k.aead.Overhead() {
 		out = make([]byte, len(header), len(header)+len(payload)+k.aead.Overhead())
@@ -307,6 +319,27 @@ func (k *Keys) OpenPath(packet []byte, pnOffset int, expected uint64, pathID uin
 	return k.open(nil, packet, pnOffset, expected, pathID)
 }
 
+// SealIntoScratch is SealInto using the caller's scratch.
+func (k *Keys) SealIntoScratch(scratch *Scratch, dst, header, payload []byte, pn uint64) ([]byte, error) {
+	if len(header) == 0 {
+		return nil, ErrPacket
+	}
+	return k.sealWith(&scratch.s, dst, header, payload, pn, 0)
+}
+
+// SealPathIntoScratch is SealPathInto using the caller's scratch.
+func (k *Keys) SealPathIntoScratch(scratch *Scratch, dst, header, payload []byte, pn uint64, pathID uint32) ([]byte, error) {
+	if len(header) == 0 || header[0]&0x80 != 0 {
+		return nil, ErrPacket
+	}
+	return k.sealWith(&scratch.s, dst, header, payload, pn, pathID)
+}
+
+// OpenIntoScratch is OpenInto using the caller's scratch.
+func (k *Keys) OpenIntoScratch(scratch *Scratch, dst, packet []byte, pnOffset int, expected uint64) (header, payload []byte, pn uint64, err error) {
+	return k.openWith(&scratch.s, dst, packet, pnOffset, expected, 0)
+}
+
 // OpenInto authenticates using caller-owned decode storage when capacity permits.
 // dst must not overlap packet. Returned views remain valid only until dst is
 // reused; header capacity is limited to protect its payload sibling. On error,
@@ -316,10 +349,15 @@ func (k *Keys) OpenInto(dst, packet []byte, pnOffset int, expected uint64) (head
 }
 
 func (k *Keys) open(dst, packet []byte, pnOffset int, expected uint64, pathID uint32) (header, payload []byte, pn uint64, err error) {
+	var scratch protectionScratch
+	return k.openWith(&scratch, dst, packet, pnOffset, expected, pathID)
+}
+
+func (k *Keys) openWith(scratch *protectionScratch, dst, packet []byte, pnOffset int, expected uint64, pathID uint32) (header, payload []byte, pn uint64, err error) {
 	if pnOffset < 1 || pnOffset > len(packet) || len(packet)-pnOffset < 20 {
 		return nil, nil, 0, ErrPacket
 	}
-	var scratch protectionScratch
+	*scratch = protectionScratch{}
 	k.maskInto(&scratch.mask, packet[pnOffset+4:])
 	bits := byte(0x1f)
 	if packet[0]&0x80 != 0 {

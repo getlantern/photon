@@ -101,7 +101,7 @@ func (c *Conn) openApplicationPathInto(dst []byte, pathID uint32, raw []byte, pn
 			return nil, nil, 0, packet.ErrPacket
 		}
 		if pathID == 0 {
-			return keys.OpenInto(dst, raw, pnOffset, expected)
+			return keys.OpenIntoScratch(&c.protection, dst, raw, pnOffset, expected)
 		}
 		return keys.OpenPath(raw, pnOffset, expected, pathID)
 	}
