@@ -100,3 +100,22 @@ func TestPacketLedgerShrinksWhenEmpty(t *testing.T) {
 		t.Fatal("a small emptied ring wasn't kept:", len(l.slots))
 	}
 }
+
+// Draining a spill oldest first, as acknowledgments and loss detection do,
+// advances past each packet rather than shifting the rest down.
+func TestPacketLedgerDrainsASpillInPlace(t *testing.T) {
+	var l packetLedger
+	for pn := range uint64(100) {
+		l.add(Packet{Number: pn * 10}, 16) // far apart: each spills the last
+	}
+	if len(l.old) < 90 {
+		t.Fatal("expected a long spill, got", len(l.old))
+	}
+	for len(l.old) > 1 {
+		second := &l.old[1]
+		l.remove(l.old[0].packet.Number)
+		if &l.old[0] != second {
+			t.Fatal("removing the oldest spilled packet moved the rest")
+		}
+	}
+}

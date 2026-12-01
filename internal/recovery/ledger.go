@@ -136,7 +136,15 @@ func (l *packetLedger) spill() {
 func (l *packetLedger) remove(number uint64) {
 	if len(l.old) != 0 && (l.ringCount() == 0 || number < l.base) {
 		i, _ := l.oldIndex(number)
-		l.old = slices.Delete(l.old, i, i+1)
+		if i == 0 {
+			// Oldest first, as they're usually drained: advance rather than
+			// shift the rest, which would make draining a long spill
+			// quadratic.
+			l.old[0] = ledgerSlot{}
+			l.old = l.old[1:]
+		} else {
+			l.old = slices.Delete(l.old, i, i+1)
+		}
 		l.count--
 		if len(l.old) == 0 {
 			l.old = nil
