@@ -38,6 +38,11 @@ type batchReader struct {
 	bufs  [receiveBatch]*readBuffer
 	count int // datagrams the last call returned
 	next  int // the next of them to hand out
+	// recv is b.recvmmsg as a method value, made once: a closure passed to
+	// RawConn.Read per call would allocate for every datagram.
+	recv    func(fd uintptr) bool
+	got     int   // recvmmsg's result, for fill
+	callErr error // its error, for fill
 }
 
 // newBatchReader returns a batch reader for a UDP socket, or nil where
@@ -50,7 +55,23 @@ func newBatchReader(socket *net.UDPConn) *batchReader {
 	if err != nil {
 		return nil
 	}
-	return &batchReader{raw: raw}
+	b := &batchReader{raw: raw}
+	b.recv = b.recvmmsg
+	return b
+}
+
+// recvmmsg is the RawConn.Read callback: false asks the poller to wait.
+func (b *batchReader) recvmmsg(fd uintptr) bool {
+	r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
+	switch errno {
+	case 0:
+		b.got = int(r)
+	case unix.EAGAIN, unix.EINTR:
+		return false // nothing queued, or interrupted: wait in the poller
+	default:
+		b.callErr = errno
+	}
+	return true
 }
 
 // errBatchUnsupported reports a kernel without recvmmsg: the caller falls
@@ -95,26 +116,11 @@ func (b *batchReader) fill() error {
 		b.msgs[i].hdr.SetIovlen(1)
 		b.msgs[i].hdr.SetControllen(len(b.oobs[i]))
 	}
-	var count int
-	var callErr error
-	err := b.raw.Read(func(fd uintptr) bool {
-		r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
-		if errno == unix.EAGAIN || errno == unix.EWOULDBLOCK {
-			return false // nothing queued: wait in the poller
-		}
-		if errno == unix.EINTR {
-			return false
-		}
-		if errno != 0 {
-			callErr = errno
-			return true
-		}
-		count = int(r)
-		return true
-	})
-	if err != nil {
+	b.got, b.callErr = 0, nil
+	if err := b.raw.Read(b.recv); err != nil {
 		return err
 	}
+	count, callErr := b.got, b.callErr
 	if callErr != nil {
 		if callErr == unix.ENOSYS {
 			return errBatchUnsupported
