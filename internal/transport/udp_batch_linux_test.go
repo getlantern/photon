@@ -166,3 +166,53 @@ func TestBatchReaderDoesNotAllocate(t *testing.T) {
 		t.Fatal("a batched read allocated", allocations)
 	}
 }
+
+// Switching to raw reception while a batch still holds datagrams hands
+// every one of them over, once, before the reader moves to its scratch
+// array; a datagram too large for a pooled buffer then arrives whole.
+func TestRawReceptionTakesOverAfterThePendingBatch(t *testing.T) {
+	receiver := batchTestSocket(t)
+	sender := batchTestSocket(t)
+	to := receiver.LocalAddr().(*net.UDPAddr).AddrPort()
+	// Queued before the reader starts, so its first recvmmsg takes them all.
+	for i := range 4 {
+		if _, err := sender.WriteToUDPAddrPort([]byte{byte(i), 1, 2, 3}, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	s := &UDPServer{stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
+	s.readers.Store(1)
+	packets := make(chan receivedUDP) // unbuffered: the reader waits on each
+	go s.readSocket(receiver, to, packets)
+	defer close(s.stop)
+	receive := func() receivedUDP {
+		t.Helper()
+		select {
+		case p := <-packets:
+			return p
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing received")
+			return receivedUDP{}
+		}
+	}
+	first := receive()
+	s.largeReads.Store(true) // three datagrams still wait in the batch
+	got := []byte{first.data[0]}
+	releaseReadBuffer(first.buffer)
+	for range 3 {
+		p := receive()
+		got = append(got, p.data[0])
+		releaseReadBuffer(p.buffer)
+	}
+	if !bytes.Equal(got, []byte{0, 1, 2, 3}) {
+		t.Fatal("pending datagrams handed over as", got)
+	}
+	large := bytes.Repeat([]byte{9}, 5000)
+	if _, err := sender.WriteToUDPAddrPort(large, to); err != nil {
+		t.Fatal(err)
+	}
+	if p := receive(); !bytes.Equal(p.data, large) {
+		t.Fatal("a large datagram after the handover arrived as", len(p.data), "bytes")
+	}
+}

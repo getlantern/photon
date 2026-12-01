@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -173,16 +174,29 @@ func networkPort(p *uint16) uint16 {
 	return uint16(b[0])<<8 | uint16(b[1])
 }
 
-var zoneNames sync.Map // interface index -> name
+// zoneNames caches interface names by index for IPv6 zones, refreshing
+// each a minute after it was resolved, as the net package's own cache does:
+// an interface can be renamed and keep its index, and the zone must match
+// what ReadMsgUDPAddrPort would report for the same peer.
+var zoneNames sync.Map // interface index -> zoneEntry
+
+type zoneEntry struct {
+	name     string
+	resolved time.Time
+}
+
+const zoneRefresh = time.Minute
 
 func zoneName(index int) string {
-	if name, ok := zoneNames.Load(index); ok {
-		return name.(string)
+	if entry, ok := zoneNames.Load(index); ok {
+		if e := entry.(zoneEntry); time.Since(e.resolved) < zoneRefresh {
+			return e.name
+		}
 	}
 	name := strconv.Itoa(index)
 	if iface, err := net.InterfaceByIndex(index); err == nil {
 		name = iface.Name
 	}
-	zoneNames.Store(index, name)
+	zoneNames.Store(index, zoneEntry{name, time.Now()})
 	return name
 }
