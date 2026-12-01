@@ -171,3 +171,31 @@ func TestProbeReorderClearsTheRememberedTail(t *testing.T) {
 		t.Fatal("after the probe's reorder the head is stream", frame.StreamID, "and a fresh scan picks index", want)
 	}
 }
+
+// A remembered tail that is sent, lost and requeued, under the same pointer,
+// behind newer data of its stream is a retransmission, which goes first: the
+// remembered choice doesn't hold it back.
+func TestRequeuedTailIsRetransmittedFirst(t *testing.T) {
+	c := &Conn{}
+	c.streams.objects = map[uint64]*streamState{4: {send: &stream.Send{}, priority: streamPriority{3, true}}}
+	s := &numberSpace{}
+	item := func(offset uint64) *sendItem {
+		return &sendItem{queued: true, frame: wire.StreamFrame{StreamID: 4, Offset: offset, Data: []byte{1}}}
+	}
+	first, tail := item(0), item(1)
+	s.queue = []*sendItem{first, tail}
+	c.prioritizeStreams(s)
+	if s.uniformTail != tail {
+		t.Fatal("a one-stream queue wasn't remembered")
+	}
+	// Both sent, then newer data queued, then the tail lost and requeued.
+	for _, sent := range s.queue {
+		c.commitStreamPriority(sent)
+	}
+	s.queue = []*sendItem{item(2), item(3)}
+	s.queue = append(s.queue, tail)
+	c.prioritizeStreams(s)
+	if s.queue[0] != tail {
+		t.Fatal("the requeued retransmission waits behind newer data")
+	}
+}

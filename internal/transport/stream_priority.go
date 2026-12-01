@@ -175,7 +175,9 @@ func (c *Conn) prioritizeStreams(s *numberSpace) {
 		return
 	}
 	tail := s.queue[len(s.queue)-1]
-	if s.uniformTail == tail && !s.queue[0].acked {
+	// A lost item is requeued under the same pointer, as a retransmission
+	// that must go first: the remembered tail only stands while unsent.
+	if s.uniformTail == tail && !tail.transmitted && !s.queue[0].acked {
 		return
 	}
 	index, uniform := c.prioritizedStreamIndex(s)
