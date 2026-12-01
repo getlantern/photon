@@ -17,7 +17,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 	if !local.IsValid() || local.Addr().IsUnspecified() || local.Addr().IsMulticast() {
 		return netip.AddrPort{}, errPathBinding
 	}
-	tuple, err := canonicalPathTuple(netip.AddrPortFrom(local.Addr(), 1), remote)
+	tuple, err := newPathTuple(netip.AddrPortFrom(local.Addr(), 1), remote)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}

@@ -22,7 +22,7 @@ func (c *Conn) initiateMultipathPath(id uint64, local, remote netip.AddrPort) er
 	if c.config.Server || id <= p.highestInitiated || id > p.localMax || id > p.peerMax || p.abandoned[id] != nil {
 		return errPathInitiation
 	}
-	tuple, err := canonicalPathTuple(local, remote)
+	tuple, err := newPathTuple(local, remote)
 	if err != nil {
 		return err
 	}

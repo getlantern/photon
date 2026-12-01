@@ -15,14 +15,14 @@ func (e *ServerEndpoint) bindNetworkOwner(addresses ...netip.AddrPort) error {
 	}
 	locals := make(map[netip.AddrPort]bool)
 	for _, address := range addresses {
-		tuple, err := canonicalPathTuple(address, address)
-		if err != nil {
-			return err
+		local := canonicalPeer(address)
+		if !validLocalAddress(local) || (local.Addr().IsUnspecified() && len(addresses) > 1) {
+			return errPathBinding
 		}
-		if locals[tuple.local] {
+		if locals[local] {
 			return errors.New("quic: duplicate socket address")
 		}
-		locals[tuple.local] = true
+		locals[local] = true
 	}
 	for _, preferred := range e.config.PreferredAddresses {
 		if !locals[canonicalPeer(preferred)] {

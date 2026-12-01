@@ -15,7 +15,7 @@ func validatePreferredAddresses(addresses []netip.AddrPort) error {
 	}
 	families := map[bool]bool{}
 	for _, address := range addresses {
-		tuple, err := canonicalPathTuple(address, address)
+		tuple, err := newPathTuple(address, address)
 		if err != nil {
 			return err
 		}

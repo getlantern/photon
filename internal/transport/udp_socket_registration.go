@@ -17,7 +17,7 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		return errors.New("quic: nil socket")
 	}
 	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
-	if _, err := canonicalPathTuple(address, address); err != nil {
+	if _, err := newPathTuple(address, address); err != nil {
 		return err
 	}
 	return s.Do(ctx, func(e *ServerEndpoint) error {

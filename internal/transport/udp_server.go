@@ -221,7 +221,15 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 			configureReceiveECN(udp)
 		}
 	}
-	if capable || (migration && !addresses[0].Addr().IsUnspecified()) {
+	// One socket on the unspecified address gets an owner too: its address
+	// is the tuple's local address, so its connections take the path
+	// engine. Several sockets must have concrete addresses to tell apart.
+	wildcard := addresses[0].Addr().IsUnspecified()
+	if capable && wildcard {
+		// Multipath tells paths apart by local address.
+		return nil, errPathBinding
+	}
+	if capable || (migration && (!wildcard || len(sockets) == 1)) {
 		if err := endpoint.bindNetworkOwner(addresses...); err != nil {
 			return nil, err
 		}

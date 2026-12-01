@@ -72,7 +72,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	} else {
 		remote = app.network.remote
 	}
-	tuple, err := canonicalPathTuple(local, remote)
+	tuple, err := newPathTuple(local, remote)
 	if err != nil {
 		return nil, err
 	}

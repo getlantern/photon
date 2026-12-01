@@ -15,13 +15,33 @@ type pathTuple struct{ local, remote netip.AddrPort }
 
 func canonicalPathTuple(local, remote netip.AddrPort) (pathTuple, error) {
 	local, remote = canonicalPeer(local), canonicalPeer(remote)
-	valid := func(a netip.AddrPort) bool {
-		return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast()
-	}
-	if !valid(local) || !valid(remote) {
+	if !validLocalAddress(local) || !validPathAddress(remote) {
 		return pathTuple{}, errPathBinding
 	}
-	return pathTuple{canonicalPeer(local), canonicalPeer(remote)}, nil
+	return pathTuple{local, remote}, nil
+}
+
+// newPathTuple is canonicalPathTuple for a path or local address being
+// created (a new path, an added socket, a preferred address, a local
+// migration), which needs a concrete local address to tell it apart.
+func newPathTuple(local, remote netip.AddrPort) (pathTuple, error) {
+	tuple, err := canonicalPathTuple(local, remote)
+	if err == nil && tuple.local.Addr().IsUnspecified() {
+		return pathTuple{}, errPathBinding
+	}
+	return tuple, err
+}
+
+func validPathAddress(a netip.AddrPort) bool {
+	return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast()
+}
+
+// validLocalAddress also admits the unspecified address: a lone socket bound
+// to it is its own local address (bindNetworkOwner allows that only for one
+// socket). Every packet it receives reports that address, so its tuple stays
+// fixed when the host's address changes, as on the base path.
+func validLocalAddress(a netip.AddrPort) bool {
+	return validPathAddress(a) || (a.IsValid() && a.Port() != 0 && a.Addr().IsUnspecified())
 }
 
 // bindPreparedPath records an already established network context. It neither
@@ -36,7 +56,7 @@ func (c *Conn) bindPreparedPath(id uint64, local, remote netip.AddrPort) error {
 	if c.multipath == nil || !c.confirmed {
 		return ErrHandshakeUnconfirmed
 	}
-	tuple, err := canonicalPathTuple(local, remote)
+	tuple, err := newPathTuple(local, remote)
 	if err != nil {
 		return err
 	}
