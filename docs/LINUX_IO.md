@@ -37,6 +37,8 @@ On Linux, a reader of a `*net.UDPConn` receives with `recvmmsg` through the sock
   - A `recvmmsg` that fails with `ENOSYS` (no kernel support) turns batching off for that socket.
 - **No GRO.** Receive coalescing (`UDP_GRO`) would hand the reader one large buffer of several datagrams, which conflicts with the 2 KiB pooled buffers. quic-go doesn't use it either. It can be revisited once the rest is measured.
 
+**Measured alone (2026-12-01), phase A gains nothing.** It is built on branch `batched-receive`. On the same droplet scoreboard, Bulk stayed at 70 MB/s, and 100 connections and RPC were unchanged. Receive system-call time fell only from 0.60 to 0.50 s, because each `recvmmsg` mostly found one datagram queued: the receiver keeps up with a sender limited by one `sendmsg` per packet. Phase A therefore ships with phase B, and is measured again once GSO raises the send rate.
+
 The `syscall.RawConn` is the only Linux-specific dependency. The `SYS_RECVMMSG` number and `Msghdr` come from `golang.org/x/sys/unix`. Its `Mmsghdr` arrived only in v0.49 and photon pins v0.48, so photon defines the two-field `mmsghdr` layout itself (a `Msghdr` and a length), or bumps the dependency.
 
 ### Phase B: send with GSO
