@@ -8,11 +8,23 @@ import (
 // This conservative heuristic is not proof of an MTU failure. It requires
 // three ordinary large-packet losses and a later acknowledged small packet.
 // Congestion control still processes all ordinary losses normally.
+//
+// Congestion alone can satisfy it: a burst lost at a transfer's tail, then a
+// small request acknowledged. Falling back on it held such connections at
+// 1200 bytes for ten minutes. So the heuristic only raises a suspicion, which
+// up to mtuProbeAttempts probes at the current size then test (RFC 8899
+// section 4.3 confirms a black hole with a probe). Any large packet
+// acknowledged, a probe included, clears it; all the probes lost confirm it.
 type mtuBlackholeState struct {
 	floor                  uint64
 	losses                 uint8
 	lastLost, lastSmallACK uint64
 	haveSmallACK           bool
+	// confirming: a suspected black hole awaits its probes. confirmLost of
+	// them are lost; probe is the one outstanding, if probing.
+	confirming, probing bool
+	confirmLost         uint8
+	probe               uint64
 }
 
 func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now time.Time) bool {
@@ -34,6 +46,11 @@ func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now
 		}
 	}
 	for _, p := range lost {
+		if b.probing && p.MTUProbe && p.Number == b.probe {
+			b.probing = false
+			b.confirmLost++
+			continue
+		}
 		if p.MTUProbe || !p.AckEliciting || p.Bytes <= minimumQUICMTU || p.Bytes > m.confirmed || p.Number < b.floor {
 			continue
 		}
@@ -42,7 +59,15 @@ func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now
 		}
 		b.lastLost = max(b.lastLost, p.Number)
 	}
-	if b.losses < 3 || !b.haveSmallACK || b.lastSmallACK <= b.lastLost {
+	if b.confirming {
+		if b.confirmLost < mtuProbeAttempts {
+			return false
+		}
+	} else {
+		if b.losses < 3 || !b.haveSmallACK || b.lastSmallACK <= b.lastLost {
+			return false
+		}
+		b.confirming = true
 		return false
 	}
 	a.resetMTU()
@@ -52,4 +77,14 @@ func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now
 	m.upper = minimumQUICMTU
 	a.updateMTURaise(now)
 	return true
+}
+
+// blackholeProbeDue reports whether a suspected black hole needs its next
+// confirmation probe, at the current size.
+func (a *pathApplication) blackholeProbeDue() (int, bool) {
+	b := &a.mtuBlackhole
+	if a.mtu == nil || !b.confirming || b.probing {
+		return 0, false
+	}
+	return a.mtu.confirmed, true
 }

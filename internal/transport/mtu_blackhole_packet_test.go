@@ -56,6 +56,7 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			if b := deliver(peer, c); b == nil || a.mtu.confirmed != 3000 {
 				t.Fatal("confirmed size missing")
 			}
+			a.mtuNextProbe = now.Add(time.Hour) // keep the search's larger probes out of the evidence
 			linkLimit = 1200
 			id, err := c.OpenStream(false)
 			if err != nil {
@@ -92,9 +93,35 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			if b := deliver(peer, c); b == nil {
 				t.Fatal("missing PTO ACK")
 			}
+			if !a.mtuBlackhole.confirming || a.mtu.confirmed != 3000 {
+				t.Fatal("real loss feedback did not raise a suspicion")
+			}
+			// Probes at the current size, each dropped, confirm it.
+			probes := 0
+			for i := 0; i < 400 && a.mtu.confirmed != 1200; i++ {
+				now = now.Add(time.Millisecond)
+				if d := a.timer.Deadline(); !d.IsZero() && !now.Before(d) {
+					if err := c.expireMultipathRecovery(now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := a.mtuBlackhole.probing
+				deliver(c, peer)
+				if !before && a.mtuBlackhole.probing {
+					probes++
+				}
+				now = now.Add(time.Millisecond)
+				deliver(peer, c)
+			}
+			if probes != mtuProbeAttempts {
+				t.Fatal("confirmation probes", probes)
+			}
 			if a.mtu.confirmed != 1200 || a.mtu.upper != 1200 || a.mtuRaiseDeadline().IsZero() || a.congestion.Window() >= window {
 				t.Fatal("real loss feedback did not trigger conservative fallback")
 			}
+			// Large packets sent while confirming were dropped too; none may
+			// follow the fallback.
+			droppedAtFallback := dropped
 			// The loss callback queued original items; ordinary packet construction
 			// now splits them using capacity reserved before their first transmission.
 			for i := 0; i < 300 && c.StreamAcknowledged(id) != nil; i++ {
@@ -108,7 +135,7 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			if err := c.StreamAcknowledged(id); err != nil {
 				t.Fatal("transfer did not complete", err)
 			}
-			if c.queuedBytes != 0 || dropped != 3 {
+			if c.queuedBytes != 0 || dropped != droppedAtFallback {
 				t.Fatal("memory leak or continued oversized transmission", c.queuedBytes, dropped)
 			}
 			got := make([]byte, len(payload))

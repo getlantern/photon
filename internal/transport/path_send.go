@@ -91,7 +91,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	haveQueued = c.selectPublishedQueue(s)
 	c.prioritizeStreams(s)
-	mtuSize := 0
+	mtuSize, confirmProbe := 0, false
 	var f wire.Frame
 	var item *sendItem
 	ackState := c.multipath.paths[ackPath]
@@ -121,10 +121,16 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
+	} else if size, confirm, ok := mtuProbeDue(app, allowMTU, id, haveQueued, now); ok {
+		// A due probe goes ahead of queued data, as quic-go's does: waiting
+		// for an empty queue kept a busy path's search, and with it every
+		// packet's size, stalled.
+		mtuSize, confirmProbe = size, confirm
+		f = wire.PingFrame{}
 	} else if haveQueued {
 		item = s.queue[0]
 		f = item.frame
-	} else if allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) {
+	} else if allowMTU && app.mtu != nil && !app.mtuBlackhole.confirming && (id == 0 || app.validation.state == PathValidated) {
 		var ok bool
 		mtuSize, ok = app.mtu.next()
 		if !ok {
@@ -279,13 +285,18 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	c.datagramECN = marking
 	c.datagramECNCommit = ecnCommit{app.sent, recovery.Application, pn}
-	if mtuSize != 0 {
+	if confirmProbe {
+		app.mtuBlackhole.probing, app.mtuBlackhole.probe = true, pn
+	} else if mtuSize != 0 {
 		if err := app.mtu.sent(pn, mtuSize); err != nil {
 			return nil, c.fail(err)
 		}
 		// This is an additional discovery rate limit, not RFC 8899's probe
-		// timeout. Packet-loss and flight accounting remain with QUIC recovery.
-		app.mtuNextProbe = now.Add(max(time.Second, app.sent.RTT.Smoothed))
+		// timeout. Packet-loss and flight accounting remain with QUIC
+		// recovery. Five RTTs, as quic-go spaces its probes, but never more
+		// than a second: a second at least kept a search from finishing
+		// within most transfers.
+		app.mtuNextProbe = now.Add(app.mtuProbeGap())
 		app.mtuTimeoutAt = now.Add(max(16*time.Second, triple(app.sent.RTT.PTO(true, true, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, 0))))
 	}
 	if inFlight {
@@ -346,4 +357,36 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()
 	return out, nil
+}
+
+// mtuProbeSpacing is how many smoothed RTTs apart a path's search probes go.
+const mtuProbeSpacing = 5
+
+// mtuProbeDue returns the size of the probe the path owes now, if any: a
+// suspected black hole's confirmation probe first, then the search's next.
+// confirm reports which.
+func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveQueued bool, now time.Time) (size int, confirm, ok bool) {
+	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) {
+		return 0, false, false
+	}
+	if app.mtuBlackhole.confirming {
+		size, ok = app.blackholeProbeDue()
+		return size, true, ok
+	}
+	if app.mtuNextProbe.IsZero() && haveQueued {
+		// A search's first probe waits one spacing behind queued data,
+		// which goes first; an idle path probes at once.
+		app.mtuNextProbe = now.Add(app.mtuProbeGap())
+		return 0, false, false
+	}
+	if now.Before(app.mtuNextProbe) {
+		return 0, false, false
+	}
+	size, ok = app.mtu.next()
+	return size, false, ok
+}
+
+// mtuProbeGap is how long after a search probe the next may go.
+func (a *pathApplication) mtuProbeGap() time.Duration {
+	return min(mtuProbeSpacing*a.sent.RTT.Smoothed, time.Second)
 }

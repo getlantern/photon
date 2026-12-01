@@ -20,7 +20,7 @@ func TestMTUProbeSpacingAndWakeup(t *testing.T) {
 		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1350 {
 			t.Fatal(err)
 		}
-		deadline := now.Add(max(time.Second, rtt))
+		deadline := now.Add(min(mtuProbeSpacing*rtt, time.Second))
 		if app.mtuNextProbe != deadline {
 			t.Fatal("wrong spacing deadline")
 		}

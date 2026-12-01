@@ -52,6 +52,9 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		m := app.mtu
 		if m != nil && m.pending && m.lastNumber == probe.number && m.candidate == probe.size && app.sent.RejectMTUProbe(probe.number) {
 			m.tooLarge(probe.number)
+			// A local rejection is certain and immediate, unlike a loss:
+			// the next, smaller probe need not wait out the spacing.
+			app.mtuNextProbe = now
 			app.updateMTURaise(now)
 			out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
 			out.Conn.armPathRecovery(probe.pathID, now)

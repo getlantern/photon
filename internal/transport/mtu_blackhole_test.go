@@ -35,10 +35,14 @@ func TestMTUBlackholeRecoveryFeedback(t *testing.T) {
 		if err != nil || len(events.Lost) != 3 {
 			t.Fatal("recovery feedback", events, err)
 		}
+		if !a.mtuBlackhole.confirming || a.mtu.confirmed != 1400 {
+			t.Fatal("loss feedback did not raise a suspicion")
+		}
+		confirmBlackhole(t, a, now.Add(time.Millisecond))
 		if a.mtu.confirmed != 1200 || a.mtu.upper != 1200 || a.mtuRaiseDeadline() != now.Add(time.Millisecond+10*time.Minute) {
 			t.Fatal("size fallback or cooldown missing")
 		}
-		if a.sent.BytesInFlight != 0 || a.congestion.Window() >= window || a.space.nextPN != 6 {
+		if a.sent.BytesInFlight != 0 || a.congestion.Window() >= window || a.space.nextPN != 6+mtuProbeAttempts {
 			t.Fatal("fallback interfered with normal recovery")
 		}
 		if a.observeMTUBlackhole(events.Acked, events.Lost, now.Add(time.Second)) {
@@ -85,13 +89,91 @@ func TestMTUBlackholeEvidenceFilters(t *testing.T) {
 	if a.observeMTUBlackhole([]recovery.Packet{packet(0, 1200, false)}, []recovery.Packet{packet(1, 1400, false), packet(2, 1400, false), packet(3, 1400, false)}, now) {
 		t.Fatal("older small ACK confirmed current reachability")
 	}
-	if !a.observeMTUBlackhole([]recovery.Packet{packet(4, 1200, false)}, nil, now) {
-		t.Fatal("later small ACK failed to trigger conservative fallback")
+	if a.observeMTUBlackhole([]recovery.Packet{packet(4, 1200, false)}, nil, now) || !a.mtuBlackhole.confirming {
+		t.Fatal("later small ACK failed to raise a suspicion")
+	}
+	if !confirmBlackhole(t, a, now) {
+		t.Fatal("lost confirmation probes failed to trigger conservative fallback")
 	}
 	a = fresh()
 	a.resetMTU()
 	a.mtu.confirmed = 1400
 	if a.observeMTUBlackhole([]recovery.Packet{packet(4, 1200, false)}, large, now) {
 		t.Fatal("old-tuple evidence survived migration")
+	}
+}
+
+// confirmBlackhole loses every confirmation probe a suspicion sends, as a
+// real black hole would, and reports whether the last loss fell back.
+func confirmBlackhole(t *testing.T, a *pathApplication, now time.Time) bool {
+	t.Helper()
+	fell := false
+	for i := 0; i < mtuProbeAttempts; i++ {
+		size, ok := a.blackholeProbeDue()
+		if !ok || size != a.mtu.confirmed {
+			t.Fatal("no confirmation probe at the current size", i, size)
+		}
+		n := a.space.nextPN
+		a.space.nextPN++
+		a.mtuBlackhole.probing, a.mtuBlackhole.probe = true, n
+		if _, again := a.blackholeProbeDue(); again {
+			t.Fatal("a second probe while one is outstanding")
+		}
+		fell = a.observeMTUBlackhole(nil, []recovery.Packet{{Number: n, Bytes: size, AckEliciting: true, InFlight: true, MTUProbe: true}}, now)
+		if fell != (i == mtuProbeAttempts-1) {
+			t.Fatal("fallback after confirmation probe", i, fell)
+		}
+	}
+	return fell
+}
+
+// Congestion can look like a black hole: three large packets lost, then a
+// small one acknowledged. That only raises a suspicion, which an
+// acknowledged confirmation probe, or any later large packet, clears
+// without lowering the size.
+func TestMTUBlackholeSuspicionCleared(t *testing.T) {
+	now := time.Unix(101, 0)
+	packet := func(n uint64, size int, probe bool) recovery.Packet {
+		return recovery.Packet{Number: n, Bytes: size, AckEliciting: true, InFlight: true, MTUProbe: probe}
+	}
+	suspect := func() *pathApplication {
+		a := newPathApplication(recovery.NewRenoAlgorithm)
+		m, _ := newMTUSearch(1500)
+		m.confirmed = 1400
+		a.mtu = &m
+		a.space.nextPN = 10
+		large := []recovery.Packet{packet(1, 1400, false), packet(2, 1400, false), packet(3, 1400, false)}
+		if a.observeMTUBlackhole([]recovery.Packet{packet(4, 1200, false)}, large, now) || !a.mtuBlackhole.confirming {
+			t.Fatal("no suspicion")
+		}
+		return a
+	}
+	for _, tc := range []struct {
+		name  string
+		acked func(probe uint64) recovery.Packet
+	}{
+		{"probe", func(probe uint64) recovery.Packet { return packet(probe, 1400, true) }},
+		{"data", func(probe uint64) recovery.Packet { return packet(probe+1, 1400, false) }},
+	} {
+		a := suspect()
+		size, ok := a.blackholeProbeDue()
+		if !ok || size != 1400 {
+			t.Fatal(tc.name, "no confirmation probe")
+		}
+		a.mtuBlackhole.probing, a.mtuBlackhole.probe = true, 10
+		// One probe lost first: a single loss confirms nothing.
+		if a.observeMTUBlackhole(nil, []recovery.Packet{packet(10, 1400, true)}, now) {
+			t.Fatal(tc.name, "one lost probe fell back")
+		}
+		a.mtuBlackhole.probing, a.mtuBlackhole.probe = true, 11
+		if a.observeMTUBlackhole([]recovery.Packet{tc.acked(11)}, nil, now) {
+			t.Fatal(tc.name, "fell back on success")
+		}
+		if a.mtuBlackhole.confirming || a.mtuBlackhole.probing || a.mtu.confirmed != 1400 || a.mtu.upper != 1500 {
+			t.Fatal(tc.name, "suspicion survived a large packet getting through", a.mtuBlackhole, a.mtu.confirmed)
+		}
+		if _, due := a.blackholeProbeDue(); due {
+			t.Fatal(tc.name, "probing continued after the suspicion cleared")
+		}
 	}
 }

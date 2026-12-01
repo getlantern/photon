@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"testing"
@@ -250,5 +251,43 @@ func TestPathMTURebindingInvalidatesEvidence(t *testing.T) {
 		if app.mtu.confirmed != 1350 || app.mtu.pending {
 			t.Fatal("new-tuple ACK failed")
 		}
+	}
+}
+
+// On a path that always has data queued, the search still advances: data
+// goes before the first probe, but from then on a due probe goes ahead of
+// it. Waiting for an empty queue kept a busy path's packets small.
+func TestPathMTUProbeAheadOfQueuedData(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	app := c.multipath.paths[1].application
+	app.validation.state = PathValidated
+	app.budget.Validate()
+	c.multipath.paths[0].backup = true
+	app.sent.RTT.Smoothed = 10 * time.Millisecond
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	queue := func() {
+		for i := 0; i < 4; i++ {
+			if err := c.queueFrameOnPath(1, wire.StreamFrame{StreamID: 0, Offset: uint64(i) * 100, Data: bytes.Repeat([]byte{1}, 100)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	queue()
+	now := time.Unix(101, 0)
+	if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil || app.mtu.pending {
+		t.Fatal("data did not go before the first probe", len(b), err)
+	}
+	if len(app.space.queue) == 0 {
+		queue()
+	}
+	now = now.Add(app.mtuProbeGap())
+	b, err := c.nextPacketOnPath(1, now)
+	if err != nil || len(b) != 1350 || !app.mtu.pending {
+		t.Fatal("a due probe waited behind queued data", len(b), err)
+	}
+	if len(app.space.queue) == 0 {
+		t.Fatal("the probe should have gone ahead of data still queued")
 	}
 }
