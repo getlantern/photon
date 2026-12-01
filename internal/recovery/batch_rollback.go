@@ -1,6 +1,9 @@
 package recovery
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // A GSO batch is the application space's latest packets, built one after
 // another and written in one system call (docs/LINUX_IO.md). A write that
@@ -73,21 +76,34 @@ func (r *Sent) RejectBatchECN(n int) bool {
 		return false
 	}
 	s := &r.spaces[Application]
-	return r.withdrawECN(from, s.next)
+	return r.withdrawECN(from, s.next, true)
 }
 
 // CancelSentRange cancels the n application packets from first that a write
 // rejected (EMSGSIZE), as RejectBatch does, when newer packets were built
 // before the rejection came back: a pipelined write's (docs/PIPELINED_SENDS.md).
-// Each becomes unacknowledgeable and leaves bytes in flight, its ECN evidence
-// and the congestion history, so the loss counts as neither congestion nor
-// persistent congestion. The newer packets, and the eliciting timestamps they
-// set, stand. It changes nothing and reports false unless every packet of the
-// range is in the ledger, none of them an MTU probe.
+// Every number of the range becomes unacknowledgeable and stays out of the
+// reordering gap. Each packet still tracked leaves bytes in flight, its ECN
+// evidence and the congestion history, so the loss counts as neither
+// congestion nor persistent congestion. The newer packets, and the eliciting
+// timestamps they set, stand.
+//
+// The owner settles a write's completion before anything could retire its
+// packets, but as a backstop a range part of which has left the ledger is
+// accepted: its numbers are recorded, and what is still tracked cancelled.
+// It changes nothing and reports false if the range runs past the space's
+// packets, holds an MTU probe, a skipped number or a number already
+// rejected, or would take the rejected set past capacity.
 func (r *Sent) CancelSentRange(first uint64, n int) bool {
 	end, ok := r.sentRange(first, n)
-	if !ok || r.spaces[Application].rejected.total+n > r.capacity {
+	s := &r.spaces[Application]
+	if !ok || s.rejected.total+n > r.capacity {
 		return false
+	}
+	for pn := first; pn < end; pn++ {
+		if s.rejected.contains(pn) || slices.Contains(s.skipped, pn) {
+			return false
+		}
 	}
 	r.cancelRange(first, end)
 	return true
@@ -95,19 +111,22 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 
 // WithdrawECNRange withdraws the ECN marking of the n application packets
 // from first, as RejectBatchECN does, when newer packets were built before
-// the path's rejection came back. The packets stay in flight. It changes
-// nothing and reports false unless every packet of the range is in the
-// ledger, none an MTU probe, each with current-path ECN evidence.
+// the path's rejection came back. The packets stay in flight, and ECN fails
+// on the path. As a backstop, packets whose evidence is already gone are
+// passed over. It changes nothing and reports false if the range runs past
+// the space's packets or holds an MTU probe.
 func (r *Sent) WithdrawECNRange(first uint64, n int) bool {
 	end, ok := r.sentRange(first, n)
 	if !ok {
 		return false
 	}
-	return r.withdrawECN(first, end)
+	r.withdrawECN(first, end, false)
+	return true
 }
 
 // sentRange returns the end of the n application packets from first, if
-// every one is in the ledger and none is an MTU probe.
+// the range lies below the space's next number and none of its tracked
+// packets is an MTU probe.
 func (r *Sent) sentRange(first uint64, n int) (uint64, bool) {
 	s := &r.spaces[Application]
 	if n < 1 || first >= s.next || uint64(n) > s.next-first {
@@ -115,21 +134,24 @@ func (r *Sent) sentRange(first uint64, n int) (uint64, bool) {
 	}
 	end := first + uint64(n)
 	for pn := first; pn < end; pn++ {
-		if p, ok := s.ledger.packet(pn); !ok || p.MTUProbe {
+		if p, ok := s.ledger.packet(pn); ok && p.MTUProbe {
 			return 0, false
 		}
 	}
 	return end, true
 }
 
-// cancelRange cancels the application packets from first up to end, every
-// one in the ledger.
+// cancelRange records the application numbers from first up to end as
+// rejected and cancels the packets among them still tracked.
 func (r *Sent) cancelRange(first, end uint64) {
 	s := &r.spaces[Application]
 	s.rejected.add(first, end-1)
 	for pn := end; pn > first; {
 		pn--
-		p, _ := s.ledger.packet(pn)
+		p, tracked := s.ledger.packet(pn)
+		if !tracked {
+			continue
+		}
 		if marking, ok := s.ecnPending[pn]; ok {
 			s.ecnSent[marking.marking.index()]--
 			r.ecnPath.forget(Application, pn)
@@ -143,21 +165,30 @@ func (r *Sent) cancelRange(first, end uint64) {
 }
 
 // withdrawECN withdraws the marking of the application packets from first
-// up to end, every one in the ledger, if each has current-path evidence.
-func (r *Sent) withdrawECN(first, end uint64) bool {
+// up to end and fails ECN on the path. Strict, it changes nothing and
+// reports false unless every packet has current-path evidence; otherwise
+// packets without it are passed over.
+func (r *Sent) withdrawECN(first, end uint64, strict bool) bool {
 	s := &r.spaces[Application]
-	for pn := first; pn < end; pn++ {
-		if evidence, ok := s.ecnPending[pn]; !ok || !evidence.currentPath {
-			return false
+	if strict {
+		for pn := first; pn < end; pn++ {
+			if evidence, ok := s.ecnPending[pn]; !ok || !evidence.currentPath {
+				return false
+			}
 		}
 	}
 	for pn := first; pn < end; pn++ {
-		evidence := s.ecnPending[pn]
+		evidence, ok := s.ecnPending[pn]
+		if !ok || !evidence.currentPath {
+			continue
+		}
 		s.ecnSent[evidence.marking.index()]--
 		delete(s.ecnPending, pn)
 		s.ecnLost.remove(pn)
 		s.ecnDropped.remove(pn)
-		s.ledger.get(pn).packet.ECN = NotECT
+		if slot := s.ledger.get(pn); slot != nil {
+			slot.packet.ECN = NotECT
+		}
 	}
 	r.ecnPath.state = ECNFailed
 	return true

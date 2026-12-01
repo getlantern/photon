@@ -197,3 +197,22 @@ func TestRejectBatchRestoresTheECNProbeBudget(t *testing.T) {
 		t.Fatal("probe budget not restored:", r.ecnPath.state, r.ecnPath.count)
 	}
 }
+
+// A batch that is the space's latest packets but carries no ECN evidence
+// (sent unmarked) has no marking to withdraw: RejectBatchECN refuses, and
+// nothing changes.
+func TestRejectBatchECNRefusesUnmarkedPackets(t *testing.T) {
+	r, _ := NewSent(64)
+	at := time.Unix(1000, 0)
+	r.CheckpointBatch()
+	for range 3 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true})
+	}
+	before := snapshotSent(r)
+	if r.RejectBatchECN(3) {
+		t.Fatal("withdrew a marking the batch never had")
+	}
+	if snapshotSent(r) != before {
+		t.Fatal("a refusal changed state")
+	}
+}
