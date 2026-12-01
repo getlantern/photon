@@ -9,6 +9,9 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 	if c.config.Server || c.multipath == nil || c.Closing() || c.Draining() {
 		return nil
 	}
+	if state, ok := c.multipath.only(); ok && (state.application == nil || state.application.localMigration == nil) {
+		return nil
+	}
 	for id, state := range c.multipath.paths {
 		if state.application == nil || c.multipath.abandoned[id] != nil {
 			continue

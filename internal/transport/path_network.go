@@ -76,11 +76,12 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 	// Stateless resets may have an unknown CID or an unparseable header. Test
 	// their token only after normal processing fails to authenticate, and only
 	// for a known network tuple. Authenticated payload suffixes are never resets.
+	// A packet that fails to authenticate changes no path, so the tuple is
+	// checked only then, not for every packet.
 	before := c.authenticatedPackets
 	tuple, tupleErr := canonicalPathTuple(local, remote)
-	bound := tupleErr == nil && c.resetTupleKnown(tuple, now)
 	defer func() {
-		if bound && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.isStatelessReset(raw) {
+		if tupleErr == nil && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.resetTupleKnown(tuple, now) && c.isStatelessReset(raw) {
 			result = c.beginDraining(ErrStatelessReset, now)
 		}
 	}()

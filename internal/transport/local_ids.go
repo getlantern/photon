@@ -160,15 +160,14 @@ func (l *localIDs) markSent(sequence uint64) {
 
 // noteReceived records authenticated use only after established-tuple admission.
 func (l *localIDs) noteReceived(cid []byte, tuple pathTuple) {
-	for seq, id := range l.active {
-		if l.sent[seq] && bytes.Equal(id.cid, cid) {
-			if l.observed == nil {
-				l.observed = make(map[uint64]pathTuple)
-			}
-			l.observed[seq] = tuple
-			return
-		}
+	seq, ok := l.match(cid)
+	if !ok {
+		return
 	}
+	if l.observed == nil {
+		l.observed = make(map[uint64]pathTuple)
+	}
+	l.observed[seq] = tuple
 }
 
 func (l *localIDs) receivedOn(cid []byte, tuple pathTuple) bool {

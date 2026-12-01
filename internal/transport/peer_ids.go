@@ -31,6 +31,9 @@ type peerIDs struct {
 	// again, whether its RETIRE is waiting, sent or lost and requeued. One
 	// older than these elicits another, which is harmless.
 	answered []uint64
+	// reserved is set once any ID is reserved for a migration, and never
+	// cleared: until then there is no reservation to retire.
+	reserved bool
 }
 
 const maxAnswered = 256
