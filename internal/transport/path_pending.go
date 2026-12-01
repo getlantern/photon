@@ -49,7 +49,7 @@ func (c *Conn) retainMultipathBeforeActivationECN(cid []byte, pn uint64, frames 
 		return nil
 	}
 	if eliciting {
-		s.scheduleACK(applicationSpace, pn, previous, hadPrevious, marking, now, c.ackDelay())
+		s.scheduleACK(applicationSpace, pn, previous, hadPrevious, marking, now, c.ackDelay(), minimumRTT(c.recovery))
 	}
 	if receipt != NewPacket {
 		return nil

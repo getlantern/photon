@@ -1,0 +1,79 @@
+package transport
+
+import (
+	"testing"
+	"time"
+)
+
+// Past ackDecimationAfter packets, an application space acknowledges every
+// ackDecimationThreshold-th packet, or after a quarter of the minimum RTT
+// (at least ackDecimationMinDelay, at most the advertised delay); before
+// that, every second. Out-of-order and CE-marked packets are acknowledged at
+// once throughout, and other spaces never decimate.
+func TestACKDecimation(t *testing.T) {
+	now := time.Unix(100, 0)
+	const delay = 24 * time.Millisecond
+	// deliver records n in-order packets from pn and reports the packets
+	// received when the ACK fell pending, -1 if it never did.
+	deliver := func(s *numberSpace, space int, pn uint64, n int, minRTT time.Duration) int {
+		for i := 0; i < n; i++ {
+			s.scheduleACK(space, pn+uint64(i), pn+uint64(i)-1, true, ECNUnknown, now, delay, minRTT)
+			if s.ackPending {
+				return i + 1
+			}
+		}
+		return -1
+	}
+	var s numberSpace
+	pn := uint64(1)
+	for s.elicitingReceived+ackElicitingThreshold < ackDecimationAfter {
+		if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
+			t.Fatalf("before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
+		}
+		pn += ackElicitingThreshold
+		s.clearACK()
+	}
+	for s.elicitingReceived < ackDecimationAfter {
+		deliver(&s, applicationSpace, pn, 1, 0)
+		pn++
+		s.clearACK()
+	}
+	if got := deliver(&s, applicationSpace, pn, ackDecimationThreshold, 0); got != ackDecimationThreshold {
+		t.Fatalf("decimated: ACK after %d packets, want %d", got, ackDecimationThreshold)
+	}
+	pn += ackDecimationThreshold
+	s.clearACK()
+
+	// The delay is a quarter of the minimum RTT, within its bounds.
+	for _, tc := range []struct{ minRTT, want time.Duration }{
+		{0, delay},
+		{40 * time.Millisecond, 10 * time.Millisecond},
+		{time.Millisecond, ackDecimationMinDelay},
+		{time.Second, delay},
+	} {
+		deliver(&s, applicationSpace, pn, 1, tc.minRTT)
+		pn++
+		if got := s.ackDueAt.Sub(now); got != tc.want {
+			t.Fatalf("minRTT %v: ACK due after %v, want %v", tc.minRTT, got, tc.want)
+		}
+		s.clearACK()
+	}
+
+	// Out of order and CE are acknowledged at once.
+	s.scheduleACK(applicationSpace, pn+5, pn-1, true, ECNUnknown, now, delay, 0)
+	if !s.ackPending {
+		t.Fatal("out-of-order packet not acknowledged at once")
+	}
+	s.clearACK()
+	s.scheduleACK(applicationSpace, pn+6, pn+5, true, ECNCE, now, delay, 0)
+	if !s.ackPending {
+		t.Fatal("CE-marked packet not acknowledged at once")
+	}
+
+	// Other spaces acknowledge every packet.
+	var h numberSpace
+	h.elicitingReceived = ackDecimationAfter
+	if got := deliver(&h, handshakeSpace, 1, 3, 0); got != 1 {
+		t.Fatalf("handshake space: ACK after %d packets, want 1", got)
+	}
+}
