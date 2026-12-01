@@ -40,8 +40,13 @@ type Outbound struct {
 // It owns admitted Conns but no socket or goroutine. Capacity is bounded; the
 // socket owner must additionally enforce its deployment's admission rate limit.
 type ServerEndpoint struct {
-	payloadScratch         [defaultPathMTUCeiling]byte // lent to every connection (adopt)
-	authenticatedDatagrams uint64                      // owner-only authentication progress across routed receives
+	payloadScratch [defaultPathMTUCeiling]byte // lent to every connection (adopt)
+	// largeScratch and datagramScratch hold the write-rejection descriptors
+	// of a packet nextDatagramInto lends out, rather than one allocation a
+	// large packet.
+	largeScratch           outboundLargeStream
+	datagramScratch        outboundMTUProbe
+	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -274,6 +279,9 @@ func (e *ServerEndpoint) NextDatagram(now time.Time) (*Outbound, error) {
 // next call; callers must complete the write and error handling before reuse.
 // Optional baseStorage follows the same synchronous lifetime as out.
 func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetStorage []byte, baseStorage *outboundBaseLarge) (*Outbound, error) {
+	// A caller lending out lends its lifetime too: the descriptors' storage
+	// is reused for the next call, as baseStorage is.
+	borrowed := out != nil
 	if e.closed {
 		return nil, ErrEndpointClosed
 	}
@@ -337,11 +345,16 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			if out.mtu != nil {
 				out.mtu.idleBefore = idleBefore
 			}
-			out.large = c.outboundLargeStream(pathID, len(data))
+			var largeStorage *outboundLargeStream
+			var datagramStorage *outboundMTUProbe
+			if borrowed {
+				largeStorage, datagramStorage = &e.largeScratch, &e.datagramScratch
+			}
+			out.large = c.outboundLargeStream(pathID, len(data), largeStorage)
 			if out.large != nil {
 				out.large.idleBefore = idleBefore
 			}
-			out.datagram = c.outboundLargeDatagram(pathID, len(data))
+			out.datagram = c.outboundLargeDatagram(pathID, len(data), datagramStorage)
 			if out.datagram != nil {
 				out.datagram.idleBefore = idleBefore
 			}

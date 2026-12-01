@@ -130,3 +130,20 @@ func noteUntracked(s *numberSpace, lost []recovery.Packet) {
 		}
 	}
 }
+
+// push appends item to the queue. Items leave from the front by reslicing,
+// so an array is never reused by append and every one would end up garbage:
+// when the queue's array is full and the array it started in has room for
+// twice what's queued, push moves the queue back to that array's start.
+func (s *numberSpace) push(item *sendItem) {
+	if n := len(s.queue); n == cap(s.queue) && cap(s.queueBase) > 0 && cap(s.queueBase) >= 2*n {
+		moved := copy(s.queueBase[:n], s.queue)
+		clear(s.queueBase[moved:cap(s.queueBase)])
+		s.queue = s.queueBase[:moved]
+	}
+	before := cap(s.queue)
+	s.queue = append(s.queue, item)
+	if cap(s.queue) != before {
+		s.queueBase = s.queue[:0]
+	}
+}

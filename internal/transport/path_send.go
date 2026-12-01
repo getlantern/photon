@@ -200,7 +200,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if c.applicationKeys.phase {
 		first |= 4
 	}
-	header := append([]byte{first}, peer.cid...)
+	// Built in a local array, which escapes nowhere (sealing copies it):
+	// fresh storage each call, without an allocation per packet.
+	var headerStorage [1 + 20 + 4]byte
+	header := append(headerStorage[:0], first)
+	header = append(header, peer.cid...)
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
 	inFlight := wire.InFlightFrame(f)
 	probe := app.probePending && wire.AckEliciting(f)

@@ -222,6 +222,7 @@ type numberSpace struct {
 	untracked map[uint64]struct{}
 	skip      pnSkipper
 	queue     []*sendItem
+	queueBase []*sendItem // the start of queue's array, for push to reuse
 	// uniformTail is the queue's last item when a priority scan last found
 	// nothing that could outrank its head: one stream's data, none of it a
 	// retransmission. Until the tail changes, which anything appended does,
@@ -767,7 +768,7 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	if _, ok := f.(wire.DatagramFrame); ok {
 		c.pendingDatagrams++
 	}
-	destination.queue = append(destination.queue, item)
+	destination.push(item)
 	c.countRetire(item)
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
 		switch f.(type) {
