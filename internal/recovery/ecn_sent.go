@@ -53,7 +53,7 @@ func (r *Sent) reclaimECN(space Space) {
 	}
 	s.ecnReclaimable = false
 	for pn, evidence := range s.ecnPending {
-		if _, ok := s.packets[pn]; !ok && evidence.currentPath {
+		if s.ledger.get(pn) == nil && evidence.currentPath {
 			delete(s.ecnPending, pn)
 			s.ecnLost.remove(pn)
 			s.ecnDropped.remove(pn)
@@ -112,9 +112,8 @@ func (r *Sent) RejectECNMarking(space Space, number uint64) bool {
 	delete(s.ecnPending, number)
 	s.ecnLost.remove(number)
 	s.ecnDropped.remove(number)
-	if packet, ok := s.packets[number]; ok {
-		packet.ECN = NotECT
-		s.packets[number] = packet
+	if slot := s.ledger.get(number); slot != nil {
+		slot.packet.ECN = NotECT
 	}
 	r.ecnPath.state = ECNFailed
 	return true

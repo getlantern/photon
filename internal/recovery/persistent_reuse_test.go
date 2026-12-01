@@ -21,7 +21,7 @@ func TestCongestionHistoryReusesRecords(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, send); allocs != 0 {
 		t.Fatal("recording a sent packet allocated", allocs)
 	}
-	if h.order.Len() != 8 || len(h.index) != 8 {
-		t.Fatal("history size", h.order.Len(), len(h.index))
+	if h.order.Len() != 8 || indexedRecords(&h) != 8 {
+		t.Fatal("history size", h.order.Len(), indexedRecords(&h))
 	}
 }

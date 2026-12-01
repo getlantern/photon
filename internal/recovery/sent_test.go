@@ -149,21 +149,21 @@ func TestACKOnlyHistoryCannotExhaustRecovery(t *testing.T) {
 		if err := r.OnSent(Application, Packet{Number: pn, SentAt: now, Bytes: 40}); err != nil {
 			t.Fatal(pn, err)
 		}
-		if len(r.spaces[Application].packets) > 4 || r.spaces[Application].ackOnly.Len() > 3 {
+		if r.spaces[Application].ledger.len() > 4 || r.spaces[Application].ackOnly.Len() > 3 {
 			t.Fatal("history exceeded capacity")
 		}
 	}
 	if r.BytesInFlight != 1200 {
 		t.Fatal("eviction changed flight")
 	}
-	if _, ok := r.spaces[Application].packets[0]; !ok {
+	if r.spaces[Application].ledger.get(0) == nil {
 		t.Fatal("in-flight packet evicted")
 	}
 	ev, err := r.OnACK(Application, ack(0, 9999), now.Add(time.Second), 0, 0, true)
 	if err != nil || len(ev.Acked) != 4 || r.BytesInFlight != 0 {
 		t.Fatal(ev, err)
 	}
-	if r.spaces[Application].ackOnly.Len() != 0 || len(r.spaces[Application].ackNodes) != 0 {
+	if r.spaces[Application].ackOnly.Len() != 0 {
 		t.Fatal("ACK index not cleared")
 	}
 	if _, err := r.OnACK(Application, ack(10000, 10000), now, 0, 0, true); !errors.Is(err, ErrACK) {
@@ -180,7 +180,7 @@ func TestFullFlightLedgerStillAllowsPureACK(t *testing.T) {
 	if err := r.OnSent(Initial, Packet{Number: 1, SentAt: now, Bytes: 40}); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.spaces[Initial].packets) != 1 || r.BytesInFlight != 1200 {
+	if r.spaces[Initial].ledger.len() != 1 || r.BytesInFlight != 1200 {
 		t.Fatal("padded flight displaced")
 	}
 	if _, err := r.OnACK(Initial, ack(1, 1), now, 0, 0, false); err != nil {

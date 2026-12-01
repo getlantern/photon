@@ -27,7 +27,7 @@ func TestRejectMTUProbe(t *testing.T) {
 	if r.spaces[Application].lastEliciting != now {
 		t.Fatal("failed probe postponed PTO")
 	}
-	if len(r.history.index) != 1 {
+	if r.history.order.Len() != 1 {
 		t.Fatal("failed probe retained congestion evidence")
 	}
 	for _, reset := range []func(){func() {}, func() { r.ResetForPathChange() }} {
@@ -65,7 +65,7 @@ func TestRejectLargePacket(t *testing.T) {
 		if size <= 1200 {
 			continue
 		}
-		if r.BytesInFlight != uint64(size) || r.spaces[Application].lastEliciting != now || len(r.history.index) != 1 || r.RejectLargePacket(1) {
+		if r.BytesInFlight != uint64(size) || r.spaces[Application].lastEliciting != now || r.history.order.Len() != 1 || r.RejectLargePacket(1) {
 			t.Fatal("non-loss rollback")
 		}
 		r.ResetForPathChange()

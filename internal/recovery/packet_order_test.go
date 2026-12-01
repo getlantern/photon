@@ -31,18 +31,18 @@ func TestACKOnlyRetentionModel(t *testing.T) {
 				case choice < 9 && len(model) > 0:
 					index := rng.Intn(len(model))
 					pn := model[index]
-					r.remove(&r.spaces[Application], r.spaces[Application].packets[pn])
+					r.remove(&r.spaces[Application], r.spaces[Application].ledger.get(pn).packet)
 					model = slices.Delete(model, index, index+1)
 				default:
 					r.Discard(Application)
 					model = nil
 				}
 				s := &r.spaces[Application]
-				if len(s.packets) != len(model) || len(s.ackNodes) != len(model) || s.ackOnly.Len() != len(model) || r.BytesInFlight != 0 {
+				if s.ledger.len() != len(model) || s.ackOnly.Len() != len(model) || r.BytesInFlight != 0 {
 					t.Fatalf("step %d: retention mismatch", step)
 				}
 				for _, pn := range model {
-					if _, ok := s.packets[pn]; !ok || s.ackNodes[pn] == nil {
+					if slot := s.ledger.get(pn); slot == nil || slot.ackNode == nil {
 						t.Fatalf("step %d: packet %d missing", step, pn)
 					}
 				}
@@ -71,7 +71,7 @@ func BenchmarkACKOnlyRetention(b *testing.B) {
 				}
 			}
 			b.StopTimer()
-			if len(r.spaces[Application].packets) != capacity || r.spaces[Application].ackOnly.Len() != capacity {
+			if r.spaces[Application].ledger.len() != capacity || r.spaces[Application].ackOnly.Len() != capacity {
 				b.Fatal("retention size changed")
 			}
 		})

@@ -1,7 +1,6 @@
 package recovery
 
 import (
-	"cmp"
 	"errors"
 	"maps"
 	"slices"
@@ -73,13 +72,10 @@ type packetSpace struct {
 	// outcome. Before any path change all feedback is the path's.
 	ecnBase           [3]uint64
 	ecnOld            uint64
-	ecnCredited       [2]uint64 // ECT, CE
-	ackOnly           packetOrder
-	ackNodes          map[uint64]*packetNode
-	sendOrder         packetOrder // every packet in packets, ascending by number and so by send time
-	sendNodes         map[uint64]*packetNode
-	eliciting         int // ack-eliciting packets in packets
-	packets           map[uint64]Packet
+	ecnCredited       [2]uint64       // ECT, CE
+	ackOnly           packetOrder     // the pure ACKs in ledger, oldest first
+	ledger            packetLedger    // the tracked packets, by number and so in send order
+	eliciting         int             // ack-eliciting packets in ledger
 	rejected          rejectedNumbers // locally rejected packets; never ACKable
 	skipped           []uint64        // the latest skipped packet numbers, ascending; never ACKable
 	next              uint64
@@ -114,7 +110,7 @@ func NewSent(capacity int) (*Sent, error) {
 	return &Sent{RTT: NewRTT(), capacity: capacity, history: congestionHistory{capacity: 6 * capacity}}, nil
 }
 func (r *Sent) CanTrack(space Space) bool {
-	return space <= Application && len(r.spaces[space].packets) < r.capacity
+	return space <= Application && r.spaces[space].ledger.len() < r.capacity
 }
 
 // Outstanding is the number of packets in space's ledger that can't make
@@ -124,7 +120,7 @@ func (r *Sent) Outstanding(space Space) int {
 		return 0
 	}
 	s := &r.spaces[space]
-	return len(s.packets) - s.ackOnly.Len()
+	return s.ledger.len() - s.ackOnly.Len()
 }
 
 // CanRecord reserves full metadata for in-flight packets. Pure ACK history is
@@ -149,7 +145,8 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	}
 	if !r.CanTrack(space) && s.ackOnly.Len() > 0 {
 		old := s.ackOnly.Front().number
-		r.remove(s, s.packets[old])
+		evicted, _ := s.ledger.packet(old)
+		r.remove(s, evicted)
 		if _, ok := s.ecnPending[old]; ok {
 			s.ecnDropped.add(old)
 		}
@@ -160,18 +157,12 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	}
 	// A full in-flight ledger must not prevent pure congestion feedback.
 	if r.CanTrack(space) {
-		if s.packets == nil {
-			s.packets = make(map[uint64]Packet)
-			s.ackNodes = make(map[uint64]*packetNode)
-			s.sendNodes = make(map[uint64]*packetNode)
-		}
-		s.packets[p.Number] = p
-		s.sendNodes[p.Number] = s.sendOrder.PushBack(p.Number)
+		slot := s.ledger.add(p, maxLedgerSpan(r.capacity))
 		if p.AckEliciting {
 			s.eliciting++
 		}
 		if !p.InFlight {
-			s.ackNodes[p.Number] = s.ackOnly.PushBack(p.Number)
+			slot.ackNode = s.ackOnly.PushBack(p.Number)
 		}
 	}
 	if p.ECN != NotECT {
@@ -179,7 +170,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 			s.ecnPending = make(map[uint64]ecnTransmission)
 		}
 		s.ecnPending[p.Number] = ecnTransmission{marking: p.ECN, sentAt: p.SentAt, currentPath: true}
-		if _, tracked := s.packets[p.Number]; !tracked {
+		if s.ledger.get(p.Number) == nil {
 			s.ecnDropped.add(p.Number)
 		}
 		s.ecnSent[p.ECN.index()]++
@@ -191,7 +182,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 		r.ecnPath.Sent(space, p.Number)
 	}
 	r.history.sent(space, p, r.RTT.Sampled)
-	if _, tracked := s.packets[p.Number]; !tracked {
+	if s.ledger.get(p.Number) == nil {
 		// A pure ACK sent while the ledger is full of packets in flight:
 		// nothing will ACK or lose it, so settle its record now, as when
 		// one is evicted.
@@ -279,24 +270,18 @@ func validACK(f wire.AckFrame) bool {
 	}
 	return true
 }
-func order(p []Packet) {
-	slices.SortFunc(p, func(a, b Packet) int { return cmp.Compare(a.Number, b.Number) })
-}
 func (r *Sent) remove(s *packetSpace, p Packet) {
-	delete(s.packets, p.Number)
-	if node := s.sendNodes[p.Number]; node != nil {
-		s.sendOrder.Remove(node)
-		delete(s.sendNodes, p.Number)
+	if slot := s.ledger.get(p.Number); slot != nil {
+		if slot.ackNode != nil {
+			s.ackOnly.Remove(slot.ackNode)
+		}
+		s.ledger.remove(p.Number)
 	}
 	if p.AckEliciting {
 		s.eliciting--
 	}
 	if _, ok := s.ecnPending[p.Number]; ok {
 		s.ecnReclaimable = true
-	}
-	if node := s.ackNodes[p.Number]; node != nil {
-		s.ackOnly.Remove(node)
-		delete(s.ackNodes, p.Number)
 	}
 	if p.InFlight {
 		r.BytesInFlight -= uint64(p.Bytes)
@@ -332,7 +317,7 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	if largest >= s.next {
 		return events, ErrACK
 	}
-	largestPacket, largestNew := s.packets[largest]
+	largestPacket, largestNew := s.ledger.packet(largest)
 	ecnPacket, haveECNPacket := s.ecnPending[largest]
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
@@ -340,9 +325,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// cumulative ACK costs what it newly acknowledges, not the width of its
 	// ranges or the packets in flight.
 	acks := ackCursor(f)
-	for node := s.sendOrder.Front(); node != nil && node.number <= largest; node = node.next {
-		if acks(node.number) {
-			events.Acked = append(events.Acked, s.packets[node.number])
+	for pn, ok := s.ledger.first(); ok && pn <= largest; pn, ok = s.ledger.after(pn) {
+		if acks(pn) {
+			events.Acked = append(events.Acked, s.ledger.get(pn).packet)
 		}
 	}
 	events.NewlyECT = s.ackECN(f, events.Acked)
@@ -423,9 +408,9 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 	}
 	var lost []Packet
 	delay := r.RTT.LossDelay()
-	for node := s.sendOrder.Front(); node != nil && node.number < s.largestAcked; {
-		next := node.next
-		p := s.packets[node.number]
+	for pn, ok := s.ledger.first(); ok && pn < s.largestAcked; {
+		next, more := s.ledger.after(pn)
+		p := s.ledger.get(pn).packet
 		at := p.SentAt.Add(delay)
 		gap := s.largestAcked - p.Number - s.skippedBetween(p.Number, s.largestAcked)
 		if gap >= 3 {
@@ -440,7 +425,7 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 		if _, ok := s.ecnPending[p.Number]; ok {
 			s.ecnLost.add(p.Number)
 		}
-		node = next
+		pn, ok = next, more
 	}
 	for _, p := range lost {
 		r.ecnPath.Lost(space, p.Number)
@@ -455,9 +440,11 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 func (r *Sent) LossTime() (time.Time, Space, bool) {
 	var at time.Time
 	var space Space
-	for i, s := range r.spaces {
-		if !s.lossTime.IsZero() && (at.IsZero() || s.lossTime.Before(at)) {
-			at = s.lossTime
+	// By index: ranging over the values would copy each space, hundreds of
+	// bytes, every time a timer is armed.
+	for i := range r.spaces {
+		if lossTime := r.spaces[i].lossTime; !lossTime.IsZero() && (at.IsZero() || lossTime.Before(at)) {
+			at = lossTime
 			space = Space(i)
 		}
 	}
@@ -477,8 +464,10 @@ func (r *Sent) Discard(space Space) {
 	s.ecnPending = nil
 	s.ecnLost.clear()
 	s.ecnDropped.clear()
-	for _, p := range s.packets {
-		r.remove(s, p)
+	for pn, ok := s.ledger.first(); ok; {
+		next, more := s.ledger.after(pn)
+		r.remove(s, s.ledger.get(pn).packet)
+		pn, ok = next, more
 	}
 	s.lossTime = time.Time{}
 	for i := r.ecnPath.count - 1; i >= 0; i-- {
@@ -525,11 +514,11 @@ func (r *Sent) Abandon(space Space) []Packet {
 	if space > Application {
 		return nil
 	}
-	lost := make([]Packet, 0, len(r.spaces[space].packets))
-	for _, p := range r.spaces[space].packets {
-		lost = append(lost, p)
+	ledger := &r.spaces[space].ledger
+	lost := make([]Packet, 0, ledger.len())
+	for pn, ok := ledger.first(); ok; pn, ok = ledger.after(pn) {
+		lost = append(lost, ledger.get(pn).packet) // ascending already
 	}
-	order(lost)
 	r.Discard(space)
 	return lost
 }
@@ -595,7 +584,7 @@ func (r *Sent) RejectMigrationProbe(number uint64) bool {
 
 func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
 	s := &r.spaces[Application]
-	p, ok := s.packets[number]
+	p, ok := s.ledger.packet(number)
 	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
 		return false
 	}
@@ -606,9 +595,8 @@ func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
 		delete(s.ecnPending, number)
 	}
 	r.remove(s, p)
-	if e := r.history.index[transmissionID{Application, number}]; e != nil {
-		delete(r.history.index, transmissionID{Application, number})
-		r.history.order.Remove(e)
+	if e := r.history.lookup(transmissionID{Application, number}); e != nil {
+		r.history.forget(e)
 	}
 	s.lastEliciting = s.previousEliciting
 	// The newest packet cannot contribute to lossTime: no larger packet has

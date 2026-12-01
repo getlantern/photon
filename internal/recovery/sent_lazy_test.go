@@ -13,17 +13,17 @@ func TestSentMapsMadeOnFirstUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range r.spaces {
-		if r.spaces[i].packets != nil || r.spaces[i].ackNodes != nil || r.spaces[i].sendNodes != nil {
+		if r.spaces[i].ledger.slots != nil {
 			t.Fatal("space", i, "maps made before use")
 		}
 	}
 	if err := r.OnSent(Application, Packet{Number: 0, Bytes: 1200, InFlight: true, AckEliciting: true, SentAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if r.spaces[Application].packets == nil || len(r.spaces[Application].packets) != 1 {
+	if r.spaces[Application].ledger.slots == nil || r.spaces[Application].ledger.len() != 1 {
 		t.Fatal("first packet not tracked")
 	}
-	if r.spaces[Initial].packets != nil {
+	if r.spaces[Initial].ledger.slots != nil {
 		t.Fatal("an unused space's maps were made")
 	}
 }

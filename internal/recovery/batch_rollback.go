@@ -34,7 +34,7 @@ func (r *Sent) batchRange(n int) (uint64, bool) {
 		return 0, false
 	}
 	for pn := r.batch.next; pn < s.next; pn++ {
-		if p, ok := s.packets[pn]; !ok || p.MTUProbe {
+		if p, ok := s.ledger.packet(pn); !ok || p.MTUProbe {
 			return 0, false
 		}
 	}
@@ -58,16 +58,15 @@ func (r *Sent) RejectBatch(n int) bool {
 	s.rejected.add(from, s.next-1)
 	for pn := s.next; pn > from; {
 		pn--
-		p := s.packets[pn]
+		p, _ := s.ledger.packet(pn)
 		if marking, ok := s.ecnPending[pn]; ok {
 			s.ecnSent[marking.marking.index()]--
 			r.ecnPath.forget(Application, pn)
 			delete(s.ecnPending, pn)
 		}
 		r.remove(s, p)
-		if e := r.history.index[transmissionID{Application, pn}]; e != nil {
-			delete(r.history.index, transmissionID{Application, pn})
-			r.history.order.Remove(e)
+		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
+			r.history.forget(e)
 		}
 	}
 	s.lastEliciting, s.previousEliciting = r.batch.lastEliciting, r.batch.previousEliciting
@@ -98,9 +97,7 @@ func (r *Sent) RejectBatchECN(n int) bool {
 		delete(s.ecnPending, pn)
 		s.ecnLost.remove(pn)
 		s.ecnDropped.remove(pn)
-		packet := s.packets[pn]
-		packet.ECN = NotECT
-		s.packets[pn] = packet
+		s.ledger.get(pn).packet.ECN = NotECT
 	}
 	r.ecnPath.state = ECNFailed
 	return true

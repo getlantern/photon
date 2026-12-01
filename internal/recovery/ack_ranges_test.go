@@ -12,21 +12,21 @@ func TestCongestionHistoryACKLookupSpaceAndDenseRange(t *testing.T) {
 	h := congestionHistory{capacity: 8}
 	at := time.Unix(100, 0)
 	h.sent(Initial, Packet{Number: wire.MaxVarint, SentAt: at}, true)
-	h.sent(Application, Packet{Number: wire.MaxVarint, SentAt: at}, true)
 	h.sent(Application, Packet{Number: 0, SentAt: at}, true)
-	h.ack(Application, ack(wire.MaxVarint, wire.MaxVarint), []Packet{{Number: wire.MaxVarint}})
-	if h.index[transmissionID{Initial, wire.MaxVarint}].state != 0 {
+	h.sent(Application, Packet{Number: 5, SentAt: at}, true)
+	h.ack(Application, ack(5, 5), []Packet{{Number: 5}})
+	if h.lookup(transmissionID{Initial, wire.MaxVarint}).state != 0 {
 		t.Fatal("ACK crossed spaces")
 	}
-	if h.index[transmissionID{Application, wire.MaxVarint}].state != 2 {
+	if h.lookup(transmissionID{Application, 5}).state != 2 {
 		t.Fatal("sparse lookup missed packet")
 	}
 	h.ack(Application, ack(0, wire.MaxVarint), []Packet{{Number: 0}})
-	if h.order.Len() != 3 || h.index[transmissionID{Application, 0}].state != 2 {
+	if h.order.Len() != 3 || h.lookup(transmissionID{Application, 0}).state != 2 {
 		t.Fatal("dense scan changed history ordering")
 	}
 	h.ack(Initial, ack(wire.MaxVarint, wire.MaxVarint), []Packet{{Number: wire.MaxVarint}})
-	if h.order.Len() != 0 || len(h.index) != 0 {
+	if h.order.Len() != 0 || indexedRecords(&h) != 0 {
 		t.Fatal("acknowledged prefix not trimmed")
 	}
 }

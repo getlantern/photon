@@ -22,7 +22,7 @@ type sentSnapshot struct {
 
 func snapshotSent(r *Sent) sentSnapshot {
 	s := &r.spaces[Application]
-	return sentSnapshot{r.BytesInFlight, s.eliciting, len(s.packets), s.ecnSent, len(s.ecnPending), r.ecnPath, len(r.history.index), s.lastEliciting, s.previousEliciting}
+	return sentSnapshot{r.BytesInFlight, s.eliciting, s.ledger.len(), s.ecnSent, len(s.ecnPending), r.ecnPath, r.history.order.Len(), s.lastEliciting, s.previousEliciting}
 }
 
 func sendTest(t *testing.T, r *Sent, p Packet) {
@@ -128,11 +128,11 @@ func TestRejectBatchECN(t *testing.T) {
 		t.Fatal("refused")
 	}
 	s := &r.spaces[Application]
-	if r.BytesInFlight != inFlight || len(s.packets) != 3 || len(s.ecnPending) != 0 || s.ecnSent != [2]uint64{} || r.ecnPath.state != ECNFailed {
-		t.Fatal("after rollback", r.BytesInFlight, len(s.packets), len(s.ecnPending), s.ecnSent, r.ecnPath.state)
+	if r.BytesInFlight != inFlight || s.ledger.len() != 3 || len(s.ecnPending) != 0 || s.ecnSent != [2]uint64{} || r.ecnPath.state != ECNFailed {
+		t.Fatal("after rollback", r.BytesInFlight, s.ledger.len(), len(s.ecnPending), s.ecnSent, r.ecnPath.state)
 	}
-	for _, p := range s.packets {
-		if p.ECN != NotECT {
+	for pn, ok := s.ledger.first(); ok; pn, ok = s.ledger.after(pn) {
+		if s.ledger.get(pn).packet.ECN != NotECT {
 			t.Fatal("a packet kept its marking")
 		}
 	}
@@ -163,7 +163,7 @@ func TestRejectedBatchDoesNotWidenTheLossGap(t *testing.T) {
 	if lost := r.DetectLoss(Application, now); len(lost) != 0 {
 		t.Fatal("packet", before, "declared lost across a rejected batch")
 	}
-	if _, ok := r.spaces[Application].packets[before]; !ok {
+	if r.spaces[Application].ledger.get(before) == nil {
 		t.Fatal("packet", before, "left the ledger")
 	}
 }

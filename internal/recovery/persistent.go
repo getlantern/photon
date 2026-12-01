@@ -62,15 +62,23 @@ func (o *congestionOrder) Remove(p *congestionRecord) {
 type congestionHistory struct {
 	order    congestionOrder
 	free     *congestionRecord // records removed from order, reused by sent
-	index    map[transmissionID]*congestionRecord
-	lostSet  [3]numberSet // each space's lost records, which a late ACK can recover
+	index    [3]recordRing     // each space's records, by packet number
+	lostSet  [3]numberSet      // each space's lost records, which a late ACK can recover
 	capacity int
 }
 
+// lookup returns id's record, or nil.
+func (h *congestionHistory) lookup(id transmissionID) *congestionRecord {
+	return h.index[id.space].get(id.number)
+}
+
+// forget removes e from the history, without recycling it.
+func (h *congestionHistory) forget(e *congestionRecord) {
+	h.index[e.id.space].remove(e.id.number)
+	h.order.Remove(e)
+}
+
 func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
-	if h.index == nil {
-		h.index = make(map[transmissionID]*congestionRecord)
-	}
 	for h.order.Len() >= h.capacity {
 		h.removeFront()
 	}
@@ -82,15 +90,21 @@ func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
 		r = new(congestionRecord)
 	}
 	*r = congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe, sampled: sampled, bytes: uint16(p.Bytes)}
-	h.index[id] = h.order.PushBack(r)
+	h.order.PushBack(r)
+	// Numbers ascend within a space, from a counter, so this always holds
+	// in practice; if it didn't, the record would stay unindexed, unresolved
+	// until the history's bound evicts it, rather than the ring grow
+	// without limit.
+	if h.index[space].fits(p.Number, maxLedgerSpan(h.capacity)) {
+		h.index[space].add(p.Number, r)
+	}
 }
 func (h *congestionHistory) removeFront() {
 	e := h.order.Front()
 	if e.state == 1 {
 		h.lostSet[e.id.space].remove(e.id.number)
 	}
-	delete(h.index, e.id)
-	h.order.Remove(e)
+	h.forget(e)
 	// Recycled: one record per packet sent would otherwise be garbage.
 	*e = congestionRecord{next: h.free}
 	h.free = e
@@ -107,12 +121,12 @@ func (h *congestionHistory) trimAcknowledged() {
 func (h *congestionHistory) ack(space Space, f wire.AckFrame, acked []Packet) (recoveredPackets, recoveredBytes uint64) {
 	defer h.trimAcknowledged()
 	for _, p := range acked {
-		if e := h.index[transmissionID{space, p.Number}]; e != nil && e.state == 0 {
+		if e := h.index[space].get(p.Number); e != nil && e.state == 0 {
 			e.state = 2
 		}
 	}
 	h.lostSet[space].covered(f, func(pn uint64) bool {
-		if e := h.index[transmissionID{space, pn}]; e != nil && e.state == 1 {
+		if e := h.index[space].get(pn); e != nil && e.state == 1 {
 			recoveredPackets++
 			recoveredBytes += uint64(e.bytes)
 			e.state = 2
@@ -126,23 +140,22 @@ func (h *congestionHistory) ack(space Space, f wire.AckFrame, acked []Packet) (r
 // expendable pure ACK it evicted, as settled: like an unresolved record, it
 // interrupts any run of losses, and it no longer holds the history open.
 func (h *congestionHistory) resolve(space Space, number uint64) {
-	if e := h.index[transmissionID{space, number}]; e != nil && e.state == 0 {
+	if e := h.index[space].get(number); e != nil && e.state == 0 {
 		e.state = 2
 	}
 }
 func (h *congestionHistory) discard(space Space) {
 	defer h.trimAcknowledged()
 	h.lostSet[space].clear()
-	for id, e := range h.index {
-		if id.space == space {
-			p := e
-			p.state = 2
+	for e := h.order.Front(); e != nil; e = e.Next() {
+		if e.id.space == space {
+			e.state = 2
 		}
 	}
 }
 func (h *congestionHistory) lost(space Space, packets []Packet) {
 	for _, p := range packets {
-		if e := h.index[transmissionID{space, p.Number}]; e != nil && e.state != 1 {
+		if e := h.index[space].get(p.Number); e != nil && e.state != 1 {
 			e.state = 1
 			h.lostSet[space].add(p.Number)
 		}
@@ -189,4 +202,88 @@ func (h *congestionHistory) detect(duration time.Duration) bool {
 func (r *Sent) PersistentCongestion(maxACKDelay time.Duration) bool {
 	duration := multiply(r.RTT.PTO(true, true, maxACKDelay, 0), 3)
 	return r.history.detect(duration)
+}
+
+// recordRing indexes one space's history records by packet number, as
+// packetLedger does its packets: records are added in ascending number, so
+// a ring from the oldest to the newest, with nil where a number has no
+// record, replaces a map insert, delete and lookups per packet. Records
+// leave from the front (the history's bound, persistent-congestion
+// reports) and, for a packet a write rejected, from the back.
+type recordRing struct {
+	slots []*congestionRecord // length a power of two
+	head  int
+	base  uint64
+	span  int
+	count int
+}
+
+func (r *recordRing) at(number uint64) **congestionRecord {
+	return &r.slots[(r.head+int(number-r.base))&(len(r.slots)-1)]
+}
+
+func (r *recordRing) get(number uint64) *congestionRecord {
+	if r.count == 0 || number < r.base || number-r.base >= uint64(r.span) {
+		return nil
+	}
+	return *r.at(number)
+}
+
+// fits reports whether number is above every number indexed and within
+// limit slots of the oldest.
+func (r *recordRing) fits(number uint64, limit int) bool {
+	if r.count == 0 {
+		return true
+	}
+	return number >= r.base+uint64(r.span) && number-r.base < uint64(limit)
+}
+
+// add indexes e under number, above every number indexed.
+func (r *recordRing) add(number uint64, e *congestionRecord) {
+	if r.count == 0 {
+		r.head, r.base, r.span = 0, number, 0
+	}
+	need := int(number-r.base) + 1
+	if need > len(r.slots) {
+		size := max(len(r.slots), minLedgerSlots)
+		for size < need {
+			size *= 2
+		}
+		slots := make([]*congestionRecord, size)
+		for i := range r.span {
+			slots[i] = r.slots[(r.head+i)&(len(r.slots)-1)]
+		}
+		r.slots, r.head = slots, 0
+	}
+	for r.span < need-1 {
+		*r.at(r.base + uint64(r.span)) = nil
+		r.span++
+	}
+	r.span = need
+	*r.at(number) = e
+	r.count++
+}
+
+// remove unindexes number, if indexed.
+func (r *recordRing) remove(number uint64) {
+	if r.get(number) == nil {
+		return
+	}
+	*r.at(number) = nil
+	r.count--
+	if r.count == 0 {
+		r.head, r.span = 0, 0
+		if len(r.slots) > idleLedgerSlots {
+			r.slots = nil
+		}
+		return
+	}
+	for r.slots[r.head] == nil {
+		r.head = (r.head + 1) & (len(r.slots) - 1)
+		r.base++
+		r.span--
+	}
+	for *r.at(r.base + uint64(r.span) - 1) == nil {
+		r.span--
+	}
 }
