@@ -173,7 +173,7 @@ func TestUntrackedPureACKHistorySettles(t *testing.T) {
 	if err := r.OnSent(Application, Packet{Number: 2, SentAt: now, Bytes: 50}); err != nil {
 		t.Fatal(err)
 	}
-	if _, tracked := r.spaces[Application].packets[2]; tracked {
+	if r.spaces[Application].ledger.get(2) != nil {
 		t.Fatal("fixture must leave the pure ACK untracked")
 	}
 	if _, err := r.OnACK(Application, ack(0, 2), now.Add(time.Millisecond), 0, 0, true); err != nil {
@@ -201,7 +201,7 @@ func TestEvictedPureACKHistorySettles(t *testing.T) {
 	if err := r.OnSent(Application, Packet{Number: 2, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, tracked := r.spaces[Application].packets[0]; tracked {
+	if r.spaces[Application].ledger.get(0) != nil {
 		t.Fatal("fixture must evict the oldest pure ACK")
 	}
 	if _, err := r.OnACK(Application, ack(1, 2), now.Add(time.Millisecond), 0, 0, true); err != nil {
