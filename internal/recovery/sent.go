@@ -440,9 +440,11 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 func (r *Sent) LossTime() (time.Time, Space, bool) {
 	var at time.Time
 	var space Space
-	for i, s := range r.spaces {
-		if !s.lossTime.IsZero() && (at.IsZero() || s.lossTime.Before(at)) {
-			at = s.lossTime
+	// By index: ranging over the values would copy each space, hundreds of
+	// bytes, every time a timer is armed.
+	for i := range r.spaces {
+		if lossTime := r.spaces[i].lossTime; !lossTime.IsZero() && (at.IsZero() || lossTime.Before(at)) {
+			at = lossTime
 			space = Space(i)
 		}
 	}
