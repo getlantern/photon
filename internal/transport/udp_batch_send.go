@@ -55,7 +55,11 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	}
 	first.Conn.padFullPackets = true
 	storage := batchStorage.Get().(*batchBuffers)
+	queued := false
 	defer func() {
+		if queued {
+			return // the writer has the buffers until the owner settles it
+		}
 		// The descriptors point at send items: let them go with their
 		// connection, not live on in the pool.
 		clear(storage.packets[:])
@@ -70,6 +74,20 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 			first.Data = append([]byte(nil), batch...)
 		}
 		return 0, false
+	}
+	// Hand the batch to the socket's writer when the connection has more to
+	// build meanwhile, or must, to keep the order of what it already queued
+	// (docs/PIPELINED_SENDS.md). A lone batch is written here: the handoff
+	// would only add a goroutine switch.
+	c := first.Conn
+	if c.queuedWrites > 0 || (c.moreToSend() && !c.probesHeldSoon()) {
+		w := s.writerFor(socket)
+		if c.queuedWrites > 0 || !w.full() {
+			if s.queueWrite(w, newWriteEntry(c, storage, batch, segment, first, packets)) {
+				queued = true
+				return len(packets), false
+			}
+		}
 	}
 	return len(packets), !s.endpoint.writeBatch(udpBatchWriter{s, socket, first.Peer}, first, batch, segment, packets, now)
 }

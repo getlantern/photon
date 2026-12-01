@@ -120,11 +120,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		}
 		f = ack
 	} else if app.mtuChallenge != nil {
-		f = *app.mtuChallenge
+		f = *app.mtuChallenge // held below while writes are queued
 	} else if haveQueued {
 		item = s.queue[0]
 		f = item.frame
-	} else if allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) {
+	} else if allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
 		var ok bool
 		mtuSize, ok = app.mtu.next()
 		if !ok {
@@ -143,6 +143,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		case wire.StreamFrame, wire.DatagramFrame:
 			return nil, nil
 		}
+	}
+	if f.Type() == 0x1a && c.probesHeld() {
+		return nil, nil // a path challenge waits for queued writes
 	}
 	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || f.Type() == 0x1a || f.Type() == 0x1b) {
 		return c.declineForBatch() // probes and responses are sent alone

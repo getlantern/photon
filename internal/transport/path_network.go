@@ -221,6 +221,11 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 	if err := c.updateKeysBeforeLimit(now); err != nil {
 		return 0, pathTuple{}, nil, c.fail(err)
 	}
+	if c.probesHeld() && c.migrationProbeDue() {
+		// A migration's probes keep their synchronous handling: hold the
+		// connection until its queued writes settle (the drain barrier).
+		return 0, pathTuple{}, nil, nil
+	}
 	if state, ok := c.multipath.only(); ok {
 		// One path: look it up rather than iterate, on every packet.
 		if err := c.prepareBoundPath(0, state); err != nil {
