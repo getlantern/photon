@@ -137,7 +137,7 @@ func TestBatchDeclines(t *testing.T) {
 			c.batch = constraint
 			s := &c.spaces[applicationSpace]
 			next, inFlight, queued, sealed := s.nextPN, c.recovery.BytesInFlight, len(s.queue), c.sealed[applicationSpace]
-			data, err := e.nextBatchPacket(c, now, nil)
+			data, err := e.nextBatchPacket(c, first, now, nil)
 			if err != nil || data != nil || !c.batch.declined {
 				t.Fatal("not declined:", len(data), err, c.batch.declined)
 			}

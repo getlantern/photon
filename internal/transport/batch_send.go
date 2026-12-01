@@ -61,22 +61,42 @@ func (c *Conn) lastBatchPacket() batchPacket {
 }
 
 // batchable reports whether out may open a batch: a confirmed base-path
-// connection's 1-RTT packet, written directly by the owner, that isn't a
-// probe of any kind.
+// connection's 1-RTT packet, written directly by the owner on the
+// connection's primary path, that isn't a probe of any kind.
 func (e *ServerEndpoint) batchable(out *Outbound) bool {
 	c := out.Conn
 	return c != nil && out.mtu == nil && out.migration == nil && out.large == nil && out.datagram == nil &&
-		c.multipath == nil && e.networks[c] == nil && c.confirmed && !c.Closing() && c.pendingWrite == nil &&
-		c.lastBaseBatchable && c.baseMTUChallenge == nil && !c.baseMTUNeedsValidation
+		c.multipath == nil && c.confirmed && !c.Closing() && c.pendingWrite == nil &&
+		c.lastBaseBatchable && c.baseMTUChallenge == nil && !c.baseMTUNeedsValidation &&
+		e.onPrimaryPath(c, out)
 }
 
-// nextBatchPacket asks c, and only c, for a packet to join its open batch.
-// Nil means c has none ready or declined one that couldn't join.
-func (e *ServerEndpoint) nextBatchPacket(c *Conn, now time.Time, storage []byte) ([]byte, error) {
-	if c.closed || c.pendingWrite != nil {
+// onPrimaryPath reports whether out is on the path c's packets take: for a
+// connection a network owner routes (every connection of an address-aware
+// endpoint), the owner's primary path, with no foreign writer attached that
+// could route a packet elsewhere.
+func (e *ServerEndpoint) onPrimaryPath(c *Conn, out *Outbound) bool {
+	owner := e.networks[c]
+	if owner == nil {
+		return true
+	}
+	return len(e.foreignWriters[c]) == 0 && owner.primary.local == out.Local && owner.primary.remote == out.Peer
+}
+
+// nextBatchPacket asks c, and only c, for a packet to join the batch first
+// opened. Nil means c has none ready or declined one that couldn't join.
+func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time, storage []byte) ([]byte, error) {
+	if c.closed || c.pendingWrite != nil || !e.onPrimaryPath(c, first) {
 		return nil, nil
 	}
 	e.refreshForwardPublication(c)
+	if e.networks[c] != nil {
+		// As the owner's nextRouted does: a packet may advertise connection
+		// IDs, which the router must hold first.
+		if err := e.router.Sync(c); err != nil {
+			return nil, err
+		}
+	}
 	c.sealStorage = storage
 	data, err := c.NextDatagram(now)
 	c.sealStorage = nil
@@ -99,7 +119,7 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN}
 	defer func() { c.batch = batchConstraint{} }()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
-		data, err := e.nextBatchPacket(c, now, storage)
+		data, err := e.nextBatchPacket(c, first, now, storage)
 		if err != nil {
 			return batch, packets, err
 		}
