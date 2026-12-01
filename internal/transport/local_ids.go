@@ -21,6 +21,11 @@ type localIDs struct {
 	issued   bool
 	used     map[string]struct{}
 	length   int
+	// lastMatch is the sequence number the last received packet's
+	// connection ID matched. A peer keeps using one, so checking it first
+	// spares a walk of the active set per packet; each use rechecks that
+	// it's still active, sent and equal, so it never needs clearing.
+	lastMatch uint64
 }
 
 func newLocalIDs(initial []byte) *localIDs {
@@ -130,12 +135,22 @@ func (l *localIDs) retireWithType(sequence uint64, packetDCID []byte, frameType 
 }
 
 func (l *localIDs) accept(cid []byte) bool {
+	_, ok := l.match(cid)
+	return ok
+}
+
+// match returns the sequence number of the sent active ID equal to cid.
+func (l *localIDs) match(cid []byte) (uint64, bool) {
+	if id, ok := l.active[l.lastMatch]; ok && l.sent[l.lastMatch] && bytes.Equal(id.cid, cid) {
+		return l.lastMatch, true
+	}
 	for seq, id := range l.active {
 		if l.sent[seq] && bytes.Equal(id.cid, cid) {
-			return true
+			l.lastMatch = seq
+			return seq, true
 		}
 	}
-	return false
+	return 0, false
 }
 func (l *localIDs) markSent(sequence uint64) {
 	if _, ok := l.active[sequence]; ok {
@@ -169,16 +184,15 @@ func (l *localIDs) receivedOn(cid []byte, tuple pathTuple) bool {
 // noteAuthenticated retains pre-handoff CID evidence without inventing a tuple.
 // Initial packets must not call this: their protection keys are publicly derived.
 func (l *localIDs) noteAuthenticated(cid []byte) {
-	for seq, id := range l.active {
-		if l.sent[seq] && bytes.Equal(id.cid, cid) {
-			if l.observed == nil {
-				l.observed = make(map[uint64]pathTuple)
-			}
-			if _, exists := l.observed[seq]; !exists {
-				l.observed[seq] = pathTuple{}
-			}
-			return
-		}
+	seq, ok := l.match(cid)
+	if !ok {
+		return
+	}
+	if l.observed == nil {
+		l.observed = make(map[uint64]pathTuple)
+	}
+	if _, exists := l.observed[seq]; !exists {
+		l.observed[seq] = pathTuple{}
 	}
 }
 
