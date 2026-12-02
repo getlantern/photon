@@ -1702,7 +1702,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 		c.armTimer(now)
 		c.sentTotals.emitted(len(out))
-		c.publishStatistics()
+		if !c.batch.open {
+			c.publishStatistics() // a batch publishes once, when it closes
+		}
 		return out, nil
 	}
 	return nil, nil

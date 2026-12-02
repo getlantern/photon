@@ -543,3 +543,28 @@ func TestBatchPacketRecordsAnACKOnlyPacket(t *testing.T) {
 		})
 	}
 }
+
+// Packets built into an open batch skip publishing statistics, so closing
+// the batch must publish them: afterwards the snapshot counts every packet
+// and byte the batch sent.
+func TestBatchPublishesStatisticsWhenItCloses(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1, owned)
+			openWindow(c)
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8*1400), true)
+			_, batch, packets := openBatch(t, e, 64, time.Unix(101, 0))
+			if len(packets) < 3 {
+				t.Fatal("batch too small to test:", len(packets))
+			}
+			got := c.Statistics()
+			if got.PacketsSent != c.sentTotals.packets || got.BytesSent != c.sentTotals.bytes {
+				t.Fatal("statistics not published when the batch closed:", got.PacketsSent, got.BytesSent, "want", c.sentTotals.packets, c.sentTotals.bytes, "after a batch of", len(packets), "packets,", len(batch), "bytes")
+			}
+		})
+	}
+}

@@ -209,7 +209,13 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 	batch = append(batch, first.Data...)
 	packets = append(packets, c.lastBatchPacket())
 	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN}
-	defer func() { c.batch = batchConstraint{} }()
+	// Packets built while the batch is open skip publishing statistics,
+	// which took a lock and a path lookup per packet on the owner: the
+	// batch publishes once when it closes, as one network event.
+	defer func() {
+		c.batch = batchConstraint{}
+		c.publishStatistics()
+	}()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
 		data, err := e.nextBatchPacket(c, first, now, storage)
 		if err != nil {
