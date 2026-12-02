@@ -2,6 +2,8 @@ package transport
 
 import (
 	"bytes"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,26 +11,91 @@ import (
 )
 
 // fastBatchPair is batchTestPair on the path engine, with c's packet count
-// a few short of the point its keys must be updated at, and enough data
-// queued for a batch to cross it.
-func fastBatchPair(t *testing.T, short uint64) (*Conn, *ServerEndpoint) {
+// short of the point its keys must be updated at and payload bytes queued
+// on a stream, 12 packets' worth unless given.
+func fastBatchPair(t *testing.T, short uint64, payload ...int) (c, peer *Conn, e *ServerEndpoint) {
 	t.Helper()
-	c, _, e := batchTestPair(t, wire.Version1, true)
+	c, peer, e = batchTestPair(t, wire.Version1, true)
 	openWindow(c)
 	id, err := c.OpenStream(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 12*1400), true)
+	size := 12 * 1400
+	if len(payload) != 0 {
+		size = payload[0]
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, size), true)
 	c.sealed[applicationSpace] = threshold(t, c) - short
-	return c, e
+	return c, peer, e
+}
+
+// decodeBatch has peer decode a batch's packets, segment bytes each but a
+// shorter last one, and describes each: its number and its frames, the
+// stream frames by stream, offset, length and FIN, and PADDING left out.
+func decodeBatch(t *testing.T, peer *Conn, batch []byte, segment int, packets []batchPacket) []string {
+	t.Helper()
+	var out []string
+	for i := 0; len(batch) != 0; i++ {
+		n := min(segment, len(batch))
+		out = append(out, fmt.Sprintf("%d:%s", packets[i].number, describeDatagram(t, peer, bytes.Clone(batch[:n]))))
+		batch = batch[n:]
+	}
+	if len(out) != len(packets) {
+		t.Fatal("batch of", len(packets), "packets split into", len(out))
+	}
+	return out
+}
+
+// describeDatagram describes a packet's frames, or, for one the peer's
+// current keys can't open because a key update came first, its length: the
+// fast and full builds must then agree on where the update fell.
+func describeDatagram(t *testing.T, peer *Conn, datagram []byte) string {
+	t.Helper()
+	h, err := wire.ParseHeader(datagram, len(peer.config.LocalCID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, plain, _, err := peer.readKeys(applicationSpace).Open(datagram, h.PNOffset, peer.spaces[applicationSpace].received.Expected())
+	if err != nil {
+		return fmt.Sprintf(" sealed with other keys, %d bytes", len(datagram))
+	}
+	frames, _, err := parsePacketFrames(plain, wire.FrameContext{PacketType: wire.OneRTT})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return describeFrames(frames)
+}
+
+func describeFrames(frames []wire.Frame) string {
+	var b strings.Builder
+	for _, f := range frames {
+		switch f := f.(type) {
+		case wire.PaddingFrame:
+		case wire.StreamFrame:
+			fmt.Fprintf(&b, " stream %d@%d+%d fin=%t", f.StreamID, f.Offset, len(f.Data), f.Fin)
+		default:
+			fmt.Fprintf(&b, " %T", f)
+		}
+	}
+	return b.String()
+}
+
+// describeQueue describes what's left queued on a path, as describeFrames
+// describes a packet.
+func describeQueue(app *pathApplication) string {
+	frames := make([]wire.Frame, 0, len(app.space.queue))
+	for _, item := range app.space.queue {
+		frames = append(frames, item.frame)
+	}
+	return describeFrames(frames)
 }
 
 // A batch that reaches 3/4 of the keys' limit updates them there, as the
 // full chain's updateKeysBeforeLimit would before that packet: the fast
 // path stops at the threshold rather than carrying the old keys past it.
 func TestFastBatchUpdatesKeysAtThreshold(t *testing.T) {
-	c, e := fastBatchPair(t, 4)
+	c, _, e := fastBatchPair(t, 4)
 	phase := c.applicationKeys.phase
 	_, _, packets := openBatch(t, e, 64, time.Unix(101, 0))
 	if len(packets) < 6 {
@@ -43,21 +110,21 @@ func TestFastBatchUpdatesKeysAtThreshold(t *testing.T) {
 // change: the packets and their numbers, the keys' state, the packet count,
 // any PING it elicited and what's still queued.
 type batchOutcome struct {
-	packets, queued  int
-	first, last      uint64
+	packets          string // each packet's number and frames, decoded
+	queued           string // the frames still queued
 	phase, updated   bool
 	sealed           uint64
 	elicited, pinged bool
 	bytes, inFlight  uint64
 	statsPackets     uint64    // published statistics
 	deadline         time.Time // the path's timer, armed
-	appLimited       bool      // marked when the batch runs out of data
+	appLimitedUntil  uint64    // marked again when the batch runs out of data
 }
 
 // compareFastAndFull builds the same batch twice, through the fast path and
 // through the full chain, after the same setup, and requires the same
 // outcome.
-func compareFastAndFull(t *testing.T, short uint64, setup func(c *Conn)) {
+func compareFastAndFull(t *testing.T, short uint64, payload int, setup func(c *Conn)) {
 	t.Helper()
 	run := func(disable bool) batchOutcome {
 		// Verification would run the skipped setup for every fast packet,
@@ -65,19 +132,20 @@ func compareFastAndFull(t *testing.T, short uint64, setup func(c *Conn)) {
 		// here, as the full run doesn't use it anyway.
 		disableBatchFast, verifyBatchFast = disable, false
 		defer func() { disableBatchFast, verifyBatchFast = false, true }()
-		c, e := fastBatchPair(t, short)
+		c, peer, e := fastBatchPair(t, short, payload)
 		setup(c)
-		_, batch, packets := openBatch(t, e, 64, time.Unix(101, 0))
+		now := time.Unix(101, 0)
+		first, batch, packets := openBatch(t, e, 64, now)
 		app := c.batchPath()
 		k := c.applicationKeys
 		return batchOutcome{
-			packets: len(packets), queued: len(app.space.queue),
-			first: packets[0].number, last: packets[len(packets)-1].number,
-			phase: k.phase, updated: k.updated, sealed: c.sealed[applicationSpace],
+			packets: strings.Join(decodeBatch(t, peer, batch, len(first.Data), packets), "\n"),
+			queued:  describeQueue(app),
+			phase:   k.phase, updated: k.updated, sealed: c.sealed[applicationSpace],
 			elicited: !k.elicitedAt.IsZero(), pinged: c.pingQueued(),
 			bytes: uint64(len(batch)), inFlight: app.sent.BytesInFlight,
 			statsPackets: c.Statistics().PacketsSent, deadline: app.timer.Deadline(),
-			appLimited: app.sent.AppLimited(),
+			appLimitedUntil: app.sent.AppLimitedUntil(),
 		}
 	}
 	fast, full := run(false), run(true)
@@ -86,16 +154,44 @@ func compareFastAndFull(t *testing.T, short uint64, setup func(c *Conn)) {
 	}
 }
 
-// Fast and full batches agree with no threshold in reach, at an allowed key
-// update and at a refused one. A refused update elicits no PING mid-batch:
-// the batch's own data, queued on the path, gets the keys acknowledged
+// dryPayload is how much stream data fills exactly six packets of a batch,
+// so its sixth is full-size and the builder is asked for a seventh with the
+// queue empty: the case where a batch ends by running out of data.
+func dryPayload(t *testing.T) int {
+	t.Helper()
+	c, peer, e := fastBatchPair(t, 1<<20)
+	now := time.Unix(101, 0)
+	first, batch, packets := openBatch(t, e, 64, now)
+	total := 0
+	for i, s := range decodeBatch(t, peer, batch, len(first.Data), packets)[:6] {
+		var id, offset, n int
+		var fin bool
+		j := strings.Index(s, " stream ")
+		if j < 0 {
+			t.Fatal("packet", i, "carries no stream data:", s)
+		}
+		if _, err := fmt.Sscanf(s[j:], " stream %d@%d+%d fin=%t", &id, &offset, &n, &fin); err != nil {
+			t.Fatal(err, s)
+		}
+		total += n
+	}
+	_ = c
+	return total
+}
+
+// Fast and full batches agree packet for packet, frame for frame: with no
+// threshold in reach, at an allowed key update, at a refused one, and when
+// the queue runs dry on a full-size packet, which marks the path
+// app-limited again. A refused update elicits no PING mid-batch: the
+// batch's own data, queued on the path, gets the keys acknowledged
 // (keepAlivePath skips a path with data queued).
 func TestFastBatchMatchesFullChain(t *testing.T) {
 	refused := func(c *Conn) {
 		k := &c.applicationKeys
 		k.updated, k.writeAcknowledged, k.awaitingRead = true, false, false
 	}
-	t.Run("plain", func(t *testing.T) { compareFastAndFull(t, 1<<20, func(*Conn) {}) })
-	t.Run("update", func(t *testing.T) { compareFastAndFull(t, 4, func(*Conn) {}) })
-	t.Run("refused", func(t *testing.T) { compareFastAndFull(t, 4, refused) })
+	t.Run("plain", func(t *testing.T) { compareFastAndFull(t, 1<<20, 12*1400, func(*Conn) {}) })
+	t.Run("update", func(t *testing.T) { compareFastAndFull(t, 4, 12*1400, func(*Conn) {}) })
+	t.Run("refused", func(t *testing.T) { compareFastAndFull(t, 4, 12*1400, refused) })
+	t.Run("dry", func(t *testing.T) { compareFastAndFull(t, 1<<20, dryPayload(t), func(*Conn) {}) })
 }
