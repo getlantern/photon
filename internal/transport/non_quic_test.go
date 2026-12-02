@@ -29,7 +29,7 @@ func TestNonQUICRoutingPrecedenceAndBounds(t *testing.T) {
 	id := c.peerIDs.active[c.peerIDs.current]
 	id.used, id.hasToken = true, true
 	id.token = [16]byte{73, 14}
-	c.peerIDs.active[c.peerIDs.current] = id
+	c.peerIDs.setActive(c.peerIDs.current, id)
 	reset := resetDatagram(id.token)
 	reset[0] = 0
 	if s.captureNonQUIC(reset, netip.AddrPort{}, peer) {

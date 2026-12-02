@@ -17,7 +17,7 @@ func TestEncryptedPathAbandonment(t *testing.T) {
 	}
 	peer := c.multipath.paths[1].peer.active[0]
 	peer.used = true
-	c.multipath.paths[1].peer.active[0] = peer
+	c.multipath.paths[1].peer.setActive(0, peer)
 	reset := append(make([]byte, 5), peer.token[:]...)
 	if !c.isStatelessReset(reset) {
 		t.Fatal("secondary-path reset token ignored")
@@ -97,7 +97,7 @@ func TestMultipathResetTokenEligibility(t *testing.T) {
 	}
 	id := c.multipath.paths[1].peer.active[0]
 	id.used = true
-	c.multipath.paths[1].peer.active[0] = id
+	c.multipath.paths[1].peer.setActive(0, id)
 	if !c.isStatelessReset(reset) {
 		t.Fatal("used token ignored")
 	}

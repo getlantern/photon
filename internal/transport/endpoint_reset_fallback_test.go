@@ -64,7 +64,7 @@ func TestEndpointResetCIDCollision(t *testing.T) {
 					token := b.peerIDs.active[b.peerIDs.current]
 					token.used, token.hasToken = true, true
 					copy(token.token[:], raw[len(raw)-16:])
-					b.peerIDs.active[b.peerIDs.current] = token
+					b.peerIDs.setActive(b.peerIDs.current, token)
 					var other *Conn
 					if mode == "ambiguous" {
 						var thirdPeer *Conn
@@ -74,7 +74,7 @@ func TestEndpointResetCIDCollision(t *testing.T) {
 						other.localIDs = newLocalIDs(other.config.LocalCID)
 						otherToken := other.peerIDs.active[other.peerIDs.current]
 						otherToken.used, otherToken.hasToken, otherToken.token = true, true, token.token
-						other.peerIDs.active[other.peerIDs.current] = otherToken
+						other.peerIDs.setActive(other.peerIDs.current, otherToken)
 						if err := e.AddClient(other, remote); err != nil {
 							t.Fatal(err)
 						}
@@ -87,7 +87,7 @@ func TestEndpointResetCIDCollision(t *testing.T) {
 					}
 					if mode == "retired" {
 						token.hasToken = false
-						b.peerIDs.active[b.peerIDs.current] = token
+						b.peerIDs.setActive(b.peerIDs.current, token)
 					}
 					if mode == "other-peer" {
 						remote = bRemote

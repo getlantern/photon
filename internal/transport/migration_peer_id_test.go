@@ -51,7 +51,7 @@ func TestMigrationCIDReservationLifecycle(t *testing.T) {
 	candidate.validation.state = PathValidated
 	old := p.active[0]
 	old.used = true
-	p.active[0] = old
+	p.setActive(0, old)
 	if !p.commitMigrationID(candidate, seq) || p.current != seq || p.active[seq].reservation != nil || p.active[0].reservation == nil {
 		t.Fatal("commit failed to isolate old tuple CID")
 	}

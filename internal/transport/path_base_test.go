@@ -98,7 +98,7 @@ func TestBaseRuntimeHandoffFallbackGuards(t *testing.T) {
 			server.peerCID = nil
 			peer := server.peerIDs.active[server.peerIDs.current]
 			peer.cid = nil
-			server.peerIDs.active[server.peerIDs.current] = peer
+			server.peerIDs.setActive(server.peerIDs.current, peer)
 		} else {
 			if err := server.RotatePeerID(); err != nil {
 				t.Fatal(err)

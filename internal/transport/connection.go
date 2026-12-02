@@ -281,6 +281,9 @@ type Conn struct {
 	// would otherwise allocate per packet sealed or opened: the owner
 	// protects one packet at a time.
 	protection packet.Scratch
+	// resetSynced is what the reset-token index last read this connection's
+	// tokens from (reset_token_index.go).
+	resetSynced resetSyncKey
 	// received is the storage the path engine's receive path decodes each
 	// packet into; see decodeMultipathPacketECN.
 	received receivedPathStorage
@@ -840,7 +843,7 @@ func (c *Conn) syncTLS() error {
 				id := c.peerIDs.active[0]
 				id.token = *p.StatelessResetToken
 				id.hasToken = true
-				c.peerIDs.active[0] = id
+				c.peerIDs.setActive(0, id)
 			}
 		}
 	}
@@ -1652,9 +1655,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			}
 		}
 		if c.peerIDs != nil {
-			id := c.peerIDs.active[c.peerIDs.current]
-			id.used = true
-			c.peerIDs.active[c.peerIDs.current] = id
+			// As on the path engine: only the first use changes the ID.
+			if id := c.peerIDs.active[c.peerIDs.current]; !id.used {
+				id.used = true
+				c.peerIDs.setActive(c.peerIDs.current, id)
+			}
 		}
 		s.sentAny = true
 		if probe {

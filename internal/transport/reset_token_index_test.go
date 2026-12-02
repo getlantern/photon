@@ -6,13 +6,15 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/wire"
 )
 
 func indexedResetConn(cid string, token [16]byte, used bool) *Conn {
 	c := &Conn{config: Config{LocalCID: []byte(cid)}, localIDs: newLocalIDs([]byte(cid)), peerIDs: newPeerIDs([]byte("peer-cid"), 4)}
 	entry := c.peerIDs.active[0]
 	entry.token, entry.hasToken, entry.used = token, true, used
-	c.peerIDs.active[0] = entry
+	c.peerIDs.setActive(0, entry)
 	return c
 }
 
@@ -81,7 +83,7 @@ func TestRouterResetIndexLifecycle(t *testing.T) {
 	}
 	entry := b.peerIDs.active[0]
 	entry.used = true
-	b.peerIDs.active[0] = entry
+	b.peerIDs.setActive(0, entry)
 	// No local CID revision changed: the normal unchanged-Sync fast path must
 	// still publish first-use reset tokens before output reaches a socket.
 	if err := r.Sync(b); err != nil {
@@ -93,14 +95,14 @@ func TestRouterResetIndexLifecycle(t *testing.T) {
 	old := token
 	token[0] = 2
 	entry.token = token
-	b.peerIDs.active[0] = entry
+	b.peerIDs.setActive(0, entry)
 	if err := r.Sync(b); err != nil {
 		t.Fatal(err)
 	}
 	if len(index.candidates(resetDatagram(old))) != 1 || len(index.candidates(resetDatagram(token))) != 1 {
 		t.Fatal("token replacement not reflected")
 	}
-	delete(b.peerIDs.active, 0)
+	b.peerIDs.deleteActive(0)
 	if err := r.Sync(b); err != nil {
 		t.Fatal(err)
 	}
@@ -134,13 +136,13 @@ func TestResetTokenIndexLiveEligibility(t *testing.T) {
 	}
 	// Stale index entries never grant reset authority. Deliberately do not Sync
 	// this retirement: final receipt must consult the live connection state.
-	delete(c.peerIDs.active, 0)
+	c.peerIDs.deleteActive(0)
 	if got, ambiguous := e.localResetMatch(raw, netip.AddrPort{}, peer, time.Now(), nil); got != nil || ambiguous {
 		t.Fatal("stale token authorized receipt")
 	}
 	entry := other.peerIDs.active[0]
 	entry.token[0] = 99
-	other.peerIDs.active[0] = entry
+	other.peerIDs.setActive(0, entry)
 	// Keep a stale/colliding index bucket but use the correct peer tuple. The
 	// final constant-time comparison must reject its mismatched real token.
 	if got, _ := e.localResetMatch(raw, netip.AddrPort{}, wrong, time.Now(), nil); got != nil {
@@ -201,14 +203,14 @@ func TestRouterIndexedResetLiveEligibility(t *testing.T) {
 	check(a, true)
 	entry := b.peerIDs.active[0]
 	entry.used = true
-	b.peerIDs.active[0] = entry
+	b.peerIDs.setActive(0, entry)
 	if err := router.Sync(b); err != nil {
 		t.Fatal(err)
 	}
 	check(nil, true)
 	// Indexed membership is only a hint. Live state must reject stale entries.
 	entry.used = false
-	b.peerIDs.active[0] = entry
+	b.peerIDs.setActive(0, entry)
 	check(a, true)
 	delete(router.entries, a)
 	check(nil, false)
@@ -249,7 +251,7 @@ func TestRouterResetIndexPopulationTransitions(t *testing.T) {
 	next := [16]byte{43}
 	id := a.peerIDs.active[0]
 	id.token = next
-	a.peerIDs.active[0] = id
+	a.peerIDs.setActive(0, id)
 	if err := router.Sync(a); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +294,7 @@ func TestResetTokenIndexResyncs(t *testing.T) {
 	}
 	entry := c.peerIDs.active[0]
 	entry.used = true
-	c.peerIDs.active[0] = entry
+	c.peerIDs.setActive(0, entry)
 	index.sync(c)
 	if len(index.candidates(resetDatagram(first))) != 1 {
 		t.Fatal("a token that became used wasn't indexed")
@@ -301,7 +303,7 @@ func TestResetTokenIndexResyncs(t *testing.T) {
 		t.Fatalf("an unchanged sync allocated %g times", allocations)
 	}
 	entry.token = second
-	c.peerIDs.active[0] = entry
+	c.peerIDs.setActive(0, entry)
 	index.sync(c)
 	if len(index.candidates(resetDatagram(first))) != 0 || len(index.candidates(resetDatagram(second))) != 1 {
 		t.Fatal("a replaced token wasn't swapped in the index")
@@ -310,5 +312,28 @@ func TestResetTokenIndexResyncs(t *testing.T) {
 	index.sync(c)
 	if len(index.candidates(resetDatagram(second))) != 1 {
 		t.Fatal("a removed connection's next sync didn't index it again")
+	}
+}
+
+// Retiring a used peer ID through NEW_CONNECTION_ID's Retire Prior To drops
+// its token at the next sync: the index skips unchanged peer IDs, so the
+// retirement must count as a change.
+func TestResetTokenIndexDropsRetiredToken(t *testing.T) {
+	index, err := newResetTokenIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := [16]byte{7}
+	c := indexedResetConn("localcid", old, true)
+	index.sync(c)
+	if len(index.candidates(resetDatagram(old))) != 1 {
+		t.Fatal("used token absent")
+	}
+	if _, err := c.peerIDs.add(wire.NewConnectionIDFrame{Sequence: 1, RetirePriorTo: 1, ConnectionID: []byte("next-cid"), StatelessResetToken: [16]byte{8}}); err != nil {
+		t.Fatal(err)
+	}
+	index.sync(c)
+	if len(index.candidates(resetDatagram(old))) != 0 {
+		t.Fatal("a retired peer ID's token is still indexed")
 	}
 }

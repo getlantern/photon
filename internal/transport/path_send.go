@@ -305,8 +305,13 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if inFlight {
 		app.pacer.Sent(len(out))
 	}
-	peer.used = true
-	state.peer.active[state.peer.current] = peer
+	// Only the first use changes the ID, and so the generation that lets
+	// the reset-token index skip its scan: rewriting it on every packet
+	// made that scan run on nearly every send.
+	if !peer.used {
+		peer.used = true
+		state.peer.setActive(state.peer.current, peer)
+	}
 	ackSent := c.applicationKeys.ackSent // before an ACK-only packet marks it
 	c.noteKeyPhaseACK(f)
 	_, ackOnly := f.(wire.AckFrame)

@@ -108,7 +108,7 @@ func TestForeignCIDResetReturn(t *testing.T) {
 					token := state.peer.active[state.peer.current]
 					token.used, token.hasToken = true, true
 					copy(token.token[:], raw[len(raw)-16:])
-					state.peer.active[state.peer.current] = token
+					state.peer.setActive(state.peer.current, token)
 					if final != nil {
 						final.publishResetHints(b)
 					}
@@ -196,7 +196,7 @@ func TestForeignCIDResetReturn(t *testing.T) {
 					switch mode {
 					case "retired":
 						token.hasToken = false
-						state.peer.active[state.peer.current] = token
+						state.peer.setActive(state.peer.current, token)
 					case "removed":
 						bEndpoint.Remove(b)
 					case "wrong-tuple":
@@ -212,7 +212,7 @@ func TestForeignCIDResetReturn(t *testing.T) {
 						ids := replacement.multipath.paths[0].peer
 						entry := ids.active[ids.current]
 						entry.used, entry.hasToken, entry.token = true, true, token.token
-						ids.active[ids.current] = entry
+						ids.setActive(ids.current, entry)
 						if err := newOwner.router.Sync(replacement); err != nil {
 							t.Fatal(err)
 						}

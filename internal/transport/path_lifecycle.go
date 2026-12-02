@@ -31,7 +31,7 @@ func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
 	a := new(pathAbandonment)
 	p.abandoned[id] = a
 	if s := p.paths[id]; s != nil {
-		clear(s.peer.active)
+		s.peer.clearActive()
 	}
 	return a, nil
 }

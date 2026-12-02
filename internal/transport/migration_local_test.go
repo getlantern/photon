@@ -40,11 +40,11 @@ func TestLocalMigrationAdmissionAndCancellation(t *testing.T) {
 			t.Fatal("unsent CID commit accepted", err)
 		}
 		reserved := peers.active[candidate.peerSequence]
-		delete(peers.active, candidate.peerSequence)
+		peers.deleteActive(candidate.peerSequence)
 		if err := c.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
 			t.Fatal("revoked CID commit accepted", err)
 		}
-		peers.active[candidate.peerSequence] = reserved
+		peers.setActive(candidate.peerSequence, reserved)
 		candidate.validation.state = PathValidating
 		if app.network.local != local || app.localMigration != candidate || peers.current != current || c.queuedBytes != beforeBytes || app.space.nextPN != pn {
 			t.Fatal("rejected commit mutated established state")
@@ -118,7 +118,7 @@ func TestLocalMigrationPolicyRejectionIsAtomic(t *testing.T) {
 			case "no-spare":
 				for seq, peer := range c.multipath.paths[id].peer.active {
 					peer.used = true
-					c.multipath.paths[id].peer.active[seq] = peer
+					c.multipath.paths[id].peer.setActive(seq, peer)
 				}
 			}
 			app := c.multipath.paths[id].application

@@ -121,7 +121,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 							delete(e.locals, next)
 							err = e.serviceLocalMigrations(c)
 						case "revoked":
-							delete(c.multipath.paths[0].peer.active, candidate.peerSequence)
+							c.multipath.paths[0].peer.deleteActive(candidate.peerSequence)
 							err = e.serviceLocalMigrations(c)
 						}
 						if err != nil {

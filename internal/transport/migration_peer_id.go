@@ -21,7 +21,7 @@ func (p *peerIDs) reserveMigrationID(candidate *migrationCandidate) (uint64, boo
 	if found {
 		id := p.active[selected]
 		id.reservation = candidate
-		p.active[selected] = id
+		p.setActive(selected, id)
 		p.reserved = true
 	}
 	return selected, found
@@ -42,7 +42,7 @@ func (p *peerIDs) sentMigrationID(candidate *migrationCandidate, seq uint64) boo
 		return false
 	}
 	id.used = true
-	p.active[seq] = id
+	p.setActive(seq, id)
 	return true
 }
 
@@ -59,7 +59,7 @@ func (p *peerIDs) cancelMigrationID(candidate *migrationCandidate, seq uint64) (
 		return true
 	}
 	id.reservation = nil
-	p.active[seq] = id
+	p.setActive(seq, id)
 	if _, ok := p.active[p.current]; !ok {
 		p.current = seq
 	}
@@ -79,12 +79,12 @@ func (p *peerIDs) commitMigrationID(candidate *migrationCandidate, seq uint64) b
 	for oldSeq, old := range p.active {
 		if oldSeq != seq && old.used && old.reservation == nil {
 			old.reservation = candidate
-			p.active[oldSeq] = old
+			p.setActive(oldSeq, old)
 			p.reserved = true
 		}
 	}
 	id.reservation = nil
-	p.active[seq] = id
+	p.setActive(seq, id)
 	p.current = seq
 	return true
 }

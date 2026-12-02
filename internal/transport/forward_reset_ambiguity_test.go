@@ -37,17 +37,17 @@ func TestUnknownCIDResetAcrossOwners(t *testing.T) {
 					token := [16]byte{42}
 					localID := local.peerIDs.active[local.peerIDs.current]
 					localID.used, localID.hasToken, localID.token = mode != "foreign", true, token
-					local.peerIDs.active[local.peerIDs.current] = localID
+					local.peerIDs.setActive(local.peerIDs.current, localID)
 					foreignID := state.peer.active[state.peer.current]
 					foreignID.used, foreignID.hasToken, foreignID.token = mode != "local", true, token
-					state.peer.active[state.peer.current] = foreignID
+					state.peer.setActive(state.peer.current, foreignID)
 					if _, err := destination.router.publishForwardCIDs(foreign, nil); err != nil {
 						t.Fatal(err)
 					}
 					source.applyForwardUpdates()
 					if mode == "stale-foreign" {
 						foreignID.used = false
-						state.peer.active[state.peer.current] = foreignID
+						state.peer.setActive(state.peer.current, foreignID)
 					}
 					raw := resetDatagram(token)
 					if long {
