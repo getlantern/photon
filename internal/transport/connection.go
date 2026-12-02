@@ -1655,9 +1655,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			}
 		}
 		if c.peerIDs != nil {
-			id := c.peerIDs.active[c.peerIDs.current]
-			id.used = true
-			c.peerIDs.setActive(c.peerIDs.current, id)
+			// As on the path engine: only the first use changes the ID.
+			if id := c.peerIDs.active[c.peerIDs.current]; !id.used {
+				id.used = true
+				c.peerIDs.setActive(c.peerIDs.current, id)
+			}
 		}
 		s.sentAny = true
 		if probe {
