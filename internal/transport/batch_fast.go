@@ -77,7 +77,6 @@ func (e *ServerEndpoint) nextFastBatchPacket(c *Conn, app *pathApplication, now 
 	if verifyBatchFast {
 		e.verifySkippedSetup(c, now)
 	}
-	c.batch.fastSent = true
 	c.sealStorage = storage
 	data, err := c.nextPacketOnPath(0, now)
 	c.sealStorage = nil
@@ -85,8 +84,9 @@ func (e *ServerEndpoint) nextFastBatchPacket(c *Conn, app *pathApplication, now 
 		c.noteMultipathSendIdle()
 	}
 	if err != nil || c.err != nil || c.closed {
-		// Failure: sync now, as the full chain would after this packet.
-		c.batch.fastSent = false
+		// Failure: close now, as the full chain would sync after this
+		// packet; the batch ends with it.
+		c.batch.fast = false
 		e.closeFastSetup(c, app, now)
 		if syncErr := e.syncAt(c, now); syncErr != nil {
 			return nil, syncErr
@@ -98,10 +98,10 @@ func (e *ServerEndpoint) nextFastBatchPacket(c *Conn, app *pathApplication, now 
 // closeFastBatch runs what the batch's fast packets skipped: the path's
 // timer, statistics and the endpoint sync, once, after the last of them.
 func (e *ServerEndpoint) closeFastBatch(c *Conn, now time.Time) error {
-	if !c.batch.fastSent {
+	if !c.batch.fast {
 		return nil
 	}
-	c.batch.fastSent = false
+	c.batch.fast = false
 	e.closeFastSetup(c, c.batch.fastState.application, now)
 	return e.syncAt(c, now)
 }

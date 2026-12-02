@@ -56,8 +56,10 @@ type batchConstraint struct {
 	declined bool // the last request was declined for the batch
 	// fast is set when the batch opened on a connection whose further
 	// packets can skip the setup that can't change within the batch
-	// (docs/BATCH_BUILD.md, Phase 1); fastSent records that one did.
-	fast, fastSent bool
+	// (docs/BATCH_BUILD.md, Phase 1). Every packet after the first, fast or
+	// not, then leaves the path's timer and statistics to the batch's
+	// close, which runs them once.
+	fast bool
 	fastState      *pathCIDState
 	fastKeys       *packet.Keys
 	fastLocal      *localIDs
