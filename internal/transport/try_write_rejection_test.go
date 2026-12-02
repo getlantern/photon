@@ -62,7 +62,7 @@ func TestTryWriteAllEarlyRejection(t *testing.T) {
 					}
 					for _, item := range items {
 						found := false
-						for _, mapped := range c.spaces[applicationSpace].sent {
+						for _, mapped := range c.spaces[applicationSpace].sent.all() {
 							found = found || mapped == item
 						}
 						if !found || item.queued {
@@ -80,7 +80,7 @@ func TestTryWriteAllEarlyRejection(t *testing.T) {
 						if !item.acked {
 							t.Fatal("old item still live")
 						}
-						for _, mapped := range c.spaces[applicationSpace].sent {
+						for _, mapped := range c.spaces[applicationSpace].sent.all() {
 							if mapped == item {
 								t.Fatal("old sent mapping survived")
 							}

@@ -19,7 +19,7 @@ func TestFailedPathEvacuatesAndRetainsLateACK(t *testing.T) {
 	if b, err := client.nextPacketOnPath(1, now); err != nil || b == nil {
 		t.Fatal(err)
 	}
-	original := app.space.sent[0]
+	original := app.space.sent.get(0)
 	if err := client.queueFrameOnPath(1, wire.PathResponseFrame{}); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestFailedPathEvacuatesAndRetainsLateACK(t *testing.T) {
 	if client.multipath.abandoned[1] == nil || len(app.space.queue) != 0 || !original.queued || original.acked {
 		t.Fatal("failed path did not transfer data")
 	}
-	if app.space.sent[0] != original {
+	if app.space.sent.get(0) != original {
 		t.Fatal("lost late ACK mapping")
 	}
 	count := 0
@@ -191,7 +191,7 @@ func TestEvacuatedItemNotRequeuedByUnrelatedTimer(t *testing.T) {
 	if b, err := client.nextPacketOnPath(1, now); err != nil || b == nil {
 		t.Fatal(err)
 	}
-	original := app.space.sent[0]
+	original := app.space.sent.get(0)
 	if err := client.abandonFailedPath(1); err != nil {
 		t.Fatal(err)
 	}
@@ -200,12 +200,12 @@ func TestEvacuatedItemNotRequeuedByUnrelatedTimer(t *testing.T) {
 	}
 	survivor := client.multipath.paths[0].application.space
 	copyPN, found := uint64(0), false
-	for pn, item := range survivor.sent {
+	for pn, item := range survivor.sent.all() {
 		if item == original {
 			copyPN, found = pn, true
 		}
 	}
-	if !found || app.space.sent[0] != original {
+	if !found || app.space.sent.get(0) != original {
 		t.Fatal("missing survivor or late-ACK mapping")
 	}
 	// A timer with no loss or PTO decision must not retransmit the copy again,
@@ -251,7 +251,7 @@ func TestEvacuatedItemNotRequeuedByUnrelatedTimer(t *testing.T) {
 	if err := client.handleMultipathPacket(sealPathPayload(t, keys, client.config.LocalCID, 0, 101, payload), now.Add(5*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if !original.acked || client.queuedBytes != before-original.bytes || len(app.space.sent) != 0 {
+	if !original.acked || client.queuedBytes != before-original.bytes || app.space.sent.len() != 0 {
 		t.Fatal("late ACK on abandoned path did not complete the item")
 	}
 }
@@ -269,7 +269,7 @@ func TestLateLossOnAbandonedPathDoesNotRequeueEvacuatedItem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	original, newest := app.space.sent[0], app.space.largestSent
+	original, newest := app.space.sent.get(0), app.space.largestSent
 	if err := client.abandonFailedPath(1); err != nil {
 		t.Fatal(err)
 	}

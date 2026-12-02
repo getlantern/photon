@@ -19,7 +19,7 @@ func prefixPlanFixture(t *testing.T, tailSize int) (*Conn, *sendItem, *sendItem)
 	}
 	s := &c.spaces[applicationSpace]
 	head, tail := s.queue[0], s.queue[1]
-	s.sent = map[uint64]*sendItem{0: head, 1: tail}
+	s.sent = sentOf(map[uint64]*sendItem{0: head, 1: tail})
 	return c, head, tail
 }
 
@@ -47,7 +47,7 @@ func TestStreamPrefixPlanAdmissionIsAtomic(t *testing.T) {
 func TestStreamPrefixPlanFundsPrefixFromAbandonedTail(t *testing.T) {
 	c, head, tail := prefixPlanFixture(t, 9000)
 	base := &c.spaces[applicationSpace]
-	other := &numberSpace{queue: []*sendItem{tail}, sent: map[uint64]*sendItem{10: head, 11: tail}}
+	other := &numberSpace{queue: []*sendItem{tail}, sent: sentOf(map[uint64]*sendItem{10: head, 11: tail})}
 	base.queue = base.queue[:1]
 	c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{0: {application: &pathApplication{space: base}}, 1: {application: &pathApplication{space: other}}}}
 	c.queuedBytes = maxSendBytes
@@ -64,7 +64,7 @@ func TestStreamPrefixPlanFundsPrefixFromAbandonedTail(t *testing.T) {
 	if len(completed) != 1 || completed[0] != tail || !tail.acked || head.acked || len(base.queue) != 1 || len(other.queue) != 0 {
 		t.Fatal("stream commit", len(completed))
 	}
-	if base.sent[1] != nil || other.sent[11] != nil || base.sent[0] != head || other.sent[10] != head {
+	if base.sent.get(1) != nil || other.sent.get(11) != nil || base.sent.get(0) != head || other.sent.get(10) != head {
 		t.Fatal("retired mappings retained or live ACK evidence lost")
 	}
 	additional := head.bytes - beforeHead

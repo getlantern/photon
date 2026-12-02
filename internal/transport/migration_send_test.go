@@ -186,7 +186,7 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if err != io.EOF || string(buffer[:n]) != "rebound" {
 						t.Fatal(n, err)
 					}
-					if !fresh && len(app.space.sent) != 0 {
+					if !fresh && app.space.sent.len() != 0 {
 						t.Fatal("challenge treated as reliably retransmitted data")
 					}
 				})

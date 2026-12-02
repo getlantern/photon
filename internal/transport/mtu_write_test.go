@@ -135,7 +135,7 @@ func TestLargeStreamWriteRejection(t *testing.T) {
 			if c.closed || len(e.conns) != 1 || a.sent.BytesInFlight != 0 || a.congestion.Window() != window || c.idle != idleBefore {
 				t.Fatal("rejection accounting")
 			}
-			if a.space.nextPN != pn+1 || a.space.sent[pn] != nil || !item.queued || c.queuedBytes != maxSendBytes {
+			if a.space.nextPN != pn+1 || a.space.sent.get(pn) != nil || !item.queued || c.queuedBytes != maxSendBytes {
 				t.Fatal("retransmission ownership")
 			}
 			if a.mtu.confirmed != 1200 || !a.mtuNeedsValidation || a.mtuRaiseDeadline().IsZero() {
@@ -258,7 +258,7 @@ func TestEndpointLargeStreamWriteFallbackTransfer(t *testing.T) {
 				if c.closed || a.mtuNeedsValidation || a.validation.state != PathValidated || packets < 4 || c.queuedBytes != 0 || a.sent.BytesInFlight != 0 {
 					t.Fatal("completion accounting", packets, c.queuedBytes, a.sent.BytesInFlight)
 				}
-				if a.space.sent[rejected] != nil {
+				if a.space.sent.get(rejected) != nil {
 					t.Fatal("rejected transmission restored")
 				}
 				got := make([]byte, len(payload))

@@ -89,7 +89,7 @@ func (c *Conn) lastBatchPacket() batchPacket {
 	if app := c.batchPath(); app != nil {
 		number := app.space.nextPN - 1
 		last := c.lastPathACK
-		p := batchPacket{number: number, item: app.space.sent[number]}
+		p := batchPacket{number: number, item: app.space.sent.get(number)}
 		if last.pathID == 0 && last.number == number {
 			p.ack, p.ackSent, p.ackGeneration = last.bundled, last.ackSent, last.generation
 		}
@@ -97,7 +97,7 @@ func (c *Conn) lastBatchPacket() batchPacket {
 	}
 	s := &c.spaces[applicationSpace]
 	number := s.nextPN - 1
-	return batchPacket{number: number, item: s.sent[number], ack: c.lastBaseACK, ackSent: c.lastBaseACKSent, ackGeneration: c.lastBaseACKGeneration}
+	return batchPacket{number: number, item: s.sent.get(number), ack: c.lastBaseACK, ackSent: c.lastBaseACKSent, ackGeneration: c.lastBaseACKGeneration}
 }
 
 // batchable reports whether out may open a batch: a confirmed connection's
@@ -250,7 +250,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 		return false
 	}
 	for _, p := range packets {
-		if s.sent[p.number] != p.item {
+		if s.sent.get(p.number) != p.item {
 			return false
 		}
 	}
@@ -265,7 +265,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 	}
 	queueLostItems(s, s, lost)
 	for _, p := range lost {
-		delete(s.sent, p.Number)
+		s.sent.remove(p.Number)
 		delete(s.untracked, p.Number)
 	}
 	for i := len(packets) - 1; i >= 0; i-- {

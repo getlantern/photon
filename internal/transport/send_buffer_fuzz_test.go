@@ -20,7 +20,7 @@ func FuzzSendBufferOwnership(f *testing.F) {
 			actions = actions[:768]
 		}
 		c := &Conn{}
-		spaces := []*numberSpace{{sent: make(map[uint64]*sendItem)}, {sent: make(map[uint64]*sendItem)}}
+		spaces := []*numberSpace{{sent: sentItems{}}, {sent: sentItems{}}}
 		type record struct {
 			item        *sendItem
 			want        []byte
@@ -38,7 +38,7 @@ func FuzzSendBufferOwnership(f *testing.F) {
 			s := spaces[path]
 			pn := s.nextPN
 			s.nextPN++
-			s.sent[pn] = records[index].item
+			s.sent.set(pn, records[index].item)
 			records[index].item.queued = false
 			transmissions = append(transmissions, transmission{path, pn, index})
 		}

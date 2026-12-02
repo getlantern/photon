@@ -42,7 +42,7 @@ func (c *Conn) prepareStreamPrefix(id, end uint64, resetCharge int) (*streamPref
 		for _, item := range s.queue {
 			add(item)
 		}
-		for _, item := range s.sent {
+		for _, item := range s.sent.all() {
 			add(item)
 		}
 	}

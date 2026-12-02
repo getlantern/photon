@@ -40,12 +40,12 @@ func TestFullSentLedgerWaits(t *testing.T) {
 	c := ledgerPair(t)
 	s := &c.spaces[applicationSpace]
 	now := time.Unix(200, 0)
-	for len(s.sent) < maxSentPackets {
+	for s.sent.len() < maxSentPackets {
 		pn := s.nextPN
 		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent.set(pn, &sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	pn := s.nextPN
@@ -54,7 +54,7 @@ func TestFullSentLedgerWaits(t *testing.T) {
 		t.Fatal("full ledger failed the connection:", err)
 	}
 	_ = out // an ACK-only packet may still go
-	if _, ok := s.sent[pn]; ok || len(s.sent) > maxSentPackets {
+	if ok := s.sent.get(pn) != nil; ok || s.sent.len() > maxSentPackets {
 		t.Fatal("sent frames past a full ledger")
 	}
 }
@@ -65,19 +65,19 @@ func TestFullSentLedgerReclaimsLost(t *testing.T) {
 	c := ledgerPair(t)
 	s := &c.spaces[applicationSpace]
 	// Entries for packets declared lost, as queueLostItems records them.
-	for pn := uint64(1 << 40); len(s.sent) < maxSentPackets; pn++ {
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+	for pn := uint64(1 << 40); s.sent.len() < maxSentPackets; pn++ {
+		s.sent.set(pn, &sendItem{frame: wire.PingFrame{}, transmitted: true})
 		noteUntracked(s, []recovery.Packet{{Number: pn}})
 	}
 	pn := s.nextPN
 	if _, err := c.NextDatagram(time.Unix(200, 0)); err != nil || c.closed {
 		t.Fatal(err)
 	}
-	if _, ok := s.sent[pn]; !ok {
+	if ok := s.sent.get(pn) != nil; !ok {
 		t.Fatal("queued data didn't go after reclaiming lost entries")
 	}
-	if len(s.sent) >= maxSentPackets {
-		t.Fatal("lost entries not reclaimed:", len(s.sent))
+	if s.sent.len() >= maxSentPackets {
+		t.Fatal("lost entries not reclaimed:", s.sent.len())
 	}
 }
 
@@ -89,12 +89,12 @@ func TestFullPathSentLedgerWaits(t *testing.T) {
 	app.congestion = openController{app.congestion}
 	now := time.Unix(101, 0)
 	s := app.space
-	for len(s.sent) < maxSentPackets {
+	for s.sent.len() < maxSentPackets {
 		pn := s.nextPN
 		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent.set(pn, &sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	if err := client.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
@@ -104,7 +104,7 @@ func TestFullPathSentLedgerWaits(t *testing.T) {
 	if _, err := client.nextPacketOnPath(1, now); err != nil || client.closed {
 		t.Fatal("full path ledger failed the connection:", err)
 	}
-	if _, ok := s.sent[pn]; ok {
+	if s.sent.get(pn) != nil {
 		t.Fatal("sent frames past a full path ledger")
 	}
 }
@@ -116,12 +116,12 @@ func TestFullSentLedgerStillProbes(t *testing.T) {
 	c := ledgerPair(t)
 	s := &c.spaces[applicationSpace]
 	now := time.Unix(200, 0)
-	for len(s.sent) < maxSentPackets {
+	for s.sent.len() < maxSentPackets {
 		pn := s.nextPN
 		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent.set(pn, &sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	c.armTimer(now)
@@ -160,7 +160,7 @@ func TestEvacuatedPathLateACKCompletes(t *testing.T) {
 	for pn := range uint64(4) {
 		sendPathPacket(t, b, now)
 		items[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
-		b.space.sent[pn] = items[pn]
+		b.space.sent.set(pn, items[pn])
 	}
 	b.evacuated = true
 	completed := map[*sendItem]bool{}
@@ -206,8 +206,8 @@ func TestUnframedPacketsFillLedger(t *testing.T) {
 			break
 		}
 	}
-	if len(s.sent) != 0 {
-		t.Fatalf("sent %d framed packets into the probe headroom", len(s.sent))
+	if s.sent.len() != 0 {
+		t.Fatalf("sent %d framed packets into the probe headroom", s.sent.len())
 	}
 	c.armTimer(now)
 	now = c.RecoveryDeadline()
@@ -247,7 +247,7 @@ func TestUnframedPacketsFillPathLedger(t *testing.T) {
 	if _, err := client.nextPacketOnPath(1, now); err != nil || client.closed {
 		t.Fatal(err)
 	}
-	if len(s.sent) != 0 {
+	if s.sent.len() != 0 {
 		t.Fatal("sent a framed packet into the path's probe headroom")
 	}
 }
@@ -324,12 +324,12 @@ func TestFullPathLedgerStillACKs(t *testing.T) {
 	if !s.ackPending {
 		now = s.ackDueAt
 	}
-	for len(s.sent) < maxSentPackets {
+	for s.sent.len() < maxSentPackets {
 		pn := s.nextPN
 		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		s.sent[pn] = &sendItem{frame: wire.PingFrame{}, transmitted: true}
+		s.sent.set(pn, &sendItem{frame: wire.PingFrame{}, transmitted: true})
 		s.nextPN++
 	}
 	if err := client.queueFrameOnPath(1, wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {

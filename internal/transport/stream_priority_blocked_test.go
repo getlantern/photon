@@ -63,7 +63,7 @@ func TestStreamPriorityCongestionTransaction(t *testing.T) {
 				if err != nil || b == nil {
 					t.Fatal(err)
 				}
-				item := q.sent[q.largestSent]
+				item := q.sent.get(q.largestSent)
 				if item == nil || item.frame.(wire.StreamFrame).StreamID != ids[0] {
 					t.Fatal("stale priority selection committed")
 				}
@@ -106,7 +106,7 @@ func TestStreamPriorityFlowBlocked(t *testing.T) {
 		if b == nil {
 			continue
 		}
-		if item := q.sent[q.largestSent]; item != nil {
+		if item := q.sent.get(q.largestSent); item != nil {
 			if f, ok := item.frame.(wire.StreamFrame); ok && f.StreamID == low {
 				sawLow = true
 				break

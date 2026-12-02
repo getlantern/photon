@@ -335,7 +335,7 @@ func TestCountRetirementsAcrossQueues(t *testing.T) {
 	}
 	evacuated := retire(1, 8)
 	zero.queue = append(zero.queue, retire(1, 7), evacuated)
-	one.sent[1<<40] = evacuated // still in the old path's ledger
+	one.sent.set(1<<40, evacuated) // still in the old path's ledger
 	one.queue = append(one.queue, retire(1, 9))
 	done := retire(1, 10)
 	done.acked = true
