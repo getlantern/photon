@@ -121,6 +121,8 @@ It skips the gates the context covers. Any of these ends the batch, so the next 
 
 It can't share anything packet-specific. `deliveryRate.stamp` records each packet's own bytes in flight, which grow with every packet sent, and its own send time and delivery state. So `OnSentRun` still stamps each packet in order, as consecutive `OnSent` calls would. The test for it is a differential one: for random runs, it requires the same ledger, history, ECN state, bytes in flight and per-packet stamps as ordered `OnSent` calls.
 
+It also can't defer anything a later packet's admission reads. The congestion and pacing checks for packet *n*+1 must see packet *n* already counted. So each packet's bytes in flight, its congestion-controller callback (`OnPacketSent`) and its pacer budget are still applied as it's sent, before the next packet is admitted. `OnSentRun` would batch only bookkeeping no admission check reads: the ledger and history appends and the ECN sums, and those still complete before the batch is written. The differential test checks the admission decisions too: at each packet in a random run, `CanSend`, the pacing delay and bytes in flight must match what ordered `OnSent` calls give.
+
 This only starts if Phase 1 lands and the profile still shows recording as a top item.
 
 ## Validation
