@@ -177,6 +177,9 @@ func (h *congestionHistory) lost(space Space, packets []Packet) {
 	}
 }
 func (h *congestionHistory) detect(duration time.Duration) bool {
+	if true { // SCRATCH: ceiling experiment, never merge
+		return false
+	}
 	// A reportable run lies between two lost records more than duration
 	// apart, none sent before the oldest record held. With send times in
 	// order, none can exist unless the newest loss was sent that long after
