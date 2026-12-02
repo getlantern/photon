@@ -59,12 +59,12 @@ type batchConstraint struct {
 	// (docs/BATCH_BUILD.md, Phase 1). Every packet after the first, fast or
 	// not, then leaves the path's timer and statistics to the batch's
 	// close, which runs them once.
-	fast bool
-	fastState      *pathCIDState
-	fastKeys       *packet.Keys
-	fastLocal      *localIDs
-	fastHighest    uint64
-	fastActive     int
+	fast        bool
+	fastState   *pathCIDState
+	fastKeys    *packet.Keys
+	fastLocal   *localIDs
+	fastHighest uint64
+	fastActive  int
 }
 
 func (c *Conn) declineForBatch() ([]byte, error) {

@@ -47,24 +47,30 @@ func decodeBatch(t *testing.T, peer *Conn, batch []byte, segment int, packets []
 	return out
 }
 
-// describeDatagram describes a packet's frames, or, for one the peer's
-// current keys can't open because a key update came first, its length: the
-// fast and full builds must then agree on where the update fell.
+// describeDatagram describes a packet's frames. One sealed after a key
+// update mid-batch must open with the peer's next keys (an update keeps the
+// header protection key), and is marked as such, so the fast and full
+// builds must agree on where the update fell as well as on its frames.
 func describeDatagram(t *testing.T, peer *Conn, datagram []byte) string {
 	t.Helper()
 	h, err := wire.ParseHeader(datagram, len(peer.config.LocalCID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, plain, _, err := peer.readKeys(applicationSpace).Open(datagram, h.PNOffset, peer.spaces[applicationSpace].received.Expected())
+	expected := peer.spaces[applicationSpace].received.Expected()
+	prefix := ""
+	_, plain, _, err := peer.readKeys(applicationSpace).Open(bytes.Clone(datagram), h.PNOffset, expected)
 	if err != nil {
-		return fmt.Sprintf(" sealed with other keys, %d bytes", len(datagram))
+		prefix = " next keys:"
+		if _, plain, _, err = peer.applicationKeys.next.Open(datagram, h.PNOffset, expected); err != nil {
+			t.Fatal("packet opens with neither the current nor the next keys:", err)
+		}
 	}
 	frames, _, err := parsePacketFrames(plain, wire.FrameContext{PacketType: wire.OneRTT})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return describeFrames(frames)
+	return prefix + describeFrames(frames)
 }
 
 func describeFrames(frames []wire.Frame) string {
