@@ -448,6 +448,9 @@ func (s *SendStream) TryWriteAll(p []byte) error {
 	return s.conn.connectionError(err)
 }
 
+// maxWriteTurn bounds the bytes one owner turn commits for a direct write.
+const maxWriteTurn = 256 << 10
+
 // WriteWithLimit applies external credit to each new STREAM frame after QUIC
 // flow control. The limiter receives a positive maximum and its result is
 // clamped to [0, maximum]. A reduced allowance returns the committed prefix and
@@ -504,7 +507,11 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 				// Bound each owner turn so packet processing, cancellation and
 				// other streams can run between batches. Report any committed
 				// bytes as progress even when the next fragment would block.
-				limit := min(len(p)-total, 32*1024)
+				// Each turn costs the writer and the owner a goroutine switch
+				// apiece, so the bound is large: at 32 KiB, a 64 KiB write took
+				// two turns, and the switches were most of photon's extra
+				// scheduling cost against quic-go.
+				limit := min(len(p)-total, maxWriteTurn)
 				for n < limit {
 					var wrote int
 					wrote, err = s.conn.raw.WriteStreamWithLimit(s.id, p[total+n:total+limit], limiter)
