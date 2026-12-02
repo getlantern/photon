@@ -1,3 +1,6 @@
 package transport
 
-func init() { verifyResetSync = true }
+func init() {
+	verifyResetSync = true
+	verifyBatchFast = true
+}
