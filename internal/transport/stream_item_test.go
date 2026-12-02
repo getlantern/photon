@@ -11,7 +11,7 @@ func splitItemFixture(t *testing.T) (*Conn, *numberSpace, *sendItem) {
 	t.Helper()
 	root := &sendItem{frame: wire.StreamFrame{StreamID: 0, Data: make([]byte, 2500), Fin: true}, queued: true, bytes: 2532}
 	c := &Conn{queuedBytes: root.bytes}
-	s := &numberSpace{queue: []*sendItem{root}, sent: map[uint64]*sendItem{0: root}}
+	s := &numberSpace{queue: []*sendItem{root}, sent: sentOf(map[uint64]*sendItem{0: root})}
 	if err := c.splitQueuedStream(s, 0, 1140); err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func splitItemFixture(t *testing.T) (*Conn, *numberSpace, *sendItem) {
 		t.Fatal(err)
 	}
 	for i, item := range s.queue {
-		s.sent[uint64(i+1)] = item
+		s.sent.set(uint64(i+1), item)
 	}
 	return c, s, root
 }
@@ -57,7 +57,7 @@ func TestSplitSendItemsCompleteOnce(t *testing.T) {
 		ack(2)
 		ack(3)
 		pruneAcknowledged(s)
-		if calls != 1 || c.queuedBytes != 0 || !root.acked || len(s.sent) != 0 {
+		if calls != 1 || c.queuedBytes != 0 || !root.acked || s.sent.len() != 0 {
 			t.Fatal("shared completion accounting")
 		}
 		for _, item := range s.queue {
@@ -75,7 +75,7 @@ func TestSplitSendItemsCancelAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.retirePathFrames(s, func(f wire.Frame) bool { _, ok := f.(wire.StreamFrame); return ok })
-	if c.queuedBytes != 0 || len(s.queue) != 0 || len(s.sent) != 0 || !root.acked {
+	if c.queuedBytes != 0 || len(s.queue) != 0 || s.sent.len() != 0 || !root.acked {
 		t.Fatal("cancel double-charge or leak")
 	}
 	c, s, root = splitItemFixture(t)
@@ -117,7 +117,8 @@ func TestSplitSendItemStreamCompletionBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, right := s.queue[index], s.queue[index+1]
-	s.sent[100], s.sent[101] = left, right
+	s.sent.set(100, left)
+	s.sent.set(101, right)
 	complete := func(item *sendItem) error {
 		if item != root {
 			t.Fatal("wrong logical stream item")
@@ -222,7 +223,7 @@ func TestSplitPathEvacuationKeepsLateACK(t *testing.T) {
 	if err := c.evacuatePath(1); err != nil {
 		t.Fatal(err)
 	}
-	if len(dest.queue) != before+3 || s.sent[0] != root {
+	if len(dest.queue) != before+3 || s.sent.get(0) != root {
 		t.Fatal("evacuation lost parent ACK mapping or duplicated fragments")
 	}
 	for _, item := range dest.queue[before:] {

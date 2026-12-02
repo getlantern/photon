@@ -45,7 +45,7 @@ func TestMultipathShutdownReleasesAllPaths(t *testing.T) {
 		} else if err := c.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if app.space.queue != nil || app.space.sent != nil || app.space.received != nil || !app.space.discarded || app.sent.BytesInFlight != 0 || !app.timer.Deadline().IsZero() || app.probePending || !app.pacingAt.IsZero() || app.keyNumbers.haveLargest || app.validation.state != PathUnchecked {
+		if app.space.queue != nil || app.space.sent.len() != 0 || app.space.received != nil || !app.space.discarded || app.sent.BytesInFlight != 0 || !app.timer.Deadline().IsZero() || app.probePending || !app.pacingAt.IsZero() || app.keyNumbers.haveLargest || app.validation.state != PathUnchecked {
 			t.Fatal("path resources survived shutdown")
 		}
 		if c.queuedBytes != 0 {

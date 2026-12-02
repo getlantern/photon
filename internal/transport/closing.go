@@ -162,7 +162,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		for _, state := range c.multipath.paths {
 			if app := state.application; app != nil {
 				app.space.releaseQueue()
-				app.space.sent, app.space.untracked = nil, nil
+				app.space.sent, app.space.untracked = sentItems{}, nil
 				app.space.clearACK()
 				app.sent.Discard(recovery.Application)
 				app.timer.DiscardKeys()
@@ -183,7 +183,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	// peer close and transition to draining, plus routing IDs until retirement.
 	for i := range c.spaces {
 		c.spaces[i].releaseQueue()
-		c.spaces[i].sent, c.spaces[i].untracked = nil, nil
+		c.spaces[i].sent, c.spaces[i].untracked = sentItems{}, nil
 		c.spaces[i].clearACK()
 		c.recovery.Discard(recovery.Space(i))
 	}

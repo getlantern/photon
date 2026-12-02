@@ -1,0 +1,94 @@
+package transport
+
+import (
+	"maps"
+	"slices"
+	"testing"
+)
+
+// FuzzSentItems checks the ring against a map: lookups, length and ordered
+// iteration after every step, through gaps, spills past maxSentSpan,
+// out-of-order sets, removals during iteration and clears.
+func FuzzSentItems(f *testing.F) {
+	f.Add([]byte{0, 1, 0, 1, 2, 0, 3, 1, 0, 2})
+	f.Add([]byte{0, 0, 4, 0, 0, 2, 5, 1, 3, 0})
+	f.Add([]byte{0, 1, 4, 1, 0, 1, 2, 0, 6, 0, 0, 1})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		var ring sentItems
+		model := map[uint64]*sendItem{}
+		next := uint64(0)
+		items := make([]*sendItem, 0, len(ops))
+		for i := 0; i+1 < len(ops); i += 2 {
+			op, arg := ops[i]%7, uint64(ops[i+1])
+			switch op {
+			case 0, 1: // set the next number, after a gap of arg%4
+				next += arg % 4
+				item := &sendItem{}
+				items = append(items, item)
+				ring.set(next, item)
+				model[next] = item
+				next++
+			case 2: // remove a mapped number (or an unmapped one)
+				if keys := slices.Sorted(maps.Keys(model)); len(keys) != 0 {
+					n := keys[int(arg)%len(keys)]
+					ring.remove(n)
+					delete(model, n)
+				} else {
+					ring.remove(arg)
+				}
+			case 3: // remove the oldest, as ACKs mostly do
+				if n, ok := ring.first(); ok {
+					ring.remove(n)
+					delete(model, n)
+				}
+			case 4: // jump far enough to spill everything older
+				next += maxSentSpan + arg
+			case 5: // set below the newest: out of order or a replacement
+				if next != 0 {
+					n := arg % next
+					item := &sendItem{}
+					ring.set(n, item)
+					model[n] = item
+				}
+			case 6: // remove every other entry while iterating
+				odd := false
+				for n := range ring.all() {
+					if odd {
+						ring.remove(n)
+						delete(model, n)
+					}
+					odd = !odd
+				}
+			}
+			if ring.len() != len(model) {
+				t.Fatalf("op %d: len %d, want %d", i/2, ring.len(), len(model))
+			}
+			want := slices.Sorted(maps.Keys(model))
+			var got []uint64
+			for n, item := range ring.all() {
+				if model[n] != item {
+					t.Fatalf("op %d: %d maps to the wrong item", i/2, n)
+				}
+				got = append(got, n)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("op %d: iteration %v, want %v", i/2, got, want)
+			}
+			for n, item := range model {
+				if ring.get(n) != item {
+					t.Fatalf("op %d: get(%d) lost its item", i/2, n)
+				}
+			}
+			for _, probe := range []uint64{0, next, next + 1, next / 2} {
+				if _, ok := model[probe]; !ok && ring.get(probe) != nil {
+					t.Fatalf("op %d: get(%d) found an unmapped number", i/2, probe)
+				}
+			}
+			if i%16 == 14 {
+				ring.clear()
+				clear(model)
+			}
+		}
+		_ = items
+	})
+}

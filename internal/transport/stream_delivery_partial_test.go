@@ -182,12 +182,12 @@ func TestStreamDeliveryPartialPacketOwnership(t *testing.T) {
 		if calls != 0 || c.queuedBytes != root.bytes {
 			t.Fatal("prefix gap released ownership")
 		}
-		middle := s.sent[2].frame.(wire.StreamFrame)
+		middle := s.sent.get(2).frame.(wire.StreamFrame)
 		trimmed := middle
 		trimmed.Data = middle.Data[:60]
 		item := &sendItem{frame: trimmed, delivery: d}
 		d.items = append(d.items, item)
-		s.sent[4] = item
+		s.sent.set(4, item)
 		if originalACK {
 			ack(0)
 		} else {
@@ -197,8 +197,8 @@ func TestStreamDeliveryPartialPacketOwnership(t *testing.T) {
 		ack(2)
 		ack(4)
 		pruneAcknowledged(s)
-		if calls != 1 || c.queuedBytes != 0 || len(s.sent) != 0 {
-			t.Fatal("partial completion ownership", calls, c.queuedBytes, len(s.sent))
+		if calls != 1 || c.queuedBytes != 0 || s.sent.len() != 0 {
+			t.Fatal("partial completion ownership", calls, c.queuedBytes, s.sent.len())
 		}
 		for _, part := range d.items {
 			if !part.acked {

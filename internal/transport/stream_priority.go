@@ -96,7 +96,7 @@ func (c *Conn) countRetirements(path uint64) int {
 				visit(item)
 			}
 		}
-		for _, item := range s.sent {
+		for _, item := range s.sent.all() {
 			if item != nil && !seen[item] {
 				seen[item] = true
 				visit(item)

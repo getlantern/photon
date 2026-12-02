@@ -81,7 +81,7 @@ func TestMultipathValidationPacketExchange(t *testing.T) {
 			if app.space.nextPN == 0 || app.space.received.Expected() == 0 {
 				t.Fatal("missing per-path packet state")
 			}
-			if len(app.space.sent) != 0 {
+			if app.space.sent.len() != 0 {
 				t.Fatal("unreliable validation frames retained for retransmission")
 			}
 		}
@@ -136,7 +136,7 @@ func TestMultipathSendCreditAndCIDCommit(t *testing.T) {
 	if path, ok := client.multipath.lookupLocal(f.ConnectionID); !ok || path != 2 {
 		t.Fatal("send did not commit advertised CID")
 	}
-	if app.space.sent[1] == nil {
+	if app.space.sent.get(1) == nil {
 		t.Fatal("reliable CID frame not tracked")
 	}
 }

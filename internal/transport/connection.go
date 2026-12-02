@@ -219,7 +219,7 @@ type numberSpace struct {
 	nextPN                uint64
 	sentAny               bool
 	largestSent           uint64
-	sent                  map[uint64]*sendItem
+	sent                  sentItems
 	// untracked holds the packet numbers in sent that recovery no longer
 	// tracks (declared lost, or abandoned on a path change), kept so a late
 	// ACK can still mark their items delivered. ACK processing visits these
@@ -598,7 +598,7 @@ func NewConn(config Config) (*Conn, error) {
 	}
 	for i := range c.spaces {
 		r, _ := NewReceived(32)
-		c.spaces[i] = numberSpace{received: r, sent: make(map[uint64]*sendItem)}
+		c.spaces[i] = numberSpace{received: r}
 	}
 	return c, nil
 }
@@ -909,7 +909,7 @@ func (c *Conn) discard(space int) {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent {
+	for _, item := range s.sent.all() {
 		seen[item] = true
 	}
 	for item := range seen {
@@ -918,7 +918,7 @@ func (c *Conn) discard(space int) {
 		}
 	}
 	s.releaseQueue()
-	s.sent, s.untracked = nil, nil
+	s.sent, s.untracked = sentItems{}, nil
 	if space == initialSpace {
 		c.originalInitialRead = nil
 		c.candidateInitial = candidateInitialKeys{}
@@ -1677,7 +1677,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			case wire.PathResponseFrame:
 				c.queuedBytes -= item.bytes
 			default:
-				s.sent[s.nextPN] = item
+				s.sent.set(s.nextPN, item)
 			}
 			if cid, ok := item.frame.(wire.NewConnectionIDFrame); ok {
 				c.localIDs.markSent(cid.Sequence)
@@ -1753,7 +1753,7 @@ func (c *Conn) QueueProbe() error {
 		for count < 2 {
 			var oldest *sendItem
 			pn := ^uint64(0)
-			for number, item := range s.sent {
+			for number, item := range s.sent.all() {
 				if number < pn {
 					visitSendLeaves(item, func(part *sendItem) bool {
 						if !part.queued {

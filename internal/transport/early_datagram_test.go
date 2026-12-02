@@ -109,7 +109,7 @@ func TestEngineEarlyDatagrams(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if len(early) != 2 || c.pendingDatagrams != 0 || len(c.spaces[applicationSpace].sent) != 0 {
+					if len(early) != 2 || c.pendingDatagrams != 0 || c.spaces[applicationSpace].sent.len() != 0 {
 						t.Fatal("unreliable payload retained")
 					}
 					if mode != "loss" {

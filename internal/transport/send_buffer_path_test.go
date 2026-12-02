@@ -44,7 +44,7 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if raw != nil && s.sent[pn] == target {
+					if raw != nil && s.sent.get(pn) == target {
 						return raw, pn
 					}
 				}

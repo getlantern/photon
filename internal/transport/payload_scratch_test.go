@@ -32,7 +32,7 @@ func TestPacketAndRetransmissionOwnPayload(t *testing.T) {
 		// Both protected output and retained STREAM payloads must be independent of
 		// the overwritten scratch, including when another packet was serialized.
 		streams := 0
-		for _, item := range client.spaces[applicationSpace].sent {
+		for _, item := range client.spaces[applicationSpace].sent.all() {
 			if frame, ok := item.frame.(wire.StreamFrame); ok {
 				streams++
 				expected := first

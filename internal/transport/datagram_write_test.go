@@ -43,7 +43,7 @@ func TestLargeDatagramWriteRejection(t *testing.T) {
 				if c.closed || len(e.conns) != 1 || app.sent.BytesInFlight != 0 || app.congestion.Window() != window || c.idle != idle {
 					t.Fatal("write rejection accounting")
 				}
-				if app.space.nextPN != pn+1 || c.sealed[applicationSpace] != sealed || len(app.space.queue) != 0 || len(app.space.sent) != 0 || c.pendingDatagrams != 0 || c.queuedBytes != 0 {
+				if app.space.nextPN != pn+1 || c.sealed[applicationSpace] != sealed || len(app.space.queue) != 0 || app.space.sent.len() != 0 || c.pendingDatagrams != 0 || c.queuedBytes != 0 {
 					t.Fatal("DATAGRAM rejection retransmitted or rewound state")
 				}
 				if app.packetPayloadLimit() != 1200 || !app.mtuNeedsValidation || app.mtuRaiseDeadline().IsZero() == discovery {

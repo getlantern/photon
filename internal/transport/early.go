@@ -86,7 +86,7 @@ func (c *Conn) rejectEarlyStreams() {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent {
+	for _, item := range s.sent.all() {
 		seen[item] = true
 	}
 	for item := range seen {
@@ -95,7 +95,7 @@ func (c *Conn) rejectEarlyStreams() {
 		c.queuedBytes -= retireSendItem(item)
 	}
 	s.releaseQueue()
-	s.sent, s.untracked = make(map[uint64]*sendItem), nil
+	s.sent, s.untracked = sentItems{}, nil
 	c.recovery.Discard(recovery.Application)
 	c.probeAllowance[applicationSpace] = false
 	c.pendingDatagrams = 0

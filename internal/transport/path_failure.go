@@ -87,7 +87,7 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		return
 	}
 	app.evacuated = true
-	for _, item := range app.space.sent {
+	for _, item := range app.space.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
 	}
 }

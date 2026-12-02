@@ -16,7 +16,8 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 	// An entry leaves only once its item is complete. A refused completion
 	// returns an error, on which every caller fails the connection.
 	for _, p := range acked {
-		item, ok := source.sent[p.Number]
+		item := source.sent.get(p.Number)
+		ok := item != nil
 		if !ok {
 			continue
 		}
@@ -25,10 +26,11 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 				return err
 			}
 		}
-		delete(source.sent, p.Number)
+		source.sent.remove(p.Number)
 	}
 	for pn := range source.untracked {
-		item, ok := source.sent[pn]
+		item := source.sent.get(pn)
+		ok := item != nil
 		switch {
 		case !ok:
 			delete(source.untracked, pn)
@@ -39,7 +41,7 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 			}
 		}
 		if item.acked {
-			delete(source.sent, pn)
+			source.sent.remove(pn)
 			delete(source.untracked, pn)
 		}
 	}
@@ -47,9 +49,9 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 }
 
 func pruneAcknowledged(s *numberSpace) {
-	for pn, item := range s.sent {
+	for pn, item := range s.sent.all() {
 		if item.acked {
-			delete(s.sent, pn)
+			s.sent.remove(pn)
 			delete(s.untracked, pn)
 		}
 	}
@@ -60,7 +62,7 @@ func pruneAcknowledged(s *numberSpace) {
 func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
 	noteUntracked(source, lost)
 	for _, packet := range lost {
-		visitSendLeaves(source.sent[packet.Number], func(item *sendItem) bool {
+		visitSendLeaves(source.sent.get(packet.Number), func(item *sendItem) bool {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
 				item.queued = true
@@ -87,10 +89,10 @@ func detachItems(s *numberSpace) []*sendItem {
 		item.queued = false
 		visitSendLeaves(item, func(part *sendItem) bool { add(part); return false })
 	}
-	for _, item := range s.sent {
+	for _, item := range s.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool { add(part); return false })
 	}
-	clear(s.sent)
+	s.sent.clear()
 	s.releaseQueue()
 	return out
 }
@@ -107,21 +109,21 @@ func reclaimSent(s *numberSpace, probe bool) bool {
 	if probe {
 		limit += probeHeadroom
 	}
-	if len(s.sent) < limit {
+	if s.sent.len() < limit {
 		return true
 	}
 	for pn := range s.untracked {
-		delete(s.sent, pn)
+		s.sent.remove(pn)
 		delete(s.untracked, pn)
 	}
-	return len(s.sent) < limit
+	return s.sent.len() < limit
 }
 
 // noteUntracked records that recovery no longer tracks lost's packets, so
 // ACK processing still visits their ledger entries for late ACKs.
 func noteUntracked(s *numberSpace, lost []recovery.Packet) {
 	for _, packet := range lost {
-		if _, ok := s.sent[packet.Number]; ok {
+		if s.sent.get(packet.Number) != nil {
 			if s.untracked == nil {
 				s.untracked = make(map[uint64]struct{})
 			}

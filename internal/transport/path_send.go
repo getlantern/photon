@@ -334,7 +334,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		case wire.PathResponseFrame:
 			c.queuedBytes -= item.bytes
 		default:
-			s.sent[pn] = item
+			s.sent.set(pn, item)
 		}
 		switch f := f.(type) {
 		case wire.NewConnectionIDFrame:

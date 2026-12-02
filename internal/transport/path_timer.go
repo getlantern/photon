@@ -124,7 +124,7 @@ func (c *Conn) queuePathProbe(id uint64) error {
 	}
 	if chosen == nil {
 		oldest := ^uint64(0)
-		for pn, item := range app.space.sent {
+		for pn, item := range app.space.sent.all() {
 			if pn < oldest {
 				visitSendLeaves(item, func(part *sendItem) bool {
 					if !part.queued && eligible(part) {

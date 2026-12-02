@@ -26,7 +26,7 @@ func TestPathZeroHandoff(t *testing.T) {
 			space := &c.spaces[applicationSpace]
 			next, expected, flight := space.nextPN, space.received.Expected(), c.recovery.BytesInFlight
 			deadline, backoff, window, rtt := c.timer.Deadline(), c.timer.Backoff(), c.congestion.Window(), c.recovery.RTT
-			sentCount, queueCount := len(space.sent), len(space.queue)
+			sentCount, queueCount := space.sent.len(), len(space.queue)
 			if next == 0 || expected == 0 || flight == 0 || sentCount == 0 || queueCount == 0 {
 				t.Fatal("handoff fixture has no state")
 			}
@@ -44,7 +44,7 @@ func TestPathZeroHandoff(t *testing.T) {
 			if app.space.nextPN != next || app.space.received.Expected() != expected || app.sent.BytesInFlight != flight || app.timer.Deadline() != deadline || app.timer.Backoff() != backoff || app.congestion.Window() != window || app.sent.RTT != rtt {
 				t.Fatal("handoff reset transport state")
 			}
-			if len(app.space.sent) != sentCount || len(app.space.queue) != queueCount {
+			if app.space.sent.len() != sentCount || len(app.space.queue) != queueCount {
 				t.Fatal("handoff lost reliable frames")
 			}
 			if p.paths[0].local != c.localIDs || p.paths[0].peer != c.peerIDs {

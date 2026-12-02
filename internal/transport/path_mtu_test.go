@@ -33,7 +33,7 @@ func TestPathMTUEncryptedExchange(t *testing.T) {
 				if err != nil || len(packet) != size {
 					t.Fatalf("probe size %d want %d: %v", len(packet), size, err)
 				}
-				if !app.mtu.pending || app.sent.BytesInFlight != uint64(size) || len(app.space.sent) != 0 {
+				if !app.mtu.pending || app.sent.BytesInFlight != uint64(size) || app.space.sent.len() != 0 {
 					t.Fatal("probe accounting")
 				}
 				if err := server.handleMultipathPacket(packet, now); err != nil {
@@ -175,7 +175,7 @@ func TestPathMTUSchedulerPrioritizesSharedData(t *testing.T) {
 			if err != nil || id != 1 || b == nil || len(b) > 1200 || app.mtu.pending || app.mtu.attempts != 0 {
 				t.Fatal("probe displaced shared application data", id, len(b), err)
 			}
-			item := app.space.sent[0]
+			item := app.space.sent.get(0)
 			if item == nil {
 				t.Fatal("shared data was not transmitted")
 			}
@@ -358,7 +358,7 @@ func TestPathMTUDueProbeKeepsBorrowedData(t *testing.T) {
 		t.Fatal("borrowed data not sent next", id, len(b), err)
 	}
 	sent := false
-	for _, item := range app.space.sent {
+	for _, item := range app.space.sent.all() {
 		if f, ok := item.frame.(wire.StreamFrame); ok && string(f.Data) == "borrowed data" {
 			sent = true
 		}

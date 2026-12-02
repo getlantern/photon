@@ -550,10 +550,10 @@ func (c *Conn) retirePathFrames(space *numberSpace, same func(wire.Frame) bool) 
 	for _, item := range space.queue {
 		retire(item)
 	}
-	for pn, item := range space.sent {
+	for pn, item := range space.sent.all() {
 		retire(item)
 		if item.acked {
-			delete(space.sent, pn)
+			space.sent.remove(pn)
 		}
 	}
 	queue := space.queue[:0]

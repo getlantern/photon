@@ -55,7 +55,7 @@ func TestStreamPriorityPacketOrder(t *testing.T) {
 					if packet == nil {
 						continue
 					}
-					if item := queue.sent[queue.largestSent]; item != nil {
+					if item := queue.sent.get(queue.largestSent); item != nil {
 						if frame, ok := item.frame.(wire.StreamFrame); ok {
 							got = append(got, frame.StreamID)
 						}
@@ -99,7 +99,7 @@ func TestStreamPriorityBorrowedPath(t *testing.T) {
 	if err != nil || b == nil {
 		t.Fatal(err)
 	}
-	item := target.space.sent[target.space.largestSent]
+	item := target.space.sent.get(target.space.largestSent)
 	if item == nil || item.frame.(wire.StreamFrame).StreamID != ids[1] {
 		t.Fatal("borrow ignored priority", item)
 	}
@@ -127,7 +127,7 @@ func TestStreamPriorityLostPacket(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &c.spaces[applicationSpace]
-	old := q.sent[q.largestSent]
+	old := q.sent.get(q.largestSent)
 	if old == nil || !old.transmitted {
 		t.Fatal("packet not tracked as transmitted")
 	}
@@ -139,7 +139,7 @@ func TestStreamPriorityLostPacket(t *testing.T) {
 	if err != nil || packet == nil {
 		t.Fatal(err)
 	}
-	if q.sent[q.largestSent] != old {
+	if q.sent.get(q.largestSent) != old {
 		t.Fatal("new data displaced retransmission")
 	}
 }

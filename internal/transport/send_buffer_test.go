@@ -13,7 +13,7 @@ func TestSendBufferLateACKAndLoss(t *testing.T) {
 	c := &Conn{}
 	payload := bytes.Repeat([]byte{0x41}, 1140)
 	item := &sendItem{frame: wire.StreamFrame{Data: payload}, queued: true}
-	s := &numberSpace{sent: map[uint64]*sendItem{0: item, 1: item}, queue: []*sendItem{item}}
+	s := &numberSpace{sent: sentOf(map[uint64]*sendItem{0: item, 1: item}), queue: []*sendItem{item}}
 	complete := func(item *sendItem) error { c.recycleStreamItem(item); return nil }
 	refused := errors.New("completion refused")
 	if err := acknowledgeFrame(s, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}, func(*sendItem) error { return refused }); !errors.Is(err, refused) || len(c.sendBuffers) != 0 || item.acked {
@@ -39,7 +39,7 @@ func TestSendBufferLateACKAndLoss(t *testing.T) {
 		t.Fatal("late ACK released active reused buffer", err)
 	}
 	pruneAcknowledged(s)
-	if len(s.sent) != 0 {
+	if s.sent.len() != 0 {
 		t.Fatal("stale packet mappings survived")
 	}
 }
@@ -145,7 +145,7 @@ func TestSendBufferCleanup(t *testing.T) {
 // of the ledger contract itself use a real recovery.Sent.
 func acknowledgeFrame(s *numberSpace, ack wire.AckFrame, complete func(*sendItem) error) error {
 	var acked []recovery.Packet
-	for pn := range s.sent {
+	for pn := range s.sent.all() {
 		if _, untracked := s.untracked[pn]; !untracked && ack.Acknowledges(pn) {
 			acked = append(acked, recovery.Packet{Number: pn})
 		}
