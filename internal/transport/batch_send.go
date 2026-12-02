@@ -167,6 +167,14 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 	if c.multipath != nil && (app == nil || app.migrating()) {
 		return nil, nil
 	}
+	// PHASE 0 BYPASS (benchmark only, never merged): a lone path's batch
+	// skips the wrappers' gates, the router syncs and syncAt.
+	if app != nil && c.multipath.baseOnly && c.batch.open {
+		c.sealStorage = storage
+		data, err := c.nextPacketOnPath(0, now)
+		c.sealStorage = nil
+		return data, err
+	}
 	e.refreshForwardPublication(c)
 	if e.networks[c] != nil {
 		// As the owner's nextRouted does: a packet may advertise connection
@@ -209,7 +217,10 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 	batch = append(batch, first.Data...)
 	packets = append(packets, c.lastBatchPacket())
 	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN}
-	defer func() { c.batch = batchConstraint{} }()
+	defer func() {
+		c.batch = batchConstraint{}
+		c.publishStatistics()
+	}()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
 		data, err := e.nextBatchPacket(c, first, now, storage)
 		if err != nil {
