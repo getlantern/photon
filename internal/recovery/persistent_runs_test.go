@@ -142,6 +142,7 @@ func BenchmarkPersistentDetectPinnedFront(b *testing.B) {
 		h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn - 1, Largest: pn - 1}}}, []Packet{{Number: pn - 1}})
 	}
 	duration := 30 * time.Millisecond
+	acked := make([]Packet, 9) // the nine packets each iteration acknowledges
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for range 10 {
@@ -149,7 +150,10 @@ func BenchmarkPersistentDetectPinnedFront(b *testing.B) {
 		}
 		h.lost(Application, []Packet{{Number: pn - 1}})
 		h.detect(duration)
-		h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn - 10, Largest: pn - 2}}}, nil)
+		for j := range acked {
+			acked[j] = Packet{Number: pn - 10 + uint64(j)}
+		}
+		h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn - 10, Largest: pn - 2}}}, acked)
 	}
 }
 
