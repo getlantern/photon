@@ -37,12 +37,15 @@ type pathCIDs struct {
 	// congestionControl selects new paths' congestion controllers.
 	congestionControl recovery.Algorithm
 	// highestInitiated is client-local; receive order may differ across paths.
-	highestInitiated                  uint64
-	lastScheduled                     uint64
-	lastEnqueued                      uint64
-	haveEnqueued                      bool
-	haveScheduled                     bool
-	paths                             map[uint64]*pathCIDState
+	highestInitiated uint64
+	lastScheduled    uint64
+	lastEnqueued     uint64
+	haveEnqueued     bool
+	haveScheduled    bool
+	paths            map[uint64]*pathCIDState
+	// zero is paths[0], cached: only() runs several times per packet sent,
+	// and every write to paths goes through setPath or deletePath.
+	zero                              *pathCIDState
 	localTemplate                     *localIDs
 	abandoned                         map[uint64]*pathAbandonment
 	localMax, peerMax, initialPeerMax uint64
@@ -60,7 +63,8 @@ func newPathCIDs(localCID, peerCID []byte, localMax, peerMax, localLimit, peerLi
 	}
 	local, peer := newLocalIDs(localCID), newPeerIDs(peerCID, localLimit)
 	binding := pathCIDBinding{}
-	return &pathCIDs{localTemplate: &localIDs{length: local.length, used: local.used}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: {local: local, peer: peer}}, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
+	zero := &pathCIDState{local: local, peer: peer}
+	return &pathCIDs{localTemplate: &localIDs{length: local.length, used: local.used}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: zero}, zero: zero, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
 }
 
 func pathCIDViolation(typ uint64, reason string) error {
@@ -129,7 +133,7 @@ func (p *pathCIDs) receiveNew(frame wire.Frame) ([]wire.PathRetireConnectionIDFr
 	if err != nil {
 		return nil, err
 	}
-	p.paths[id] = s
+	p.setPath(id, s)
 	p.peerHistory[binding] = peerID{cid: clone(f.ConnectionID), token: f.StatelessResetToken, hasToken: true}
 	p.peerByCID[key] = binding
 	out := make([]wire.PathRetireConnectionIDFrame, 0, len(retired))
@@ -149,7 +153,7 @@ func (p *pathCIDs) issue(id uint64) ([]wire.PathNewConnectionIDFrame, error) {
 	}
 	frames, err := s.local.issue(p.peerLimit)
 	if len(frames) > 0 {
-		p.paths[id] = s
+		p.setPath(id, s)
 	}
 	out := make([]wire.PathNewConnectionIDFrame, 0, len(frames))
 	for _, f := range frames {
@@ -220,6 +224,27 @@ func (p *pathCIDs) only() (*pathCIDState, bool) {
 	if !p.baseOnly || len(p.paths) != 1 {
 		return nil, false
 	}
-	state := p.paths[0]
+	state := p.zero
+	if verifyPathZero && state != p.paths[0] {
+		panic("quic: paths written without setPath or deletePath")
+	}
 	return state, state != nil
+}
+
+// verifyPathZero makes only() check its cached path zero against the map;
+// tests set it, so a write that bypasses setPath or deletePath fails loudly.
+var verifyPathZero bool
+
+func (p *pathCIDs) setPath(id uint64, s *pathCIDState) {
+	p.paths[id] = s
+	if id == 0 {
+		p.zero = s
+	}
+}
+
+func (p *pathCIDs) deletePath(id uint64) {
+	delete(p.paths, id)
+	if id == 0 {
+		p.zero = nil
+	}
 }
