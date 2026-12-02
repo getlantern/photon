@@ -29,10 +29,13 @@ const ackElicitingThreshold = 2
 // this; out-of-order and ECN-CE packets are still acknowledged at once, so
 // loss and congestion signals are not delayed, and the sender paces rather
 // than bursting on the rarer ACKs. The first ackDecimationAfter packets,
-// slow start's early rounds, keep the RFC's default.
+// slow start's early rounds, keep the RFC's default. Every 20th, rather
+// than Chromium's 10th: on a 4-vCPU Linux host that cut a further 4% of
+// Bulk's CPU and 4% of 100 connections', and photon still sent more ACKs
+// than quic-go's 1 in 27.
 const (
 	ackDecimationAfter     = 100
-	ackDecimationThreshold = 10
+	ackDecimationThreshold = 20
 	ackDecimationMinDelay  = time.Millisecond
 )
 
