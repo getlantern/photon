@@ -33,7 +33,7 @@ func TestCancelSentRangeBelowNewerPackets(t *testing.T) {
 		if (s.ledger.get(pn) == nil) != cancelled || s.rejected.contains(pn) != cancelled {
 			t.Fatal("packet", pn, "cancelled", cancelled, "but in the ledger", s.ledger.get(pn) != nil)
 		}
-		if _, marked := s.ecnPending[pn]; marked == cancelled {
+		if _, marked := s.ecnGet(pn); marked == cancelled {
 			t.Fatal("packet", pn, "ECN evidence")
 		}
 	}
@@ -175,7 +175,7 @@ func TestWithdrawECNRangeBelowNewerPackets(t *testing.T) {
 		if (p.ECN == NotECT) != withdrawn {
 			t.Fatal("packet", pn, "marking", p.ECN)
 		}
-		if _, ok := s.ecnPending[pn]; ok == withdrawn {
+		if _, ok := s.ecnGet(pn); ok == withdrawn {
 			t.Fatal("packet", pn, "evidence")
 		}
 	}
@@ -221,7 +221,7 @@ func TestCancelSentRangeClearsALostPacketsRecords(t *testing.T) {
 		t.Fatal("setup:", len(ev.Lost), err)
 	}
 	s := &r.spaces[Application]
-	if _, kept := s.ecnPending[0]; !kept || r.history.lookup(transmissionID{Application, 0}) == nil || !setHas(&r.history.lostSet[Application], 0) {
+	if _, kept := s.ecnGet(0); !kept || r.history.lookup(transmissionID{Application, 0}) == nil || !setHas(&r.history.lostSet[Application], 0) {
 		t.Fatal("setup: a lost packet's records weren't kept")
 	}
 	ect0 := s.ecnSent[ECT0.index()]
@@ -229,7 +229,7 @@ func TestCancelSentRangeClearsALostPacketsRecords(t *testing.T) {
 		t.Fatal("refused")
 	}
 	for pn := uint64(0); pn < 2; pn++ {
-		if _, kept := s.ecnPending[pn]; kept || setHas(&s.ecnLost, pn) {
+		if _, kept := s.ecnGet(pn); kept || setHas(&s.ecnLost, pn) {
 			t.Fatal("packet", pn, "kept its ECN evidence")
 		}
 		if r.history.lookup(transmissionID{Application, pn}) != nil || setHas(&r.history.lostSet[Application], pn) {

@@ -329,8 +329,8 @@ func TestMixedUntrackedECNEvidenceStaysOrdered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := first.NewlyECT[0] + all.NewlyECT[0]; got != uint64(marked) || len(s.ecnPending) != 0 {
-		t.Fatal("marks counted", got, "want", marked, "pending", len(s.ecnPending))
+	if got := first.NewlyECT[0] + all.NewlyECT[0]; got != uint64(marked) || s.ecnCount() != 0 {
+		t.Fatal("marks counted", got, "want", marked, "pending", s.ecnCount())
 	}
 	if s.ecnLost.reordered != 0 || s.ecnDropped.reordered != 0 {
 		t.Fatal("out-of-order inserts", s.ecnLost.reordered, s.ecnDropped.reordered)

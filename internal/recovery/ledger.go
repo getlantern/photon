@@ -30,6 +30,10 @@ type ledgerSlot struct {
 	packet  Packet
 	present bool
 	ackNode *packetNode // its node in the space's pure-ACK order, if a pure ACK
+	// ecnHeld means the slot holds the packet's ECN evidence: its marking
+	// and send time are the packet's own, and ecnOldPath clears the
+	// evidence's currentPath. See packetSpace.ecnGet.
+	ecnHeld, ecnOldPath bool
 }
 
 // minLedgerSlots is the smallest ring; idleLedgerSlots, the largest one an

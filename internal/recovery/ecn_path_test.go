@@ -272,7 +272,7 @@ func TestECNReclaimKeepsOldPathEvidence(t *testing.T) {
 	r.spaces[Application].ecnReclaimable = true
 	r.ECNMarkingAt(Application, at)
 	for pn := uint64(0); pn < 3; pn++ {
-		if _, ok := r.spaces[Application].ecnPending[pn]; !ok {
+		if _, ok := r.spaces[Application].ecnGet(pn); !ok {
 			t.Fatal("old-path evidence reclaimed for packet", pn)
 		}
 	}
@@ -386,7 +386,7 @@ func TestECNReclaimedEvidenceAcrossPathChange(t *testing.T) {
 	}
 	send(4, ECT0)
 	r.ECNMarkingAt(Application, at) // full: reclaims lost packet 0
-	if _, ok := r.spaces[Application].ecnPending[0]; ok {
+	if _, ok := r.spaces[Application].ecnGet(0); ok {
 		t.Fatal("setup: packet 0's evidence wasn't reclaimed")
 	}
 	r.ResetForPathChange()

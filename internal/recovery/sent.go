@@ -61,6 +61,7 @@ type packetSpace struct {
 	// holds no pure ACK, so after every earlier eviction.
 	ecnLost, ecnDropped numberSet
 	ecnReclaimable      bool // a packet with ECN evidence left the ledger since the last reclaim
+	ecnInLedger         int  // ledger slots holding evidence (ledgerSlot.ecnHeld)
 	// ECN feedback attributed to the current network path. At a path
 	// change, ecnBase records the cumulative counts reported so far and
 	// ecnOld the marked packets sent before it that no count has reported
@@ -133,6 +134,9 @@ func (r *Sent) CanRecord(space Space, inFlight bool) bool {
 // OnSent requires contiguous packet numbers starting at zero in each space,
 // apart from those Skip consumes. This makes ACK-of-unsent validation exact.
 func (r *Sent) OnSent(space Space, p Packet) error {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	if space > Application || p.ECN > ECT0 || p.Number > wire.MaxVarint || p.Bytes < 0 || p.Bytes > 65535 || (p.AckEliciting && !p.InFlight) || (p.MTUProbe && (space != Application || !p.AckEliciting || p.Bytes < 1200)) {
 		return errors.New("quic: invalid sent packet")
 	}
@@ -166,11 +170,16 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 		}
 	}
 	if p.ECN != NotECT {
-		if s.ecnPending == nil {
-			s.ecnPending = make(map[uint64]ecnTransmission)
-		}
-		s.ecnPending[p.Number] = ecnTransmission{marking: p.ECN, sentAt: p.SentAt, currentPath: true}
-		if s.ledger.get(p.Number) == nil {
+		// The packet's own slot holds its evidence; only a packet the
+		// full ledger couldn't take needs the map.
+		if slot := s.ledger.get(p.Number); slot != nil {
+			slot.ecnHeld = true
+			s.ecnInLedger++
+		} else {
+			if s.ecnPending == nil {
+				s.ecnPending = make(map[uint64]ecnTransmission)
+			}
+			s.ecnPending[p.Number] = ecnTransmission{marking: p.ECN, sentAt: p.SentAt, currentPath: true}
 			s.ecnDropped.add(p.Number)
 		}
 		s.ecnSent[p.ECN.index()]++
@@ -275,13 +284,18 @@ func (r *Sent) remove(s *packetSpace, p Packet) {
 		if slot.ackNode != nil {
 			s.ackOnly.Remove(slot.ackNode)
 		}
+		// Evidence still held here belongs to a packet leaving without an
+		// ACK (lost, evicted, abandoned, cancelled): it moves to the map,
+		// for a late ACK. An acknowledged packet's was consumed first.
+		if s.ecnSpill(slot, p.Number) {
+			s.ecnReclaimable = true
+		}
 		s.ledger.remove(p.Number)
+	} else if _, ok := s.ecnPending[p.Number]; ok {
+		s.ecnReclaimable = true
 	}
 	if p.AckEliciting {
 		s.eliciting--
-	}
-	if _, ok := s.ecnPending[p.Number]; ok {
-		s.ecnReclaimable = true
 	}
 	if p.InFlight {
 		r.BytesInFlight -= uint64(p.Bytes)
@@ -300,6 +314,9 @@ func (r *Sent) OnACK(space Space, f wire.AckFrame, now time.Time, delay, maxDela
 // during a bulk transfer acknowledges many packets, and a new slice each time
 // was most of a sender's allocation. The returned Acked aliases acked.
 func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.Time, delay, maxDelay time.Duration, confirmed bool) (Events, error) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	events := Events{Acked: acked[:0]}
 	if space > Application || !validACK(f) {
 		return events, ErrACK
@@ -318,7 +335,7 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		return events, ErrACK
 	}
 	largestPacket, largestNew := s.ledger.packet(largest)
-	ecnPacket, haveECNPacket := s.ecnPending[largest]
+	ecnPacket, haveECNPacket := s.ecnGet(largest)
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
 	// unacknowledged among them, which loss detection then settles. A
@@ -398,6 +415,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 // if they did, a later packet's time-threshold loss would wait, at most by
 // the regression, for the earlier packet's deadline.
 func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	if space > Application {
 		return nil
 	}
@@ -454,6 +474,9 @@ func (r *Sent) LossTime() (time.Time, Space, bool) {
 // Discard removes a space's recovery state without treating its packets as loss.
 // It is called at the encryption-level retirement milestone.
 func (r *Sent) Discard(space Space) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	if space > Application {
 		return
 	}
@@ -461,6 +484,7 @@ func (r *Sent) Discard(space Space) {
 	s := &r.spaces[space]
 	// Drop the marking evidence first: removing each packet would otherwise
 	// file its mark as untracked, in map order, only to discard it.
+	s.ecnDropLedger()
 	s.ecnPending = nil
 	s.ecnLost.clear()
 	s.ecnDropped.clear()
@@ -529,6 +553,9 @@ func (r *Sent) Abandon(space Space) []Packet {
 // validation are retained. Late ACKs for old packets cannot provide RTT samples,
 // flight accounting, or congestion events in the new context.
 func (r *Sent) ResetForPathChange() [3][]Packet {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	var outstanding [3][]Packet
 	// The receiver does not reset cumulative ECN counts when this path changes.
 	// Keep marking evidence for late ACKs, independently of flight/RTT history.
@@ -538,6 +565,7 @@ func (r *Sent) ResetForPathChange() [3][]Packet {
 	var ecnAttribution [3]packetSpace
 	for i := range r.spaces {
 		r.spaces[i].changePathECN()
+		r.spaces[i].ecnSpillAll() // all evidence in the map, as below expects
 		for pn, evidence := range r.spaces[i].ecnPending {
 			evidence.currentPath = false
 			r.spaces[i].ecnPending[pn] = evidence
@@ -583,16 +611,19 @@ func (r *Sent) RejectMigrationProbe(number uint64) bool {
 }
 
 func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	s := &r.spaces[Application]
 	p, ok := s.ledger.packet(number)
 	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
 		return false
 	}
 	s.rejected.add(number, number)
-	if marking, ok := s.ecnPending[number]; ok {
+	if marking, ok := s.ecnGet(number); ok {
 		s.ecnSent[marking.marking.index()]--
 		r.ecnPath.forget(Application, number)
-		delete(s.ecnPending, number)
+		s.ecnDelete(number)
 	}
 	r.remove(s, p)
 	if e := r.history.lookup(transmissionID{Application, number}); e != nil {

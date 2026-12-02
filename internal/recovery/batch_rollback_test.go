@@ -22,7 +22,7 @@ type sentSnapshot struct {
 
 func snapshotSent(r *Sent) sentSnapshot {
 	s := &r.spaces[Application]
-	return sentSnapshot{r.BytesInFlight, s.eliciting, s.ledger.len(), s.ecnSent, len(s.ecnPending), r.ecnPath, r.history.order.Len(), s.lastEliciting, s.previousEliciting}
+	return sentSnapshot{r.BytesInFlight, s.eliciting, s.ledger.len(), s.ecnSent, s.ecnCount(), r.ecnPath, r.history.order.Len(), s.lastEliciting, s.previousEliciting}
 }
 
 func sendTest(t *testing.T, r *Sent, p Packet) {
@@ -128,8 +128,8 @@ func TestRejectBatchECN(t *testing.T) {
 		t.Fatal("refused")
 	}
 	s := &r.spaces[Application]
-	if r.BytesInFlight != inFlight || s.ledger.len() != 3 || len(s.ecnPending) != 0 || s.ecnSent != [2]uint64{} || r.ecnPath.state != ECNFailed {
-		t.Fatal("after rollback", r.BytesInFlight, s.ledger.len(), len(s.ecnPending), s.ecnSent, r.ecnPath.state)
+	if r.BytesInFlight != inFlight || s.ledger.len() != 3 || s.ecnCount() != 0 || s.ecnSent != [2]uint64{} || r.ecnPath.state != ECNFailed {
+		t.Fatal("after rollback", r.BytesInFlight, s.ledger.len(), s.ecnCount(), s.ecnSent, r.ecnPath.state)
 	}
 	for pn, ok := s.ledger.first(); ok; pn, ok = s.ledger.after(pn) {
 		if s.ledger.get(pn).packet.ECN != NotECT {
