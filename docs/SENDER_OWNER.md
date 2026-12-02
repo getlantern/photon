@@ -118,7 +118,9 @@ A packet's marking and send time are in its ledger slot already.
 
 **Merging.** When `lost` marks a record, its neighbours' summaries give the runs on either side in O(1). Merging them is constant work, so declaring losses one at a time costs O(1) each, never a re-walk of the run they extend.
 
-**An upper bound on any run's span.** `maxSpan` is raised whenever a merge produces a longer run. A late ACK that splits a run, or trimming that drops one, only shortens runs, so it leaves `maxSpan` high rather than wrong.
+**Removing a record from the middle merges too.** `forget` does this when a batch's send is rolled back (`CancelSentRange`) or a large packet is rejected. If the removed record was a barrier between two lost runs, they join without any new loss: two single-record runs 10 ms apart become one that a 6 ms duration reports. So `forget` merges its neighbours' runs the same way, in O(1), and raises `maxSpan`.
+
+**An upper bound on any run's span.** `maxSpan` is raised whenever a merge produces a longer run. A late ACK that splits a run, or trimming that drops one, only shortens runs, so it leaves `maxSpan` high rather than wrong. Every event that can lengthen a run (a loss, or a removal that joins two) updates it.
 
 **`detect`** returns false at once while `maxSpan` ≤ duration. Otherwise it runs today's exact walk, which reports and trims as now, or recomputes `maxSpan` exactly. Walks that report nothing therefore need a stale bound (from a split or a trim) and a duration that then drops below it. Each one resets the bound, so they can't repeat back to back.
 
@@ -126,7 +128,7 @@ A packet's marking and send time are in its ledger slot already.
 - A late ACK that splits a run rebuilds the two halves' summaries by walking just that run. Late ACKs of lost packets are rare.
 - A clock regression (`h.regressed`) keeps today's always-walk behaviour, as the current shortcut does.
 
-**Verification:** a fuzz test drives random sends, losses, late ACKs, discards and durations through the summarised history and the current one side by side. It requires the same `detect` results and the same records left.
+**Verification:** a fuzz test drives random sends, losses, late ACKs, discards, `forget` removals (as rollbacks and rejections make them) and durations through the summarised history and the current one side by side. It requires the same `detect` results and the same records left.
 
 ## Validation
 
