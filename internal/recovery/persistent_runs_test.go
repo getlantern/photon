@@ -152,3 +152,24 @@ func BenchmarkPersistentDetectPinnedFront(b *testing.B) {
 		h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn - 10, Largest: pn - 2}}}, nil)
 	}
 }
+
+// BenchmarkLateACKLongRun recovers a run of 10,000 losses with one
+// cumulative late ACK, which visits them oldest first: each split must be
+// O(1), not a rescan of the rest of the run.
+func BenchmarkLateACKLongRun(b *testing.B) {
+	const n = 10000
+	at := time.Unix(100, 0)
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		h := &congestionHistory{capacity: 4 * n}
+		lost := make([]Packet, n)
+		for pn := range uint64(n) {
+			at = at.Add(time.Microsecond)
+			h.sent(Application, Packet{Number: pn, SentAt: at, AckEliciting: true, Bytes: 1200}, true)
+			lost[pn] = Packet{Number: pn}
+		}
+		h.lost(Application, lost)
+		b.StartTimer()
+		h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: n - 1}}}, nil)
+	}
+}

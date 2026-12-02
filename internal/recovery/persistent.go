@@ -98,9 +98,8 @@ func (h *congestionHistory) link(first, last *congestionRecord) {
 	}
 }
 
-// bounds returns the ends of the run e, a member, is in, walking to them
-// unless e is one already. Only rare events (a late ACK, an interior
-// removal) need it.
+// bounds returns the ends of the run e, a member, is in, by walking to them:
+// for rebuilding the summaries, not for keeping them.
 func bounds(e *congestionRecord) (first, last *congestionRecord) {
 	first, last = e, e
 	for member(first.prev) {
@@ -128,7 +127,21 @@ func (h *congestionHistory) join(e *congestionRecord) {
 // run: e stays as a barrier, so the records on either side become runs of
 // their own.
 func (h *congestionHistory) split(e *congestionRecord) {
-	first, last := bounds(e)
+	// An end's pointer names the other end, so only an interior record
+	// walks, and only back to the first: a cumulative late ACK recovers a
+	// run oldest first, each record then its run's first, so it splits in
+	// O(1) a record rather than rescanning what's left of the run.
+	var first, last *congestionRecord
+	switch {
+	case !member(e.prev):
+		first, last = e, e.run
+	case !member(e.next):
+		first, last = e.run, e
+	default:
+		for first = e; member(first.prev); first = first.prev {
+		}
+		last = first.run
+	}
 	if first != e {
 		h.link(first, e.prev)
 	}
