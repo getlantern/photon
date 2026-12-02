@@ -279,9 +279,21 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 	if !sent.RejectBatch(len(packets)) {
 		return false
 	}
+	requeueRejected(c, s, packets)
+	c.restoreIdleActivity(idleBefore, idleRevision)
+	if !c.fallBackToMinimumSize(now) {
+		e.Remove(c)
+	}
+	return true
+}
+
+// requeueRejected queues again the retransmittable frames of rejected
+// packets still in s's ledger of items, dropping DATAGRAM frames, and owes
+// again the ACKs they carried.
+func requeueRejected(c *Conn, s *numberSpace, packets []batchPacket) {
 	lost := make([]recovery.Packet, 0, len(packets))
 	for _, p := range packets {
-		if p.item != nil {
+		if p.item != nil && s.sent.get(p.number) == p.item {
 			lost = append(lost, recovery.Packet{Number: p.number})
 		}
 	}
@@ -295,8 +307,13 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 			c.restoreBundledACK(s, p.ackSent, p.ackGeneration)
 		}
 	}
-	c.restoreIdleActivity(idleBefore, idleRevision)
-	if app != nil {
+}
+
+// fallBackToMinimumSize drops the connection's only path to the minimum
+// size after a write too large for it, and validates the path there. It
+// reports false if validation can't start, and the connection must go.
+func (c *Conn) fallBackToMinimumSize(now time.Time) bool {
+	if app := c.batchPath(); app != nil {
 		app.resetMTU()
 		app.mtuNeedsValidation = true
 		app.mtu.upper = minimumQUICMTU
@@ -309,8 +326,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 	c.retirePathChallenges()
 	c.validation = pathValidation{}
 	if err := c.ValidatePath(); err != nil {
-		e.Remove(c)
-		return true
+		return false
 	}
 	c.armTimer(now)
 	return true

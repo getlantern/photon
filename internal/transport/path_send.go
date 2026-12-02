@@ -121,7 +121,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
-	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
+	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok && !c.probesHeld() {
 		// A due probe goes ahead of queued data, as quic-go's does, even in
 		// the scheduler's ordinary pass (allowMTU false) when the data is
 		// this path's own: waiting for an empty queue kept a busy path's
@@ -133,7 +133,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if haveQueued {
 		item = s.queue[0]
 		f = item.frame
-	} else if allowMTU && app.mtu != nil && !app.mtuBlackhole.confirming && (id == 0 || app.validation.state == PathValidated) {
+	} else if allowMTU && app.mtu != nil && !app.mtuBlackhole.confirming && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
 		var ok bool
 		mtuSize, ok = app.mtu.next()
 		if !ok {
@@ -152,6 +152,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		case wire.StreamFrame, wire.DatagramFrame:
 			return nil, nil
 		}
+	}
+	if f.Type() == 0x1a && c.probesHeld() {
+		return nil, nil // a path challenge waits for queued writes
 	}
 	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || f.Type() == 0x1a || f.Type() == 0x1b) {
 		return c.declineForBatch() // probes and responses are sent alone

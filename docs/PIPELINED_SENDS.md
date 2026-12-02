@@ -146,6 +146,17 @@ Linux GSO batches come first, since that's where the measured gap is. Two extens
 - single-packet writes on other platforms, macOS among them;
 - receive-side work such as decryption, if the receiver's owner turns out to be the next bottleneck.
 
+## As built (phase 2)
+
+The writer is `internal/transport/send_writer.go`, and the owner's side is `send_pipeline.go`. The build differs from the design above in four ways.
+
+- **Ordering is per connection, not per owner.** QUIC needs a connection's packets in order, not an owner's. So each connection counts its own entries queued or being written (`Conn.queuedWrites`), and while that count is nonzero its packets on that socket go through the queue. Other connections keep writing inline. An RPC connection on a busy server socket then doesn't wait behind another connection's bulk transfer. The drain barrier and backpressure follow suit:
+  - **Probes:** a connection with writes queued doesn't build a probe, and holding the probe holds its other packets too, so its queue drains.
+  - **A full queue:** a connection whose next packet would have to queue on a full writer is passed over by the scheduler.
+- **A migration commit doesn't wait for the connection's writes.** New batches already stop when a migration begins, since a migrating path doesn't batch. A completion that crosses the commit is caught by its generation: the path's network pointer, which a commit replaces. It settles its packets, and leaves the new network's MTU and ECN state alone.
+- **Successful completions don't wake the owner.** A success only lowers a count, so it waits for the owner's next wake. The owner is woken only for an error, a full queue with room again, or a connection's last outstanding entry, which a held probe waits for.
+- **Only GSO batches are offloaded, on Linux.** A single packet goes through the writer only to keep its order behind its connection's queued writes.
+
 ## Phases
 
 | Phase | Delivers | Verified by |
