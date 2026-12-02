@@ -1,6 +1,30 @@
 # Pipelined sends: design
 
-Status: proposal, for review before code. Written 2026-12-01.
+Status: **shelved after measurement.** Phase 1 is merged (#96). Phase 2 is built and tested on branch `pipelined-writer`, and isn't merged: it measured no gain (below). Written 2026-12-01.
+
+## Result
+
+On a c-4 droplet, three interleaved rounds of `main` against phase 2 put every row within noise:
+
+| Row | main | phase 2 |
+|---|---|---|
+| Bulk | 119–129 MB/s, 17.3–17.5 cpu-ns/B | 114–135 MB/s, 17.2–18.8 |
+| 100 connections | 121–177 MB/s, 21.4–23.1 | 163–174 MB/s, 21.4–23.3 |
+| RPC | 160–189 µs | 165–171 µs |
+
+**The premise was wrong.** The 24% of CPU in system calls quoted below was the whole process's, mostly the receiving side and its reader goroutine. A Bulk profile with each goroutine labelled (`pprof.SetGoroutineLabels`) shows the bottleneck is the sending owner, at about 0.9 of a core, but its time goes to the engine, not the kernel:
+
+| The sending owner, Bulk, CPU-seconds | |
+|---|---|
+| building packets | 1.9 |
+| processing ACKs and received packets | 1.1 |
+| stream writes and commands | 0.5 |
+| `sendmsg` written inline | 0.36 |
+| `sendmsg` in the writer | 0.51 |
+
+GSO had already made sends cheap, a system call per batch. So moving every `sendmsg` off the owner could save at most about 15% of its time, and many batches stayed inline anyway: a batch that drains its connection's queue isn't offloaded. The levers are the engine's own costs on the owner, packet building and ACK processing. The lesson for next time: profile per goroutine before designing around a goroutine bottleneck.
+
+The design below is kept for the record, and in case packet building gets cheap enough that `sendmsg` becomes the sender's main cost.
 
 ## Problem
 
