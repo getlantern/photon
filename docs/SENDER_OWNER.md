@@ -83,7 +83,8 @@ Each change keeps its behaviour and removes repeated work. Each is measured on t
 
 `Router.Sync` already skips when its snapshot matches: same local-ID owner, highest sequence and active count for each path. It still prunes forward routes and takes the multipath map lookups on every call.
 
-- **The change:** a connection-level revision, bumped wherever the snapshot's inputs change (local IDs issued or retired, paths added, replaced or abandoned). `nextBatchPacket` calls `Sync` only when the revision has moved since the last.
+- **The change:** a connection-level revision, bumped wherever the snapshot's inputs change: local IDs issued or retired, and paths added, replaced or abandoned.
+- **Where the gate goes:** inside `Router.Sync`, which returns before its routing work when the revision matches the route's. Each packet reaches `Sync` twice, before it joins a batch (`nextBatchPacket`) and again after it's built (`syncAt` → `ServerEndpoint.sync`, `endpoint.go:257`), so a gate in one caller would leave the other. The deferred reset-token sync keeps its own gate, the peer-ID generation (item 1), so it still runs after a packet's construction changes the peer IDs.
 - **The ordering rule is unchanged:** a packet advertising a new connection ID is built after the issue that bumped the revision, so the router still holds the ID first.
 - **Verification:** as in item 1, a test-only flag that runs the full comparison anyway and panics if it would have changed something.
 
@@ -94,6 +95,8 @@ Packet numbers in a number space only increase (gaps are skips), as in recovery'
 - **`numberSpace.sent`:** becomes a ring of `*sendItem` indexed by packet number, with nil for skipped or removed numbers.
 - **`untracked`:** becomes a sorted run of numbers, visited by the ACK's ranges instead of by ranging over the map. Numbers arrive in ascending order in practice: recovery declares packets lost oldest first and stops at the first one still in flight. An insert that keeps it sorted covers the case where they don't.
 - **Bound:** `reclaimSent`'s limit bounds the entries, not their span: one old entry can stay while newer ones come and go. As `packetLedger.add` does, a ring that would span more than its limit spills its oldest entries into an ascending slice, `old`. Lookups check `old` only for numbers below the ring. No mapping is dropped: an in-flight item keeps its entry until its ACK or loss settles it, as today.
+
+**Result:** shelved (branch `sent-ring`). It cut the sender's owner by 2.6% (3.42 → 3.33 s), but the scoreboard moved within its noise: Bulk +1.1% with overlapping runs, and RPC CPU +3% with identical allocations.
 
 ### 4. Keep ECN evidence in the ledger
 
