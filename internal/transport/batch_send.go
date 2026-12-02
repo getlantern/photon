@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/recovery"
 )
 
@@ -53,6 +54,17 @@ type batchConstraint struct {
 	segment  int
 	ecn      recovery.ECNMark
 	declined bool // the last request was declined for the batch
+	// fast is set when the batch opened on a connection whose further
+	// packets can skip the setup that can't change within the batch
+	// (docs/BATCH_BUILD.md, Phase 1). Every packet after the first, fast or
+	// not, then leaves the path's timer and statistics to the batch's
+	// close, which runs them once.
+	fast        bool
+	fastState   *pathCIDState
+	fastKeys    *packet.Keys
+	fastLocal   *localIDs
+	fastHighest uint64
+	fastActive  int
 }
 
 func (c *Conn) declineForBatch() ([]byte, error) {
@@ -167,6 +179,9 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 	if c.multipath != nil && (app == nil || app.migrating()) {
 		return nil, nil
 	}
+	if c.batch.fast && c.batchFastStill() {
+		return e.nextFastBatchPacket(c, app, now, storage)
+	}
 	e.refreshForwardPublication(c)
 	if e.networks[c] != nil {
 		// As the owner's nextRouted does: a packet may advertise connection
@@ -204,12 +219,19 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 // the batch. It returns the batch, each packet's rollback description, and
 // the error that ended it, if the connection failed building a packet: only
 // then may storage have been overwritten without a packet to show for it.
-func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch []byte, packets []batchPacket, now time.Time) ([]byte, []batchPacket, error) {
+func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch []byte, packets []batchPacket, now time.Time) (_ []byte, _ []batchPacket, err error) {
 	c, segment := first.Conn, len(first.Data)
 	batch = append(batch, first.Data...)
 	packets = append(packets, c.lastBatchPacket())
 	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN}
-	defer func() { c.batch = batchConstraint{} }()
+	e.openFastBatch(c)
+	defer func() {
+		// What fast packets skipped runs once, after the last of them.
+		if closeErr := e.closeFastBatch(c, now); closeErr != nil && err == nil {
+			err = closeErr
+		}
+		c.batch = batchConstraint{}
+	}()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
 		data, err := e.nextBatchPacket(c, first, now, storage)
 		if err != nil {

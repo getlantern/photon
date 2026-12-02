@@ -187,6 +187,11 @@ func (r *Sent) DeliveredBytes() uint64 { return r.rate.delivered }
 // packets sent now are marked so their samples are known to understate it.
 func (r *Sent) AppLimited() bool { return r.rate.appLimitedUntil != 0 }
 
+// AppLimitedUntil is the delivered count that ends the app-limited phase,
+// or zero if none: each MarkAppLimited sets it from the delivered and
+// in-flight bytes then.
+func (r *Sent) AppLimitedUntil() uint64 { return r.rate.appLimitedUntil }
+
 // MarkAppLimited records that the sender has nothing more to send although
 // the window has room. Samples from packets sent until the data now in flight
 // is delivered are marked application limited.
