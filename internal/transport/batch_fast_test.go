@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -200,4 +201,66 @@ func TestFastBatchMatchesFullChain(t *testing.T) {
 	t.Run("update", func(t *testing.T) { compareFastAndFull(t, 4, 12*1400, func(*Conn) {}) })
 	t.Run("refused", func(t *testing.T) { compareFastAndFull(t, 4, 12*1400, refused) })
 	t.Run("dry", func(t *testing.T) { compareFastAndFull(t, 1<<20, dryPayload(t), func(*Conn) {}) })
+}
+
+// A batch takes the fast path only when nothing its packets skip could act.
+// Each case starts from a connection that qualifies, changes one thing, and
+// checks the decision openFastBatch makes as the batch opens. While a
+// server's NEW_TOKEN is pending, or it isn't announced yet, every packet
+// keeps the full chain and its per-packet syncAt, so a token issued once a
+// packet frees queue room lands where it does without the fast path.
+func TestFastBatchEligibility(t *testing.T) {
+	codec, err := token.NewAddressTokens([32]byte{7}, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := func(announced, issued bool) func(*Conn, *ServerEndpoint) {
+		return func(c *Conn, e *ServerEndpoint) {
+			c.config.Server, c.config.AddressTokens, c.addressTokenIssued = true, codec, issued
+			if announced {
+				e.announced[c] = true
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Conn, *ServerEndpoint)
+		fast   bool
+	}{
+		{"qualifies", func(*Conn, *ServerEndpoint) {}, true},
+		{"server, token issued", server(true, true), true},
+		{"server, NEW_TOKEN pending", server(true, false), false},
+		{"server, not announced", server(false, true), false},
+		{"peer ID reserved for a migration", func(c *Conn, _ *ServerEndpoint) { c.multipath.paths[0].peer.reserved = true }, false},
+		{"local migration under way", func(c *Conn, _ *ServerEndpoint) { c.batchPath().localMigration = &migrationCandidate{} }, false},
+		{"forward-publication handoff", func(_ *Conn, e *ServerEndpoint) { e.router.handoff = &packetHandoff{} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, e := fastBatchPair(t, 1<<20)
+			if e.announced == nil {
+				e.announced = make(map[*Conn]bool)
+			}
+			tc.change(c, e)
+			c.batch = batchConstraint{open: true}
+			e.openFastBatch(c)
+			fast := c.batch.fast
+			c.batch = batchConstraint{}
+			e.router.handoff = nil
+			if fast != tc.fast {
+				t.Fatal("fast path", fast, "want", tc.fast)
+			}
+		})
+	}
+	// Once fast, a packet at 3/4 of the keys' limit leaves it.
+	c, _, e := fastBatchPair(t, 1)
+	c.batch = batchConstraint{open: true}
+	e.openFastBatch(c)
+	defer func() { c.batch = batchConstraint{} }()
+	if !c.batch.fast || !c.batchFastStill() {
+		t.Fatal("setup: one packet below the threshold should be fast")
+	}
+	c.sealed[applicationSpace]++
+	if c.batchFastStill() {
+		t.Fatal("still fast at the key-update threshold")
+	}
 }
