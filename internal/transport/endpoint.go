@@ -299,6 +299,9 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			e.Remove(c)
 			continue
 		}
+		if c.writeHeld() {
+			continue // its next packet must queue, and the queue is full
+		}
 		if c.pendingWrite != nil {
 			pending := c.pendingWrite
 			completed, result, ready := pending.poll()

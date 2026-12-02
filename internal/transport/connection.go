@@ -287,6 +287,12 @@ type Conn struct {
 	// received is the storage the path engine's receive path decodes each
 	// packet into; see decodeMultipathPacketECN.
 	received receivedPathStorage
+	// queuedWrites counts this connection's entries in its socket writer
+	// (writeQueue), queued or being written and not yet settled. While any
+	// are, its later packets on that socket queue too, keeping their order,
+	// and it builds no probe (send_pipeline.go).
+	queuedWrites int
+	writeQueue   *socketWriter
 	// lastBaseACK records whether the last base-path packet carried a bundled
 	// ACK, and lastBaseACKSent the key-phase ackSent before it, so a write
 	// rejection that requeues the packet's data can restore both.
@@ -1472,7 +1478,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			}
 			f = ack
 		} else if space == applicationSpace && c.baseMTUChallenge != nil {
-			f = *c.baseMTUChallenge
+			f = *c.baseMTUChallenge // held below while writes are queued
 		} else if haveQueued {
 			item = s.queue[0]
 			f = item.frame
@@ -1484,6 +1490,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			case wire.StreamFrame, wire.DatagramFrame:
 				continue
 			}
+		}
+		if _, challenge := f.(wire.PathChallengeFrame); challenge && c.probesHeld() {
+			return nil, nil // a path challenge waits for queued writes
 		}
 		if c.batch.open {
 			switch f.(type) {
