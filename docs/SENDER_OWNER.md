@@ -24,12 +24,12 @@ Throughput times CPU per byte gives the cores each keeps busy: about **2.2 of 4*
 
 The rest of the pipeline waits on the sender's owner, so throughput is one over its time per packet: about **7.7 µs** per data packet here.
 
-quic-go builds and seals packets on one goroutine per connection too. It isn't overlapping anything photon doesn't. Its per-packet path is shorter.
+quic-go also builds and seals each connection's packets on one goroutine, its run loop. It does overlap more than photon: its send queue (`sendQueue.Run`, `send_queue.go`) writes them with `sendmsg` on a goroutine of its own. But an equivalent writer for photon took `sendmsg` off the owner and gave no gain (below). The measured difference is the length of the per-packet path on the goroutine that builds packets.
 
 ### Ruled out
 
 - **Draining before acting.** quic-go's run loop handles everything queued before it sends, so its per-event costs spread over bigger batches under load. Raising photon's receive burst (`maxReceiveBurst`) from 16 to 256 gave only −2.3% CPU per byte in Bulk and −1.6% for 100 connections.
-- **Offloading the system calls.** A writer goroutine (docs/PIPELINED_SENDS.md) took `sendmsg` off the owner and gave no gain. Moving more work off the owner is left until the owner's own path is shorter (below).
+- **Offloading the system calls, as quic-go's send queue does.** A writer goroutine (docs/PIPELINED_SENDS.md) took `sendmsg` off the owner and gave no gain. Moving more work off the owner is left until the owner's own path is shorter (below).
 - **Earlier experiments:** more congestion window, NewReno, and larger receive batches (docs/LINUX_IO.md).
 
 ### Where the sender's owner spends its time
@@ -71,7 +71,13 @@ Each change keeps its behaviour and removes repeated work. Each is measured on t
 - A one-path connection remembers the index, peer IDs and generation it last synced from, and `resetTokenIndex.sync` returns at once when they match.
 - **Verification:** tests set `verifyResetSync`, which runs the skipped scan anyway and panics if the tokens differ. So the whole transport suite checks that no change misses the generation.
 
-It showed no gain in Docker, whose run-to-run noise (±7–10%) is larger than the 5% it can save. The droplet is the test.
+**Result** (#107): on its own it saved nothing. Every packet sent wrote the current peer ID back with `used` set, bumping the generation, so the skip missed on 44% of syncs. Writing the ID only on its first use fixed that: the skip now hits on all but a handful.
+
+**Droplet:**
+- Bulk +3.5%;
+- 100 connections −4.8% CPU;
+- RPC −3.9% latency;
+- the owner's CPU −4.8%.
 
 ### 2. Gate `Router.Sync` on a revision
 
@@ -87,23 +93,40 @@ Packet numbers in a number space only increase (gaps are skips), as in recovery'
 
 - **`numberSpace.sent`:** becomes a ring of `*sendItem` indexed by packet number, with nil for skipped or removed numbers.
 - **`untracked`:** becomes a sorted run of numbers, visited by the ACK's ranges instead of by ranging over the map. Numbers arrive in ascending order in practice: recovery declares packets lost oldest first and stops at the first one still in flight. An insert that keeps it sorted covers the case where they don't.
-- **Bound:** the ring's span is bounded as the ledger's is, so a long-lost packet that holds its slot is evicted by the existing history limits rather than letting the ring grow.
+- **Bound:** `reclaimSent`'s limit bounds the entries, not their span: one old entry can stay while newer ones come and go. As `packetLedger.add` does, a ring that would span more than its limit spills its oldest entries into an ascending slice, `old`. Lookups check `old` only for numbers below the ring. No mapping is dropped: an in-flight item keeps its entry until its ACK or loss settles it, as today.
 
 ### 4. Keep ECN evidence in the ledger
 
 A packet's marking and send time are in its ledger slot already.
 
-- **`ecnPending`:** keeps only packets that left the ledger without an ACK: those declared lost, and evicted pure ACKs. Those are the ones whose late ACKs it exists for, and the existing reclaim rules apply to them unchanged.
+- **`ecnPending`:** holds the evidence of every marked packet that isn't in the ledger, as it does now for all of them. A packet's evidence moves in when it leaves the ledger without an ACK:
+  - declared lost;
+  - evicted as a pure ACK;
+  - removed by `ResetForPathChange`, with `currentPath` false as today.
+
+  It goes straight in for a marked packet never put in the ledger: a pure ACK sent while the ledger was full. The existing reclaim rules apply unchanged. `TestECNSentMigrationCumulativeFeedback` and the reclaim tests cover these paths.
 - **The common path (sent, then acknowledged):** touches no map.
 - **`CanMarkECN`:** counts the ledger's marked packets plus the map's.
 
-### 5. Settle closed loss runs
+### 5. Summarise loss runs instead of walking them
 
-A run of lost records followed by an acknowledged one can't grow. Its span can't widen afterwards either: a late ACK can only split it.
+**`detect`'s answer, and its trimming, stay exactly as now.** That includes `TestPersistentDurationAndEndpoints`: a run that wasn't reportable becomes so when the duration (three PTOs, from the current RTT) shrinks. The change is how often the walk runs.
 
-- **`detect`:** evaluates the runs that contain this event's newly lost packets, walking each from its records to its barriers, instead of walking the history. Its trimming of a reported run is unchanged.
-- **Semantics:** a run that wasn't reportable when its packets were declared lost isn't re-examined later. That's the RFC 9002 §7.6.2 evaluation: at loss declaration, against the duration then.
-- **Cost:** what this event declared lost, not the history's length.
+**Run summaries.** A run is a maximal stretch of lost records between today's barriers: an unresolved or acknowledged record, or one sent before RTT was sampled. Each run keeps, on its first and last records:
+- links to each other;
+- the earliest and latest send times of its sampled, ack-eliciting records.
+
+**Merging.** When `lost` marks a record, its neighbours' summaries give the runs on either side in O(1). Merging them is constant work, so declaring losses one at a time costs O(1) each, never a re-walk of the run they extend.
+
+**An upper bound on any run's span.** `maxSpan` is raised whenever a merge produces a longer run. A late ACK that splits a run, or trimming that drops one, only shortens runs, so it leaves `maxSpan` high rather than wrong.
+
+**`detect`** returns false at once while `maxSpan` ≤ duration. Otherwise it runs today's exact walk, which reports and trims as now, or recomputes `maxSpan` exactly. Walks that report nothing therefore need a stale bound (from a split or a trim) and a duration that then drops below it. Each one resets the bound, so they can't repeat back to back.
+
+**Fallbacks:**
+- A late ACK that splits a run rebuilds the two halves' summaries by walking just that run. Late ACKs of lost packets are rare.
+- A clock regression (`h.regressed`) keeps today's always-walk behaviour, as the current shortcut does.
+
+**Verification:** a fuzz test drives random sends, losses, late ACKs, discards and durations through the summarised history and the current one side by side. It requires the same `detect` results and the same records left.
 
 ## Validation
 
