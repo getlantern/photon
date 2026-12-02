@@ -93,7 +93,7 @@ The bypass is unsafe in general. It's run only on the Bulk benchmark, where none
 - recording.
 
 It skips the gates the context covers. Any of these ends the batch, so the next packet takes the full path:
-- **Keys:** a key update, or a packet count reaching the keys' limit. The context holds the remaining budget and counts down.
+- **Keys:** a key update, or the packet count reaching `updateKeysBeforeLimit`'s threshold: three-quarters of the keys' limit (`keyphase.go`), not the limit itself. At that threshold it starts a key update, and it can queue a rate-limited PING when an ACK is needed. The context holds the packets left before the threshold and counts down. A batch never crosses it, and every packet at or above it takes the full path, so the update and PING checks still run.
 - **Frames:** any frame that isn't plain data. Path-affine frames (`0x1a`, `0x1b`, MTU probes, PATH_RESPONSE) already end a batch.
 - **Connection IDs:** a packet carrying NEW_CONNECTION_ID or PATH_NEW_CONNECTION_ID. The router must hold the ID before the packet leaves, so that packet runs `Router.Sync` itself, as today.
 - **Anything else that only a lone packet's path handles:** closing, draining, migration, a pending write, or loss of confirmation. These can't happen within a batch: the batch is built in one owner call, with no input or commands in between. The context asserts this in tests rather than checking per packet.
@@ -108,7 +108,9 @@ It skips the gates the context covers. Any of these ends the batch, so the next 
 
 `recovery.OnSent` runs per packet (0.44 s, of which `congestionHistory.sent` is 0.13 s and map work 0.08 s). An `OnSentRun` taking a batch's packets, all consecutive in one space with one ECN marking, could:
 - append them to the ledger and history as a run;
-- update ECN counts and delivery-rate stamps once.
+- add the run's ECN counts once: they're sums, so aggregating them is exact.
+
+It can't share anything packet-specific. `deliveryRate.stamp` records each packet's own bytes in flight, which grow with every packet sent, and its own send time and delivery state. So `OnSentRun` still stamps each packet in order, as consecutive `OnSent` calls would. The test for it is a differential one: for random runs, it requires the same ledger, history, ECN state, bytes in flight and per-packet stamps as ordered `OnSent` calls.
 
 This only starts if Phase 1 lands and the profile still shows recording as a top item.
 
