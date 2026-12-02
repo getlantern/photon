@@ -11,7 +11,11 @@ type transmissionID struct {
 	number uint64
 }
 type congestionRecord struct {
-	prev, next         *congestionRecord
+	prev, next *congestionRecord
+	// run, on the first and last records of a run of losses (member
+	// records, below), is the run's other end; a lone member's is itself.
+	// It's stale on a run's interior records, which nothing reads.
+	run                *congestionRecord
 	id                 transmissionID
 	sent               time.Time
 	eliciting, sampled bool
@@ -71,6 +75,104 @@ type congestionHistory struct {
 	// backwards (regressed), which the scan's barriers handle.
 	newestLost, lastSent time.Time
 	regressed            bool
+	// maxSpan bounds every run's span from above: the time from its first
+	// record's send to its last's, which is no less than the span between
+	// the ack-eliciting records detect measures. A run lengthens only when
+	// a record joins it (lost) or a barrier between two runs leaves the
+	// history (forget), and both raise maxSpan; a late ACK splitting a run
+	// or a trim shortening one leaves it high, never wrong. detect's walk
+	// resets it to the exact maximum.
+	maxSpan time.Duration
+}
+
+// member reports whether e is in a run of losses: lost, with an RTT sample
+// behind it. Anything else in the history is a barrier between runs, as
+// detect's walk treats it.
+func member(e *congestionRecord) bool { return e != nil && e.state == 1 && e.sampled }
+
+// link makes first and last a run's ends and raises maxSpan to its span.
+func (h *congestionHistory) link(first, last *congestionRecord) {
+	first.run, last.run = last, first
+	if span := last.sent.Sub(first.sent); span > h.maxSpan {
+		h.maxSpan = span
+	}
+}
+
+// bounds returns the ends of the run e, a member, is in, by walking to them:
+// for rebuilding the summaries, not for keeping them.
+func bounds(e *congestionRecord) (first, last *congestionRecord) {
+	first, last = e, e
+	for member(first.prev) {
+		first = first.prev
+	}
+	for member(last.next) {
+		last = last.next
+	}
+	return first, last
+}
+
+// join merges e, which just became a member, with the runs on either side.
+func (h *congestionHistory) join(e *congestionRecord) {
+	first, last := e, e
+	if member(e.prev) {
+		first = e.prev.run
+	}
+	if member(e.next) {
+		last = e.next.run
+	}
+	h.link(first, last)
+}
+
+// split takes e, a member about to stop being one (a late ACK), out of its
+// run: e stays as a barrier, so the records on either side become runs of
+// their own.
+func (h *congestionHistory) split(e *congestionRecord) {
+	// An end's pointer names the other end, so only an interior record
+	// walks, and only back to the first: a cumulative late ACK recovers a
+	// run oldest first, each record then its run's first, so it splits in
+	// O(1) a record rather than rescanning what's left of the run.
+	var first, last *congestionRecord
+	switch {
+	case !member(e.prev):
+		first, last = e, e.run
+	case !member(e.next):
+		first, last = e.run, e
+	default:
+		for first = e; member(first.prev); first = first.prev {
+		}
+		last = first.run
+	}
+	if first != e {
+		h.link(first, e.prev)
+	}
+	if last != e {
+		h.link(e.next, last)
+	}
+}
+
+// excise takes e, a member leaving the history, out of its run. Its
+// neighbours become adjacent, so the run stays whole: only an end moving
+// inward changes it, and an end's run pointer names the other end.
+func (h *congestionHistory) excise(e *congestionRecord) {
+	isFirst, isLast := !member(e.prev), !member(e.next)
+	switch {
+	case isFirst && isLast:
+	case isFirst:
+		h.link(e.next, e.run)
+	case isLast:
+		h.link(e.run, e.prev)
+	}
+}
+
+// rebuild recomputes every run's ends and maxSpan from scratch.
+func (h *congestionHistory) rebuild() {
+	h.maxSpan = 0
+	for e := h.order.Front(); e != nil; e = e.Next() {
+		if member(e) && !member(e.prev) {
+			_, last := bounds(e)
+			h.link(e, last)
+		}
+	}
 }
 
 // lookup returns id's record, or nil.
@@ -84,8 +186,17 @@ func (h *congestionHistory) forget(e *congestionRecord) {
 	if e.state == 1 {
 		h.lostSet[e.id.space].remove(e.id.number)
 	}
+	prev, next := e.prev, e.next
+	wasMember := member(e)
+	if wasMember {
+		h.excise(e)
+	}
 	h.index[e.id.space].remove(e.id.number)
 	h.order.Remove(e)
+	// A barrier leaving from between two runs joins them.
+	if !wasMember && member(prev) && member(next) {
+		h.link(prev.run, next.run)
+	}
 }
 
 func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
@@ -141,6 +252,9 @@ func (h *congestionHistory) ack(space Space, f wire.AckFrame, acked []Packet) (r
 		if e := h.index[space].get(pn); e != nil && e.state == 1 {
 			recoveredPackets++
 			recoveredBytes += uint64(e.bytes)
+			if member(e) {
+				h.split(e)
+			}
 			e.state = 2
 		}
 		return true
@@ -164,6 +278,7 @@ func (h *congestionHistory) discard(space Space) {
 			e.state = 2
 		}
 	}
+	h.rebuild()
 }
 func (h *congestionHistory) lost(space Space, packets []Packet) {
 	for _, p := range packets {
@@ -172,6 +287,9 @@ func (h *congestionHistory) lost(space Space, packets []Packet) {
 			h.lostSet[space].add(p.Number)
 			if e.sent.After(h.newestLost) {
 				h.newestLost = e.sent
+			}
+			if member(e) {
+				h.join(e)
 			}
 		}
 	}
@@ -186,10 +304,22 @@ func (h *congestionHistory) detect(duration time.Duration) bool {
 	if front := h.order.Front(); front == nil || (!h.regressed && h.newestLost.Sub(front.sent) <= duration) {
 		return false
 	}
+	// No run spans longer than maxSpan, so none can be reported: this
+	// skips the walk when an old lost record pins the history's front,
+	// which made the shortcut above fail on every later loss and the walk
+	// cover up to the history's bound, six times the ledger's.
+	if !h.regressed && h.maxSpan <= duration {
+		return false
+	}
 	var first, previous time.Time
 	var through *congestionRecord
+	h.maxSpan = 0
 	for e := h.order.Front(); e != nil; e = e.Next() {
 		p := e
+		if member(e) && !member(e.prev) {
+			_, last := bounds(e)
+			h.link(e, last)
+		}
 		// Unresolved packets and local clock regressions are conservative barriers.
 		if p.state != 1 || !p.sampled || (!previous.IsZero() && p.sent.Before(previous)) {
 			first = time.Time{}
