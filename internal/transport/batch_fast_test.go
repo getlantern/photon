@@ -60,8 +60,11 @@ type batchOutcome struct {
 func compareFastAndFull(t *testing.T, short uint64, setup func(c *Conn)) {
 	t.Helper()
 	run := func(disable bool) batchOutcome {
-		disableBatchFast = disable
-		defer func() { disableBatchFast = false }()
+		// Verification would run the skipped setup for every fast packet,
+		// so the fast run wouldn't be the production fast path: turn it off
+		// here, as the full run doesn't use it anyway.
+		disableBatchFast, verifyBatchFast = disable, false
+		defer func() { disableBatchFast, verifyBatchFast = false, true }()
 		c, e := fastBatchPair(t, short)
 		setup(c)
 		_, batch, packets := openBatch(t, e, 64, time.Unix(101, 0))
