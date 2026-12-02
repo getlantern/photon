@@ -109,7 +109,8 @@ A packet's marking and send time are in its ledger slot already.
 
   It goes straight in for a marked packet never put in the ledger: a pure ACK sent while the ledger was full. The existing reclaim rules apply unchanged. `TestECNSentMigrationCumulativeFeedback` and the reclaim tests cover these paths.
 - **The common path (sent, then acknowledged):** touches no map.
-- **`CanMarkECN`:** counts the ledger's marked packets plus the map's.
+- **One way in:** every reader and writer of evidence goes through accessors on `packetSpace` (get, put, delete, count, iterate), which check the packet's ledger slot and then the map. That covers `ackECN`, `RejectECNMarking` (whose latest packet is normally still in the ledger, so it must clear the slot's marking), `reclaimECN`, the batch rollback and `ResetForPathChange`'s carry-over. Callers keep today's logic.
+- **Capacity:** `CanMarkECN` and `reclaimECN`'s scan threshold both use the combined count, ledger slots plus map. Otherwise, with capacity 2, one marked packet in flight and one lost would block marking while reclaim, seeing one map entry, never scanned.
 
 ### 5. Summarise loss runs instead of walking them
 
