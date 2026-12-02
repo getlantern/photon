@@ -86,6 +86,7 @@ The bypass is unsafe in general. It's run only on the Bulk benchmark, where none
 
 **Each further packet calls a batch-only builder, `nextBatchedPacket`.** It keeps the per-packet work that can change between packets, as quic-go's loop does:
 - the congestion and pacing check;
+- the admission and capacity checks, before anything commits: amplification credit (`budget.CanSend`), the transport ledger's room (`reclaimSent`), and recovery's capacity (`CanTrack`/`CanRecord`, outstanding packets). Earlier packets in the batch use these up with no owner event in between (`path_send.go`), so they aren't batch-invariant;
 - ECN marking (already a batch constraint);
 - the packet-number skip (already ends a batch);
 - queue selection and frame building;
@@ -98,11 +99,17 @@ It skips the gates the context covers. Any of these ends the batch, so the next 
 - **Connection IDs:** a packet carrying NEW_CONNECTION_ID or PATH_NEW_CONNECTION_ID. The router must hold the ID before the packet leaves, so that packet runs `Router.Sync` itself, as today.
 - **Anything else that only a lone packet's path handles:** closing, draining, migration, a pending write, or loss of confirmation. These can't happen within a batch: the batch is built in one owner call, with no input or commands in between. The context asserts this in tests rather than checking per packet.
 
-**Once per batch:** `Router.Sync`/`syncAt`, the path timer's `arm`, and `publishStatistics` run when the batch closes, against the state after its last packet. Every packet still has its own `recordSent`, so recovery is unchanged.
+**Once per batch:** `Router.Sync`, the path timer's `arm` and `publishStatistics` run when the batch closes, against the state after its last packet. Every packet still has its own `recordSent`, so recovery is unchanged.
+
+**Not deferred: `syncAt`'s NEW_TOKEN retry.** `ServerEndpoint.syncAt` does more than routing: it retries NEW_TOKEN issuance after an earlier `ErrSendBuffer` (`endpoint.go`). A packet mid-batch can free the queued bytes that let the retry succeed: sending DATAGRAM frames releases `queuedBytes`. The retry then queues a control frame that later packets in the batch would see. So while a token issuance is pending, each packet keeps its per-packet `syncAt`, as today. Only the routing part of the sync is deferred, and only when nothing is pending.
 
 **Verification:**
 - A test-only mode builds each batched packet both ways: through `nextBatchedPacket`, and through the full chain on a copy taken before it. It requires identical bytes and identical recovery and stream state. This follows the `verifyResetSync`/`verifyPathZero` pattern, run across the transport suite.
-- The existing batch tests (`TestBatchKeys`, the rejection and ECN tests) cover the boundaries.
+- **New batch-specific tests,** since nothing existing covers these boundaries in a batch. `TestBatchKeys` checks segment sizes, packet and byte limits and numbering, not keys. The key-update and PING tests (`key_update_ping_test.go`) send single packets. The new tests:
+  - a batch that reaches the early key-update threshold, which must end there and start the update on the next packet;
+  - a refused update at the threshold, which must still queue the rate-limited PING when an ACK is needed;
+  - batches that run out of amplification credit, transport-ledger room and recovery capacity part way;
+  - a batch while NEW_TOKEN issuance is pending, whose retry must land at the same packet as the full path's.
 
 ### Phase 2: record a batch at once
 
