@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"testing"
@@ -155,5 +156,33 @@ func TestRouterSyncDetectsReplacementAtSameCIDCount(t *testing.T) {
 	}
 	if r.ids[string(replacement[0].ConnectionID)] != c {
 		t.Fatal("unchanged sync lost route")
+	}
+}
+
+// routingDCID's short-header slice is exactly the connection ID the full
+// parser gives, and it fails exactly where the parser does, for every
+// connection-ID length and packet length, with the QUIC bit set or clear.
+func TestRoutingDCIDMatchesParser(t *testing.T) {
+	for cidLength := -1; cidLength <= 21; cidLength++ {
+		for size := 0; size <= 24; size++ {
+			for _, first := range []byte{0x40, 0x00, 0x5f} {
+				data := make([]byte, size)
+				for i := range data {
+					data[i] = byte(i + 1)
+				}
+				if size > 0 {
+					data[0] = first
+				}
+				h, err := wire.ParseHeaderWithQUICBit(data, cidLength, true)
+				wantParsed := err == nil || errors.Is(err, wire.ErrVersion)
+				dcid, parsed, emptyLong := routingDCID(data, cidLength)
+				if parsed != wantParsed || emptyLong || parsed && !bytes.Equal(dcid, h.DCID) || parsed && len(dcid) != len(h.DCID) {
+					t.Fatalf("cid %d size %d first %#x: dcid %x parsed %t, want %x %t", cidLength, size, first, dcid, parsed, h.DCID, wantParsed)
+				}
+				if parsed && len(dcid) > 0 && &dcid[0] != &h.DCID[0] {
+					t.Fatal("the connection ID isn't the packet's own bytes")
+				}
+			}
+		}
 	}
 }
