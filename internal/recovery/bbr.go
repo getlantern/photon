@@ -992,22 +992,24 @@ func (b *BBR) bdpMultiple(gain float64) uint64 {
 	return uint64(gain * float64(b.bdp))
 }
 
-// bbrOffloadQuanta is the offload budget in send quanta. The draft's
-// BBR.offload_budget is three, for what a kernel holds in its TSO and qdisc
-// queues. photon holds more before a packet reaches the kernel: the GSO batch
-// being built, and up to eight more queued on the socket writer (transport's
-// writeQueueDepth, docs/PIPELINED_SENDS.md). Counted as in flight but not yet
-// sent, they used to fill a window sized from the minimum RTT.
-const bbrOffloadQuanta = 9
+// bbrOffloadQuanta is the offload budget in send quanta: the draft's
+// BBR.offload_budget, three, for what the host holds before a packet leaves
+// it. photon held one, so the GSO batch being built, and the batches queued
+// on the socket writer (transport's writeQueueDepth, docs/PIPELINED_SENDS.md),
+// counted as in flight but not yet sent, filled a window sized from the
+// minimum RTT. Three, not one per batch the writer can hold: a larger floor
+// can outgrow what a peer can buffer. Nine reached 576 KB on loopback, past a
+// receive buffer capped at the system maximum (416 KB in a container), and
+// the burst losses that followed cost more than the window gained.
+const bbrOffloadQuanta = 3
 
-// offloadBudget is nine milliseconds at the pacing rate, from two packets to
-// nine 64 KB quanta. The multiple applies to the rate, not to the quantum's
-// two-packet floor: on a slow link, nine floors would be eighteen packets,
-// many milliseconds of queue at a bottleneck that the host itself never
-// holds. The budget only sets the window where it exceeds twice the
-// bandwidth-delay product. With the pacing rate near the bandwidth, that is
-// on paths with a minimum RTT under about 4.5 ms, where time inside the host
-// dominates.
+// offloadBudget is three milliseconds at the pacing rate, from two packets to
+// three 64 KB quanta. The multiple applies to the rate, not to the quantum's
+// two-packet floor: on a slow link, three floors would be six packets, queue
+// at a bottleneck that the host itself never holds. The budget only sets the
+// window where it exceeds twice the bandwidth-delay product. With the pacing
+// rate near the bandwidth, that is on paths with a minimum RTT under about
+// 1.5 ms, where time inside the host dominates.
 func (b *BBR) offloadBudget() uint64 {
 	return min(max(uint64(bbrOffloadQuanta*b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), bbrOffloadQuanta*64*1024)
 }
