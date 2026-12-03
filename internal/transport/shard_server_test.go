@@ -132,8 +132,8 @@ func TestShardedServerSharesStateAndClosesTogether(t *testing.T) {
 		if e.runtime != shard || e.shard == nil || e.shard.index != i || shard.shardIndex != i {
 			t.Fatal("shard identity not linked", i)
 		}
-		if cap(shard.packets) != shardPacketQueue {
-			t.Fatal("shard receive queue not deepened", i, cap(shard.packets))
+		if shard.packets.capacity() != shardPacketQueue {
+			t.Fatal("shard receive queue not deepened", i, shard.packets.capacity())
 		}
 		if e.router.limits != first.router.limits || e.accepts != s.accepts || shard.accepts != s.accepts {
 			t.Fatal("shard does not share the listener's limits and accept queue", i)

@@ -122,7 +122,7 @@ func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.Retry
 		// routes to is full, so a deeper queue per shard keeps one busy shard
 		// from stalling the rest as often. Nothing has started, so replacing
 		// the queue races no one.
-		s.packets = make(chan receivedUDP, shardPacketQueue)
+		s.packets = newReceiveQueue(shardPacketQueue)
 		servers[i] = s
 	}
 	// Nothing runs yet, so linking cannot race any owner.
