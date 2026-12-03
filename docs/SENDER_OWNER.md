@@ -171,7 +171,7 @@ That doesn't rule out some cross-core cache traffic. An aggregate IPC can hide c
 - **Handoff and scheduling.**
 - **Extra receive-side work.**
 
-With the writer and #112 together, the sending owner is no longer saturated (82%) and the process keeps only 2.4 of 4 cores busy, yet throughput matched `main`.
+With the writer and #112 together, the sending owner is no longer saturated (82%) and the process keeps only 2.4 of 4 cores busy, yet throughput matched `main`. A fourth try, after #113 stopped the kernel's drops, gained 7.6% on Bulk and shipped (docs/PIPELINED_SENDS.md, "Results").
 
 ### What limits it then
 

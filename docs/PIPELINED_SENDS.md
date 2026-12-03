@@ -1,6 +1,6 @@
 # Pipelined sends: design
 
-Status: proposal, for review before code. Written 2026-12-01.
+Status: phases 1 and 2 built; see "As built" and its results. Written 2026-12-01.
 
 ## Problem
 
@@ -156,6 +156,25 @@ The writer is `internal/transport/send_writer.go`, and the owner's side is `send
 - **A migration commit doesn't wait for the connection's writes.** New batches already stop when a migration begins, since a migrating path doesn't batch. A completion that crosses the commit is caught by its generation: the path's network pointer, which a commit replaces. It settles its packets, and leaves the new network's MTU and ECN state alone.
 - **Successful completions don't wake the owner.** A success only lowers a count, so it waits for the owner's next wake. The owner is woken only for an error, a full queue with room again, or a connection's last outstanding entry, which a held probe waits for.
 - **Only GSO batches are offloaded, on Linux.** A single packet goes through the writer only to keep its order behind its connection's queued writes.
+
+### Results (2026-12-03)
+
+The first three tries showed no gain. All three ran before #113, when the kernel dropped 0.7% of Bulk's datagrams for want of a receive buffer, and before #112 removed a queue rescan the writer made worse. Since then, traces show the sending owner 98–100% busy during Bulk once its syscall time is counted, a quarter of it in `sendmsg` (docs/HANDOFFS.md, "Results and findings").
+
+DigitalOcean c-4 droplet, five interleaved rounds of the scoreboard; medians, ratios to quic-go on the same droplet:
+
+| | `main` | the writer |
+|---|---|---|
+| Bulk | 230 MB/s (0.56×) | **248 MB/s (0.60×), +7.6%** |
+| Bulk, CPU per byte | 10.40 ns | 10.62 ns, +2% |
+| 100 connections | 269 MB/s | **285 MB/s, +5.8%** |
+| 100 connections, CPU per byte | 13.41 ns | 13.49 ns |
+
+**RPC** never reaches the writer: its 1 KB messages are single packets. Twelve interleaved rounds put it 0.9% slower (145.4 µs against 144.1, median), and 0.8% more CPU per RPC. It was slower in 10 of the 12 pairs. The new per-packet checks are a few branches, so part of that may be code layout.
+
+**The owner is no longer saturated.** In a 4-P trace the sending owner falls from 98% busy to 84%, and the writer runs 26%. Throughput doesn't rise in proportion: the limit moves to BBR's window over a round trip one hand-off longer, and with a larger window (NewReno) to the receive side, whose owner blocks on its streams' mutex against the application's reads. That's the next limit.
+
+The success line in the table below (more than 3 cores busy, Bulk +25%) isn't met. The writer stays for the gain it does give.
 
 ## Phases
 
