@@ -151,6 +151,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		}
 		f = wire.PingFrame{}
 	} else {
+		stopNoData.Add(1)
 		return nil, nil
 	}
 	if (id != 0 || app.mtuNeedsValidation) && app.validation.state != PathValidated {
@@ -255,10 +256,21 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	// Only probes may use recovery's headroom beyond maxSentPackets.
 	if !app.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, inFlight, probe) || !app.sent.CanRecord(recovery.Application, inFlight) || inFlight && !probe && app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+		if !app.congestion.CanSend(app.sent.BytesInFlight, size, inFlight, probe) {
+			stopCwnd.Add(1)
+			cwndSum.Add(int64(app.congestion.Window()))
+			flightSum.Add(int64(app.sent.BytesInFlight))
+			rttSum.Add(int64(app.sent.RTT.Smoothed))
+			minRTTSum.Add(int64(app.sent.RTT.Minimum))
+		} else {
+			stopLedger.Add(1)
+		}
 		return fallbackACK()
 	}
 	if inFlight && !probe {
 		if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
+			stopPacing.Add(1)
+			pacingDelaySum.Add(int64(delay))
 			b, err := fallbackACK()
 			app.pacingAt = now.Add(delay)
 			return b, err
