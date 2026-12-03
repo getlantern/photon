@@ -246,7 +246,14 @@ func (e *ServerEndpoint) extendBatchJobs(first *Outbound, limit int, storage, ba
 		c.batch = batchConstraint{}
 	}()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
-		data, err := e.nextBatchPacket(c, first, now, storage)
+		// Build the packet straight into the batch's free tail when it has
+		// room for anything storage could hold, so joining the batch costs
+		// no copy.
+		into := storage
+		if tail := batch[len(batch):cap(batch)]; len(tail) >= cap(storage) {
+			into = tail
+		}
+		data, err := e.nextBatchPacket(c, first, now, into)
 		if c.batch.jobReady {
 			c.batch.jobReady = false
 			if err == nil && data != nil {
@@ -261,7 +268,11 @@ func (e *ServerEndpoint) extendBatchJobs(first *Outbound, limit int, storage, ba
 		if data == nil {
 			break
 		}
-		batch = append(batch, data...)
+		if tail := batch[len(batch):cap(batch)]; len(data) > 0 && len(data) <= len(tail) && &data[0] == &tail[0] {
+			batch = batch[:len(batch)+len(data)]
+		} else {
+			batch = append(batch, data...)
+		}
 		packets = append(packets, c.lastBatchPacket())
 		if len(data) < segment {
 			break // a short packet ends the batch
