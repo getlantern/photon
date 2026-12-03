@@ -214,6 +214,9 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		return nil, errors.New("quic: multiple sockets require address-aware owner")
 	}
 	for _, sock := range sockets {
+		// Any socket can take larger buffers; fragmentation and ECN need
+		// ancillary I/O.
+		configureSocketBuffers(sock)
 		if udp, ok := sock.(OOBCapablePacketConn); ok {
 			if err := configureUDPSocket(udp); err != nil {
 				return nil, err
