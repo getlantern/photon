@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"time"
 
 	"github.com/getlantern/photon/internal/stream"
@@ -307,6 +308,10 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 			return n, ErrWriteLimitReached
 		}
 		return n, nil
+	}
+	if scratchSpin > 0 {
+		for t := time.Now(); time.Since(t) < scratchSpin; {
+		}
 	}
 	storage := c.takeSendBuffer(offered)
 	frame, n, err := s.send.WriteBuffer(data, fin, payloadLimit, storage)
@@ -656,3 +661,5 @@ func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bo
 	}
 	return n, true, nil
 }
+
+var scratchSpin = func() time.Duration { d, _ := time.ParseDuration(os.Getenv("PHOTON_SPIN")); return d }()
