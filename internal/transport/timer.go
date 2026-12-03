@@ -196,7 +196,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	}
 	if chosen == nil {
 		oldest := ^uint64(0)
-		for pn, item := range s.sent {
+		for pn, item := range s.sent.all() {
 			if pn < oldest {
 				visitSendLeaves(item, func(part *sendItem) bool {
 					if !part.queued && c.budget.CanSend(c.probeSize(space, part.frame)) {

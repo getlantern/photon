@@ -122,7 +122,7 @@ func TestByteBlockedEarlyGeneration(t *testing.T) {
 					}
 					for _, item := range notifications {
 						sent := false
-						for _, mapped := range c.spaces[applicationSpace].sent {
+						for _, mapped := range c.spaces[applicationSpace].sent.all() {
 							sent = sent || mapped == item
 						}
 						if !sent || item.queued {

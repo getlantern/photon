@@ -108,7 +108,7 @@ func (p *pathCIDs) collectAbandoned(now time.Time) []collectedPath {
 			result.Reliable = detachItems(app.space)
 			app.timer.DiscardKeys()
 		}
-		delete(p.paths, id)
+		p.deletePath(id)
 		disposed = append(disposed, result)
 	}
 	sort.Slice(disposed, func(i, j int) bool { return disposed[i].ID < disposed[j].ID })
@@ -135,6 +135,6 @@ func (p *pathCIDs) receiveStatus(f wire.PathStatusFrame) (bool, error) {
 	s.statusKnown = true
 	s.statusSequence = f.Sequence
 	s.backup = f.Backup
-	p.paths[f.PathID] = s
+	p.setPath(f.PathID, s)
 	return true, nil
 }

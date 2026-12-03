@@ -58,7 +58,7 @@ func (c *Conn) advertisePathCIDs(id uint64) error {
 	maps.Copy(state.local.used, staged.used)
 	staged.used = state.local.used
 	*state.local = staged
-	p.paths[id] = state
+	p.setPath(id, state)
 	s := p.paths[dest].application.space
 	s.appendQueue(items...)
 	c.queuedBytes += total

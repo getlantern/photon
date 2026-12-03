@@ -144,6 +144,9 @@ func (r *Sent) sentRange(first uint64, n int) (uint64, bool) {
 // cancelRange records the application numbers from first up to end as
 // rejected and cancels the packets among them still tracked.
 func (r *Sent) cancelRange(first, end uint64) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
 	s := &r.spaces[Application]
 	s.rejected.add(first, end-1)
 	for pn := end; pn > first; {
@@ -152,10 +155,10 @@ func (r *Sent) cancelRange(first, end uint64) {
 		// evidence and its lost history record: those go too, or the
 		// cancelled packet would still count in ECN totals and toward
 		// persistent congestion.
-		if marking, ok := s.ecnPending[pn]; ok {
+		if marking, ok := s.ecnGet(pn); ok {
 			s.ecnSent[marking.marking.index()]--
 			r.ecnPath.forget(Application, pn)
-			delete(s.ecnPending, pn)
+			s.ecnDelete(pn)
 			s.ecnLost.remove(pn)
 			s.ecnDropped.remove(pn)
 		}
@@ -176,18 +179,18 @@ func (r *Sent) withdrawECN(first, end uint64, strict bool) bool {
 	s := &r.spaces[Application]
 	if strict {
 		for pn := first; pn < end; pn++ {
-			if evidence, ok := s.ecnPending[pn]; !ok || !evidence.currentPath {
+			if evidence, ok := s.ecnGet(pn); !ok || !evidence.currentPath {
 				return false
 			}
 		}
 	}
 	for pn := first; pn < end; pn++ {
-		evidence, ok := s.ecnPending[pn]
+		evidence, ok := s.ecnGet(pn)
 		if !ok || !evidence.currentPath {
 			continue
 		}
 		s.ecnSent[evidence.marking.index()]--
-		delete(s.ecnPending, pn)
+		s.ecnDelete(pn)
 		s.ecnLost.remove(pn)
 		s.ecnDropped.remove(pn)
 		if slot := s.ledger.get(pn); slot != nil {

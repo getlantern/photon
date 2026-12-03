@@ -32,7 +32,7 @@ func (m ECNMark) index() int {
 // until acknowledged. At capacity the owner can continue sending Not-ECT
 // packets. Each space is bounded independently.
 func (r *Sent) CanMarkECN(space Space) bool {
-	return space <= Application && len(r.spaces[space].ecnPending) < r.capacity
+	return space <= Application && r.spaces[space].ecnCount() < r.capacity
 }
 
 // reclaimECN, at capacity, drops the evidence of this path's packets no
@@ -48,7 +48,7 @@ func (r *Sent) reclaimECN(space Space) {
 		return
 	}
 	s := &r.spaces[space]
-	if len(s.ecnPending) < r.capacity || !s.ecnReclaimable {
+	if s.ecnCount() < r.capacity || !s.ecnReclaimable {
 		return
 	}
 	s.ecnReclaimable = false
@@ -104,12 +104,12 @@ func (r *Sent) RejectECNMarking(space Space, number uint64) bool {
 		return false
 	}
 	s := &r.spaces[space]
-	evidence, ok := s.ecnPending[number]
+	evidence, ok := s.ecnGet(number)
 	if !ok || !evidence.currentPath || number+1 != s.next {
 		return false
 	}
 	s.ecnSent[evidence.marking.index()]--
-	delete(s.ecnPending, number)
+	s.ecnDelete(number)
 	s.ecnLost.remove(number)
 	s.ecnDropped.remove(number)
 	if slot := s.ledger.get(number); slot != nil {
@@ -135,13 +135,13 @@ func (r *Sent) ECNMarkingAt(space Space, now time.Time) ECNMark {
 // no longer tracks are found through ecnLost and ecnDropped by f's ranges. Neither
 // enumerates a peer-supplied range or scans the retained evidence.
 func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint64) {
-	if len(s.ecnPending) == 0 {
+	if s.ecnCount() == 0 {
 		return
 	}
 	count := func(pn uint64) bool {
-		if evidence, ok := s.ecnPending[pn]; ok {
+		if evidence, ok := s.ecnGet(pn); ok {
 			newly[evidence.marking.index()]++
-			delete(s.ecnPending, pn)
+			s.ecnDelete(pn)
 		}
 		return true
 	}
@@ -151,4 +151,101 @@ func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint
 	s.ecnLost.covered(frame, count)
 	s.ecnDropped.covered(frame, count)
 	return
+}
+
+// A marked packet still in the ledger holds its ECN evidence in its slot
+// (ledgerSlot.ecnHeld), where its marking and send time already are; the
+// map ecnPending holds the evidence of marked packets outside the ledger:
+// declared lost, evicted, abandoned at a path change, or never tracked.
+// Sending then acknowledging a packet, the common case, touches no map.
+
+// ecnGet returns pn's evidence, wherever it's held.
+func (s *packetSpace) ecnGet(pn uint64) (ecnTransmission, bool) {
+	if slot := s.ledger.get(pn); slot != nil && slot.ecnHeld {
+		return ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: true}, true
+	}
+	e, ok := s.ecnPending[pn]
+	return e, ok
+}
+
+// ecnDelete drops pn's evidence, wherever it's held.
+func (s *packetSpace) ecnDelete(pn uint64) {
+	if slot := s.ledger.get(pn); slot != nil && slot.ecnHeld {
+		slot.ecnHeld = false
+		s.ecnInLedger--
+		return
+	}
+	delete(s.ecnPending, pn)
+}
+
+// ecnCount is how many marked packets have evidence held.
+func (s *packetSpace) ecnCount() int { return len(s.ecnPending) + s.ecnInLedger }
+
+// ecnSpill moves the evidence slot holds, of packet pn, into the map, and
+// reports whether it held any.
+func (s *packetSpace) ecnSpill(slot *ledgerSlot, pn uint64) bool {
+	if !slot.ecnHeld {
+		return false
+	}
+	if s.ecnPending == nil {
+		s.ecnPending = make(map[uint64]ecnTransmission)
+	}
+	s.ecnPending[pn] = ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: true}
+	slot.ecnHeld = false
+	s.ecnInLedger--
+	return true
+}
+
+// ecnSpillAll moves all the evidence the ledger holds into the map.
+func (s *packetSpace) ecnSpillAll() {
+	for pn, ok := s.ledger.first(); ok && s.ecnInLedger > 0; pn, ok = s.ledger.after(pn) {
+		s.ecnSpill(s.ledger.get(pn), pn)
+	}
+}
+
+// ecnDropLedger drops all the evidence the ledger holds.
+func (s *packetSpace) ecnDropLedger() {
+	for pn, ok := s.ledger.first(); ok && s.ecnInLedger > 0; pn, ok = s.ledger.after(pn) {
+		if slot := s.ledger.get(pn); slot.ecnHeld {
+			slot.ecnHeld = false
+			s.ecnInLedger--
+		}
+	}
+}
+
+// verifyECNEvidence makes each Sent operation that moves evidence check,
+// as it returns, that ecnInLedger counts the slots holding evidence, that
+// each holds a marked packet's, and that no packet's is held twice; tests
+// set it.
+var verifyECNEvidence bool
+
+// ecnChecks counts checkECNEvidence's calls: a large ledger is walked only
+// every 32nd, which keeps the suite's long transfers quick.
+var ecnChecks int
+
+func (r *Sent) checkECNEvidence() {
+	ecnChecks++
+	for i := range r.spaces {
+		if r.spaces[i].ledger.len() > 256 && ecnChecks%32 != 0 {
+			continue
+		}
+		s := &r.spaces[i]
+		held := 0
+		for pn, ok := s.ledger.first(); ok; pn, ok = s.ledger.after(pn) {
+			slot := s.ledger.get(pn)
+			if !slot.ecnHeld {
+				continue
+			}
+			held++
+			if slot.packet.ECN == NotECT {
+				panic("quic: ECN evidence held for an unmarked packet")
+			}
+			if _, twice := s.ecnPending[pn]; twice {
+				panic("quic: ECN evidence held in the ledger and the map")
+			}
+		}
+		if held != s.ecnInLedger {
+			panic("quic: ecnInLedger doesn't count the slots holding evidence")
+		}
+	}
 }

@@ -623,7 +623,7 @@ func TestEngineProbeRetirement(t *testing.T) {
 	if out := drain(t, client, now); len(out) != 0 {
 		t.Fatal("sent acknowledged probe")
 	}
-	if client.queuedBytes != 0 || len(space.sent) != 0 {
+	if client.queuedBytes != 0 || space.sent.len() != 0 {
 		t.Fatal("acknowledged CRYPTO retained")
 	}
 }

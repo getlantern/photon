@@ -46,7 +46,7 @@ func TestECNACKSparseAndDenseHistory(t *testing.T) {
 			t.Fatal(got, want, err)
 		}
 	}
-	if len(r.spaces[Application].ecnPending) != 0 {
+	if r.spaces[Application].ecnCount() != 0 {
 		t.Fatal("acknowledged evidence retained")
 	}
 }
@@ -64,7 +64,7 @@ func TestECNACKRangeBoundaryWorkIsBounded(t *testing.T) {
 	if got := s.ackECN(ack(0, wire.MaxVarint), nil); got != [2]uint64{0, 1} {
 		t.Fatal("wide ACK scan", got)
 	}
-	if len(s.ecnPending) != 0 {
+	if s.ecnCount() != 0 {
 		t.Fatal("evidence retained")
 	}
 }

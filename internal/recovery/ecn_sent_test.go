@@ -65,7 +65,7 @@ func TestECNSentRejectAndReset(t *testing.T) {
 		} else {
 			ok = r.RejectLargePacket(0)
 		}
-		if !ok || r.ECNSent(Application) != [2]uint64{} || len(r.spaces[Application].ecnPending) != 0 {
+		if !ok || r.ECNSent(Application) != [2]uint64{} || r.spaces[Application].ecnCount() != 0 {
 			t.Fatal("rejected marking retained")
 		}
 		if _, err := r.OnACK(Application, ack(0, 0), time.Now(), 0, 0, true); err != ErrACK {
@@ -78,7 +78,7 @@ func TestECNSentRejectAndReset(t *testing.T) {
 			t.Fatal(err)
 		}
 		reset(r)
-		if r.ECNSent(Application) != [2]uint64{} || len(r.spaces[Application].ecnPending) != 0 {
+		if r.ECNSent(Application) != [2]uint64{} || r.spaces[Application].ecnCount() != 0 {
 			t.Fatal("stale context")
 		}
 		if err := r.OnSent(Application, Packet{Number: 1, ECN: ECT0}); err != nil {

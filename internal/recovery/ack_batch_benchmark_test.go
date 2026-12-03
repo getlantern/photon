@@ -31,3 +31,29 @@ func BenchmarkACKBatch(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkACKBatchECN is BenchmarkACKBatch's 64-packet cycle with every
+// packet ECT(0)-marked and the ACK carrying ECN counts: the evidence each
+// marked packet needs for ACK validation.
+func BenchmarkACKBatchECN(b *testing.B) {
+	r, _ := NewSent(1024)
+	at := time.Unix(100, 0)
+	var acked []Packet
+	var ect uint64
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		first := uint64(i) * 64
+		for j := 0; j < 64; j++ {
+			if err := r.OnSent(Application, Packet{Number: first + uint64(j), SentAt: at, Bytes: 1200, InFlight: true, AckEliciting: true, ECN: ECT0}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		ect += 64
+		f := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: first + 63}}, ECN: &[3]uint64{ect, 0, 0}}
+		events, err := r.OnACKInto(acked, Application, f, at.Add(time.Millisecond), 0, 0, true)
+		if err != nil || len(events.Acked) != 64 {
+			b.Fatal(events, err)
+		}
+		acked = events.Acked
+	}
+}

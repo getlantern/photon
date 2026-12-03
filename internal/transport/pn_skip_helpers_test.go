@@ -11,7 +11,7 @@ import (
 // frames s.sent still holds: the numbers packets took, skips excluded.
 func sentNumbers(s *numberSpace, first uint64) []uint64 {
 	var pns []uint64
-	for pn := range s.sent {
+	for pn := range s.sent.all() {
 		if pn >= first {
 			pns = append(pns, pn)
 		}

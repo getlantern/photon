@@ -251,7 +251,7 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 					}
 				}
 				if datagram {
-					if c.pendingDatagrams != 0 || len(s.sent) != 0 {
+					if c.pendingDatagrams != 0 || s.sent.len() != 0 {
 						t.Fatal("rejected DATAGRAM frames were kept", c.pendingDatagrams)
 					}
 					if err := c.SendDatagram([]byte("after fallback")); err != nil {
