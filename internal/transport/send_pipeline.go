@@ -123,6 +123,15 @@ func (s *UDPServer) queueSingle(out *Outbound) bool {
 	return s.queueWrite(c.writeQueue, newWriteEntry(c, nil, data, len(data), out, packets))
 }
 
+// lastSentDatagram reports whether the last application packet built on the
+// connection's sending path carried a DATAGRAM.
+func (c *Conn) lastSentDatagram() bool {
+	if app := c.batchPath(); app != nil {
+		return app.lastSentDatagram
+	}
+	return c.lastBaseDatagram
+}
+
 // queueACK hands an ACK-only packet to its socket's writer when the writer
 // has room, so the owner doesn't make the system call itself. A bulk
 // receiver's owner sends little else, and writing those ACKs inline cost it
@@ -135,8 +144,11 @@ func (s *UDPServer) queueACK(out *Outbound) bool {
 	if c == nil || !s.endpoint.batchable(out) {
 		return false
 	}
+	// A DATAGRAM keeps no send item either (packets carrying one aren't in
+	// the retransmission ledger), so a DATAGRAM with a bundled ACK looks
+	// ACK-only to the item check alone.
 	p := c.lastBatchPacket()
-	if p.item != nil || !p.ack {
+	if p.item != nil || !p.ack || c.lastSentDatagram() {
 		return false
 	}
 	socket := s.gsoSocket(out)
