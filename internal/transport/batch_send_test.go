@@ -543,3 +543,53 @@ func TestBatchPacketRecordsAnACKOnlyPacket(t *testing.T) {
 		})
 	}
 }
+
+// A full packet's PADDING follows a last STREAM frame that carries its
+// length, leaving the frame where it was, and goes ahead of one that runs to
+// the end of the packet. Either way the payload decodes to the same frame and
+// PADDING only.
+func TestPadFullPacketPlacement(t *testing.T) {
+	data := bytes.Repeat([]byte{7}, 100)
+	for _, omit := range []bool{false, true} {
+		f := wire.StreamFrame{StreamID: 4, Offset: 9, Data: data, OmitLength: omit}
+		payload, err := f.Append(make([]byte, 0, 256))
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames := len(payload)
+		start := &payload[0]
+		padded, size := padFullPacket(payload, 1000, 1030, f)
+		if size != 1030 || len(padded) != frames+30 {
+			t.Fatal("padded to", size, "with", len(padded), "payload bytes")
+		}
+		var got []wire.Frame
+		for b := padded; len(b) > 0; {
+			frame, n, err := wire.ConsumeFrame(b)
+			if err != nil {
+				t.Fatal("omit", omit, err)
+			}
+			got = append(got, frame)
+			b = b[n:]
+		}
+		var stream *wire.StreamFrame
+		for _, frame := range got {
+			switch x := frame.(type) {
+			case wire.StreamFrame:
+				if stream != nil {
+					t.Fatal("two STREAM frames")
+				}
+				stream = &x
+			case wire.PaddingFrame:
+			default:
+				t.Fatalf("unexpected frame %T", frame)
+			}
+		}
+		if stream == nil || stream.StreamID != 4 || stream.Offset != 9 || !bytes.Equal(stream.Data, data) {
+			t.Fatal("omit", omit, "the STREAM frame didn't survive padding:", stream)
+		}
+		inPlace := &padded[0] == start && padded[0] != 0
+		if inPlace == omit {
+			t.Fatal("omit", omit, "frame left in place:", inPlace)
+		}
+	}
+}

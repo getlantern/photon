@@ -329,12 +329,32 @@ func (r *Router) routeDatagram(data []byte, tuple pathTuple, network bool) (*Con
 	return found, found != nil
 }
 
+// routingDCID returns the destination connection ID data routes by, and
+// whether it has one: a short header's, sliced directly, as
+// wire.ParseHeaderWithQUICBit (with the QUIC bit allowed clear) would give it
+// at the cost of a full header; otherwise the parsed long header's, including
+// an unknown version's. emptyLong reports a valid long header with an empty
+// destination connection ID.
+func routingDCID(data []byte, cidLength int) (dcid []byte, parsed, emptyLong bool) {
+	if len(data) > 0 && data[0]&0x80 == 0 {
+		if cidLength < 0 || cidLength > 20 || len(data) < 1+cidLength {
+			return nil, false, false
+		}
+		return data[1 : 1+cidLength], true, false
+	}
+	h, err := wire.ParseHeaderWithQUICBit(data, cidLength, true)
+	if err == nil || errors.Is(err, wire.ErrVersion) {
+		return h.DCID, true, err == nil && len(h.DCID) == 0
+	}
+	return nil, false, false
+}
+
 // routeIdentity excludes reset-token hints so callers can resolve ambiguity
 // across local and foreign ownership before reset reception has side effects.
 func (r *Router) routeIdentity(data []byte, tuple pathTuple, network bool) (*Conn, bool) {
-	h, err := wire.ParseHeaderWithQUICBit(data, r.cidLength, true)
-	if err == nil || errors.Is(err, wire.ErrVersion) {
-		if c := r.ids[string(h.DCID)]; c != nil {
+	dcid, parsed, emptyLong := routingDCID(data, r.cidLength)
+	if parsed {
+		if c := r.ids[string(dcid)]; c != nil {
 			if !(network && c.multipath != nil) && r.entries[c].peer != tuple.remote {
 				return nil, true
 			}
@@ -347,7 +367,7 @@ func (r *Router) routeIdentity(data []byte, tuple pathTuple, network bool) (*Con
 	// multi-entry bucket therefore needs no zero-CID scan.
 	if peers := r.peers[tuple.remote]; len(peers) == 1 {
 		for c := range peers {
-			if r.entries[c].zero && len(data) > 0 && (data[0]&0x80 == 0 || (err == nil && len(h.DCID) == 0)) {
+			if r.entries[c].zero && len(data) > 0 && (data[0]&0x80 == 0 || emptyLong) {
 				return c, true
 			}
 		}
