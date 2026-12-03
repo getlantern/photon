@@ -41,7 +41,9 @@ The writer already holds every batch it's given until it writes it. It can seal 
 
 ### The owner builds plaintext
 
-For a batch bound for the writer, the owner builds each packet as now: the header with its truncated packet number, the payload, and any padding. But it lays them out in the batch buffer as plaintext, leaving room for the 16-byte AEAD tag after each payload. It skips the AEAD and header protection, and records a **seal job** for each packet:
+**The first packet stays sealed.** A batch starts from a packet the owner has already built and sealed: `nextDatagramInto` produces it before `sendBatch`, which copies it into segment zero (`extendBatch`). It keeps that seal and gets no job. Deferral applies to the packets `extendBatch` adds after it, which are nearly all of a bulk batch's packets.
+
+For those further packets of a batch bound for the writer, the owner builds each packet as now: the header with its truncated packet number, the payload, and any padding. But it lays them out in the batch buffer as plaintext, leaving room for the 16-byte AEAD tag after each payload. It skips the AEAD and header protection, and records a **seal job** for each packet:
 
 | Field | Purpose |
 |---|---|
@@ -49,7 +51,7 @@ For a batch bound for the writer, the owner builds each packet as now: the heade
 | packet number, path ID | the nonce |
 | `*packet.Keys` | the keys the header's key phase names |
 
-The batch's datagrams are equal-sized segments, as now: each packet's sealed size is the header plus payload plus 16. That size is known before sealing, so everything the owner does with it can stay where it is:
+**Each job carries its own lengths.** A batch's datagrams are its segment size, except the last, which `extendBatch` may append shorter (`TestBatchKeys` checks that case). So the payload/tag boundary is always the job's own lengths, never one derived from the segment size. Each packet's sealed size is its header plus payload plus 16. That size is known before sealing, so everything the owner does with it can stay where it is:
 - the amplification budget (`budget.Sent`);
 - `recordSent` and the bytes in flight;
 - the pacer;
@@ -101,7 +103,12 @@ If the sending owner were still the limit, Bulk could rise by up to 1/0.86, abou
 ## Validation
 
 1. **Correctness.**
-   - A differential test builds the same batch both ways, sealed on the owner and deferred to the writer, and requires the datagrams to be byte-identical. It covers multipath path IDs, both AEADs, padding, and a key update between building and sealing.
+   - A differential test builds the same batch both ways, sealed on the owner and deferred to the writer, and requires the datagrams to be byte-identical. It covers:
+     - the first segment, sealed once on the owner;
+     - a shorter final datagram;
+     - a one-packet batch that falls back to inline;
+     - multipath path IDs, both AEADs, and padding;
+     - a key update between building and sealing.
    - The writer and inline sealing run concurrently on shared `Keys` under `-race`.
    - The suites pass on Linux under `-race`, where batches reach the writer.
 2. **Throughput.**
