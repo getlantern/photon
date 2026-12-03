@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/recovery"
 )
 
@@ -38,6 +39,7 @@ type writeEntry struct {
 	marking recovery.ECNMark
 
 	conn    *Conn
+	jobs    []sealJob     // further packets the writer seals before writing (docs/SEAL_OFFLOAD.md)
 	packets []batchPacket // nil when the packet's loss can't be settled (see settleWrite)
 	first   uint64        // the first packet's number
 	// What the batch was built against: its recovery, and the path's
@@ -77,9 +79,10 @@ type socketWriter struct {
 	drained     chan struct{} // made by flush; closed when nothing is outstanding
 	idle        time.Duration // writerIdle, shorter in tests
 
-	pending     atomic.Int32 // entries queued or being written
-	posted      atomic.Bool  // completions wait for the owner
-	segmentable atomic.Bool  // GSO still works on the socket
+	pending     atomic.Int32   // entries queued or being written
+	posted      atomic.Bool    // completions wait for the owner
+	segmentable atomic.Bool    // GSO still works on the socket
+	scratch     packet.Scratch // the writer's own, for sealing
 }
 
 func newSocketWriter(socket *net.UDPConn, notify chan<- struct{}) *socketWriter {
@@ -156,6 +159,22 @@ func (w *socketWriter) run() {
 // anything later is written, the unmarked retry included, so the owner
 // settles it before any ACK that could depend on it arrives.
 func (w *socketWriter) write(e *writeEntry) {
+	if len(e.jobs) != 0 {
+		if err := sealJobs(&w.scratch, e.data, e.jobs); err != nil {
+			// The owner checked each job as it built it: this is a bug,
+			// and the owner removes the connection for it, as for any
+			// write error.
+			left := w.pending.Add(-1)
+			if left == 0 {
+				w.signalDrained()
+			}
+			if e.conn != nil {
+				e.conn.inWriter.Add(-1)
+			}
+			w.post(writeCompletion{entry: e, err: err, final: true}, true)
+			return
+		}
+	}
 	marking := e.marking
 	written, err := w.writeOnce(e, marking)
 	if err != nil && written == 0 && marking != recovery.NotECT && unsupportedECNError(err) {

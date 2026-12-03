@@ -259,29 +259,50 @@ func (k *Keys) seal(dst, header, payload []byte, pn uint64, pathID uint32) ([]by
 	return k.sealWith(&scratch, dst, header, payload, pn, pathID)
 }
 
-func (k *Keys) sealWith(scratch *protectionScratch, dst, header, payload []byte, pn uint64, pathID uint32) ([]byte, error) {
+// Overhead is the bytes sealing adds to a payload: the AEAD's tag.
+func (k *Keys) Overhead() int { return k.aead.Overhead() }
+
+// CheckSeal reports whether header, payload and pn can be sealed: the
+// checks Seal makes before it touches any bytes, so a caller that seals
+// later, elsewhere, can know now that the seal won't fail.
+func (k *Keys) CheckSeal(header, payload []byte, pn uint64) error {
+	_, err := k.checkSeal(header, payload, pn)
+	return err
+}
+
+// checkSeal returns the packet number's offset in header.
+func (k *Keys) checkSeal(header, payload []byte, pn uint64) (int, error) {
 	if len(header) == 0 || pn > wire.MaxVarint {
-		return nil, ErrPacket
+		return 0, ErrPacket
 	}
 	n := int(header[0]&3) + 1
 	offset := len(header) - n
 	if offset < 1 || len(payload)+n+k.aead.Overhead() < 20 {
-		return nil, ErrPacket
+		return 0, ErrPacket
 	}
 	var truncated uint64
 	for _, b := range header[offset:] {
 		truncated = truncated<<8 | uint64(b)
 	}
 	if truncated != pn&((uint64(1)<<(8*n))-1) {
-		return nil, ErrPacket
+		return 0, ErrPacket
 	}
 	if header[0]&0x80 != 0 {
 		if header[0]&0x0c != 0 {
-			return nil, ErrReservedBits
+			return 0, ErrReservedBits
 		}
 	} else if header[0]&0x18 != 0 {
-		return nil, ErrReservedBits
+		return 0, ErrReservedBits
 	}
+	return offset, nil
+}
+
+func (k *Keys) sealWith(scratch *protectionScratch, dst, header, payload []byte, pn uint64, pathID uint32) ([]byte, error) {
+	offset, err := k.checkSeal(header, payload, pn)
+	if err != nil {
+		return nil, err
+	}
+	n := len(header) - offset
 	// Whole, not just the nonce: a ChaCha20 mask XORs into the mask bytes.
 	*scratch = protectionScratch{nonce: k.nonceForPath(pathID, pn)}
 	// The AEAD interface makes its arguments escape, so the associated data
