@@ -63,10 +63,10 @@ func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for len(runtime.packets) < burst {
+	for runtime.packets.len() < burst {
 		select {
 		case <-ctx.Done():
-			t.Fatal("burst not queued", len(runtime.packets), ctx.Err())
+			t.Fatal("burst not queued", runtime.packets.len(), ctx.Err())
 		case <-time.After(time.Millisecond):
 		}
 	}

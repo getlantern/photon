@@ -31,7 +31,7 @@ func TestReceivedRangesGrowOnDemand(t *testing.T) {
 // listener keeps the long one, as does a borrowed socket (Transport), which
 // can gain a listener later.
 func TestClientOnlySocketQueueDepth(t *testing.T) {
-	if got := cap(testUDPServer(t).packets); got != 64 {
+	if got := testUDPServer(t).packets.capacity(); got != 1024 {
 		t.Fatal("listener queue", got)
 	}
 	endpoint, err := NewClientOnlyEndpoint(8, 4)
@@ -47,7 +47,7 @@ func TestClientOnlySocketQueueDepth(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.Close() })
-	if got := cap(server.packets); got != 16 {
+	if got := server.packets.capacity(); got != 256 {
 		t.Fatal("client-only queue", got)
 	}
 	lent, err := NewClientOnlyEndpoint(8, 4)
@@ -64,7 +64,7 @@ func TestClientOnlySocketQueueDepth(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { borrowed.Close() })
-	if got := cap(borrowed.packets); got != 64 {
+	if got := borrowed.packets.capacity(); got != 1024 {
 		t.Fatal("borrowed socket's queue", got)
 	}
 }

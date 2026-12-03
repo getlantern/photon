@@ -149,6 +149,8 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		selected.ResetKey = template.ResetKey
 		selected.AdmissionCIDLength = template.AdmissionCIDLength
 		selected.GenerateConnectionID = template.GenerateConnectionID
+		// The runtime's burst wakes belong to the owner, not the selection.
+		selected.wakes = template.wakes
 		template = selected
 	}
 	template.Server = true

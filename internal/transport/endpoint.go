@@ -642,6 +642,7 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 		e.networks[c] = owner
 	}
 	c.config.enableECN = e.config.enableECN
+	c.installWakeBatch(e.config.wakes)
 	c.config.enablePathMTUDiscovery = e.config.enablePathMTUDiscovery
 	e.adopt(c)
 	return nil
