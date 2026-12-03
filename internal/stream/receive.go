@@ -99,6 +99,41 @@ type Receive struct {
 	reset                         *ResetError
 	reliable                      uint64
 	partialReset, resetSuppressed bool
+	batch                         *WakeBatch // defers Push's wake while its owner's burst is open
+	held                          bool       // listed in batch, its wake deferred
+}
+
+// WakeBatch lets the connection owner wake a stream's reader once per
+// receive burst rather than once per Push (docs/HANDOFFS.md, step 2). Only
+// the goroutine that pushes to its streams may use it, and only between
+// Begin and Flush does it defer anything: every other Push wakes at once.
+type WakeBatch struct {
+	open bool
+	held []*Receive
+}
+
+// Begin opens a burst: until Flush, Push records its stream instead of
+// waking the reader.
+func (b *WakeBatch) Begin() { b.open = true }
+
+// Flush closes the burst and wakes each stream Push recorded.
+func (b *WakeBatch) Flush() {
+	b.open = false
+	for i, r := range b.held {
+		r.mu.Lock()
+		r.held = false
+		r.wakeLocked()
+		r.mu.Unlock()
+		b.held[i] = nil
+	}
+	b.held = b.held[:0]
+}
+
+// SetWakeBatch makes Push defer its wakes to b while b's burst is open.
+func (r *Receive) SetWakeBatch(b *WakeBatch) {
+	r.mu.Lock()
+	r.batch = b
+	r.mu.Unlock()
 }
 
 func NewReceive(flow *Flow, capacity int, limit uint64) (*Receive, error) {
@@ -148,6 +183,13 @@ func (r *Receive) Grow(capacity int) error {
 func (r *Receive) Push(offset uint64, data []byte, fin bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if b := r.batch; b != nil && b.open {
+		if !r.held {
+			r.held = true
+			b.held = append(b.held, r)
+		}
+		return r.pushLocked(offset, data, fin)
+	}
 	defer r.wakeLocked()
 	return r.pushLocked(offset, data, fin)
 }

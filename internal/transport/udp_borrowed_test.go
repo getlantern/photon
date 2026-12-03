@@ -61,7 +61,7 @@ func TestBorrowedUDPSocketShutdown(t *testing.T) {
 			default:
 				t.Fatal("Done preceded reader exit")
 			}
-			if len(runtime.packets) != 0 {
+			if runtime.packets.len() != 0 {
 				t.Fatal("queued buffers retained")
 			}
 			// Do not set a new deadline before writing: a leftover shutdown write
@@ -152,7 +152,7 @@ func TestBorrowedShutdownWithFullReceiveQueue(t *testing.T) {
 		command <- runtime.Do(context.Background(), func(*ServerEndpoint) error { close(entered); <-release; return nil })
 	}()
 	<-entered
-	for i := 0; i < 128; i++ {
+	for i := 0; i < runtime.packets.capacity()+64; i++ {
 		if _, err := socket.WriteToUDP([]byte("queued during shutdown"), socket.LocalAddr().(*net.UDPAddr)); err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestBorrowedShutdownWithFullReceiveQueue(t *testing.T) {
 	defer deadline.Stop()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	for len(runtime.packets) < cap(runtime.packets) {
+	for runtime.packets.len() < runtime.packets.capacity() {
 		select {
 		case <-tick.C:
 		case <-deadline.C:
@@ -187,7 +187,7 @@ func TestBorrowedShutdownWithFullReceiveQueue(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("close stranded owner")
 	}
-	if len(runtime.packets) != 0 {
+	if runtime.packets.len() != 0 {
 		t.Fatal("queued packet buffers retained")
 	}
 	if _, err := socket.WriteToUDP([]byte("released"), socket.LocalAddr().(*net.UDPAddr)); err != nil {

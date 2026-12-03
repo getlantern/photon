@@ -85,6 +85,18 @@ func (c *Conn) getStream(id uint64) (*streamState, error) { return c.getStreamWi
 
 // getStreamWith is getStream, adopting recv, when not nil, as a new stream's
 // receive state (OpenClaimedStream).
+// installWakeBatch makes b the batch c's streams defer their readers'
+// wakes to during a receive burst, streams already open included: a
+// connection a runtime adopts can have them.
+func (c *Conn) installWakeBatch(b *stream.WakeBatch) {
+	c.config.wakes = b
+	for _, s := range c.streams.objects {
+		if s.receive != nil {
+			s.receive.SetWakeBatch(b)
+		}
+	}
+}
+
 func (c *Conn) getStreamWith(id uint64, recv *stream.Receive) (*streamState, error) {
 	if s := c.streams.objects[id]; s != nil {
 		return s, nil
@@ -114,6 +126,9 @@ func (c *Conn) getStreamWith(id uint64, recv *stream.Receive) (*streamState, err
 		}
 		s.window = limit
 		s.receive.SetNudge(creditNudgeAt(limit, limit))
+		if c.config.wakes != nil {
+			s.receive.SetWakeBatch(c.config.wakes)
+		}
 	}
 	if !uni || local {
 		limit := peerStreamSendLimit(c.streams.peerLimits, local, uni)

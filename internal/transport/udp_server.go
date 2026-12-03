@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/stream"
 )
 
 type serverCommand struct {
@@ -92,7 +93,8 @@ type UDPServer struct {
 	parkStopped            bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
 	parked                 parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu               sync.Mutex
-	packets                chan receivedUDP
+	packets                *receiveQueue
+	wakes                  stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
 	resetReturns           *resetReturnMailbox
 	returned               <-chan resetReturnResult
 	handoff                *packetHandoff // receiver owner only
@@ -249,6 +251,10 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	if borrowed {
 		s.borrowedSocket = socket
 	}
+	endpoint.config.wakes = &s.wakes
+	for _, c := range endpoint.conns {
+		c.installWakeBatch(endpoint.config.wakes)
+	}
 	s.watches = make(map[*Conn]connectionWatch)
 	s.endpoint.onTerminal = func(c *Conn, err error) {
 		if watch, ok := s.watches[c]; ok {
@@ -261,11 +267,11 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	// whether it is used or not, and the kernel's receive buffer absorbs
 	// what the queue doesn't. A borrowed socket (Transport) can gain a
 	// listener later, so it keeps the long queue.
-	depth := 64
+	depth := 1024
 	if endpoint.clientOnly && !borrowed {
-		depth = 16
+		depth = 256
 	}
-	s.packets = make(chan receivedUDP, depth)
+	s.packets = newReceiveQueue(depth)
 	s.nudge = make(chan struct{}, 1)
 	s.readers.Store(int32(len(sockets)))
 	endpoint.runtime = s
@@ -309,7 +315,7 @@ func (s *UDPServer) Close() error {
 	<-s.readerDone
 	return nil
 }
-func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, packets chan<- receivedUDP) {
+func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, packets *receiveQueue) {
 	defer func() {
 		s.socketMu.Lock()
 		defer s.socketMu.Unlock()
@@ -413,32 +419,51 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				target, targetDone = shard.packets, shard.done
 			}
 		}
-		// Usually the owner keeps up and the queue has room: hand over
-		// without the full select, whose cost per datagram was a few
-		// percent of a bulk receiver's CPU. Stopping is still seen by the
-		// select, or by the read the socket's close interrupts.
-		select {
-		case target <- received:
-		default:
-			select {
-			case target <- received:
-			case <-s.stop:
-				releaseReadBuffer(owned)
-				return
-			case <-s.done:
-				releaseReadBuffer(owned)
-				return
-			case <-targetDone:
-				releaseReadBuffer(owned) // A stopped shard drops what it would have owned.
-				continue
-			}
+		// A full queue blocks the reader until the owner has drained half
+		// of it. Stopping is still seen here, or by the read the socket's
+		// close interrupts.
+		switch s.deliver(target, received, targetDone) {
+		case deliverStopped:
+			releaseReadBuffer(owned)
+			return
+		case deliverDropped:
+			releaseReadBuffer(owned) // A stopped shard drops what it would have owned.
+			continue
 		}
 		if err != nil {
 			return
 		}
 	}
 }
-func (s *UDPServer) run(packets <-chan receivedUDP) {
+
+type deliverResult int
+
+const (
+	delivered deliverResult = iota
+	deliverStopped
+	deliverDropped
+)
+
+// deliver queues received on target, waiting while it is full.
+func (s *UDPServer) deliver(target *receiveQueue, received receivedUDP, targetDone <-chan struct{}) deliverResult {
+	for {
+		ok, space := target.push(received)
+		if ok {
+			return delivered
+		}
+		select {
+		case <-space:
+		case <-s.stop:
+			return deliverStopped
+		case <-s.done:
+			return deliverStopped
+		case <-targetDone:
+			return deliverDropped
+		}
+	}
+}
+
+func (s *UDPServer) run(packets *receiveQueue) {
 	defer close(s.done)
 	defer func() {
 		if s.resetReturns != nil {
@@ -460,8 +485,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		s.stopWriters()
 		<-s.readerDone
 		// No producers remain; release buffers queued before shutdown.
-		for len(s.packets) > 0 {
-			packet := <-s.packets
+		for packet, ok := s.packets.pop(); ok; packet, ok = s.packets.pop() {
 			releaseReadBuffer(packet.buffer)
 		}
 		for len(s.resetHandoffs) > 0 {
@@ -609,6 +633,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 	var packetStorage [2048]byte
 	defer clear(packetStorage[:])
 	timer := time.NewTimer(time.Hour)
+	// An enlarged receive queue shrinks once traffic falls away. While
+	// datagrams flow, each burst checks it; when the owner would otherwise
+	// wait, a timer here does, since no connection's timer may come back.
+	var shrinkTimer *time.Timer
+	enlarged, shrinkArmed := false, false
 	defer timer.Stop()
 	for {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
@@ -667,7 +696,16 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
 		}
-		var wake <-chan time.Time
+		var wake, shrink <-chan time.Time
+		if enlarged {
+			if shrinkTimer == nil {
+				shrinkTimer = time.NewTimer(packets.shrinkInterval())
+			} else if !shrinkArmed {
+				shrinkTimer.Reset(packets.shrinkInterval())
+			}
+			shrinkArmed = true
+			shrink = shrinkTimer.C
+		}
 		deadline := s.endpoint.Deadline()
 		if more {
 			deadline = time.Now()
@@ -685,28 +723,31 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		select {
 		case <-s.stop:
 			return
-		case p := <-packets:
-			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
-				return
-			}
-			// Handle the rest of a burst before the next send pass, so one ACK
-			// can cover it (RFC 9000 section 13.2.2) rather than one per pair.
-		burst:
-			for range maxReceiveBurst - 1 {
+		case <-packets.notify:
+			// Handle a burst before the next send pass, so one ACK can cover
+			// it (RFC 9000 section 13.2.2) rather than one per pair. Stop is
+			// seen at the loop's next wait, at most a bounded burst later.
+			// Readers of streams the burst delivers to wake once, at its end.
+			s.wakes.Begin()
+			for range maxReceiveBurst {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
-				// Only the queue: a select over stop too cost a full select per
-				// datagram. Stop is seen at the loop's next wait, at most a
-				// bounded burst later.
-				select {
-				case p := <-packets:
-					if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
-						return
-					}
-				default:
-					break burst
+				p, ok := packets.pop()
+				if !ok {
+					break
 				}
+				if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
+					s.wakes.Flush()
+					return
+				}
+			}
+			s.wakes.Flush()
+			enlarged = packets.maybeShrink(time.Now())
+			// The notification stood for everything queued: re-arm it for
+			// what this burst left, after the send pass and commands.
+			if packets.len() > 0 {
+				packets.rearm()
 			}
 			signal()
 		case p := <-s.forwarded:
@@ -763,6 +804,9 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 				}
 			}
 			cmd.reply <- serverResult{err: err}
+		case now := <-shrink:
+			shrinkArmed = false
+			enlarged = packets.maybeShrink(now)
 		case now := <-wake:
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
