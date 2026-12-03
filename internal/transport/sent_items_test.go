@@ -13,6 +13,8 @@ func FuzzSentItems(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 1, 2, 0, 3, 1, 0, 2})
 	f.Add([]byte{0, 0, 4, 0, 0, 2, 5, 1, 3, 0})
 	f.Add([]byte{0, 1, 4, 1, 0, 1, 2, 0, 6, 0, 0, 1})
+	f.Add([]byte{0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}) // eight sets, then the clear, checked
+	f.Add([]byte{0, 0, 4, 0, 0, 0, 2, 9, 2, 1, 6, 0})             // a spill, then the newest removed
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		var ring sentItems
 		model := map[uint64]*sendItem{}
@@ -51,14 +53,25 @@ func FuzzSentItems(f *testing.F) {
 					model[n] = item
 				}
 			case 6: // remove every other entry while iterating
+				// Every key must still be visited, in order, each once.
+				want := slices.Sorted(maps.Keys(model))
+				var visited []uint64
 				odd := false
 				for n := range ring.all() {
+					visited = append(visited, n)
 					if odd {
 						ring.remove(n)
 						delete(model, n)
 					}
 					odd = !odd
 				}
+				if !slices.Equal(visited, want) {
+					t.Fatalf("op %d: iterating while removing visited %v, want %v", i/2, visited, want)
+				}
+			}
+			if i%16 == 14 { // checked below, like any other step
+				ring.clear()
+				clear(model)
 			}
 			if ring.len() != len(model) {
 				t.Fatalf("op %d: len %d, want %d", i/2, ring.len(), len(model))
@@ -83,10 +96,6 @@ func FuzzSentItems(f *testing.F) {
 				if _, ok := model[probe]; !ok && ring.get(probe) != nil {
 					t.Fatalf("op %d: get(%d) found an unmapped number", i/2, probe)
 				}
-			}
-			if i%16 == 14 {
-				ring.clear()
-				clear(model)
 			}
 		}
 		_ = items
@@ -114,5 +123,21 @@ func BenchmarkSentItemsSpilledRemovals(b *testing.B) {
 		if s.len() != 2 {
 			b.Fatal("left", s.len())
 		}
+	}
+}
+
+// Removing the newest entry shrinks the ring's span to the newest left, so
+// iterating doesn't scan the gap behind it.
+func TestSentItemsRemovingNewestShrinksSpan(t *testing.T) {
+	var s sentItems
+	item := &sendItem{}
+	s.set(0, item)
+	s.set(32768, item)
+	s.remove(32768)
+	if s.span != 1 || s.len() != 1 {
+		t.Fatal("span", s.span, "entries", s.len(), "after removing the newest")
+	}
+	if n, ok := s.after(0); ok {
+		t.Fatal("after(0) found", n)
 	}
 }

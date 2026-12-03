@@ -180,6 +180,13 @@ func (s *sentItems) remove(number uint64) {
 	}
 	*p = nil
 	s.count--
+	// Removing the newest shrinks the span back to the newest left, so
+	// iteration doesn't scan the empty slots behind it.
+	if number == s.base+uint64(s.span)-1 {
+		for s.span > 0 && *s.slot(s.base + uint64(s.span) - 1) == nil {
+			s.span--
+		}
+	}
 	s.trim()
 }
 
