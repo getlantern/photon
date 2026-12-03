@@ -69,7 +69,7 @@ func FuzzSentItems(f *testing.F) {
 					t.Fatalf("op %d: iterating while removing visited %v, want %v", i/2, visited, want)
 				}
 			}
-			if i%16 == 14 { // checked below, like any other step
+			if i%128 == 126 { // rarely, so long runs reach compaction; checked below like any other step
 				ring.clear()
 				clear(model)
 			}
@@ -120,8 +120,8 @@ func BenchmarkSentItemsSpilledRemovals(b *testing.B) {
 		for pn := uint64(1); pn < n; pn++ {
 			s.remove(pn)
 		}
-		if s.len() != 2 {
-			b.Fatal("left", s.len())
+		if s.len() != 2 || s.get(0) != item || s.get(n+maxSentSpan) != item || s.get(1) != nil {
+			b.Fatal("left", s.len(), "entries, or not the two kept")
 		}
 	}
 }
@@ -139,5 +139,57 @@ func TestSentItemsRemovingNewestShrinksSpan(t *testing.T) {
 	}
 	if n, ok := s.after(0); ok {
 		t.Fatal("after(0) found", n)
+	}
+}
+
+// Interior removals from old leave tombstones that compaction drops; after
+// every removal, through several compactions, every surviving mapping must
+// still be found, counted and iterated in order, and no removed one.
+func TestSentItemsCompactionKeepsMappings(t *testing.T) {
+	const n = 1000
+	var s sentItems
+	model := map[uint64]*sendItem{}
+	for pn := range uint64(n) {
+		item := &sendItem{}
+		s.set(pn, item)
+		model[pn] = item
+	}
+	newest := &sendItem{}
+	s.set(n+maxSentSpan, newest) // spills all n into old
+	model[n+maxSentSpan] = newest
+	compactions := 0
+	// A scattered interior order: never the oldest or the newest left.
+	for step := uint64(0); step < n-2; step++ {
+		pn := 1 + (step*389)%(n-2)
+		if _, ok := model[pn]; !ok {
+			continue
+		}
+		dead := s.oldDead
+		s.remove(pn)
+		delete(model, pn)
+		if s.oldDead < dead {
+			compactions++
+		}
+		if s.len() != len(model) {
+			t.Fatalf("step %d: len %d, want %d", step, s.len(), len(model))
+		}
+		for k, item := range model {
+			if s.get(k) != item {
+				t.Fatalf("step %d: lost %d", step, k)
+			}
+		}
+		if s.get(pn) != nil {
+			t.Fatalf("step %d: %d still mapped", step, pn)
+		}
+		var got []uint64
+		for k := range s.all() {
+			got = append(got, k)
+		}
+		if !slices.Equal(got, slices.Sorted(maps.Keys(model))) {
+			t.Fatalf("step %d: iteration %v", step, got)
+		}
+	}
+	if compactions < 2 {
+		t.Fatal("compacted", compactions, "times; the test should reach it repeatedly")
 	}
 }
