@@ -1,6 +1,6 @@
 # Sealing on the socket writer: design
 
-Status: proposal, for review before code. Written 2026-12-03. Builds on the socket writer of docs/PIPELINED_SENDS.md (#118).
+Status: prototyped and measured 2026-12-03; not adopted (see "Results"). Written 2026-12-03. Builds on the socket writer of docs/PIPELINED_SENDS.md (#118).
 
 ## Problem
 
@@ -130,3 +130,32 @@ If the sending owner were still the limit, Bulk could rise by up to 1/0.86, abou
 
 1. **Single packets.** Single packets queued behind a connection's batches could be deferred too. They're a small share of Bulk's bytes: measure first.
 2. **ChaCha20-Poly1305.** Its header protection makes a cipher per packet (`maskInto`). That cost moves to the writer too, which helps more there.
+
+## Results (2026-12-03)
+
+**Prototype.** Branch `seal-offload` follows the design above:
+- `sealOrDefer` at both seal sites, with `Keys.CheckSeal` making the seal's checks as the packet is built;
+- jobs placed by `extendBatchJobs`;
+- the writer's `sealJobs`, and an inline seal when a batch is written directly after all.
+
+`TestDeferredSealsMatchInline` builds the same batch both ways, on the base path and the path engine, with and without a short last datagram. It feeds every segment to the peer and requires the same stream bytes from both. Making `sealJobs` a no-op fails it. The suites pass on macOS and, with `-race`, on Linux.
+
+**Sealing left the owner.** A trace at four Ps shows the shift:
+
+| Busy, four Ps | `main` | prototype |
+|---|---|---|
+| sending owner, running | 0.94 | **0.80** |
+| socket writer, running | 0.02 | 0.17 |
+
+**Throughput didn't follow.** DigitalOcean c-4, Bulk at `-benchtime 30x`, three interleaved rounds, medians:
+
+| | `main` | prototype | quic-go |
+|---|---|---|---|
+| two Ps | 301 MB/s | 286 MB/s (−5%) | 365 MB/s |
+| four Ps | 275 MB/s | 276 MB/s (+0.3%) | 425 MB/s |
+
+A five-round scoreboard had put Bulk at +6%, but with its rounds overlapping (264–318 against 252–296). The longer runs show that was noise.
+
+**Why.** With sealing off the owner, no goroutine is saturated: the sending owner is 0.83 busy and the receiving owner 0.86. So the limit is no longer one goroutine's CPU. The likeliest cause is the one #116 measured before the writer: BBR holds the window near its bandwidth-delay estimate over a round trip that runs through every hand-off, and sealing on the writer makes that round trip a little longer. At two Ps the writer's extra work also competes with the two owners for the two Ps, which is the −5%.
+
+**Decision.** By the validation rule above, it isn't adopted, and the prototype stays unmerged. The next question is what bounds the window's round trip now that no stage is saturated. Two measurements would answer it: the path sender's stop reasons, and the RTT under load against the minimum.
