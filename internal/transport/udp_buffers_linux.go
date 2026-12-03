@@ -17,21 +17,17 @@ const (
 
 func grantedBuffer(reported int) int { return reported / 2 }
 
-// plainRequestSafe reports whether a plain request can't lower a buffer of
-// size before: the kernel grants min(socketBufferSize, the system maximum),
-// so it's safe while before is at most that maximum. If the maximum can't
-// be read, no plain request is made: any guess could be above the real
-// maximum and shrink the buffer. The force option, tried first, still
-// raises it for a privileged process.
-func plainRequestSafe(opt, before int) bool {
+// systemBufferMaximum reads the system maximum a plain request is capped
+// at (rmem_max or wmem_max), reporting false where it can't be read.
+func systemBufferMaximum(opt int) (int, bool) {
 	name := "/proc/sys/net/core/rmem_max"
 	if opt == unix.SO_SNDBUF {
 		name = "/proc/sys/net/core/wmem_max"
 	}
 	if b, err := os.ReadFile(name); err == nil {
 		if max, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			return before <= max
+			return max, true
 		}
 	}
-	return false
+	return 0, false
 }
