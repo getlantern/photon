@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -681,8 +682,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// make an unkeyed wait ready too (OpenPath waits for its path's
 			// connection-ID advertisement to be sent).
 			touch(out.Conn)
+			scratchFirsts.Add(1)
 			// The bound counts datagrams, so a batch takes its share of it.
 			if n, failed := s.sendBatch(out, 64-i, packetStorage[:], time.Now()); n > 0 {
+				scratchBatches.Add(1)
+				scratchBatched.Add(int64(n))
 				if failed {
 					broadcast()
 				}
@@ -699,6 +703,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				more = true
 			}
 		}
+		scratchPasses.Add(1)
 		// The send pass can re-queue a parked drain (sending frees queue
 		// room): go round again for it now rather than at the next wake.
 		if len(drains.order) != 0 {
@@ -1220,4 +1225,11 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 		})
 	}
 	return socket.WriteToUDPAddrPort(out.Data, out.Peer)
+}
+
+var scratchFirsts, scratchBatches, scratchBatched, scratchPasses atomic.Int64
+
+// ScratchCounts reports and resets the scratch send counters.
+func ScratchCounts() string {
+	return fmt.Sprintf("firsts=%d batches=%d batched=%d passes=%d", scratchFirsts.Swap(0), scratchBatches.Swap(0), scratchBatched.Swap(0), scratchPasses.Swap(0))
 }
