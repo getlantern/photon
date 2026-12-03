@@ -87,6 +87,24 @@ func (s *Send) WriteBuffer(data []byte, fin bool, maxPayload int, storage []byte
 	return frame, int(n), nil
 }
 
+// CommitPrepared commits frame, which carries the next bytes of the stream
+// already copied into storage of its own, as WriteBuffer would commit them
+// with maxPayload: it reports false, committing nothing, unless frame starts
+// at the stream's offset, has no FIN, and fits maxPayload and the stream's
+// and connection's credit whole.
+func (s *Send) CommitPrepared(frame wire.StreamFrame, maxPayload int) bool {
+	n := uint64(len(frame.Data))
+	if s.fin || s.reset != nil || s.resetAt != nil || s.complete || frame.Fin || frame.StreamID != s.id || frame.Offset != s.offset {
+		return false
+	}
+	if n == 0 || n > uint64(maxPayload) || n > s.limit-s.offset || n > s.flow.limit-s.flow.used {
+		return false
+	}
+	s.offset += n
+	s.flow.used += n
+	return true
+}
+
 // Reset commits a final size and preserves the first reset code. The caller
 // retires queued STREAM data and reliably transmits the returned reset frame.
 func (s *Send) Reset(code uint64) (wire.ResetStreamFrame, error) {

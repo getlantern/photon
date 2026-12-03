@@ -345,6 +345,36 @@ type SendStream struct {
 	deadline streamDeadline
 	closed   bool
 	st       streamStaging // guarded by conn.staging.mu
+	prep     writePrep     // guarded by gate
+}
+
+// writePrep is a large write's turn copied into send buffers off the owner,
+// one prepared chunk per frame the owner is expected to build
+// (docs/PREPARED_WRITES.md), and what the last turn reported for the next.
+type writePrep struct {
+	chunks []transport.PreparedChunk
+	size   int // each chunk's length, but the last's; 0 when nothing is prepared
+	// offset and chunk are where the owner said the next write starts and
+	// the payload size of its frames.
+	offset uint64
+	chunk  int
+}
+
+// at reports the chunk that starts pos bytes into the turn.
+func (w *writePrep) at(pos int) (*transport.PreparedChunk, bool) {
+	if w.size == 0 || pos%w.size != 0 || pos/w.size >= len(w.chunks) {
+		return nil, false
+	}
+	return &w.chunks[pos/w.size], true
+}
+
+// end bounds an ordinary write from pos at the next chunk's start, so a
+// write that missed a chunk realigns with the rest.
+func (w *writePrep) end(pos, limit int) int {
+	if w.size == 0 {
+		return limit
+	}
+	return min(limit, (pos/w.size+1)*w.size)
 }
 
 // streamGate is a mutex whose waiters can give up: a blocked Write holds it
@@ -484,7 +514,13 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 	err := s.deadline.run(func(ctx context.Context) error {
 		for total < len(p) {
 			var n int
+			turn := min(len(p)-total, maxWriteTurn)
+			if limiter == nil && s.prep.chunk > 0 && turn >= largeWrite {
+				s.prep.chunks = transport.PrepareStreamChunks(s.prep.chunks[:0], s.id, s.prep.offset, p[total:total+turn], s.prep.chunk)
+				s.prep.size = s.prep.chunk
+			}
 			err := s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
+				defer func() { s.prep.offset, s.prep.chunk = s.conn.raw.StreamWriteHint(s.id) }()
 				var err error
 				// As in TryWriteAll: the caller's own ending first.
 				if ended := s.sendEnded(); ended != nil {
@@ -511,10 +547,14 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 				// apiece, so the bound is large: at 32 KiB, a 64 KiB write took
 				// two turns, and the switches were most of photon's extra
 				// scheduling cost against quic-go.
-				limit := min(len(p)-total, maxWriteTurn)
+				limit := turn
 				for n < limit {
 					var wrote int
-					wrote, err = s.conn.raw.WriteStreamWithLimit(s.id, p[total+n:total+limit], limiter)
+					if chunk, ok := s.prep.at(n); ok {
+						wrote, err = s.conn.raw.WriteStreamPrepared(s.id, p[total+n:total+n+chunk.Len], chunk)
+					} else {
+						wrote, err = s.conn.raw.WriteStreamWithLimit(s.id, p[total+n:total+s.prep.end(n, limit)], limiter)
+					}
 					n += wrote
 					if errors.Is(err, engineStream.ErrWouldBlock) {
 						return n > 0, nil
@@ -528,6 +568,8 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 				}
 				return true, nil
 			})
+			transport.ReleasePreparedChunks(s.prep.chunks)
+			s.prep.chunks, s.prep.size = s.prep.chunks[:0], 0
 			total += n
 			if err != nil {
 				return err

@@ -308,13 +308,29 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		}
 		return n, nil
 	}
-	storage := c.takeSendBuffer(offered)
-	frame, n, err := s.send.WriteBuffer(data, fin, payloadLimit, storage)
-	if err != nil {
-		c.putSendBuffer(storage)
-		return 0, err
+	c.lastPayloadLimit = payloadLimit
+	var frame wire.StreamFrame
+	var n int
+	var item *sendItem
+	var boxed wire.Frame
+	if prepared := c.prepared; prepared != nil && prepared.item != nil && !fin && limiter == nil {
+		f := prepared.item.frame.(wire.StreamFrame)
+		if len(f.Data) == len(data) && s.send.CommitPrepared(f, payloadLimit) {
+			item, boxed, frame, n = prepared.item, prepared.item.frame, f, len(f.Data)
+			prepared.item = nil
+		}
 	}
-	if err := c.enqueue(applicationSpace, frame, n+32+streamSplitReservation(n)); err != nil {
+	if item == nil {
+		storage := c.takeSendBuffer(offered)
+		var err error
+		frame, n, err = s.send.WriteBuffer(data, fin, payloadLimit, storage)
+		if err != nil {
+			c.putSendBuffer(storage)
+			return 0, err
+		}
+		boxed = frame
+	}
+	if err := c.enqueueItem(applicationSpace, item, boxed, n+32+streamSplitReservation(n)); err != nil {
 		return n, err
 	}
 	if reserve != 0 {

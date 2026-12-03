@@ -379,6 +379,8 @@ type Conn struct {
 	// engine reuses received.frames.
 	decodeFrames          []wire.Frame
 	sendBuffers           [][]byte
+	prepared              *PreparedChunk // set only during WriteStreamPrepared
+	lastPayloadLimit      int            // the payload limit of the last stream write
 	cachedSendBufferBytes int
 	sealStorage           []byte // borrowed only during synchronous socket output
 	originalVersion       wire.Version
@@ -765,6 +767,12 @@ func (c *Conn) writeKeys(space int) *packet.Keys {
 }
 
 func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
+	return c.enqueueItem(space, nil, f, size)
+}
+
+// enqueueItem is enqueue with the item that holds f made already, or nil to
+// make one here.
+func (c *Conn) enqueueItem(space int, item *sendItem, f wire.Frame, size int) error {
 	destination := &c.spaces[space]
 	var selectedPath uint64
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
@@ -787,7 +795,10 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	if size > c.availableSendBytes() {
 		return c.fail(ErrSendBuffer)
 	}
-	item := &sendItem{frame: f, queued: true, bytes: size}
+	if item == nil {
+		item = &sendItem{frame: f}
+	}
+	item.queued, item.bytes = true, size
 	if frame, ok := f.(wire.StreamFrame); ok && len(frame.Data) > portableStreamPayload {
 		reserve := streamSplitReservation(len(frame.Data))
 		if size < len(frame.Data)+32+reserve {
