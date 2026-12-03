@@ -35,7 +35,13 @@ The owner republishes when the read keys or the key phase change, or when the de
 
 **The publication slot.** Each connection has one stable `openSlot` for its whole life, holding the `atomic.Pointer` to its current snapshot. The owner replaces the snapshot inside the slot; the slot itself never changes. A reader always loads the slot's current snapshot, so it sees a key update or a moved reference as soon as the owner publishes it, whatever the index holds.
 
-**The connection-ID index** tells a reader which slot a datagram's destination connection ID belongs to. It is a copy-on-write map from local connection ID to slot, published by the owner only when the connection's local IDs change. That's rare: issuance and retirement, not per packet. The reader already parses connection IDs to choose a shard (`s.shards.owner`), so this extends work it does. Each owner has its own index, for the connections it owns.
+**The connection-ID index** tells a reader which slot a datagram's destination connection ID belongs to. It changes whenever a connection is admitted or removed, or issues or retires a connection ID. A listener sees all of these under churn, so the index must not be copied whole for each change.
+
+It is bucketed: 256 buckets chosen by a hash of the connection ID, each an `atomic.Pointer` to an ordinary copy-on-write map from connection ID to slot.
+- **An update** copies only its bucket, so it costs about 1/256 of the owner's indexed IDs. The owner can also batch a turn's admissions and removals into one copy per bucket touched.
+- **A reader's lookup** is a bucket load and a map index with the `string(cid)` key conversion the compiler doesn't allocate for. `sync.Map` would allocate on each lookup, because its keys are interfaces.
+
+The reader already parses connection IDs to choose a shard (`s.shards.owner`), so this extends work it does. Each owner has its own index, for the connections it owns, and a removed connection's slot is cleared so a late lookup finds nothing to use.
 
 ### What the reader does
 
@@ -129,6 +135,7 @@ The receiving owner would then be about 0.72 busy. Bulk would then be bounded by
 
      In each case the owner must discard the result and open the packet itself.
    - **Forged packets.** An AEAD failure on the reader must leave the integrity counts to the owner.
+   - **Churn.** A benchmark admits and removes connections on an owner with 10,000 indexed connection IDs. It requires the per-update publish cost to scale with a bucket, not the whole index, and lookups to stay allocation-free.
    - **Suites:** the suites under `-race` on Linux, where the reader runs.
 2. **Throughput.**
    - The droplet scoreboard, as ratios to quic-go.
@@ -146,4 +153,4 @@ The receiving owner would then be about 0.72 busy. Bulk would then be bounded by
 
 1. **Republishing on reference movement.** 32 packets is a guess at the right granularity. A snapshot per GSO-sized burst might be cheaper. Measure the owner's publish cost.
 2. **Coalesced datagrams.** Only the first packet is opened on the reader. Under load, coalescing happens only during the handshake, so this should cost nothing.
-3. **The connection-ID index under churn.** A listener with many connections changing IDs often would republish often. A per-shard index, or one copy-on-write map per connection, are alternatives.
+3. **The bucket count.** 256 buckets keep an update to under 1% of a 10,000-ID index. A listener holding far more connections might want more, or buckets that grow with the index. Measure with the churn benchmark.
