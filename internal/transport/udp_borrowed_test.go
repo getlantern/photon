@@ -152,6 +152,12 @@ func TestBorrowedShutdownWithFullReceiveQueue(t *testing.T) {
 		command <- runtime.Do(context.Background(), func(*ServerEndpoint) error { close(entered); <-release; return nil })
 	}()
 	<-entered
+	// A short queue, so filling it doesn't depend on the kernel's buffer
+	// holding a thousand datagrams: where the system maximum caps the
+	// buffer (as in a container), the kernel drops some before they're read.
+	runtime.packets.mu.Lock()
+	runtime.packets.limit = 64
+	runtime.packets.mu.Unlock()
 	for i := 0; i < runtime.packets.capacity()+64; i++ {
 		if _, err := socket.WriteToUDP([]byte("queued during shutdown"), socket.LocalAddr().(*net.UDPAddr)); err != nil {
 			t.Fatal(err)
