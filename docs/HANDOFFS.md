@@ -86,11 +86,12 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 
 **Progress.** One notification can stand for far more than one burst. With 256 packets queued, the owner's 16-datagram receive turn (`maxReceiveBurst`) leaves 240 behind, and it has already consumed the notification. So the owner re-arms its own readiness while packets remain: after a turn that leaves the queue non-empty, it runs its send pass and commands as now, then takes another turn without waiting for a new notification. That keeps the fairness the burst bound gives sends and commands. The same rule frees a reader waiting for half-empty space, since the owner keeps draining.
 
-A test drives the queue full, sends nothing more, and requires every packet to be processed across several bursts, and the blocked reader to resume.
+A test drives the queue full, sends nothing more, and requires every packet to be processed across several bursts, and the blocked reader to resume. Another blocks two readers on a full queue, sends nothing more, and requires both to resume.
 
 **When the queue is full:**
 - **The choice.** quic-go drops; photon's reader blocks instead, leaving the datagrams in the kernel's socket buffer (7 MiB with #113). That keeps today's lossless back-pressure, with a bound of 256 for a dialed connection and 1,024 for a listener.
-- **The block itself** waits on a one-slot "space" channel that the owner signals only when the queue goes from full to half empty, not on every dequeue.
+- **The block itself** waits on a space signal that the owner raises only when the queue goes from full to half empty, not on every dequeue.
+- **Several readers.** One queue can have several readers feeding it: a listener with several sockets (`udp_server.go`, one `readSocket` per socket) and sockets registered later (`udp_socket_registration.go`). So the space signal is a broadcast, not a one-slot token, which would wake only one of them. It's a channel the owner closes and replaces, as `stream.Receive` already does for its readers' `ready`, so every blocked reader wakes. Each rechecks the queue's capacity under its lock and waits again if it's still full. No reader can be left blocked while there's room.
 
 **Verification.**
 - **Ordering, completion and close.** A differential test runs the queue against a channel model: the same datagrams in order, nothing lost, and close and stop semantics unchanged (`readerDone`, the stop path, sharded handoffs).
