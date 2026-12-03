@@ -4,11 +4,14 @@ package transport
 
 import "golang.org/x/sys/unix"
 
-// raiseSocketBuffers requests socketBufferSize through SO_RCVBUF and
-// SO_SNDBUF where a buffer is smaller, leaving a larger one alone, and,
-// where the platform has one (Linux's SO_RCVBUFFORCE and SO_SNDBUFFORCE,
-// for a process with CAP_NET_ADMIN), retries with the force option if the
-// system capped it. It reports whether it could reach the socket.
+// raiseSocketBuffers raises SO_RCVBUF and SO_SNDBUF to socketBufferSize
+// where a buffer is smaller, and never lowers one. Where the platform has a
+// force option (Linux's SO_RCVBUFFORCE and SO_SNDBUFFORCE, for a process
+// with CAP_NET_ADMIN), that's tried first. A plain request is made only if
+// it can't come out smaller than the buffer already is: the kernel caps a
+// plain request at the system maximum, so a buffer forced above that
+// maximum would otherwise shrink (plainRequestSafe). It reports whether it
+// could reach the socket.
 func raiseSocketBuffers(socket socketController) bool {
 	raw, err := socket.SyscallConn()
 	if err != nil {
@@ -16,16 +19,19 @@ func raiseSocketBuffers(socket socketController) bool {
 	}
 	return raw.Control(func(fd uintptr) {
 		for _, opt := range [][2]int{{unix.SO_RCVBUF, udpRcvBufForce}, {unix.SO_SNDBUF, udpSndBufForce}} {
-			short := func() bool {
-				size, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, opt[0])
-				return err == nil && grantedBuffer(size) < socketBufferSize
+			size := func() (int, bool) {
+				reported, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, opt[0])
+				return grantedBuffer(reported), err == nil
 			}
-			if !short() {
+			before, ok := size()
+			if !ok || before >= socketBufferSize {
 				continue
 			}
-			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[0], socketBufferSize)
-			if opt[1] != 0 && short() {
-				_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[1], socketBufferSize)
+			if opt[1] != 0 && unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[1], socketBufferSize) == nil {
+				continue
+			}
+			if plainRequestSafe(opt[0], before) {
+				_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[0], socketBufferSize)
 			}
 		}
 	}) == nil
