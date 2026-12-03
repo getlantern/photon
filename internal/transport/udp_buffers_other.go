@@ -1,5 +1,5 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package transport
 
-func forceSocketBuffers(socketController) {}
+func raiseSocketBuffers(socketController) {}

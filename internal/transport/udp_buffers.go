@@ -8,10 +8,13 @@ package transport
 // congestion response.
 const socketBufferSize = 7 << 20
 
-// configureSocketBuffers asks for socketBufferSize in both directions,
-// forcing it where the platform allows a privileged process to exceed the
-// system's cap. Failures are ignored: larger buffers help, but aren't
-// required.
+// configureSocketBuffers asks for socketBufferSize in both directions, on
+// any socket: through its SetReadBuffer and SetWriteBuffer where it has
+// them, then, for one with a SyscallConn, through the socket options
+// directly (raiseSocketBuffers), which also covers a wrapper lacking either
+// setter and, on Linux, forces the size where a privileged process may
+// exceed the system's cap. Failures are ignored: larger buffers help, but
+// aren't required.
 func configureSocketBuffers(socket any) {
 	if c, ok := socket.(interface{ SetReadBuffer(int) error }); ok {
 		_ = c.SetReadBuffer(socketBufferSize)
@@ -20,6 +23,6 @@ func configureSocketBuffers(socket any) {
 		_ = c.SetWriteBuffer(socketBufferSize)
 	}
 	if c, ok := socket.(socketController); ok {
-		forceSocketBuffers(c)
+		raiseSocketBuffers(c)
 	}
 }
