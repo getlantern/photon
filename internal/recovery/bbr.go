@@ -992,10 +992,23 @@ func (b *BBR) bdpMultiple(gain float64) uint64 {
 	return uint64(gain * float64(b.bdp))
 }
 
-// quantizationBudget adds room for send bursts: the QUIC offload budget is
-// the send quantum.
+// bbrOffloadQuanta is the offload budget in send quanta. The draft's
+// BBR.offload_budget is three, for what a kernel holds in its TSO and qdisc
+// queues. photon holds more before a packet reaches the kernel: the GSO batch
+// being built, and up to eight more queued on the socket writer (transport's
+// writeQueueDepth, docs/PIPELINED_SENDS.md). Counted as in flight but not yet
+// sent, they used to fill a window sized from the minimum RTT. A send quantum
+// is a millisecond at the pacing rate, from two packets to 64 KB, so the
+// budget is nine milliseconds of sending: it sets the window only where twice
+// the bandwidth-delay product is smaller, on paths with a minimum RTT under
+// about 4.5 ms, where time inside the host dominates. On a slow link it is
+// eighteen packets.
+const bbrOffloadQuanta = 9
+
+// quantizationBudget adds room for send bursts and for what the host holds
+// before sending (bbrOffloadQuanta).
 func (b *BBR) quantizationBudget(inflightCap uint64) uint64 {
-	inflightCap = max(inflightCap, b.sendQuantum(), b.minPipeCwnd())
+	inflightCap = max(inflightCap, bbrOffloadQuanta*b.sendQuantum(), b.minPipeCwnd())
 	if b.state == bbrProbeBWUp {
 		inflightCap += 2 * b.smss
 	}
