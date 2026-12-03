@@ -121,7 +121,13 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
-	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok && !c.probesHeld() {
+	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
+		if c.probesHeld() {
+			// The probe waits for the connection's queued writes, and so
+			// does everything else, or new batches would keep the queue
+			// from draining and the probe waiting (the drain barrier).
+			return nil, nil
+		}
 		// A due probe goes ahead of queued data, as quic-go's does, even in
 		// the scheduler's ordinary pass (allowMTU false) when the data is
 		// this path's own: waiting for an empty queue kept a busy path's

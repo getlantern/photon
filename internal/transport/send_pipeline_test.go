@@ -60,6 +60,31 @@ func waitFor(t *testing.T, what string, done func() bool) {
 	}
 }
 
+// finals collects w's completions until n final ones have been posted: the
+// writer lowers its pending count before it posts, so pending alone can
+// reach zero first.
+func finals(t *testing.T, w *socketWriter, n int) []writeCompletion {
+	t.Helper()
+	var got []writeCompletion
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got = w.take(got)
+		final := 0
+		for _, c := range got {
+			if c.final {
+				final++
+			}
+		}
+		if final >= n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for", n, "final completions; have", final)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func (w *socketWriter) isRunning() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -75,13 +100,13 @@ func TestSocketWriterOrderAndLifecycle(t *testing.T) {
 	for i := range 3 {
 		w.enqueue(&writeEntry{data: []byte{byte(i)}, segment: 1})
 	}
-	waitFor(t, "three writes", func() bool { return w.pending.Load() == 0 })
+	got := finals(t, w, 3)
 	for i, write := range fake.writes {
 		if write.data[0] != byte(i) {
 			t.Fatal("written out of order:", fake.writes)
 		}
 	}
-	if got := w.take(nil); len(got) != 3 || !got[2].final {
+	if len(got) != 3 || !got[2].final {
 		t.Fatal("completions", got)
 	}
 	waitFor(t, "the idle exit", func() bool { return !w.isRunning() })
@@ -120,11 +145,10 @@ func TestSocketWriterPostsECNRejectionFirst(t *testing.T) {
 		}
 	}
 	w.enqueue(&writeEntry{data: make([]byte, 30), segment: 10, marking: recovery.ECT0})
-	waitFor(t, "the retry", func() bool { return w.pending.Load() == 0 })
+	got := finals(t, w, 1)
 	if postedAtRetry != 1 {
 		t.Fatal("completions posted before the retry:", postedAtRetry)
 	}
-	got := w.take(nil)
 	if len(got) != 2 || !got[0].ecnRejected || !got[1].final || got[1].err != nil || fake.writes[1].marking != recovery.NotECT {
 		t.Fatal("completions", got, "writes", fake.writes)
 	}
@@ -145,8 +169,7 @@ func TestSocketWriterFallsBackToDatagrams(t *testing.T) {
 		return nil
 	}
 	w.enqueue(&writeEntry{data: bytes.Repeat([]byte{1}, 25), segment: 10})
-	waitFor(t, "the datagrams", func() bool { return w.pending.Load() == 0 })
-	got := w.take(nil)
+	got := finals(t, w, 1)
 	if len(fake.writes) != 4 || len(got) != 1 || !got[0].gsoOff || got[0].err != nil || w.segmentable.Load() {
 		t.Fatal("writes", len(fake.writes), "completions", got)
 	}
@@ -493,4 +516,101 @@ func TestQueueSingleKeepsTheConnectionsOrder(t *testing.T) {
 		t.Fatal("not written in the connection's order")
 	}
 	w.stop()
+}
+
+// A failure after some of an entry's datagrams were written is reported as
+// partial; one before any was written is not.
+func TestSocketWriterReportsPartialWrites(t *testing.T) {
+	for _, failAt := range []int{0, 1} {
+		var fake fakeWrites
+		fake.fail = func(n int, _ fakeWrite) error {
+			if n == failAt {
+				return syscall.EMSGSIZE
+			}
+			return nil
+		}
+		w := fake.writer()
+		w.segmentable.Store(false) // one datagram at a time
+		w.enqueue(&writeEntry{data: make([]byte, 30), segment: 10})
+		got := finals(t, w, 1)
+		if last := got[len(got)-1]; last.err == nil || last.partial != (failAt > 0) {
+			t.Fatal("failing at datagram", failAt, ": err", last.err, "partial", last.partial)
+		}
+		w.stop()
+	}
+}
+
+// A partial failure removes the connection, as a synchronous write failing
+// partway does: the datagrams already sent can't be cancelled.
+func TestSettlePartialWriteRemovesConnection(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1)
+	openWindow(c)
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 20*1400), false)
+	now := time.Unix(101, 0)
+	entry := queuedBatch(t, c, e, now)
+	if !pipelineTestServer(e).settleWrite(writeCompletion{entry: entry, err: syscall.EMSGSIZE, partial: true, final: true}, now) || !c.closed {
+		t.Fatal("a partial write didn't remove the connection")
+	}
+}
+
+// A search probe falling due while writes are queued holds the connection's
+// ordinary data as well: otherwise new batches would keep the queue full
+// and the probe waiting. Once the writes settle, the probe goes.
+func TestDueMTUProbeHoldsDataBehindQueuedWrites(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1, true)
+	app := c.batchPath()
+	if app == nil {
+		t.Fatal("no path engine path")
+	}
+	search, err := newMTUSearch(1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mtu = &search // a fresh search, with a probe to send
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 4000), false)
+	now := time.Unix(101, 0)
+	app.mtuNextProbe = now.Add(-time.Millisecond)
+	size, ok := app.mtu.next()
+	if !ok {
+		t.Fatal("the search has nothing to probe")
+	}
+	c.queuedWrites = 1
+	if out, err := e.NextDatagram(now); err != nil || out != nil {
+		t.Fatal("data built while a due probe was held:", err)
+	}
+	c.queuedWrites = 0
+	out, err := e.NextDatagram(now)
+	if err != nil || out == nil || len(out.Data) != size {
+		t.Fatal("the probe didn't go once the writes settled", err, size)
+	}
+}
+
+// A connection skipped for a full writer drops a pacing deadline that has
+// passed, so the owner's timer doesn't keep firing while it waits.
+func TestFullWriterClearsDuePacing(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1)
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 4000), false)
+	w := newSocketWriter(nil, make(chan struct{}, 1))
+	c.queuedWrites, c.writeQueue = 1, w
+	w.pending.Store(writeQueueDepth)
+	now := time.Unix(101, 0)
+	c.pacingAt = now.Add(-time.Millisecond)
+	if out, err := e.NextDatagram(now); err != nil || out != nil {
+		t.Fatal("built for a full writer:", err)
+	}
+	if !c.pacingAt.IsZero() {
+		t.Fatal("a passed pacing deadline stayed armed:", c.pacingAt)
+	}
 }

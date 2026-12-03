@@ -33,6 +33,22 @@ func (c *Conn) writeHeld() bool {
 	return c.queuedWrites > 0 && c.writeQueue != nil && c.writeQueue.full()
 }
 
+// clearDuePacing clears c's pacing deadlines that have passed, on the base
+// path and every path engine path.
+func (c *Conn) clearDuePacing(now time.Time) {
+	if !c.pacingAt.IsZero() && !now.Before(c.pacingAt) {
+		c.pacingAt = time.Time{}
+	}
+	if c.multipath == nil {
+		return
+	}
+	for _, state := range c.multipath.paths {
+		if app := state.application; app != nil && !app.pacingAt.IsZero() && !now.Before(app.pacingAt) {
+			app.pacingAt = time.Time{}
+		}
+	}
+}
+
 // probesHeld reports whether c must hold a probe it has due: probes keep
 // their synchronous error handling, so they go only once c's queued writes
 // have settled. Holding them also holds c's other packets, so the queue
@@ -150,6 +166,10 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 	c := e.conn
 	if c.closed || (!done.ecnRejected && done.err == nil) {
 		return false
+	}
+	if done.partial {
+		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole
+		return true
 	}
 	space := &c.spaces[applicationSpace]
 	limit := c.basePacketPayloadLimit()

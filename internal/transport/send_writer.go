@@ -55,6 +55,7 @@ type writeCompletion struct {
 	err         error
 	ecnRejected bool // the marking was rejected; the batch went again unmarked
 	gsoOff      bool // the device can't segment: GSO is off for the socket
+	partial     bool // err came after some of the entry's datagrams were written
 	final       bool
 }
 
@@ -156,23 +157,24 @@ func (w *socketWriter) run() {
 // settles it before any ACK that could depend on it arrives.
 func (w *socketWriter) write(e *writeEntry) {
 	marking := e.marking
-	err := w.writeOnce(e, marking)
-	if err != nil && marking != recovery.NotECT && unsupportedECNError(err) {
+	written, err := w.writeOnce(e, marking)
+	if err != nil && written == 0 && marking != recovery.NotECT && unsupportedECNError(err) {
 		w.post(writeCompletion{entry: e, ecnRejected: true}, true)
 		marking = recovery.NotECT
-		err = w.writeOnce(e, marking)
+		written, err = w.writeOnce(e, marking)
 	}
 	gsoOff := false
-	if err != nil && e.segment < len(e.data) && gsoUnsupportedError(err) {
+	if err != nil && written == 0 && e.segment < len(e.data) && gsoUnsupportedError(err) {
 		// The device can't segment: GSO goes off for the socket, and the
 		// batch goes one datagram at a time.
 		w.segmentable.Store(false)
 		gsoOff = true
-		err = nil
-		for start := 0; start < len(e.data) && err == nil; start += e.segment {
-			err = w.writeDatagram(e.data[start:min(start+e.segment, len(e.data))], e.peer, marking)
-		}
+		written, err = w.writeDatagrams(e, marking)
 	}
+	// Some datagrams on the wire and some not: the entry can't be settled
+	// as wholly unsent, so the owner removes the connection, as a
+	// synchronous write failing partway does.
+	partial := err != nil && written > 0
 	left := w.pending.Add(-1)
 	if left == 0 {
 		w.signalDrained()
@@ -182,23 +184,38 @@ func (w *socketWriter) write(e *writeEntry) {
 	// outstanding, which a held probe waits for. A success otherwise just
 	// lowers a count, which the owner settles at its next wake anyway.
 	wake := err != nil || gsoOff || left == writeQueueDepth-1 || left == 0
-	w.post(writeCompletion{entry: e, err: err, gsoOff: gsoOff, final: true}, wake)
+	w.post(writeCompletion{entry: e, err: err, gsoOff: gsoOff, partial: partial, final: true}, wake)
 }
 
-func (w *socketWriter) writeOnce(e *writeEntry, marking recovery.ECNMark) error {
+// writeOnce writes e, segmented if it can be, and reports how many of its
+// datagrams were written: a segmented send writes all or none.
+func (w *socketWriter) writeOnce(e *writeEntry, marking recovery.ECNMark) (int, error) {
 	if e.segment >= len(e.data) || !w.segmentable.Load() {
-		for start := 0; start < len(e.data); start += e.segment {
-			if err := w.writeDatagram(e.data[start:min(start+e.segment, len(e.data))], e.peer, marking); err != nil {
-				return err
-			}
-		}
-		return nil
+		return w.writeDatagrams(e, marking)
 	}
+	var err error
 	if w.writeFn != nil {
-		return w.writeFn(e.data, e.segment, e.peer, marking)
+		err = w.writeFn(e.data, e.segment, e.peer, marking)
+	} else {
+		_, err = writeGSO(w.socket, e.data, e.segment, e.peer, marking)
 	}
-	_, err := writeGSO(w.socket, e.data, e.segment, e.peer, marking)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return (len(e.data) + e.segment - 1) / e.segment, nil
+}
+
+// writeDatagrams writes e one datagram at a time, stopping at the first
+// failure, and reports how many were written.
+func (w *socketWriter) writeDatagrams(e *writeEntry, marking recovery.ECNMark) (int, error) {
+	written := 0
+	for start := 0; start < len(e.data); start += e.segment {
+		if err := w.writeDatagram(e.data[start:min(start+e.segment, len(e.data))], e.peer, marking); err != nil {
+			return written, err
+		}
+		written++
+	}
+	return written, nil
 }
 
 func (w *socketWriter) writeDatagram(datagram []byte, peer netip.AddrPort, marking recovery.ECNMark) error {
@@ -268,9 +285,12 @@ func (w *socketWriter) flush(deadline time.Time) {
 	}
 }
 
+// signalDrained closes flush's channel if nothing is outstanding. It checks
+// again under mu: an entry enqueued since the count fell to zero, which
+// enqueue counts under mu, leaves the channel for its own write to close.
 func (w *socketWriter) signalDrained() {
 	w.mu.Lock()
-	if w.drained != nil {
+	if w.drained != nil && w.pending.Load() == 0 {
 		close(w.drained)
 		w.drained = nil
 	}

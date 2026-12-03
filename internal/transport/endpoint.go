@@ -300,7 +300,12 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			continue
 		}
 		if c.writeHeld() {
-			continue // its next packet must queue, and the queue is full
+			// Its next packet must queue, and the queue is full. A pacing
+			// deadline that has passed can't be met until the writer has
+			// room, which wakes the owner: clear it, or the owner's timer
+			// would keep firing at once.
+			c.clearDuePacing(now)
+			continue
 		}
 		if c.pendingWrite != nil {
 			pending := c.pendingWrite
