@@ -183,17 +183,22 @@ func TestRawReceptionTakesOverAfterThePendingBatch(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	s := &UDPServer{stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
 	s.readers.Store(1)
-	packets := make(chan receivedUDP) // unbuffered: the reader waits on each
+	packets := newReceiveQueue(1) // one entry: the reader waits on each
 	go s.readSocket(receiver, to, packets)
 	defer close(s.stop)
 	receive := func() receivedUDP {
 		t.Helper()
-		select {
-		case p := <-packets:
-			return p
-		case <-time.After(5 * time.Second):
-			t.Fatal("nothing received")
-			return receivedUDP{}
+		deadline := time.After(5 * time.Second)
+		for {
+			if p, ok := packets.pop(); ok {
+				return p
+			}
+			select {
+			case <-packets.notify:
+			case <-deadline:
+				t.Fatal("nothing received")
+				return receivedUDP{}
+			}
 		}
 	}
 	first := receive()
