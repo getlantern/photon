@@ -5,10 +5,11 @@ import (
 	"time"
 )
 
-// The offload budget is nine send quanta: it sets the window on a fast path
-// with a short minimum RTT, where the host's own queues dominate, shrinks
-// with the pacing rate on a slow link, and leaves a WAN path's window, twice
-// its bandwidth-delay product, alone.
+// The offload budget is nine milliseconds at the pacing rate: it sets the
+// window on a fast path with a short minimum RTT, where the host's own queues
+// dominate; it stays at two packets on a slow link, however long its RTT, so
+// it adds no queue there; and it leaves a WAN path's window, twice its
+// bandwidth-delay product, alone.
 func TestBBROffloadBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -16,13 +17,16 @@ func TestBBROffloadBudget(t *testing.T) {
 		minRTT     time.Duration
 		wantWindow uint64
 	}{
-		// 400 MB/s over 100 µs: twice the BDP is 80 KB, nine 64 KB quanta more.
+		// 400 MB/s over 100 µs: twice the BDP is 80 KB; nine ms is capped at
+		// nine 64 KB quanta.
 		{"loopback", 400e6, 100 * time.Microsecond, 9 * 64 * 1024},
-		// 10 Mbit/s over 5 ms: a quantum is two packets, so 18 of them, above
-		// twice the BDP's 12.5 KB.
-		{"slow link", 10e6 / 8, 5 * time.Millisecond, 18 * 1200},
+		// 100 Mbit/s over 1 ms: twice the BDP is 25 KB; nine ms is 112.5 KB.
+		{"LAN", 100e6 / 8, time.Millisecond, 112500},
+		// 1 Mbit/s over 50 ms: nine ms is 1,125 bytes, so the budget is its
+		// floor of two packets, under twice the BDP's 12.5 KB, which stands.
+		{"slow link", 1e6 / 8, 50 * time.Millisecond, 12500},
 		// 50 Mbit/s over 100 ms: twice the BDP, 1.25 MB, is far above nine
-		// quanta of 6.25 KB.
+		// ms of 56 KB.
 		{"WAN", 50e6 / 8, 100 * time.Millisecond, 1250000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
