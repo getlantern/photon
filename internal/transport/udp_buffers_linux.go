@@ -20,8 +20,9 @@ func grantedBuffer(reported int) int { return reported / 2 }
 // plainRequestSafe reports whether a plain request can't lower a buffer of
 // size before: the kernel grants min(socketBufferSize, the system maximum),
 // so it's safe while before is at most that maximum. If the maximum can't
-// be read, a buffer that isn't larger than the usual default is assumed
-// safe and any larger one left alone.
+// be read, no plain request is made: any guess could be above the real
+// maximum and shrink the buffer. The force option, tried first, still
+// raises it for a privileged process.
 func plainRequestSafe(opt, before int) bool {
 	name := "/proc/sys/net/core/rmem_max"
 	if opt == unix.SO_SNDBUF {
@@ -32,5 +33,5 @@ func plainRequestSafe(opt, before int) bool {
 			return before <= max
 		}
 	}
-	return before <= 212992
+	return false
 }
