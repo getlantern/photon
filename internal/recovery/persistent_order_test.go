@@ -27,7 +27,7 @@ func TestCongestionHistoryOrderModel(t *testing.T) {
 			switch rng.IntN(4) {
 			case 0:
 				id := transmissionID{space, uint64(step)}
-				h.sent(space, Packet{Number: id.number, SentAt: time.Unix(int64(step), 0)}, true)
+				h.sent(space, &Packet{Number: id.number, SentAt: time.Unix(int64(step), 0)}, true)
 				if len(ledger) == capacity {
 					ledger = ledger[1:]
 				}

@@ -145,7 +145,8 @@ func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint
 		}
 		return true
 	}
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		count(p.Number)
 	}
 	s.ecnLost.covered(frame, count)

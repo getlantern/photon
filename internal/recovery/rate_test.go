@@ -82,7 +82,7 @@ func TestDeliveryRateRejectsShortInterval(t *testing.T) {
 	d := deliveryRate{delivered: 2400, deliveredAt: now}
 	p := Packet{SentAt: now.Add(-10 * time.Millisecond), Bytes: 1200, InFlight: true,
 		Delivery: DeliveryState{Delivered: 1200, DeliveredAt: now.Add(-10 * time.Millisecond), FirstSentAt: now.Add(-15 * time.Millisecond)}}
-	s := rateSampler{newest: p, have: true, sendElapsed: 5 * time.Millisecond}
+	s := rateSampler{newest: &p, have: true, sendElapsed: 5 * time.Millisecond}
 	if rs := d.sample(&s, now, 40*time.Millisecond, true); rs.Valid || rs.Interval != 10*time.Millisecond {
 		t.Fatalf("sample over %v, under the 40ms minimum RTT: %+v", rs.Interval, rs)
 	}

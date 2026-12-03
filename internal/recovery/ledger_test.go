@@ -21,7 +21,7 @@ func TestPacketLedgerMatchesAMap(t *testing.T) {
 		case c < 50:
 			next += uint64(rng.IntN(3)) // gaps: skipped or untracked numbers
 			p := Packet{Number: next, Bytes: rng.IntN(1500)}
-			l.add(p, 64)
+			l.add(&p, 64)
 			model[next] = p
 			next++
 		case c < 95 && len(model) > 0:
@@ -86,7 +86,7 @@ func hasKey(m map[uint64]Packet, k uint64) bool { _, ok := m[k]; return ok }
 func TestPacketLedgerShrinksWhenEmpty(t *testing.T) {
 	var l packetLedger
 	for pn := range uint64(5000) {
-		l.add(Packet{Number: pn}, 1<<20)
+		l.add(&Packet{Number: pn}, 1<<20)
 	}
 	for pn := range uint64(5000) {
 		l.remove(pn)
@@ -94,7 +94,7 @@ func TestPacketLedgerShrinksWhenEmpty(t *testing.T) {
 	if l.slots != nil {
 		t.Fatal("an emptied ledger kept", len(l.slots), "slots")
 	}
-	l.add(Packet{Number: 9000}, 1<<20)
+	l.add(&Packet{Number: 9000}, 1<<20)
 	l.remove(9000)
 	if len(l.slots) != minLedgerSlots {
 		t.Fatal("a small emptied ring wasn't kept:", len(l.slots))
@@ -106,7 +106,7 @@ func TestPacketLedgerShrinksWhenEmpty(t *testing.T) {
 func TestPacketLedgerDrainsASpillInPlace(t *testing.T) {
 	var l packetLedger
 	for pn := range uint64(100) {
-		l.add(Packet{Number: pn * 10}, 16) // far apart: each spills the last
+		l.add(&Packet{Number: pn * 10}, 16) // far apart: each spills the last
 	}
 	if len(l.old) < 90 {
 		t.Fatal("expected a long spill, got", len(l.old))

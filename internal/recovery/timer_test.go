@@ -72,7 +72,7 @@ func TestPTOSpaceSelection(t *testing.T) {
 	// The last ack-eliciting send remains the PTO origin even when that packet
 	// is acknowledged and an older transmission remains outstanding.
 	sent(t, r, Handshake, 1, start.Add(20*time.Millisecond), true, true)
-	r.remove(&r.spaces[Handshake], r.spaces[Handshake].ledger.get(1).packet)
+	r.remove(&r.spaces[Handshake], &r.spaces[Handshake].ledger.get(1).packet)
 	timer.Arm(r, start, state)
 	if timer.Deadline() != start.Add(1019*time.Millisecond) {
 		t.Fatal("forgot latest send time", timer.Deadline())

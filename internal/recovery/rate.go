@@ -93,7 +93,7 @@ func (d *deliveryRate) stamp(p *Packet, flight uint64) {
 
 // rateSampler builds one ACK's sample from its newly acknowledged packets.
 type rateSampler struct {
-	newest      Packet
+	newest      *Packet
 	have        bool
 	sendElapsed time.Duration
 	newlyAcked  uint64
@@ -122,7 +122,7 @@ func (d *deliveryRate) marked(s *rateSampler, packets, bytes, count uint64) {
 // the ledger, so its data counts once, with its retransmission, and its loss
 // already reached the controller. (TCP's version of the draft does sample
 // such a packet, since there it is the same buffer as its retransmission.)
-func (d *deliveryRate) acked(s *rateSampler, p Packet, now time.Time) {
+func (d *deliveryRate) acked(s *rateSampler, p *Packet, now time.Time) {
 	if !p.InFlight {
 		return
 	}

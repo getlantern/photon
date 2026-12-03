@@ -150,7 +150,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	if !r.CanTrack(space) && s.ackOnly.Len() > 0 {
 		old := s.ackOnly.Front().number
 		evicted, _ := s.ledger.packet(old)
-		r.remove(s, evicted)
+		r.remove(s, &evicted)
 		if _, ok := s.ecnPending[old]; ok {
 			s.ecnDropped.add(old)
 		}
@@ -161,7 +161,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	}
 	// A full in-flight ledger must not prevent pure congestion feedback.
 	if r.CanTrack(space) {
-		slot := s.ledger.add(p, maxLedgerSpan(r.capacity))
+		slot := s.ledger.add(&p, maxLedgerSpan(r.capacity))
 		if p.AckEliciting {
 			s.eliciting++
 		}
@@ -190,7 +190,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 		}
 		r.ecnPath.Sent(space, p.Number)
 	}
-	r.history.sent(space, p, r.RTT.Sampled)
+	r.history.sent(space, &p, r.RTT.Sampled)
 	if s.ledger.get(p.Number) == nil {
 		// A pure ACK sent while the ledger is full of packets in flight:
 		// nothing will ACK or lose it, so settle its record now, as when
@@ -279,26 +279,30 @@ func validACK(f wire.AckFrame) bool {
 	}
 	return true
 }
-func (r *Sent) remove(s *packetSpace, p Packet) {
-	if slot := s.ledger.get(p.Number); slot != nil {
+
+// p may be the ledger slot's own packet, which removing it clears, so its
+// fields are read first.
+func (r *Sent) remove(s *packetSpace, p *Packet) {
+	number, eliciting, inFlight, bytes := p.Number, p.AckEliciting, p.InFlight, p.Bytes
+	if slot := s.ledger.get(number); slot != nil {
 		if slot.ackNode != nil {
 			s.ackOnly.Remove(slot.ackNode)
 		}
 		// Evidence still held here belongs to a packet leaving without an
 		// ACK (lost, evicted, abandoned, cancelled): it moves to the map,
 		// for a late ACK. An acknowledged packet's was consumed first.
-		if s.ecnSpill(slot, p.Number) {
+		if s.ecnSpill(slot, number) {
 			s.ecnReclaimable = true
 		}
-		s.ledger.remove(p.Number)
-	} else if _, ok := s.ecnPending[p.Number]; ok {
+		s.ledger.remove(number)
+	} else if _, ok := s.ecnPending[number]; ok {
 		s.ecnReclaimable = true
 	}
-	if p.AckEliciting {
+	if eliciting {
 		s.eliciting--
 	}
-	if p.InFlight {
-		r.BytesInFlight -= uint64(p.Bytes)
+	if inFlight {
+		r.BytesInFlight -= uint64(bytes)
 	}
 }
 
@@ -367,7 +371,11 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	events.RecoveredPackets, events.RecoveredBytes = r.history.ack(space, f, events.Acked)
 	eliciting := false
 	var sampler rateSampler
-	for _, p := range events.Acked {
+	// By index: Packet is large, and a copy per packet per step showed in
+	// profiles. The sampler keeps a pointer into Acked, which nothing
+	// appends to before the sample is taken.
+	for i := range events.Acked {
+		p := &events.Acked[i]
 		r.rate.acked(&sampler, p, now)
 		eliciting = eliciting || p.AckEliciting
 		r.remove(s, p)
@@ -392,7 +400,8 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// packets would otherwise count once per packet number space.
 	if path.CE > 0 && space == Application && r.ecnPath.State() == ECNCapable {
 		var marked, bytes uint64
-		for _, p := range events.Acked {
+		for i := range events.Acked {
+			p := &events.Acked[i]
 			if p.InFlight && p.ECN != NotECT {
 				marked++
 				bytes += uint64(p.Bytes)
@@ -441,7 +450,7 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 			break
 		}
 		lost = append(lost, p)
-		r.remove(s, p)
+		r.remove(s, &p)
 		if _, ok := s.ecnPending[p.Number]; ok {
 			s.ecnLost.add(p.Number)
 		}
@@ -490,7 +499,7 @@ func (r *Sent) Discard(space Space) {
 	s.ecnDropped.clear()
 	for pn, ok := s.ledger.first(); ok; {
 		next, more := s.ledger.after(pn)
-		r.remove(s, s.ledger.get(pn).packet)
+		r.remove(s, &s.ledger.get(pn).packet)
 		pn, ok = next, more
 	}
 	s.lossTime = time.Time{}
@@ -625,7 +634,7 @@ func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
 		r.ecnPath.forget(Application, number)
 		s.ecnDelete(number)
 	}
-	r.remove(s, p)
+	r.remove(s, &p)
 	if e := r.history.lookup(transmissionID{Application, number}); e != nil {
 		r.history.forget(e)
 	}

@@ -11,9 +11,9 @@ import (
 func TestCongestionHistoryACKLookupSpaceAndDenseRange(t *testing.T) {
 	h := congestionHistory{capacity: 8}
 	at := time.Unix(100, 0)
-	h.sent(Initial, Packet{Number: wire.MaxVarint, SentAt: at}, true)
-	h.sent(Application, Packet{Number: 0, SentAt: at}, true)
-	h.sent(Application, Packet{Number: 5, SentAt: at}, true)
+	h.sent(Initial, &Packet{Number: wire.MaxVarint, SentAt: at}, true)
+	h.sent(Application, &Packet{Number: 0, SentAt: at}, true)
+	h.sent(Application, &Packet{Number: 5, SentAt: at}, true)
 	h.ack(Application, ack(5, 5), []Packet{{Number: 5}})
 	if h.lookup(transmissionID{Initial, wire.MaxVarint}).state != 0 {
 		t.Fatal("ACK crossed spaces")

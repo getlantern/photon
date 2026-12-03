@@ -199,7 +199,7 @@ func (h *congestionHistory) forget(e *congestionRecord) {
 	}
 }
 
-func (h *congestionHistory) sent(space Space, p Packet, sampled bool) {
+func (h *congestionHistory) sent(space Space, p *Packet, sampled bool) {
 	for h.order.Len() >= h.capacity {
 		h.removeFront()
 	}
@@ -243,7 +243,8 @@ func (h *congestionHistory) trimAcknowledged() {
 // that recovers them.
 func (h *congestionHistory) ack(space Space, f wire.AckFrame, acked []Packet) (recoveredPackets, recoveredBytes uint64) {
 	defer h.trimAcknowledged()
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		if e := h.index[space].get(p.Number); e != nil && e.state == 0 {
 			e.state = 2
 		}

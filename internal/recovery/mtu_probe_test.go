@@ -61,7 +61,7 @@ func TestMTUProbeCannotAnchorPersistentCongestion(t *testing.T) {
 		for i := 0; i < 3; i++ {
 			p := Packet{Number: uint64(i), SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true, MTUProbe: !ordinary || i == 1}
 			packets = append(packets, p)
-			h.sent(Application, p, true)
+			h.sent(Application, &p, true)
 		}
 		h.lost(Application, packets)
 		if got := h.detect(time.Second); got != ordinary {
@@ -72,7 +72,7 @@ func TestMTUProbeCannotAnchorPersistentCongestion(t *testing.T) {
 	h := congestionHistory{capacity: 8}
 	for i := 0; i < 3; i++ {
 		p := Packet{Number: uint64(i), SentAt: time.Unix(int64(i+1), 0), AckEliciting: true, MTUProbe: i == 1}
-		h.sent(Application, p, true)
+		h.sent(Application, &p, true)
 		h.lost(Application, []Packet{p})
 	}
 	h.ack(Application, ack(1, 1), []Packet{{Number: 1}})

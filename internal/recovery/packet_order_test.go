@@ -31,7 +31,7 @@ func TestACKOnlyRetentionModel(t *testing.T) {
 				case choice < 9 && len(model) > 0:
 					index := rng.Intn(len(model))
 					pn := model[index]
-					r.remove(&r.spaces[Application], r.spaces[Application].ledger.get(pn).packet)
+					r.remove(&r.spaces[Application], &r.spaces[Application].ledger.get(pn).packet)
 					model = slices.Delete(model, index, index+1)
 				default:
 					r.Discard(Application)
