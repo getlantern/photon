@@ -51,6 +51,8 @@ For those further packets of a batch bound for the writer, the owner builds each
 | packet number, path ID | the nonce |
 | `*packet.Keys` | the keys the header's key phase names |
 
+**Both send paths.** Batches are built on the base path (`batchPath` selects path zero of a base-only connection) and on the path engine's path zero, and both defer. The base path seals in `nextBaseDatagram` (`SealIntoScratch`), and the path engine in `nextPacketOnPathSelection` (`SealPathIntoScratch`). A base-path job carries no path ID, so its nonce is the plain packet-number nonce. The differential test covers both.
+
 **Each job carries its own lengths.** A batch's datagrams are its segment size, except the last, which `extendBatch` may append shorter (`TestBatchKeys` checks that case). So the payload/tag boundary is always the job's own lengths, never one derived from the segment size. Each packet's sealed size is its header plus payload plus 16. That size is known before sealing, so everything the owner does with it can stay where it is:
 - the amplification budget (`budget.Sent`);
 - `recordSent` and the bytes in flight;
@@ -78,7 +80,7 @@ A test runs both at once under `-race`.
 ### When the owner seals anyway
 
 Deferral applies only where the writer is guaranteed to take the batch. Everything else is sealed on the owner, as now:
-- **Packets written inline:** single packets, probes, path validation, migration, close packets, and the base path.
+- **Packets written inline:** single packets, probes, path validation, migration and close packets.
 - **A batch that ends up inline.** The decision to queue is made after building (`sendBatch`: more to send, writer not full). So the owner decides to defer before it opens a batch, by the same test as `sendBatch` uses. If the batch then goes inline after all, the owner runs its seal jobs itself before writing. That's the same work, done in the same place as today.
 - **The synchronous error paths.** `writeBatch`'s rollbacks run on bytes the owner sealed, as now.
 
@@ -107,7 +109,7 @@ If the sending owner were still the limit, Bulk could rise by up to 1/0.86, abou
      - the first segment, sealed once on the owner;
      - a shorter final datagram;
      - a one-packet batch that falls back to inline;
-     - multipath path IDs, both AEADs, and padding;
+     - the base path and the path engine, multipath path IDs, both AEADs, and padding;
      - a key update between building and sealing.
    - The writer and inline sealing run concurrently on shared `Keys` under `-race`.
    - The suites pass on Linux under `-race`, where batches reach the writer.
