@@ -1602,7 +1602,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
 		if c.padFullPackets && space == applicationSpace && !early && wire.InFlightFrame(f) && size < packetLimit && size >= packetLimit-fullPacketSlack {
-			payload, size = padFullPacket(payload, size, packetLimit)
+			payload, size = padFullPacket(payload, size, packetLimit, f)
 		}
 		if c.batch.open && size > c.batch.segment {
 			return c.declineForBatch()

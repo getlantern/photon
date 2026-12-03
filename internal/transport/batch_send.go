@@ -7,6 +7,7 @@ import (
 
 	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
 )
 
 // A GSO batch (docs/LINUX_IO.md, phase B2) is consecutive 1-RTT packets of
@@ -32,13 +33,18 @@ const maxBatchBytes = 63 << 10
 // for a batch rather than a system call per packet.
 const fullPacketSlack = minimumQUICMTU - portableStreamPayload
 
-// padFullPacket pads a packet of size to limit. The PADDING goes ahead of
-// the frames: a last DATAGRAM or STREAM frame without a length field runs to
-// the end of the packet. A short header has no length field either, so it
-// stays as it is.
-func padFullPacket(payload []byte, size, limit int) ([]byte, int) {
+// padFullPacket pads a packet of size to limit. A short header has no length
+// field, so the header stays as it is. The PADDING follows the frames when
+// last, the packet's last frame, is one that carries its length; otherwise it
+// goes ahead of them, since a last DATAGRAM or STREAM frame without a length
+// field runs to the end of the packet. Ahead costs moving the frames.
+func padFullPacket(payload []byte, size, limit int, last wire.Frame) ([]byte, int) {
 	pad, frames := limit-size, len(payload)
 	payload = slices.Grow(payload, pad)[:frames+pad]
+	if f, ok := last.(wire.StreamFrame); ok && !f.OmitLength {
+		clear(payload[frames:])
+		return payload, limit
+	}
 	copy(payload[pad:], payload[:frames])
 	clear(payload[:pad])
 	return payload, limit

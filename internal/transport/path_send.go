@@ -205,17 +205,6 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		return fallbackACK()
 	}
 	f = c.pathWireFrame(f)
-	payload, err := f.Append(c.payloadBuffer())
-	if err != nil {
-		return nil, c.fail(err)
-	}
-	// A STREAM frame is valid in any 1-RTT packet from either side: only
-	// the rarer frames need the check.
-	if _, stream := f.(wire.StreamFrame); c.multipath.baseOnly && !stream {
-		if err := wire.ValidateFrame(f, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: c.config.Server, ResetStreamAtEnabled: c.peerParams.ResetStreamAt, MaxDatagramFrameSize: c.peerParams.MaxDatagramFrameSize}, len(payload)); err != nil {
-			return nil, c.fail(err)
-		}
-	}
 	first := c.greaseQUICBit(0x43)
 	if c.applicationKeys.phase {
 		first |= 4
@@ -226,6 +215,17 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	header := append(headerStorage[:0], first)
 	header = append(header, peer.cid...)
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
+	payload, err := f.Append(c.packetPayloadBuffer(len(header)))
+	if err != nil {
+		return nil, c.fail(err)
+	}
+	// A STREAM frame is valid in any 1-RTT packet from either side: only
+	// the rarer frames need the check.
+	if _, stream := f.(wire.StreamFrame); c.multipath.baseOnly && !stream {
+		if err := wire.ValidateFrame(f, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: c.config.Server, ResetStreamAtEnabled: c.peerParams.ResetStreamAt, MaxDatagramFrameSize: c.peerParams.MaxDatagramFrameSize}, len(payload)); err != nil {
+			return nil, c.fail(err)
+		}
+	}
 	inFlight := wire.InFlightFrame(f)
 	probe := app.probePending && wire.AckEliciting(f)
 	bundled, bundledLargest := false, uint64(0)
@@ -250,7 +250,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		size = 1200
 	}
 	if limit := app.packetPayloadLimit(); c.padFullPackets && inFlight && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
-		payload, size = padFullPacket(payload, size, limit)
+		payload, size = padFullPacket(payload, size, limit, f)
 	}
 	if c.batch.open && size > c.batch.segment {
 		return c.declineForBatch()
