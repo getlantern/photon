@@ -164,7 +164,9 @@ Two more came out of re-profiling:
 
 ### A writer goroutine for `sendmsg`
 
-quic-go writes from a goroutine of its own (`sendQueue.Run`). Photon's equivalent (docs/PIPELINED_SENDS.md) was tried three times and never paid. Hardware counters (`perf stat`) explained why: it isn't cross-core cache traffic, since IPC stayed at 0.88. The writer variant runs 6.9% more instructions:
+quic-go writes from a goroutine of its own (`sendQueue.Run`). Photon's equivalent (docs/PIPELINED_SENDS.md) was tried three times and never paid. Hardware counters (`perf stat`) show the writer variant running 6.9% more instructions for the same bytes, at an unchanged process-wide IPC (0.88). The extra cost is mostly extra work.
+
+That doesn't rule out some cross-core cache traffic. An aggregate IPC can hide coherence stalls behind a different instruction mix, and the droplet's VM doesn't expose the counters `perf c2c` needs. But the instructions themselves account for most of the extra cycles:
 - **`prioritizedStreamIndex`, a third of it.** With the owner no longer blocked in `sendmsg`, the queue runs deeper, and the index rescanned it on every append. That's fixed in #112.
 - **Handoff and scheduling.**
 - **Extra receive-side work.**
@@ -191,14 +193,16 @@ The kernel's `RcvbufErrors` over one 30x Bulk run:
 | | Datagrams dropped |
 |---|---|
 | photon | **10,784 of 1.58M** |
-| photon with the buffers (#113) | **0** |
+| photon with #113 applied | **0** |
 | quic-go | **0** |
 
 #113 gives Bulk +10% and −7% CPU per byte.
 
 ### Where it stands
 
-**Photon against quic-go.** With no drops, photon's Bulk is about 0.55× quic-go's on the droplet, where CPU is scarce. In Docker on a fast host the two are at throughput parity. The scoreboard harness drives both identically, and the socket setup now matches: GSO, ECN, DF, `recvmmsg` and the buffers.
+**Photon against quic-go.** Absolute MB/s varies by about ±10% between droplets, which land on different hosts, so compare ratios measured on one droplet. Photon's Bulk was about 0.52× quic-go's there before #113, and about 0.56× with it: the buffers removed the drops, not the gap. In Docker on a fast host the two are at throughput parity.
+
+The scoreboard harness drives both identically. With #113 applied, so does the socket setup: GSO, ECN, DF, `recvmmsg` and 7 MiB buffers. On `main` before #113, photon still runs on the kernel's default buffers.
 
 **The packet-building path** is about at parity with quic-go's `appendOneShortHeaderPacket`, as is recording sent packets.
 
