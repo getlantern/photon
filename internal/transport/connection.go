@@ -296,6 +296,10 @@ type Conn struct {
 	// and it builds no probe (send_pipeline.go).
 	queuedWrites int
 	writeQueue   *socketWriter
+	// inWriter counts the same entries from the writer's side: it rises
+	// before an entry is queued and falls as the writer posts its result,
+	// so the writer can wake the owner when a connection's last one is done.
+	inWriter atomic.Int32
 	// lastBaseACK records whether the last base-path packet carried a bundled
 	// ACK, and lastBaseACKSent the key-phase ackSent before it, so a write
 	// rejection that requeues the packet's data can restore both.

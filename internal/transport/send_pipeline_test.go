@@ -131,6 +131,7 @@ func TestSocketWriterPostsECNRejectionFirst(t *testing.T) {
 	var fake fakeWrites
 	w := fake.writer()
 	postedAtRetry := -1
+	observed := make(chan struct{})
 	fake.fail = func(n int, write fakeWrite) error {
 		if write.marking != recovery.NotECT {
 			return syscall.EINVAL
@@ -142,9 +143,16 @@ func TestSocketWriterPostsECNRejectionFirst(t *testing.T) {
 			w.mu.Lock()
 			postedAtRetry = len(w.completions)
 			w.mu.Unlock()
+			close(observed)
 		}
 	}
 	w.enqueue(&writeEntry{data: make([]byte, 30), segment: 10, marking: recovery.ECT0})
+	// Consume nothing until the retry has seen what was posted before it.
+	select {
+	case <-observed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retry never ran")
+	}
 	got := finals(t, w, 1)
 	if postedAtRetry != 1 {
 		t.Fatal("completions posted before the retry:", postedAtRetry)
@@ -612,5 +620,39 @@ func TestFullWriterClearsDuePacing(t *testing.T) {
 	}
 	if !c.pacingAt.IsZero() {
 		t.Fatal("a passed pacing deadline stayed armed:", c.pacingAt)
+	}
+}
+
+// A connection's last entry wakes the owner when it's written, though
+// another connection's entry is still being written: the first connection
+// may be holding a probe until its own writes settle.
+func TestWriterWakesOwnerForAConnectionsLastEntry(t *testing.T) {
+	var fake fakeWrites
+	second, release := make(chan struct{}), make(chan struct{})
+	fake.during = func(n int) {
+		switch n {
+		case 0:
+			<-second // the other connection's entry is queued behind this one
+		case 1:
+			<-release
+		}
+	}
+	notify := make(chan struct{}, 1)
+	w := newSocketWriter(nil, notify)
+	w.writeFn = fake.writer().writeFn
+	s := &UDPServer{}
+	a, b := &Conn{}, &Conn{}
+	if !s.queueWrite(w, &writeEntry{data: []byte{1}, segment: 1, conn: a}) || !s.queueWrite(w, &writeEntry{data: []byte{2}, segment: 1, conn: b}) {
+		t.Fatal("not queued")
+	}
+	close(second)
+	defer close(release)
+	select {
+	case <-notify:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the owner wasn't woken for a connection's last entry")
+	}
+	if a.inWriter.Load() != 0 || b.inWriter.Load() != 1 {
+		t.Fatal("per-connection counts", a.inWriter.Load(), b.inWriter.Load())
 	}
 }

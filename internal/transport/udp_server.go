@@ -304,9 +304,11 @@ func (s *UDPServer) Close() error {
 		_, _ = shard.invoke(flush, func(*ServerEndpoint) error { return nil }, false)
 	}
 	cancel()
-	// The writers send what they hold before the sockets close.
+	// The writers send what they hold before the sockets close, within one
+	// budget for the whole group, however many shards it has.
+	flushBy := time.Now().Add(writerFlush)
 	for _, shard := range s.group() {
-		shard.flushWriters(time.Now().Add(writerFlush))
+		shard.flushWriters(flushBy)
 	}
 	s.stopRuntime()
 	for _, shard := range s.group() {

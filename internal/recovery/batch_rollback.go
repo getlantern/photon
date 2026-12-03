@@ -191,6 +191,11 @@ func (r *Sent) cancelRange(first, end uint64) {
 		// persistent congestion.
 		if marking, ok := s.ecnGet(pn); ok {
 			s.ecnSent[marking.marking.index()]--
+			if !marking.currentPath {
+				// A mark from before a path change that never left: no
+				// report will account for it (see ecnOld).
+				s.ecnOld -= min(s.ecnOld, 1)
+			}
 			r.ecnPath.forget(Application, pn)
 			s.ecnDelete(pn)
 			s.ecnLost.remove(pn)

@@ -93,7 +93,9 @@ func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out
 
 // queueWrite hands e to w, counting it against its connection.
 func (s *UDPServer) queueWrite(w *socketWriter, e *writeEntry) bool {
+	e.conn.inWriter.Add(1) // before the writer can see the entry
 	if !w.enqueue(e) {
+		e.conn.inWriter.Add(-1)
 		return false
 	}
 	e.conn.queuedWrites++

@@ -281,3 +281,26 @@ func TestWithdrawECNRangeAcrossAPathChange(t *testing.T) {
 		t.Fatal("after the stale withdrawal:", s.ecnSent, s.ecnOld, s.ecnLost.Len(), r.ecnPath.state, "was", state)
 	}
 }
+
+// Cancelling a range from before a path change takes its marks out of the
+// old-path allowance too: they never left, so no report accounts for them,
+// and the new path's own feedback isn't held back for them.
+func TestCancelSentRangeAcrossAPathChange(t *testing.T) {
+	r, _ := NewSent(64)
+	r.EnableECN()
+	at := time.Unix(1000, 0)
+	for range 6 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
+	}
+	r.ResetForPathChange()
+	s := &r.spaces[Application]
+	if s.ecnOld != 6 {
+		t.Fatal("setup: old-path allowance", s.ecnOld)
+	}
+	if !r.CancelSentRange(1, 2) {
+		t.Fatal("refused")
+	}
+	if s.ecnSent[ECT0.index()] != 4 || s.ecnOld != 4 {
+		t.Fatal("after cancelling:", s.ecnSent, s.ecnOld)
+	}
+}

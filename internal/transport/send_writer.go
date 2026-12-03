@@ -180,10 +180,12 @@ func (w *socketWriter) write(e *writeEntry) {
 		w.signalDrained()
 	}
 	// The owner needs waking only when a result changes what it would do:
-	// an error to handle, a full queue with room again, or nothing left
-	// outstanding, which a held probe waits for. A success otherwise just
-	// lowers a count, which the owner settles at its next wake anyway.
-	wake := err != nil || gsoOff || left == writeQueueDepth-1 || left == 0
+	// an error to handle, a full queue with room again, or a connection's
+	// last entry done, which its held probe waits for, though another
+	// connection's entries remain. A success otherwise just lowers a count,
+	// which the owner settles at its next wake anyway.
+	connDone := e.conn != nil && e.conn.inWriter.Add(-1) == 0
+	wake := err != nil || gsoOff || left == writeQueueDepth-1 || left == 0 || connDone
 	w.post(writeCompletion{entry: e, err: err, gsoOff: gsoOff, partial: partial, final: true}, wake)
 }
 
