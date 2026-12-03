@@ -979,11 +979,6 @@ func (b *BBR) setPacingRateWithGain(gain float64) {
 
 func (b *BBR) setPacingRate() { b.setPacingRateWithGain(b.pacingGain) }
 
-// sendQuantum is 1 ms at the pacing rate, from two packets to 64 KB.
-func (b *BBR) sendQuantum() uint64 {
-	return min(max(uint64(b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), 64*1024)
-}
-
 func (b *BBR) bdpMultiple(gain float64) uint64 {
 	if b.minRTT == time.Duration(math.MaxInt64) {
 		return b.initialWindow
