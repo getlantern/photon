@@ -220,9 +220,10 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 func releaseWriteEntry(e *writeEntry) {
 	if e.storage != nil {
 		clear(e.storage.packets[:])
+		clear(e.storage.jobs[:])
 		batchStorage.Put(e.storage)
 	}
-	e.storage, e.data, e.packets, e.conn = nil, nil, nil, nil
+	e.storage, e.data, e.packets, e.jobs, e.conn = nil, nil, nil, nil, nil
 }
 
 // hasWriters reports whether the owner has made any socket writer.

@@ -279,7 +279,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		// numbers that were sent.
 		app.sent.CheckpointBatch()
 	}
-	out, err := keys.SealPathIntoScratch(&c.protection, c.sealStorage, header, payload, pn, uint32(id))
+	out, err := c.sealOrDefer(&c.protection, keys, header, payload, pn, uint32(id))
 	if err != nil {
 		return nil, c.fail(err)
 	}
