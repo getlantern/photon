@@ -1,0 +1,130 @@
+# Opening packets on the socket reader: design
+
+Status: proposal, for review before code. Written 2026-12-03. Follows docs/SEAL_OFFLOAD.md, which moved the sending side's AEAD off its owner.
+
+## Problem
+
+With the socket writer (#118), sealing on it (#122), BBR's offload budget (#121) and ACKs written by the writer (#124), Bulk on a DigitalOcean c-4 at four Ps is at about 0.73× quic-go. The receiving owner is now the busiest goroutine, at about 0.92 busy (running, in syscalls, or ready to run). A CPU profile with each owner labelled splits its time:
+
+| Share of the receiving owner | What |
+|---|---|
+| 20% | opening packets: header protection, packet-number decoding, AES-GCM (`openApplicationPathInto` → `OpenIntoScratch`) |
+| 13% | stream frames (`handleStreamFrame`) |
+| 11% | parsing frames |
+| 9% | writing ACKs inline (since #124, on the writer) |
+| 6% | allocating |
+
+The socket reader that feeds it is about 0.36 busy. Opening is the largest single piece of the owner's work, and it is almost a pure function of the datagram and the connection's read keys.
+
+## Idea
+
+The reader opens a short-header packet speculatively, with a snapshot of the state the owner would use, and hands the owner the result along with the datagram. The owner checks that the snapshot still describes its state. If it does, the owner uses the result instead of opening the packet again. If not, it opens the packet as now, so a stale or failed speculation costs a little reader time and changes nothing.
+
+quic-go opens packets on its connection's goroutine. Like sealing on the writer, this takes photon further than quic-go goes.
+
+## Design
+
+### What the owner publishes
+
+For each connection that could use it, the owner publishes an **open snapshot**: an immutable value, replaced through an `atomic.Pointer` whenever any part of it changes. It holds:
+- the current read keys (`applicationKeys.read`) and their key phase bit;
+- for each path, the reference the packet-number decoding uses: `max(authenticatedExpected, received.Expected())`;
+- a generation counter, raised on every replacement.
+
+The owner republishes when the read keys or the key phase change, or when the decoding reference has moved far enough that a reader's decode could go wrong (below). It doesn't republish for every packet.
+
+The **connection-ID index** tells a reader which snapshot a datagram's destination connection ID belongs to. It is a copy-on-write map from local connection ID to snapshot pointer, published by the owner when the connection's local IDs change. That's rare: issuance and retirement, not per packet. The reader already parses connection IDs to route sharded datagrams (`s.shards.owner`), so this extends work it does.
+
+### What the reader does
+
+For a short-header datagram whose destination connection ID is in the index, the reader:
+1. removes header protection with the snapshot's keys;
+2. decodes the packet number against the snapshot's reference;
+3. opens the payload into a pooled buffer of its own, leaving the datagram itself untouched.
+
+It attaches the result to the `receivedUDP` it queues:
+- the snapshot and its generation;
+- the unprotected header;
+- the truncated packet number and its length;
+- the decoded packet number;
+- the plaintext.
+
+Anything else goes to the owner as now:
+- long headers;
+- unknown connection IDs;
+- a key-phase bit that differs from the snapshot's;
+- an AEAD failure;
+- coalesced packets after the first.
+
+A failed open is not counted against the integrity limit by the reader. The owner counts it when it opens the packet itself.
+
+### What the owner checks
+
+When `openApplicationPathInto` runs for a datagram that carries a result, it uses the result only if all of these hold:
+- **The keys are the same.** The snapshot's read keys are `applicationKeys.read`, by pointer, and the phase bit matches. A key update since the snapshot means opening again.
+- **The packet number is the same.** The owner decodes the truncated packet number against its own current reference, which is cheap, with no cryptography. It must give the same full number the reader used. If it doesn't, the reader's nonce was wrong, its result is discarded, and the owner opens the packet. Because the AEAD authenticated the packet under that number, a result that survives this check is exactly what the owner would have computed.
+- **The packet is the one routed.** The connection, path and destination connection ID the owner routed the datagram to match the snapshot's.
+
+Everything after opening stays on the owner, unchanged:
+- the key-phase and previous-key checks;
+- `numbers.first`, `numbers.largest` and `authenticatedExpected`;
+- the integrity-limit accounting;
+- frame parsing and dispatch.
+
+The precomputed result replaces only the `open(k.read)` call. The `k.previous` and `k.next` attempts, which a key update needs, stay where they are.
+
+### Staleness of the decoding reference
+
+A packet number is decoded from its truncated form against the expected next number. The decode is right whenever the true number lies within half the truncated range of the reference: ±2^31 for a 4-byte packet number, ±128 for a 1-byte one. photon's peers mostly send 4-byte numbers under load, and the reference only moves forward.
+
+The owner republishes the snapshot when its reference has moved a quarter of the smallest range in use (32 packets) since the last snapshot. That keeps a reader's decode right in the cases that matter, and the owner's own check above catches every other case.
+
+### Memory and buffers
+
+- **The plaintext buffer.** Each result carries a pooled buffer as large as the datagram, about 1.5 KB, held until the owner has handled the packet. The receive queue holds at most 1,024 entries on a listener and 256 on a dialed connection, so the worst case is about 1.5 MB per listener under full load, and nothing when idle.
+- **The raw datagram** stays as it is, for the fallback.
+- **Snapshots and the index** are small, replaced rarely, and freed when the connection goes.
+
+### Where it applies
+
+Only connections confirmed and past the handshake, on short-header packets, with application read keys. That covers the bulk of any transfer.
+
+**Multipath paths** use the path's ID in the nonce, which the snapshot carries per path.
+
+**Forwarded and sharded datagrams** are routed by the reader before any open, as now. A datagram the reader routes to another shard carries a result from that shard's snapshot.
+
+## Expected effect
+
+Opening, about 20% of the receiving owner, moves to the reader, taking the reader from about 0.36 to about 0.55 busy. The owner keeps a cheap check and the copy of a pointer.
+
+The receiving owner would then be about 0.72 busy. Bulk would then be bounded by the sending owner (about 0.90) and by BBR's window, as before #124. So the expected gain is in the 5–10% range.
+
+## Validation
+
+1. **Correctness.**
+   - **Differential.** A test feeds the same datagrams through both paths, opened on the reader and on the owner. It requires byte-identical plaintext, the same packet numbers, and the same connection state afterwards (largest numbers, ACK state, integrity counts). It covers both AEADs, multipath path IDs, and 1-, 2- and 4-byte packet numbers.
+   - **Staleness.** Tests open with a deliberately stale snapshot across:
+     - a key update (the phase changes and old keys expire);
+     - a reference that has moved past the decode window;
+     - a retired connection ID.
+
+     In each case the owner must discard the result and open the packet itself.
+   - **Forged packets.** An AEAD failure on the reader must leave the integrity counts to the owner.
+   - **Suites:** the suites under `-race` on Linux, where the reader runs.
+2. **Throughput.**
+   - The droplet scoreboard, as ratios to quic-go.
+   - A labelled profile and a trace budget, to confirm what left the owner.
+   - The WAN path shapes in Linux, since pacing and ACK timing depend on when the owner handles packets.
+3. **Dropped** if Bulk doesn't move beyond the droplet's noise, as #120 was until its window fix.
+
+## Alternatives considered
+
+- **A pool of opening goroutines.** It would spread opening further, but it adds a hand-off and reordering for packets that are already in order. The reader has the room.
+- **Opening in the owner but batching the AEAD calls.** The AES-GCM assembly is per packet already; batching would save only call overhead.
+- **Leaving opening on the owner and taking stream-frame handling off it instead.** Stream frames touch stream state the application also reads. Opening touches nothing but its inputs.
+
+## Open questions
+
+1. **Republishing on reference movement.** 32 packets is a guess at the right granularity. A snapshot per GSO-sized burst might be cheaper. Measure the owner's publish cost.
+2. **Coalesced datagrams.** Only the first packet is opened on the reader. Under load, coalescing happens only during the handshake, so this should cost nothing.
+3. **The connection-ID index under churn.** A listener with many connections changing IDs often would republish often. A per-shard index, or one copy-on-write map per connection, are alternatives.
