@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -64,6 +65,9 @@ const scoreIdleTimeout = 10 * time.Minute
 
 func photonConfig(bulk bool) *quic.Config {
 	c := &quic.Config{MaxIncomingStreams: 1 << 16, MaxIdleTimeout: scoreIdleTimeout}
+	if os.Getenv("PHOTON_CC") == "reno" {
+		c.CongestionControl = quic.CongestionControlNewReno
+	}
 	if bulk {
 		c.InitialStreamReceiveWindow, c.MaxStreamReceiveWindow = scoreStreamWindow, scoreStreamWindow
 		c.InitialConnectionReceiveWindow, c.MaxConnectionReceiveWindow = scoreConnWindow, scoreConnWindow
