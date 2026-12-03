@@ -697,3 +697,68 @@ func TestSettleIgnoresLateErrorsWhileClosing(t *testing.T) {
 		})
 	}
 }
+
+// An ACK-only packet goes to its socket's writer when the socket segments
+// and the writer has room; a data packet, or one on a socket that doesn't
+// segment, stays inline. Base path and path engine alike.
+func TestQueueACKOffloadsACKOnly(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "base", true: "path"}[owned], func(t *testing.T) {
+			c, peer, e := batchTestPair(t, wire.Version1, owned)
+			id, err := peer.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Unix(101, 0)
+			writeQueued(t, peer, id, bytes.Repeat([]byte{5}, 6000), false)
+			for _, p := range drain(t, peer, now) {
+				if err := c.HandleDatagram(p, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := e.NextDatagram(now.Add(50 * time.Millisecond))
+			if err != nil || out == nil {
+				t.Fatal("no ACK owed", err)
+			}
+			if p := c.lastBatchPacket(); p.item != nil || !p.ack {
+				t.Fatal("setup: not an ACK-only packet")
+			}
+			socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer socket.Close()
+			s := &UDPServer{endpoint: e, socket: socket, packetConn: socket, gso: map[*net.UDPConn]bool{socket: false}}
+			if out.Local.IsValid() {
+				s.sockets = map[netip.AddrPort]net.PacketConn{canonicalPeer(out.Local): socket}
+			}
+			if s.queueACK(out) {
+				t.Fatal("queued on a socket that doesn't segment")
+			}
+			s.gso[socket] = true
+			var fake fakeWrites
+			w := s.writerFor(socket)
+			w.writeFn = fake.writer().writeFn
+			defer w.stop()
+			if !s.queueACK(out) || c.queuedWrites != 1 {
+				t.Fatal("an ACK-only packet stayed inline", c.queuedWrites)
+			}
+			waitFor(t, "the ACK's write", func() bool { return w.pending.Load() == 0 })
+			if len(fake.writes) != 1 || !bytes.Equal(fake.writes[0].data, out.Data) {
+				t.Fatal("the writer didn't write the ACK")
+			}
+			sid, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, sid, []byte("data"), false)
+			data, err := e.NextDatagram(now.Add(60 * time.Millisecond))
+			if err != nil || data == nil {
+				t.Fatal("no data packet", err)
+			}
+			if s.queueACK(data) {
+				t.Fatal("a data packet was queued as an ACK")
+			}
+		})
+	}
+}
