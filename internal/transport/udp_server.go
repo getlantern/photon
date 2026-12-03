@@ -117,6 +117,12 @@ type UDPServer struct {
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
 	largeReads atomic.Bool
 	gso        map[*net.UDPConn]bool // owner only: whether each socket segments sends
+	// writers write queued batches, one per socket (send_writer.go);
+	// writersMu guards the list, which Close reads to flush them.
+	writersMu    sync.Mutex
+	writers      []*socketWriter
+	writerNotify chan struct{} // one slot: a writer posted completions
+	settled      []writeCompletion
 }
 
 // NewUDPServer transfers exclusive ownership of socket and endpoint to the
@@ -292,6 +298,10 @@ func (s *UDPServer) Close() error {
 		_, _ = shard.invoke(flush, func(*ServerEndpoint) error { return nil }, false)
 	}
 	cancel()
+	// The writers send what they hold before the sockets close.
+	for _, shard := range s.group() {
+		shard.flushWriters(time.Now().Add(writerFlush))
+	}
 	s.stopRuntime()
 	for _, shard := range s.group() {
 		<-shard.done
@@ -443,7 +453,11 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 		if s.handoff != nil {
 			s.handoff.close()
 		}
+		// An orderly end sends what the writers hold, CONNECTION_CLOSE
+		// packets among it, before the sockets go.
+		s.flushWriters(time.Now().Add(writerFlush))
 		s.stopRuntime()
+		s.stopWriters()
 		<-s.readerDone
 		// No producers remain; release buffers queued before shutdown.
 		for len(s.packets) > 0 {
@@ -601,6 +615,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			return
 		}
 		s.takeNudged(&drains)
+		s.settleWrites(time.Now(), touch)
 		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {
 			parked.prune(abandoned)
 		}
@@ -629,6 +644,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 					broadcast()
 				}
 				i += n - 1
+			} else if s.queueSingle(out) {
+				// Queued behind its connection's earlier writes.
 			} else if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())
 				broadcast()
@@ -699,6 +716,8 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			signal()
 		case <-s.nudge:
 			// Writers staged bytes: the next iteration drains them, then sends.
+		case <-s.writerNotify:
+			// A socket writer posted results: the next iteration settles them.
 		case p := <-s.resetHandoffs:
 			if c := s.handleShardReset(p); c != nil {
 				touch(c)
@@ -746,6 +765,7 @@ func (s *UDPServer) run(packets <-chan receivedUDP) {
 			cmd.reply <- serverResult{err: err}
 		case now := <-wake:
 			activity = true
+			s.settleWrites(now, touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
 			signal()
 		}
@@ -763,6 +783,9 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 // the datagram changed through touch, or setting wakeAll when the change can't
 // be attributed to one connection.
 func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, touch func(*Conn), wakeAll *bool) bool {
+	// A write's result is settled before any datagram that could depend
+	// on it: its packets left the host before such a datagram arrived.
+	s.settleWrites(time.Now(), touch)
 	if p.err == nil && !p.forwarded {
 		route := s.endpoint.router.forwardRoute(p.data)
 		cidSelected := route != nil
