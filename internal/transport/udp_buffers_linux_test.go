@@ -9,27 +9,50 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A plain request is made only where the kernel's cap can't bring the
-// buffer below what it already is: up to the system maximum, and not
-// above it, where only the force option may go.
-func TestPlainRequestSafeAtTheSystemMaximum(t *testing.T) {
+// The system maximum is read where /proc shows it, and a plain request is
+// made only up to it: above it, only the force option may go.
+func TestSystemBufferMaximum(t *testing.T) {
 	for _, c := range []struct {
 		opt  int
 		file string
 	}{{unix.SO_RCVBUF, "rmem_max"}, {unix.SO_SNDBUF, "wmem_max"}} {
 		b, err := os.ReadFile("/proc/sys/net/core/" + c.file)
 		if err != nil {
-			t.Skip("no", c.file, err)
+			if _, known := systemBufferMaximum(c.opt); known {
+				t.Fatal(c.file, "unreadable, yet reported known")
+			}
+			continue
 		}
-		max, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		want, err := strconv.Atoi(strings.TrimSpace(string(b)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !plainRequestSafe(c.opt, max) {
-			t.Fatal(c.file, ": a buffer at the maximum must take a plain request")
+		if got, known := systemBufferMaximum(c.opt); !known || got != want {
+			t.Fatal(c.file, got, known, "want", want)
 		}
-		if plainRequestSafe(c.opt, max+1) {
-			t.Fatal(c.file, ": a buffer above the maximum must not take a plain request, which would cap it lower")
+		if !plainRequestSafe(c.opt, want) || plainRequestSafe(c.opt, want+1) {
+			t.Fatal(c.file, ": a plain request must be safe up to the maximum and not past it")
+		}
+	}
+}
+
+// Where /proc hides the maximum, a throwaway socket finds it: a size at the
+// maximum is granted whole, one past it isn't, so a buffer above the
+// maximum, which a plain request would cap lower, never gets one.
+func TestMaximumAtLeastMatchesTheSystemMaximum(t *testing.T) {
+	for _, opt := range []int{unix.SO_RCVBUF, unix.SO_SNDBUF} {
+		max, ok := systemBufferMaximum(opt)
+		if !ok {
+			if !maximumAtLeast(opt, 16<<10) {
+				t.Fatal("a small size was refused")
+			}
+			continue
+		}
+		if !maximumAtLeast(opt, max) {
+			t.Fatal("the maximum itself was not granted", max)
+		}
+		if maximumAtLeast(opt, max+1) {
+			t.Fatal("a size past the maximum was granted", max+1)
 		}
 	}
 }

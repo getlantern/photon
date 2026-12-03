@@ -130,3 +130,41 @@ func TestConfigureSocketBuffersRaisesButNeverLowers(t *testing.T) {
 		t.Fatal("a larger buffer was lowered:", set, "to", after)
 	}
 }
+
+// Once the plain request is judged safe, a small buffer is raised wherever
+// a plain request grows it, and a buffer above socketBufferSize is left
+// alone.
+func TestRaiseSocketBuffersWhenSafe(t *testing.T) {
+	unknown := func(int, int) bool { return true } // the probe found room
+	listen := func() *net.UDPConn {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	probe := listen()
+	_ = probe.SetReadBuffer(16 << 10)
+	floor := receiveBuffer(t, probe)
+	_ = probe.SetReadBuffer(socketBufferSize)
+	grows := receiveBuffer(t, probe) > floor
+
+	small := listen()
+	_ = small.SetReadBuffer(16 << 10)
+	before := receiveBuffer(t, small)
+	if !raiseSocketBuffersWith(small, unknown) {
+		t.Fatal("socket not reached")
+	}
+	after := receiveBuffer(t, small)
+	if after < before || (grows && after <= before) {
+		t.Fatal("receive buffer", before, "to", after, "where growth is", grows)
+	}
+	large := listen()
+	_ = large.SetReadBuffer(socketBufferSize + 1<<20)
+	set := receiveBuffer(t, large)
+	raiseSocketBuffersWith(large, unknown)
+	if got := receiveBuffer(t, large); got < set {
+		t.Fatal("a larger buffer was lowered:", set, "to", got)
+	}
+}
