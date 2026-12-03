@@ -1,9 +1,13 @@
 package transport
 
 import (
+	"context"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/getlantern/photon/internal/stream"
+	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -43,5 +47,35 @@ func TestInstallWakeBatchCoversOpenStreams(t *testing.T) {
 	case <-wait:
 	default:
 		t.Fatal("Flush did not wake the already-open stream's reader")
+	}
+}
+
+// A connection admitted with a configuration its selector built afresh
+// keeps the runtime's wake batch, which the selector can't see.
+func TestAdmissionKeepsWakeBatchFromAFreshConfig(t *testing.T) {
+	client, unused := testPair(t, wire.Version1)
+	unused.Close()
+	var b stream.WakeBatch
+	template := Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters(), wakes: &b}
+	template.ConfigureClient = func(config Config, _ netip.AddrPort) (Config, error) {
+		return Config{Version: config.Version, TLS: config.TLS, Parameters: config.Parameters}, nil
+	}
+	codec, _ := token.NewRetryTokens([32]byte{9}, nil, time.Minute)
+	addr := netip.MustParseAddrPort("192.0.2.1:1234")
+	now := time.Unix(100, 0)
+	_, retry, err := AdmitInitial(context.Background(), template, codec, drain(t, client, now)[0], addr, now)
+	if err != nil || len(retry) == 0 {
+		t.Fatal("Retry", err)
+	}
+	if err := client.HandleDatagram(retry, now); err != nil {
+		t.Fatal(err)
+	}
+	server, _, err := AdmitInitial(context.Background(), template, codec, drain(t, client, now)[0], addr, now)
+	if err != nil || server == nil {
+		t.Fatal("admission", err)
+	}
+	defer server.Close()
+	if server.config.wakes != &b {
+		t.Fatal("the fresh configuration dropped the runtime's wake batch")
 	}
 }
