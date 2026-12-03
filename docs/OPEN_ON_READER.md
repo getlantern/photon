@@ -33,7 +33,9 @@ For each connection that could use it, the owner publishes an **open snapshot**:
 
 The owner republishes when the read keys or the key phase change, or when the decoding reference has moved far enough that a reader's decode could go wrong (below). It doesn't republish for every packet.
 
-The **connection-ID index** tells a reader which snapshot a datagram's destination connection ID belongs to. It is a copy-on-write map from local connection ID to snapshot pointer, published by the owner when the connection's local IDs change. That's rare: issuance and retirement, not per packet. The reader already parses connection IDs to route sharded datagrams (`s.shards.owner`), so this extends work it does.
+**The publication slot.** Each connection has one stable `openSlot` for its whole life, holding the `atomic.Pointer` to its current snapshot. The owner replaces the snapshot inside the slot; the slot itself never changes. A reader always loads the slot's current snapshot, so it sees a key update or a moved reference as soon as the owner publishes it, whatever the index holds.
+
+**The connection-ID index** tells a reader which slot a datagram's destination connection ID belongs to. It is a copy-on-write map from local connection ID to slot, published by the owner only when the connection's local IDs change. That's rare: issuance and retirement, not per packet. The reader already parses connection IDs to choose a shard (`s.shards.owner`), so this extends work it does. Each owner has its own index, for the connections it owns.
 
 ### What the reader does
 
@@ -79,11 +81,26 @@ A packet number is decoded from its truncated form against the expected next num
 
 The owner republishes the snapshot when its reference has moved a quarter of the smallest range in use (32 packets) since the last snapshot. That keeps a reader's decode right in the cases that matter, and the owner's own check above catches every other case.
 
-### Memory and buffers
+### The plaintext buffer's lifetime
 
-- **The plaintext buffer.** Each result carries a pooled buffer as large as the datagram, about 1.5 KB, held until the owner has handled the packet. The receive queue holds at most 1,024 entries on a listener and 256 on a dialed connection, so the worst case is about 1.5 MB per listener under full load, and nothing when idle.
-- **The raw datagram** stays as it is, for the fallback.
-- **Snapshots and the index** are small, replaced rarely, and freed when the connection goes.
+A result's plaintext is a pooled `readBuffer` (`MaxReceivedUDPPayload`, 2 KiB). Frames parsed from it borrow it, so it may go back to the pool only once nothing refers to it. The owner uses a result only where its own open would have decoded into storage that the packet's frames don't outlive: `decodeScratch` on the base path, `received.plain` on the path engine.
+
+A receive path that keeps frames past the packet discards the result and opens the packet as now, with storage of its own. The case today is a multipath packet retained before its path activates (`retainMultipathBeforeActivationECN`, `path_pending.go`). So a pooled buffer is never referenced after the packet's handling ends.
+
+**Release.** On the reuse paths the owner returns the buffer after the packet's frames are dispatched. A dropped datagram, or an owner stopping with results still queued, releases them with the datagrams, where `run`'s teardown already releases queued buffers.
+
+### Memory
+
+**The bound.** A result adds one 2 KiB buffer for as long as its datagram is held, so the extra memory is 2 KiB times the datagrams held at once. That is the sum of:
+- each owner's receive-queue capacity: 1,024 on a listener, 256 on a dialed connection, 256 per shard;
+- one in each reader's hands while it waits for queue room;
+- the one the owner is handling.
+
+So a listener can hold about 2 MiB more under full load, a dialed connection about 0.5 MiB, and an eight-shard listener about 4 MiB.
+
+**Idle.** An idle connection's queue is empty, so it holds none. The pool may keep freed buffers until a garbage collection clears them, as `udpReadBuffers` already does.
+
+**The rest.** The raw datagram stays as it is, for the fallback. Slots, snapshots and the index are small, replaced rarely, and freed when the connection goes.
 
 ### Where it applies
 
@@ -91,7 +108,9 @@ Only connections confirmed and past the handshake, on short-header packets, with
 
 **Multipath paths** use the path's ID in the nonce, which the snapshot carries per path.
 
-**Forwarded and sharded datagrams** are routed by the reader before any open, as now. A datagram the reader routes to another shard carries a result from that shard's snapshot.
+**Sharded datagrams.** The reader already chooses the shard (`s.shards.owner`), so it looks the connection ID up in that shard owner's index, and the shard's owner checks the result as any owner does.
+
+**Forwarded datagrams** are different. The source owner decides to forward a datagram to a foreign owner later (`udp_server.go`, the forward-route lookup in `handleReceivedTouching`), and forwarding's provenance and destination checks stay on the owners. So a forwarded datagram is opened as now: the reader attaches no result to it, and a result on a datagram the source owner then forwards is discarded. Speculation for forwarded traffic would need snapshots published across owners, which is not part of this design.
 
 ## Expected effect
 
