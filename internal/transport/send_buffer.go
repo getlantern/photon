@@ -10,8 +10,8 @@ import (
 // owned by the serialized engine. A bulk sender has far more than 32 KiB in
 // flight, and an ACK retires many buffers at once, so buffers retired past the
 // cache go to sharedSendBuffers, which writes that miss the cache draw from.
-const maxCachedSendBuffers = 32
-const maxCachedSendBufferBytes = 32 * 1024
+const maxCachedSendBuffers = 256
+const maxCachedSendBufferBytes = 512 * 1024
 const maxCachedSendBufferSize = 2048
 
 // sharedSendBuffers holds retired stream payload buffers of exactly
