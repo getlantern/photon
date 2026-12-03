@@ -117,3 +117,26 @@ func BenchmarkStreamPrioritySelection(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkStreamPriorityBulkAppend is a bulk sender's queue: one stream's
+// unsent data, n items deep, with an item appended between every selection
+// and the head sent after it. Selection must not rescan the whole queue
+// for each append.
+func BenchmarkStreamPriorityBulkAppend(b *testing.B) {
+	for _, n := range []int{16, 256, 1024} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			c, q := priorityFixture(make([]uint64, n)...)
+			offset := uint64(n)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				q.appendQueue(&sendItem{queued: true, frame: wire.StreamFrame{StreamID: 0, Offset: offset, Data: []byte{1}}})
+				offset++
+				c.prioritizeStreams(q)
+				c.commitStreamPriority(q.queue[0])
+				q.queue[0] = nil
+				q.queue = q.queue[1:]
+			}
+		})
+	}
+}
