@@ -1,6 +1,6 @@
 # Sealing on the socket writer: design
 
-Status: prototyped and measured 2026-12-03; not adopted (see "Results"). Written 2026-12-03. Builds on the socket writer of docs/PIPELINED_SENDS.md (#118).
+Status: adopted with the draft's BBR offload budget (#121); see "Results" and "With the offload budget". Written 2026-12-03. Builds on the socket writer of docs/PIPELINED_SENDS.md (#118).
 
 ## Problem
 
@@ -158,4 +158,22 @@ A five-round scoreboard had put Bulk at +6%, but with its rounds overlapping (26
 
 **Why.** With sealing off the owner, no goroutine is saturated: the sending owner is 0.83 busy and the receiving owner 0.86. So the limit is no longer one goroutine's CPU. The likeliest cause is the one the path sender's stop counters showed before the writer (docs/HANDOFFS.md, "Results and findings"): BBR holds the window near its bandwidth-delay estimate over a round trip that runs through every hand-off, and sealing on the writer makes that round trip a little longer. At two Ps the writer's extra work also competes with the two owners for the two Ps, which is the −5%.
 
-**Decision.** By the validation rule above, it isn't adopted, and the prototype stays unmerged. The next question is what bounds the window's round trip now that no stage is saturated. Two measurements would answer it: the path sender's stop reasons, and the RTT under load against the minimum.
+**Decision, then.** By the validation rule above, it wasn't adopted on its own. That left the question of what bounds the window's round trip now that no stage is saturated. The next section answers it.
+
+## With the offload budget (2026-12-03)
+
+**The limit.** The path sender's stop counters then showed it. On `main` with BBR, most stops are congestion-window stops, with the smoothed RTT about five times the minimum. BBR's window, sized from the minimum RTT, was counting packets still inside the host as in flight.
+
+With NewReno's larger window instead, this prototype made both owners saturate (0.96 and 0.94 busy), and Bulk rose 17%. The headroom it freed was there, but BBR's window couldn't use it.
+
+**The budget.** #121 gives BBR the draft's offload budget of three send quanta, for what the host holds before sending; photon had one. Nine quanta were tried first, one per batch the writer can hold. On loopback that floor outgrew a receive buffer capped at the system maximum, and burst losses followed.
+
+**Results.** On a c-4, four Ps, 30x, three interleaved rounds, medians, BBR:
+
+| | Bulk | ratio to quic-go (421 MB/s) | rounds |
+|---|---|---|---|
+| `main` | 251 MB/s | 0.60× | 247–260 |
+| the offload budget alone (#121) | 276 MB/s | 0.65× | 275–281 |
+| **the budget and sealing on the writer** | **297 MB/s** | **0.71×** | 297–304 |
+
+None of the ranges overlap. Sealing on the writer adds about 8% once the window lets it, so it's adopted.
