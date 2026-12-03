@@ -77,7 +77,8 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 
 **The queue.** The channel between socket readers and their owner becomes a ring buffer behind a mutex, as quic-go's is:
 - It starts at 8 entries and doubles under load, up to a bound.
-- When drained, it shrinks back to its initial size. quic-go keeps its peak, but photon's idle-memory goal (about 86 KiB per connection) counts.
+- It shrinks only once load has gone, not whenever it drains. A bulk flow empties the queue at nearly every burst, so shrinking on each drain would reallocate on every burst and grow back on the next. The owner halves the ring only when it has used no more than a quarter of its capacity across a whole idle-timer interval, and never below 8 entries. quic-go keeps its peak, but photon's idle-memory goal (about 86 KiB per connection) counts.
+- A test runs a steady bulk flow and requires the ring's size to settle: no shrinks while the flow runs, and a return to 8 entries once it stops.
 - An idle dialed connection holds 8 entries (about 1 KB) instead of 16; a bulk one grows to what it needs.
 
 **Pushing.** The reader pushes a whole `recvmmsg` batch under one lock, not one datagram at a time. Near the bound, a batch goes in partly: the reader pushes as many datagrams as fit, keeps the rest in order, and waits for space before pushing them. It waits whenever the queue is full, so a batch that doesn't fit whole can't leave it stuck below the bound.
@@ -132,4 +133,4 @@ If Ps started per byte are near quic-go's and throughput rises with Ps, the hand
 
 **Each step is its own PR,** measured as above. A step that doesn't measurably cut Ps started, or doesn't change throughput at two and four Ps, is dropped.
 
-**Expected:** if photon held its two-P throughput at four Ps, 332 MB/s against quic-go's 458 there, it would be about 0.72× quic-go, against 0.59× now. Matching its two-P ratio of 0.78× would need about 357 MB/s, so photon would also have to scale beyond two Ps.
+**Ceiling, not a forecast:** these are arithmetic from the sweep's table above, not predictions of what the steps will deliver. If photon held its two-P throughput at four Ps, 332 MB/s against quic-go's 458 there, it would be about 0.72× quic-go, against 0.59× now. Matching its two-P ratio of 0.78× would need about 357 MB/s, so photon would also have to scale beyond two Ps.
