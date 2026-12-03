@@ -1,6 +1,6 @@
 # Opening packets on the socket reader: design
 
-Status: proposal, for review before code. Written 2026-12-03. Follows docs/SEAL_OFFLOAD.md, which moved the sending side's AEAD off its owner.
+Status: prototyped and measured 2026-12-03; not adopted yet (see "Results"). Written 2026-12-03. Follows docs/SEAL_OFFLOAD.md, which moved the sending side's AEAD off its owner.
 
 ## Problem
 
@@ -154,3 +154,32 @@ The receiving owner would then be about 0.72 busy. Bulk would then be bounded by
 1. **Republishing on reference movement.** 32 packets is a guess at the right granularity. A snapshot per GSO-sized burst might be cheaper. Measure the owner's publish cost.
 2. **Coalesced datagrams.** Only the first packet is opened on the reader. Under load, coalescing happens only during the handshake, so this should cost nothing.
 3. **The bucket count.** 256 buckets keep an update to under 1% of a 10,000-ID index. A listener holding far more connections might want more, or buckets that grow with the index. Measure with the churn benchmark.
+
+## Results (2026-12-03)
+
+**The prototype.** Branch `oor-scratch` is a measurement prototype, not the full design. It speculates only for an owner with exactly one connection (a dialed connection's own owner, such as Bulk's receiver) on path zero, so it needs no connection-ID index. A datagram for any other connection would just fail to authenticate on the reader.
+- **It follows the design:** a per-connection slot and snapshot (read keys, phase, decoding reference, connection-ID length), republished when the keys or phase change or the reference moves 32 packets.
+- **The reader** opens into a pooled `readBuffer`.
+- **The owner** uses the result only after checking the keys (by pointer), the phase, the datagram's identity and a re-decode of the truncated packet number. It skips results on the retaining paths (`dst == nil`).
+
+**Use.** The reader's result was used for 97% of Bulk's received packets, with no rejected speculation. A first version kept a pointer to the queued datagram's result, which moved every `receivedUDP` to the heap and doubled allocations. Keeping the result by value on the connection fixed it.
+
+**Opening left the owner.** A trace at four Ps shows the shift:
+
+| Busy, four Ps | `main` | prototype |
+|---|---|---|
+| receiving owner, running | 0.81 | **0.69** |
+| socket reader, running | 0.08 | 0.30 |
+| sending owner, running | 0.89 | 0.87 |
+
+**Throughput, DigitalOcean c-4, four Ps, interleaved with `main`; medians:**
+
+| | `main` | prototype | quic-go |
+|---|---|---|---|
+| Bulk, 30x, 5 rounds | 304 MB/s (294–322) | 323 MB/s (290–331), +6%, overlapping | 423 MB/s |
+| 100 connections, 3 rounds | 302 MB/s, 12.7 CPU-ns/B | 288 MB/s (−5%), 13.3 CPU-ns/B (+4%) | |
+| RPC, 3 rounds | 136.2 µs, 199 CPU-µs | 140.1 µs (+3%), 206 CPU-µs (+3.5%) | |
+
+**Why.** With opening off it, the receiving owner is no longer the busiest goroutine. The sending owner, at about 0.90 busy, bounds Bulk again, as the "Expected effect" section foresaw, so Bulk could gain only a few percent, within the droplet's noise. Meanwhile the reader's extra work costs CPU in the other rows. The pooled buffer, the speculative open, and the snapshot loads add to every packet, with no throughput to gain where the receiver isn't the limit.
+
+**Decision.** By the validation rule above, it isn't adopted now, and the prototype stays unmerged. It is the same position sealing on the writer was in before #121: the work it removes is real, and it should pay once the stage that binds is faster. Here that stage is the sending owner. Before it's revisited, the RPC and many-connection overhead needs its own fix: skipping speculation for small datagrams, or when the owner isn't busy, would be the first things to try.
