@@ -131,11 +131,11 @@ func TestConfigureSocketBuffersRaisesButNeverLowers(t *testing.T) {
 	}
 }
 
-// Where the system maximum can't be read, as in a container's network
-// namespace, a small buffer is still raised wherever a plain request grows
-// it, and a buffer above socketBufferSize is left alone.
-func TestRaiseSocketBuffersWithoutAKnownMaximum(t *testing.T) {
-	unknown := func(int) (int, bool) { return 0, false }
+// Once the plain request is judged safe, a small buffer is raised wherever
+// a plain request grows it, and a buffer above socketBufferSize is left
+// alone.
+func TestRaiseSocketBuffersWhenSafe(t *testing.T) {
+	unknown := func(int, int) bool { return true } // the probe found room
 	listen := func() *net.UDPConn {
 		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {

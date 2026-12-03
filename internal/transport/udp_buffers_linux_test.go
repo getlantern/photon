@@ -30,5 +30,29 @@ func TestSystemBufferMaximum(t *testing.T) {
 		if got, known := systemBufferMaximum(c.opt); !known || got != want {
 			t.Fatal(c.file, got, known, "want", want)
 		}
+		if !plainRequestSafe(c.opt, want) || plainRequestSafe(c.opt, want+1) {
+			t.Fatal(c.file, ": a plain request must be safe up to the maximum and not past it")
+		}
+	}
+}
+
+// Where /proc hides the maximum, a throwaway socket finds it: a size at the
+// maximum is granted whole, one past it isn't, so a buffer above the
+// maximum, which a plain request would cap lower, never gets one.
+func TestMaximumAtLeastMatchesTheSystemMaximum(t *testing.T) {
+	for _, opt := range []int{unix.SO_RCVBUF, unix.SO_SNDBUF} {
+		max, ok := systemBufferMaximum(opt)
+		if !ok {
+			if !maximumAtLeast(opt, 16<<10) {
+				t.Fatal("a small size was refused")
+			}
+			continue
+		}
+		if !maximumAtLeast(opt, max) {
+			t.Fatal("the maximum itself was not granted", max)
+		}
+		if maximumAtLeast(opt, max+1) {
+			t.Fatal("a size past the maximum was granted", max+1)
+		}
 	}
 }
