@@ -979,11 +979,6 @@ func (b *BBR) setPacingRateWithGain(gain float64) {
 
 func (b *BBR) setPacingRate() { b.setPacingRateWithGain(b.pacingGain) }
 
-// sendQuantum is 1 ms at the pacing rate, from two packets to 64 KB.
-func (b *BBR) sendQuantum() uint64 {
-	return min(max(uint64(b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), 64*1024)
-}
-
 func (b *BBR) bdpMultiple(gain float64) uint64 {
 	if b.minRTT == time.Duration(math.MaxInt64) {
 		return b.initialWindow
@@ -992,10 +987,32 @@ func (b *BBR) bdpMultiple(gain float64) uint64 {
 	return uint64(gain * float64(b.bdp))
 }
 
-// quantizationBudget adds room for send bursts: the QUIC offload budget is
-// the send quantum.
+// bbrOffloadQuanta is the offload budget in send quanta: the draft's
+// BBR.offload_budget, three, for what the host holds before a packet leaves
+// it. photon held one, so the GSO batch being built, and the batches queued
+// on the socket writer (transport's writeQueueDepth, docs/PIPELINED_SENDS.md),
+// counted as in flight but not yet sent, filled a window sized from the
+// minimum RTT. Three, not one per batch the writer can hold: a larger floor
+// can outgrow what a peer can buffer. Nine reached 576 KB on loopback, past a
+// receive buffer capped at the system maximum (416 KB in a container), and
+// the burst losses that followed cost more than the window gained.
+const bbrOffloadQuanta = 3
+
+// offloadBudget is three milliseconds at the pacing rate, from two packets to
+// three 64 KB quanta. The multiple applies to the rate, not to the quantum's
+// two-packet floor: on a slow link, three floors would be six packets, queue
+// at a bottleneck that the host itself never holds. The budget only sets the
+// window where it exceeds twice the bandwidth-delay product. With the pacing
+// rate near the bandwidth, that is on paths with a minimum RTT under about
+// 1.5 ms, where time inside the host dominates.
+func (b *BBR) offloadBudget() uint64 {
+	return min(max(uint64(bbrOffloadQuanta*b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), bbrOffloadQuanta*64*1024)
+}
+
+// quantizationBudget adds room for send bursts and for what the host holds
+// before sending (offloadBudget).
 func (b *BBR) quantizationBudget(inflightCap uint64) uint64 {
-	inflightCap = max(inflightCap, b.sendQuantum(), b.minPipeCwnd())
+	inflightCap = max(inflightCap, b.offloadBudget(), b.minPipeCwnd())
 	if b.state == bbrProbeBWUp {
 		inflightCap += 2 * b.smss
 	}
