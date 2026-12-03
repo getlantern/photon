@@ -419,6 +419,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 	}
 }
+
 type deliverResult int
 
 const (
