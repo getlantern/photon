@@ -116,7 +116,7 @@ If the sending owner were still the limit, Bulk could rise by up to 1/0.86, abou
 2. **Throughput.**
    - The droplet scoreboard, five interleaved rounds, as photon's ratio to quic-go on the same droplet.
    - A labelled profile, to confirm what left the owner.
-   - The WAN path shapes (`BenchmarkPathShapes`, part of `BenchmarkLossMatrix`) in Linux, to check pacing and the bandwidth estimate don't move.
+   - Two WAN benchmarks in Linux, photon-bbr only, to check pacing and the bandwidth estimate don't move: all of `BenchmarkPathShapes` (shallow queues and rate steps), and the 0% and 1% loss cells of `BenchmarkLossMatrix` at 50 and 150 ms. These are the cells #118 was checked on.
 3. **Dropped** if Bulk doesn't move beyond the droplet's noise. The profile will then show which goroutine took over the limit.
 
 ## Alternatives considered
