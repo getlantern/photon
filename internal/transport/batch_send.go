@@ -65,6 +65,12 @@ type batchConstraint struct {
 	fastLocal   *localIDs
 	fastHighest uint64
 	fastActive  int
+	// deferSeal: the batch is bound for the socket writer, which seals its
+	// further packets (docs/SEAL_OFFLOAD.md). job describes the last packet
+	// built unsealed, for extendBatch to place; jobReady says there is one.
+	deferSeal bool
+	job       sealJob
+	jobReady  bool
 }
 
 func (c *Conn) declineForBatch() ([]byte, error) {
@@ -220,10 +226,17 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 // the error that ended it, if the connection failed building a packet: only
 // then may storage have been overwritten without a packet to show for it.
 func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch []byte, packets []batchPacket, now time.Time) (_ []byte, _ []batchPacket, err error) {
+	batch, packets, _, err = e.extendBatchJobs(first, limit, storage, batch, packets, nil, false, now)
+	return batch, packets, err
+}
+
+// extendBatchJobs is extendBatch, which with deferSeal leaves the further
+// packets unsealed and returns, in jobs, how to seal each one later.
+func (e *ServerEndpoint) extendBatchJobs(first *Outbound, limit int, storage, batch []byte, packets []batchPacket, jobs []sealJob, deferSeal bool, now time.Time) (_ []byte, _ []batchPacket, _ []sealJob, err error) {
 	c, segment := first.Conn, len(first.Data)
 	batch = append(batch, first.Data...)
 	packets = append(packets, c.lastBatchPacket())
-	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN}
+	c.batch = batchConstraint{open: true, segment: segment, ecn: first.ECN, deferSeal: deferSeal}
 	e.openFastBatch(c)
 	defer func() {
 		// What fast packets skipped runs once, after the last of them.
@@ -234,8 +247,16 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 	}()
 	for len(packets) < min(limit, maxGSOSegments) && len(batch)+segment <= maxBatchBytes {
 		data, err := e.nextBatchPacket(c, first, now, storage)
+		if c.batch.jobReady {
+			c.batch.jobReady = false
+			if err == nil && data != nil {
+				job := c.batch.job
+				job.offset = len(batch)
+				jobs = append(jobs, job)
+			}
+		}
 		if err != nil {
-			return batch, packets, err
+			return batch, packets, jobs, err
 		}
 		if data == nil {
 			break
@@ -246,7 +267,7 @@ func (e *ServerEndpoint) extendBatch(first *Outbound, limit int, storage, batch 
 			break // a short packet ends the batch
 		}
 	}
-	return batch, packets, nil
+	return batch, packets, jobs, nil
 }
 
 // rejectBatch rolls back a batch that a write rejected with EMSGSIZE, as

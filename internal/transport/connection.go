@@ -1625,7 +1625,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			// only numbers that were sent.
 			c.recovery.CheckpointBatch()
 		}
-		out, err := keys.SealIntoScratch(&c.protection, c.sealStorage, header, payload, s.nextPN)
+		var out []byte
+		if space == applicationSpace && !early {
+			out, err = c.sealOrDefer(&c.protection, keys, header, payload, s.nextPN, 0)
+		} else {
+			out, err = keys.SealIntoScratch(&c.protection, c.sealStorage, header, payload, s.nextPN)
+		}
 		if err != nil {
 			return nil, c.fail(err)
 		}
