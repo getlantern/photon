@@ -137,7 +137,7 @@ If Ps started per byte are near quic-go's and throughput rises with Ps, the hand
 
 ## Results and findings (2026-12-03)
 
-Steps 1 and 2 were built as designed, with the shrink described in step 1. Figures are from a DigitalOcean c-4 droplet: Bulk at `-benchtime 30x`, three interleaved rounds of `main`, the branch and quic-go, at `GOMAXPROCS` 2 and 4. Traces are 2 × 64 MiB Bulk runs at four Ps.
+Steps 1 and 2 were built, with the shrink described in step 1, and one difference from step 1's design: **the reader pushes each datagram of a `recvmmsg` batch on its own**, taking the queue's lock once per datagram, not the whole batch under one lock. Notifying still coalesces: a push notifies only when it makes the queue non-empty. Batch insertion is left for later; the figures below are without it. Figures are from a DigitalOcean c-4 droplet: Bulk at `-benchtime 30x`, three interleaved rounds of `main`, the branch and quic-go, at `GOMAXPROCS` 2 and 4. Traces are 2 × 64 MiB Bulk runs at four Ps.
 
 ### The hypothesis was wrong
 

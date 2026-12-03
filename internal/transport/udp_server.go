@@ -247,7 +247,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	}
 	endpoint.config.wakes = &s.wakes
 	for _, c := range endpoint.conns {
-		c.config.wakes = endpoint.config.wakes
+		c.installWakeBatch(endpoint.config.wakes)
 	}
 	s.watches = make(map[*Conn]connectionWatch)
 	s.endpoint.onTerminal = func(c *Conn, err error) {
