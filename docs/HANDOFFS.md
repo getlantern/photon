@@ -14,7 +14,7 @@ Status: proposal, for review before code. Written 2026-12-03. Follows docs/SENDE
 | 4 | 272 | 458 | 0.59 | 8.7 | 6.8 |
 
 Two things stand out:
-- **Photon peaks at two Ps.** From there its CPU per byte rises 47%, and quic-go's throughput keeps rising.
+- **Photon peaks at two Ps.** From two to four its CPU per byte rises 47% and its throughput falls 18%. quic-go's rises to three Ps, then falls 8% at four, still 8% above its two-P figure.
 - **On one P photon costs 2.4× quic-go per byte.** On one P every hand-off between goroutines is a switch.
 
 Earlier work (docs/SENDER_OWNER.md) found that freeing the sending owner, with no window or pacing limit, gained only about 5%. CPU per packet isn't what's left.
@@ -48,7 +48,7 @@ When the channel is full the reader blocks. Each datagram the owner then takes f
 quic-go's per-connection queue (`receivedPacketQueue`) works differently:
 - **A ring buffer behind a mutex,** starting at 8 entries and doubling as needed up to 256 (`MaxConnUnprocessedPackets`; 1,024 for a server's queue before the handshake).
 - **The listener never blocks:** past 256 it drops the packet.
-- **The connection is notified through a one-slot channel, with a non-blocking send:** a burst of packets wakes it at most once.
+- **The connection is notified through a one-slot channel, with a non-blocking send:** at most one notification is pending at a time. Packets that arrive before the connection takes it add no wake-up; one that arrives after it does adds one more. So a burst coalesces into one wake-up only while the connection is busy or not yet running.
 
 **The owner wakes the application reader on every `Push`,** one per STREAM frame (`Receive.Push` defers `wakeLocked`). The reader wakes, takes a packet or two, and parks again. Measured on the droplet, photon's reads average about 15 KB, against quic-go's 44 KB.
 
@@ -83,7 +83,7 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 
 **Pushing.** The reader pushes a whole `recvmmsg` batch under one lock, not one datagram at a time. Near the bound, a batch goes in partly: the reader pushes as many datagrams as fit, keeps the rest in order, and waits for space before pushing them. It waits whenever the queue is full, so a batch that doesn't fit whole can't leave it stuck below the bound.
 
-**Notifying.** The reader notifies the owner through a one-slot channel with a non-blocking send, so at most one wake-up is pending however much arrives.
+**Notifying.** The reader notifies the owner through a one-slot channel with a non-blocking send, so at most one wake-up is pending however much arrives. That saves wake-ups only while the owner is still busy with earlier packets: an idle owner still wakes once per pushed batch. With the batch push, that's one wake-up per `recvmmsg` call rather than one per datagram.
 
 **Progress.** One notification can stand for far more than one burst. With 256 packets queued, the owner's 16-datagram receive turn (`maxReceiveBurst`) leaves 240 behind, and it has already consumed the notification. So the owner re-arms its own readiness while packets remain: after a turn that leaves the queue non-empty, it runs its send pass and commands as now, then takes another turn without waiting for a new notification. That keeps the fairness the burst bound gives sends and commands. The same rule frees a reader waiting for half-empty space, since the owner keeps draining.
 
