@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/stream"
 )
 
 type serverCommand struct {
@@ -93,6 +94,7 @@ type UDPServer struct {
 	parked                 parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu               sync.Mutex
 	packets                *receiveQueue
+	wakes                  stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
 	resetReturns           *resetReturnMailbox
 	returned               <-chan resetReturnResult
 	handoff                *packetHandoff // receiver owner only
@@ -242,6 +244,10 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	s.socket, _ = socket.(*net.UDPConn)
 	if borrowed {
 		s.borrowedSocket = socket
+	}
+	endpoint.config.wakes = &s.wakes
+	for _, c := range endpoint.conns {
+		c.config.wakes = endpoint.config.wakes
 	}
 	s.watches = make(map[*Conn]connectionWatch)
 	s.endpoint.onTerminal = func(c *Conn, err error) {
@@ -690,6 +696,8 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// Handle a burst before the next send pass, so one ACK can cover
 			// it (RFC 9000 section 13.2.2) rather than one per pair. Stop is
 			// seen at the loop's next wait, at most a bounded burst later.
+			// Readers of streams the burst delivers to wake once, at its end.
+			s.wakes.Begin()
 			for range maxReceiveBurst {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
@@ -699,9 +707,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					break
 				}
 				if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
+					s.wakes.Flush()
 					return
 				}
 			}
+			s.wakes.Flush()
 			// The notification stood for everything queued: re-arm it for
 			// what this burst left, after the send pass and commands.
 			if packets.len() > 0 {

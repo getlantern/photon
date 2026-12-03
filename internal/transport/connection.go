@@ -84,6 +84,8 @@ type Config struct {
 	enablePathMTUDiscovery bool
 	// Set by the UDP runtime with per-message marking and local-error fallback.
 	enableECN bool
+	// Set by the UDP runtime: its streams' reads wake once per receive burst.
+	wakes *stream.WakeBatch
 	// Internal policy gates; public multipath enables server peer-address rebinding.
 	allowCandidateMigration bool
 	allowFreshCIDMigration  bool

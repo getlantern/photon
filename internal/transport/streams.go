@@ -114,6 +114,9 @@ func (c *Conn) getStreamWith(id uint64, recv *stream.Receive) (*streamState, err
 		}
 		s.window = limit
 		s.receive.SetNudge(creditNudgeAt(limit, limit))
+		if c.config.wakes != nil {
+			s.receive.SetWakeBatch(c.config.wakes)
+		}
 	}
 	if !uni || local {
 		limit := peerStreamSendLimit(c.streams.peerLimits, local, uni)

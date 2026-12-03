@@ -87,6 +87,7 @@ func (e *ServerEndpoint) StartListenerWithCapacity(config Config, tokens *token.
 	config.preferredSocketsReady = len(config.PreferredAddresses) > 0
 	config.allowActiveMigration = config.EnableMigration && e.networks != nil
 	config.enableECN = e.config.enableECN
+	config.wakes = e.config.wakes
 	config.enablePathMTUDiscovery = e.config.enablePathMTUDiscovery
 	e.config, e.tokens = config, tokens
 	e.router.setCapacity(capacity)
