@@ -111,17 +111,51 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 
 // WithdrawECNRange withdraws the ECN marking of the n application packets
 // from first, as RejectBatchECN does, when newer packets were built before
-// the path's rejection came back. The packets stay in flight, and ECN fails
-// on the path. As a backstop, packets whose evidence is already gone are
-// passed over. It changes nothing and reports false if the range runs past
-// the space's packets or holds an MTU probe.
-func (r *Sent) WithdrawECNRange(first uint64, n int) bool {
+// the path's rejection came back. The packets stay in flight. With failPath,
+// ECN fails on the path. Without it, for a rejection from an earlier network
+// than the path's current one, the path's ECN state is left alone, and the
+// marks are withdrawn though a path change has made their evidence old-path:
+// the packets went unmarked, so no count will report them. As a backstop,
+// packets whose evidence is already gone are passed over. It changes nothing
+// and reports false if the range runs past the space's packets or holds an
+// MTU probe.
+func (r *Sent) WithdrawECNRange(first uint64, n int, failPath bool) bool {
 	end, ok := r.sentRange(first, n)
 	if !ok {
 		return false
 	}
-	r.withdrawECN(first, end, false)
+	if failPath {
+		r.withdrawECN(first, end, false)
+	} else {
+		r.withdrawStaleECN(first, end)
+	}
 	return true
+}
+
+// withdrawStaleECN withdraws the marks of packets from first to end whatever
+// path their evidence belongs to. An old-path mark also leaves ecnOld, the
+// marks sent before the path change that a report may still account for.
+func (r *Sent) withdrawStaleECN(first, end uint64) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
+	s := &r.spaces[Application]
+	for pn := first; pn < end; pn++ {
+		evidence, ok := s.ecnGet(pn)
+		if !ok {
+			continue
+		}
+		s.ecnSent[evidence.marking.index()]--
+		if !evidence.currentPath {
+			s.ecnOld -= min(s.ecnOld, 1)
+		}
+		s.ecnDelete(pn)
+		s.ecnLost.remove(pn)
+		s.ecnDropped.remove(pn)
+		if slot := s.ledger.get(pn); slot != nil {
+			slot.packet.ECN = NotECT
+		}
+	}
 }
 
 // sentRange returns the end of the n application packets from first, if
@@ -157,6 +191,11 @@ func (r *Sent) cancelRange(first, end uint64) {
 		// persistent congestion.
 		if marking, ok := s.ecnGet(pn); ok {
 			s.ecnSent[marking.marking.index()]--
+			if !marking.currentPath {
+				// A mark from before a path change that never left: no
+				// report will account for it (see ecnOld).
+				s.ecnOld -= min(s.ecnOld, 1)
+			}
 			r.ecnPath.forget(Application, pn)
 			s.ecnDelete(pn)
 			s.ecnLost.remove(pn)

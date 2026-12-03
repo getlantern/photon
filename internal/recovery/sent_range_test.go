@@ -73,7 +73,7 @@ func TestSentRangeRefuses(t *testing.T) {
 				sendTest(t, r, p)
 			}
 			before := snapshotSent(r)
-			if r.CancelSentRange(tc.first, tc.n) || r.WithdrawECNRange(tc.first, tc.n) {
+			if r.CancelSentRange(tc.first, tc.n) || r.WithdrawECNRange(tc.first, tc.n, true) {
 				t.Fatal("accepted")
 			}
 			if got := snapshotSent(r); got != before {
@@ -134,7 +134,7 @@ func TestSentRangePartlyRetired(t *testing.T) {
 		t.Fatal("setup:", len(ev.Acked), len(ev.Lost), err)
 	}
 	s := &r.spaces[Application]
-	if !r.WithdrawECNRange(0, 6) || r.ecnPath.state != ECNFailed {
+	if !r.WithdrawECNRange(0, 6, true) || r.ecnPath.state != ECNFailed {
 		t.Fatal("withdrawal over retired packets refused or left ECN on")
 	}
 	inFlight := r.BytesInFlight
@@ -165,7 +165,7 @@ func TestWithdrawECNRangeBelowNewerPackets(t *testing.T) {
 		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
 	}
 	inFlight := r.BytesInFlight
-	if !r.WithdrawECNRange(1, 2) {
+	if !r.WithdrawECNRange(1, 2, true) {
 		t.Fatal("refused")
 	}
 	s := &r.spaces[Application]
@@ -249,4 +249,58 @@ func setHas(set *numberSet, pn uint64) bool {
 		return true
 	})
 	return found
+}
+
+// A rejection from before a path change withdraws its marks though the
+// change made their evidence old-path: they leave the sent counts and the
+// old-path allowance, other old-path marks stay for late feedback, and the
+// new path's ECN state is untouched.
+func TestWithdrawECNRangeAcrossAPathChange(t *testing.T) {
+	r, _ := NewSent(64)
+	r.EnableECN()
+	at := time.Unix(1000, 0)
+	for range 6 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
+	}
+	r.ResetForPathChange()
+	s := &r.spaces[Application]
+	state, old := r.ecnPath.state, s.ecnOld
+	if old != 6 {
+		t.Fatal("setup: old-path allowance", old)
+	}
+	if !r.WithdrawECNRange(1, 2, false) {
+		t.Fatal("refused")
+	}
+	for pn := uint64(0); pn < 6; pn++ {
+		withdrawn := pn == 1 || pn == 2
+		if _, ok := s.ecnGet(pn); ok == withdrawn {
+			t.Fatal("packet", pn, "evidence kept:", ok)
+		}
+	}
+	if s.ecnSent[ECT0.index()] != 4 || s.ecnOld != 4 || s.ecnLost.Len() != 4 || r.ecnPath.state != state {
+		t.Fatal("after the stale withdrawal:", s.ecnSent, s.ecnOld, s.ecnLost.Len(), r.ecnPath.state, "was", state)
+	}
+}
+
+// Cancelling a range from before a path change takes its marks out of the
+// old-path allowance too: they never left, so no report accounts for them,
+// and the new path's own feedback isn't held back for them.
+func TestCancelSentRangeAcrossAPathChange(t *testing.T) {
+	r, _ := NewSent(64)
+	r.EnableECN()
+	at := time.Unix(1000, 0)
+	for range 6 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
+	}
+	r.ResetForPathChange()
+	s := &r.spaces[Application]
+	if s.ecnOld != 6 {
+		t.Fatal("setup: old-path allowance", s.ecnOld)
+	}
+	if !r.CancelSentRange(1, 2) {
+		t.Fatal("refused")
+	}
+	if s.ecnSent[ECT0.index()] != 4 || s.ecnOld != 4 {
+		t.Fatal("after cancelling:", s.ecnSent, s.ecnOld)
+	}
 }

@@ -299,6 +299,14 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			e.Remove(c)
 			continue
 		}
+		if c.writeHeld() {
+			// Its next packet must queue, and the queue is full. A pacing
+			// deadline that has passed can't be met until the writer has
+			// room, which wakes the owner: clear it, or the owner's timer
+			// would keep firing at once.
+			c.clearDuePacing(now)
+			continue
+		}
 		if c.pendingWrite != nil {
 			pending := c.pendingWrite
 			completed, result, ready := pending.poll()
