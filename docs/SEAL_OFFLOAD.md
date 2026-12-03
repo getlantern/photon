@@ -158,7 +158,7 @@ A five-round scoreboard had put Bulk at +6%, but with its rounds overlapping (26
 
 **Why.** With sealing off the owner, no goroutine is saturated: the sending owner is 0.83 busy and the receiving owner 0.86. So the limit is no longer one goroutine's CPU. The likeliest cause is the one the path sender's stop counters showed before the writer (docs/HANDOFFS.md, "Results and findings"): BBR holds the window near its bandwidth-delay estimate over a round trip that runs through every hand-off, and sealing on the writer makes that round trip a little longer. At two Ps the writer's extra work also competes with the two owners for the two Ps, which is the −5%.
 
-**Decision, then.** By the validation rule above, it wasn't adopted on its own. The next section changes that. The next question is what bounds the window's round trip now that no stage is saturated. Two measurements would answer it: the path sender's stop reasons, and the RTT under load against the minimum.
+**Decision, then.** By the validation rule above, it wasn't adopted on its own. That left the question of what bounds the window's round trip now that no stage is saturated. The next section answers it.
 
 ## With the offload budget (2026-12-03)
 
