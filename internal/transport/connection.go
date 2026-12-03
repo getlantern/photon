@@ -374,6 +374,8 @@ type Conn struct {
 	originalInitialRead        *packet.Keys
 	candidateInitial           candidateInitialKeys
 	decodeScratch              []byte
+	openSlot                   *openSlot    // scratch: open-on-reader prototype
+	pendingOpen                openedResult // scratch: the reader's result for the datagram being handled
 	// decodeFrames holds the frames of the last packet decoded into
 	// decodeScratch, which they borrow: reused across packets, as the path
 	// engine reuses received.frames.

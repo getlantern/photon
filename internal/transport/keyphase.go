@@ -110,7 +110,21 @@ func (c *Conn) openApplicationPathInto(dst []byte, pathID uint32, raw []byte, pn
 		return nil, nil, 0, err
 	}
 	c.expirePreviousKeys(now)
-	header, plain, pn, err := open(k.read)
+	var header, plain []byte
+	var pn uint64
+	var err error
+	if dst != nil && pathID == 0 {
+		if h, p, n, ok := c.takeOpened(raw, pnOffset, expected, k.read, k.phase); ok {
+			header, plain, pn = h, p, n
+		} else {
+			header, plain, pn, err = open(k.read)
+		}
+	} else {
+		header, plain, pn, err = open(k.read)
+	}
+	if err == nil && pathID == 0 && k.read != nil {
+		c.publishOpen(k.read, k.phase, pn+1, pnOffset-1)
+	}
 	if err == nil {
 		if (header[0]&4 != 0) != k.phase || (k.updated && numbers.havePrevious && pn <= numbers.previousLargest) {
 			return nil, nil, 0, ErrKeyUpdate
