@@ -80,7 +80,7 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 - When drained, it shrinks back to its initial size. quic-go keeps its peak, but photon's idle-memory goal (about 86 KiB per connection) counts.
 - An idle dialed connection holds 8 entries (about 1 KB) instead of 16; a bulk one grows to what it needs.
 
-**Pushing.** The reader pushes a whole `recvmmsg` batch under one lock, not one datagram at a time.
+**Pushing.** The reader pushes a whole `recvmmsg` batch under one lock, not one datagram at a time. Near the bound, a batch goes in partly: the reader pushes as many datagrams as fit, keeps the rest in order, and waits for space before pushing them. It waits whenever the queue is full, so a batch that doesn't fit whole can't leave it stuck below the bound.
 
 **Notifying.** The reader notifies the owner through a one-slot channel with a non-blocking send, so at most one wake-up is pending however much arrives.
 
@@ -89,7 +89,7 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 A test drives the queue full, sends nothing more, and requires every packet to be processed across several bursts, and the blocked reader to resume. Another blocks two readers on a full queue, sends nothing more, and requires both to resume.
 
 **When the queue is full:**
-- **The choice.** quic-go drops; photon's reader blocks instead, leaving the datagrams in the kernel's socket buffer (7 MiB with #113). That keeps today's lossless back-pressure, with a bound of 256 for a dialed connection and 1,024 for a listener.
+- **The choice.** quic-go drops; photon's reader blocks instead, leaving the datagrams in the kernel's socket buffer (7 MiB with #113). That keeps today's lossless hand-off between reader and owner, with a bound of 256 for a dialed connection and 1,024 for a listener. It is lossless only inside photon: while a reader is blocked, the kernel's buffer is finite, and if arrivals continue it fills and the kernel drops datagrams, as it does today when the channel is full. Blocking doesn't push back on the sender; congestion control does.
 - **The block itself** waits on a space signal that the owner raises only when the queue goes from full to half empty, not on every dequeue.
 - **Several readers.** One queue can have several readers feeding it: a listener with several sockets (`udp_server.go`, one `readSocket` per socket) and sockets registered later (`udp_socket_registration.go`). So the space signal is a broadcast, not a one-slot token, which would wake only one of them. It's a channel the owner closes and replaces, as `stream.Receive` already does for its readers' `ready`, so every blocked reader wakes. Each rechecks the queue's capacity under its lock and waits again if it's still full. No reader can be left blocked while there's room.
 
@@ -100,7 +100,9 @@ A test drives the queue full, sends nothing more, and requires every packet to b
 
 ### 2. Wake the application reader once per receive burst
 
-`Receive.Push` marks the stream readable instead of waking the reader. The owner wakes every stream with new data once, when its receive burst ends: it already ends each burst with `signal()`.
+During a `UDPServer` receive burst, `Receive.Push` marks the stream readable instead of waking the reader. The owner wakes every stream with new data once, when its receive burst ends: it already ends each burst with `signal()`.
+
+**Only inside a burst.** Deferral is opt-in: the owner turns it on for a connection when a receive burst starts and flushes and turns it off when the burst ends. Every other path keeps today's immediate wake. An adapter that drives the engine itself calls `Conn.HandleDatagram` (`connection.go`) without `UDPServer.run`, so no burst-end `signal()` follows, and `Receive.ReadWait` promises a reader a notification whatever runtime drives it (`receive.go`). Outside a burst, `Push` wakes as now.
 
 A reader blocked on a stream then wakes once for up to `maxReceiveBurst` datagrams. That's this proposal's behaviour, not quic-go's. In v0.65.0, `handleStreamFrameImpl` calls `signalRead()` for every accepted STREAM frame, and its one-slot channel only coalesces signals still pending: a quic-go reader can wake, read and park again within one burst.
 
@@ -113,7 +115,7 @@ A reader blocked on a stream then wakes once for up to `maxReceiveBurst` datagra
 - **Fast enough for RPC.** The wake must reach the reader before the owner's next blocking `select`. An RPC's single-packet response then wakes the reader in the same owner turn as now.
 - **No lost wake-up.** A reader that parks between the `Push` and the burst's end is woken.
 
-**Verification.** The `-race` suite, the RPC benchmark (whose latency must not rise), and a test counting the reader's wake-ups across a burst.
+**Verification.** The `-race` suite, the RPC benchmark (whose latency must not rise), a test counting the reader's wake-ups across a burst, and a test that a reader blocked on a connection driven through `HandleDatagram` alone still wakes on each datagram.
 
 ### 3. Measure, then decide on the rest
 
