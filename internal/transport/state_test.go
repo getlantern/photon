@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 	"time"
@@ -206,4 +207,86 @@ func FuzzReceived(f *testing.F) {
 			}
 		}
 	})
+}
+
+// recordMerging is record without its in-order fast path: every packet
+// inserts a range and merges, as record did before the fast path.
+func recordMerging(r *Received, pn uint64, now time.Time) Receipt {
+	if pn < r.floor {
+		return ForgottenPacket
+	}
+	pos := len(r.ranges)
+	for i, a := range r.ranges {
+		if pn >= a.Smallest && pn <= a.Largest {
+			return DuplicatePacket
+		}
+		if pn > a.Largest {
+			pos = i
+			break
+		}
+	}
+	if len(r.ranges) == 0 || pn > r.ranges[0].Largest {
+		r.largestAt = now
+	}
+	r.ranges = append(r.ranges, wire.AckRange{})
+	copy(r.ranges[pos+1:], r.ranges[pos:])
+	r.ranges[pos] = wire.AckRange{Smallest: pn, Largest: pn}
+	kept := 0
+	for _, a := range r.ranges {
+		if kept > 0 && r.ranges[kept-1].Smallest == a.Largest+1 {
+			r.ranges[kept-1].Smallest = a.Smallest
+		} else {
+			r.ranges[kept] = a
+			kept++
+		}
+	}
+	r.ranges = r.ranges[:kept]
+	if len(r.ranges) > r.maxRanges {
+		r.ranges = r.ranges[:r.maxRanges]
+		r.floor = r.ranges[len(r.ranges)-1].Smallest
+	}
+	if pn < r.floor {
+		return ForgottenPacket
+	}
+	return NewPacket
+}
+
+// Recording a packet in order, which grows the newest range in place, leaves
+// exactly the state and receipt the general insert-and-merge gives, across
+// in-order runs, gaps, reordering, duplicates and eviction.
+func TestReceivedInOrderFastPathMatchesMerge(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for trial := range 200 {
+		maxRanges := 1 + rng.IntN(8)
+		fast, _ := NewReceived(maxRanges)
+		slow, _ := NewReceived(maxRanges)
+		next := uint64(rng.IntN(4))
+		fastPaths := 0
+		for step := range 400 {
+			var pn uint64
+			switch k := rng.IntN(10); {
+			case k < 6:
+				pn = next // in order
+				next++
+			case k < 8:
+				next += uint64(1 + rng.IntN(5)) // a gap
+				pn = next
+				next++
+			default:
+				pn = uint64(max(0, int(next)-1-rng.IntN(12))) // late or duplicate
+			}
+			now := time.Unix(int64(trial), int64(step))
+			if len(fast.ranges) != 0 && pn == fast.ranges[0].Largest+1 && pn >= fast.floor {
+				fastPaths++
+			}
+			got, err := fast.Record(pn, now)
+			want := recordMerging(slow, pn, now)
+			if err != nil || got != want || !reflect.DeepEqual(fast.ranges, slow.ranges) || fast.floor != slow.floor || !fast.largestAt.Equal(slow.largestAt) {
+				t.Fatalf("trial %d step %d pn %d: receipt %v want %v, ranges %v want %v, floor %d want %d", trial, step, pn, got, want, fast.ranges, slow.ranges, fast.floor, slow.floor)
+			}
+		}
+		if fastPaths == 0 {
+			t.Fatal("trial", trial, "never took the in-order path")
+		}
+	}
 }

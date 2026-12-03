@@ -107,6 +107,13 @@ func (r *Received) record(pn uint64, now time.Time) (Receipt, error) {
 	if pn < r.floor {
 		return ForgottenPacket, nil
 	}
+	if len(r.ranges) != 0 && pn == r.ranges[0].Largest+1 {
+		// The next packet in order, the common case: it grows the newest
+		// range, which no other range can then touch.
+		r.ranges[0].Largest = pn
+		r.largestAt = now
+		return NewPacket, nil
+	}
 	pos := len(r.ranges)
 	for i, a := range r.ranges {
 		if pn >= a.Smallest && pn <= a.Largest {
