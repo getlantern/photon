@@ -374,28 +374,32 @@ type Conn struct {
 	originalInitialRead        *packet.Keys
 	candidateInitial           candidateInitialKeys
 	decodeScratch              []byte
-	sendBuffers                [][]byte
-	cachedSendBufferBytes      int
-	sealStorage                []byte // borrowed only during synchronous socket output
-	originalVersion            wire.Version
-	versionChosen              bool
-	spaces                     [3]numberSpace
-	budget                     Amplification
-	recovery                   *recovery.Sent
-	timer                      recovery.Timer
-	congestion                 recovery.Controller
-	probeAllowance             [3]bool
-	handshakeACK               bool
-	peerCID                    []byte
-	peerCIDKnown               bool
-	initialPeerCID             []byte
-	peerIDs                    *peerIDs
-	localIDs                   *localIDs
-	peerParams                 *wire.TransportParameters
-	deferred                   []deferredPacket
-	deferredBytes              int
-	queuedBytes                int
-	reservedResetBytes         int
+	// decodeFrames holds the frames of the last packet decoded into
+	// decodeScratch, which they borrow: reused across packets, as the path
+	// engine reuses received.frames.
+	decodeFrames          []wire.Frame
+	sendBuffers           [][]byte
+	cachedSendBufferBytes int
+	sealStorage           []byte // borrowed only during synchronous socket output
+	originalVersion       wire.Version
+	versionChosen         bool
+	spaces                [3]numberSpace
+	budget                Amplification
+	recovery              *recovery.Sent
+	timer                 recovery.Timer
+	congestion            recovery.Controller
+	probeAllowance        [3]bool
+	handshakeACK          bool
+	peerCID               []byte
+	peerCIDKnown          bool
+	initialPeerCID        []byte
+	peerIDs               *peerIDs
+	localIDs              *localIDs
+	peerParams            *wire.TransportParameters
+	deferred              []deferredPacket
+	deferredBytes         int
+	queuedBytes           int
+	reservedResetBytes    int
 	// admittedWhole is set while TryWriteStreamAll writes a slice it
 	// admitted whole, so its chunks don't wait on maxQueuedFrames.
 	admittedWhole bool
@@ -1137,9 +1141,20 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 			c.peerIDs = newPeerIDs(h.SCID, c.config.Parameters.ActiveConnectionIDLimit)
 		}
 	}
-	frames, eliciting, err := parsePacketFrames(plain, wire.FrameContext{PacketType: h.Type, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: c.multipathNegotiated()})
+	// Frames borrow the plaintext. Where that is decodeScratch, nothing keeps
+	// them past this packet either, so they reuse decodeFrames; a multipath
+	// handoff, which retains them, gets a slice of its own.
+	var frameStorage []wire.Frame
+	if decode != nil {
+		clear(c.decodeFrames)
+		frameStorage = c.decodeFrames[:0]
+	}
+	frames, eliciting, err := appendPacketFrames(frameStorage, plain, wire.FrameContext{PacketType: h.Type, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: c.multipathNegotiated()})
 	if err != nil {
 		return true, c.fail(err)
+	}
+	if decode != nil {
+		c.decodeFrames = frames
 	}
 	// Initial protection is publicly derivable and cannot establish CID-use
 	// evidence. Handshake/1-RTT authentication can, before the owner binds it.
