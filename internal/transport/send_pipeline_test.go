@@ -656,3 +656,44 @@ func TestWriterWakesOwnerForAConnectionsLastEntry(t *testing.T) {
 		t.Fatal("per-connection counts", a.inWriter.Load(), b.inWriter.Load())
 	}
 }
+
+// Once a connection is closing or draining, a late write failure leaves it
+// alone: removing it would drop what it still needs for its close packets
+// or its quiet wait.
+func TestSettleIgnoresLateErrorsWhileClosing(t *testing.T) {
+	for _, state := range []string{"closing", "draining"} {
+		t.Run(state, func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1)
+			openWindow(c)
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 20*1400), false)
+			now := time.Unix(101, 0)
+			entry := queuedBatch(t, c, e, now)
+			if state == "closing" {
+				if err := c.CloseWithError(0, "", now); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_ = c.beginDraining(errors.New("peer closed"), now) // returns its cause
+				if !c.Draining() {
+					t.Fatal("not draining")
+				}
+			}
+			s := pipelineTestServer(e)
+			for _, done := range []writeCompletion{
+				{entry: entry, err: syscall.EMSGSIZE, final: true},
+				{entry: entry, err: syscall.EMSGSIZE, partial: true, final: true},
+			} {
+				if s.settleWrite(done, now) || c.closed {
+					t.Fatal("a late failure acted on a", state, "connection")
+				}
+			}
+			if (state == "closing") != c.Closing() || (state == "draining") != c.Draining() {
+				t.Fatal("the connection left its", state, "state")
+			}
+		})
+	}
+}

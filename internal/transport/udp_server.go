@@ -305,11 +305,23 @@ func (s *UDPServer) Close() error {
 	}
 	cancel()
 	// The writers send what they hold before the sockets close, within one
-	// budget for the whole group, however many shards it has.
+	// budget for the whole group, however many shards it has. A connection
+	// whose close packet waited on a full writer is built only once the
+	// writer has room: so after the first flush each owner runs another
+	// send pass (a no-op command again), and what it queues is flushed too,
+	// all within the same budget.
 	flushBy := time.Now().Add(writerFlush)
 	for _, shard := range s.group() {
 		shard.flushWriters(flushBy)
 	}
+	again, cancelAgain := context.WithDeadline(context.Background(), flushBy)
+	for _, shard := range s.group() {
+		if shard.hasWriters() {
+			_, _ = shard.invoke(again, func(*ServerEndpoint) error { return nil }, false)
+			shard.flushWriters(flushBy)
+		}
+	}
+	cancelAgain()
 	s.stopRuntime()
 	for _, shard := range s.group() {
 		<-shard.done
