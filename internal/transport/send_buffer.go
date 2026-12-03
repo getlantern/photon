@@ -6,12 +6,18 @@ import (
 	"github.com/getlantern/photon/internal/wire"
 )
 
-// Bound retained idle payload capacity to 32 KiB per active connection. This cache is
-// owned by the serialized engine. A bulk sender has far more than 32 KiB in
-// flight, and an ACK retires many buffers at once, so buffers retired past the
-// cache go to sharedSendBuffers, which writes that miss the cache draw from.
+// The cache of retired payload buffers is owned by the serialized engine. An
+// idle connection keeps at most 32 KiB of them. One with stream data still
+// queued or in flight keeps up to 512 KiB: a bulk sender's ACKs retire buffers
+// in bursts while its writes take them in others, and a cache that absorbs the
+// difference spares every buffer a clear and a trip through sharedSendBuffers,
+// about 5% of a bulk sender's CPU. The cache shrinks back to the idle bound
+// when the last queued byte is acknowledged. Buffers retired past the cache go
+// to sharedSendBuffers, which writes that miss the cache draw from.
 const maxCachedSendBuffers = 32
 const maxCachedSendBufferBytes = 32 * 1024
+const maxBusySendBuffers = 256
+const maxBusySendBufferBytes = 512 * 1024
 const maxCachedSendBufferSize = 2048
 
 // sharedSendBuffers holds retired stream payload buffers of exactly
@@ -54,16 +60,41 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 	if cap(buffer) == 0 || cap(buffer) > maxCachedSendBufferSize {
 		return
 	}
-	if len(c.sendBuffers) == maxCachedSendBuffers || cap(buffer) > maxCachedSendBufferBytes-c.cachedSendBufferBytes {
-		if cap(buffer) == maxCachedSendBufferSize {
-			full := buffer[:maxCachedSendBufferSize]
-			clear(full)
-			sharedSendBuffers.Put((*[maxCachedSendBufferSize]byte)(full))
-		}
-		return
+	count, bytes := maxCachedSendBuffers, maxCachedSendBufferBytes
+	if c.queuedBytes != 0 {
+		count, bytes = maxBusySendBuffers, maxBusySendBufferBytes
 	}
-	c.sendBuffers = append(c.sendBuffers, buffer[:0])
-	c.cachedSendBufferBytes += cap(buffer)
+	if len(c.sendBuffers) >= count || cap(buffer) > bytes-c.cachedSendBufferBytes {
+		shareSendBuffer(buffer)
+	} else {
+		c.sendBuffers = append(c.sendBuffers, buffer[:0])
+		c.cachedSendBufferBytes += cap(buffer)
+	}
+	if c.queuedBytes == 0 {
+		c.trimSendBuffers()
+	}
+}
+
+// trimSendBuffers shrinks the cache to the idle bound, newest buffers first.
+func (c *Conn) trimSendBuffers() {
+	for len(c.sendBuffers) > maxCachedSendBuffers || c.cachedSendBufferBytes > maxCachedSendBufferBytes {
+		last := len(c.sendBuffers) - 1
+		buffer := c.sendBuffers[last]
+		c.sendBuffers[last] = nil
+		c.sendBuffers = c.sendBuffers[:last]
+		c.cachedSendBufferBytes -= cap(buffer)
+		shareSendBuffer(buffer)
+	}
+}
+
+// shareSendBuffer clears a full-size buffer and gives it to
+// sharedSendBuffers; it drops any other.
+func shareSendBuffer(buffer []byte) {
+	if cap(buffer) == maxCachedSendBufferSize {
+		full := buffer[:maxCachedSendBufferSize]
+		clear(full)
+		sharedSendBuffers.Put((*[maxCachedSendBufferSize]byte)(full))
+	}
 }
 
 // Called only after successful logical completion. Split groups retain their
