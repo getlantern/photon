@@ -149,9 +149,17 @@ The steps did what they were meant to: goroutine wake-ups halved. But Ps started
 | idle Ps started | 5,900 | 7,200 | **9,900** | 924 |
 | … that then ran nothing | 29% | 34% | 40% | 35% |
 
-With fewer wake-ups than quic-go, photon starts ten times as many Ps. So Ps started don't follow wake-ups. They follow idle Ps: a wake-up starts a P only when one is idle, and photon leaves more idle. In the traces, photon's goroutines ran about 1.6 Ps' worth on average against quic-go's 2.2, and from the benchmark's own CPU figures photon kept about 2.3 of 4 Ps busy against quic-go's 3.3. Removing wake-ups left still more idle, and the scheduler spun up more of them only to find nothing to run.
+With fewer wake-ups than quic-go, photon starts ten times as many Ps. So Ps started don't follow wake-ups. They follow idle Ps: a wake-up starts a P only when one is idle, and photon leaves more idle. During the transfer, photon's goroutines kept about 2.3 of 4 Ps busy, counting time in syscalls, against quic-go's 3.2. Removing wake-ups left still more idle, and the scheduler spun up more of them only to find nothing to run.
 
-**No goroutine is saturated.** The busiest, an owner, ran about half the time. Photon's Bulk is bounded by the latency of the chain of hand-offs a round trip passes through, not by any one goroutine's work, and not by the number of hand-offs.
+**The sending owner is saturated.** In 50 ms buckets of the transfer, counting both running and syscall time, it is 98–100% busy. About a quarter of that is `sendmsg`, which it makes itself. Counting running time alone, as a first pass did, hides this: every owner looks about three-quarters busy.
+
+| Busy share during the transfer, four Ps | photon | quic-go |
+|---|---|---|
+| Sender: build, seal, process ACKs | **0.98** (owner, including its `sendmsg`) | 0.88 (`Conn.run`) |
+| Sender: write to the socket | inside the owner | 0.49 (`sendQueue`) |
+| Receiver: process | 0.80 (owner) | 0.72 |
+
+The sender's path is blocked only by its congestion window: BBR holds it near 120 KB, with a smoothed RTT of about 330 µs against a minimum of about 55 µs. A larger window doesn't help. NewReno grows the window to 1.5–3 MB, the smoothed RTT grows to 1.4–3.3 ms, and Bulk falls 7%, because the owner has no time to spare. Photon's Bulk is bounded by the sending owner's work per byte, about 1.4 times quic-go's `Conn.run` before its syscalls, not by the number of hand-offs.
 
 ### Throughput and CPU
 
@@ -166,4 +174,4 @@ The CPU saving is clear: the runs don't overlap. The throughput change, 2–3%, 
 
 ### Kept anyway
 
-The steps cost less CPU per byte and less memory at idle, and they remove the channel ping-pong the traces showed. They stay. What limits Bulk is the next question: the latency of a round trip through the hand-off chain, and what bounds the bytes in flight across it.
+The steps cost less CPU per byte and less memory at idle, and they remove the channel ping-pong the traces showed. They stay. What limits Bulk is the sending owner: taking `sendmsg` off it, and its per-byte work.
