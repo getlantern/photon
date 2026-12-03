@@ -687,7 +687,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					broadcast()
 				}
 				i += n - 1
-			} else if s.queueSingle(out) {
+			} else if s.queueSingle(out) || s.queueACK(out) {
 				// Queued behind its connection's earlier writes.
 			} else if _, err := s.writeOutbound(out); err != nil {
 				s.endpoint.HandleWriteError(out, err, time.Now())

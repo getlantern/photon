@@ -265,3 +265,27 @@ func (s *UDPServer) stopWriters() {
 		}
 	}
 }
+
+// queueACK hands an ACK-only packet to its socket's writer, so a receiver's
+// owner doesn't make the system call itself. Scratch: measuring whether the
+// receiving owner's saving outweighs the delay it adds to ACKs.
+func (s *UDPServer) queueACK(out *Outbound) bool {
+	c := out.Conn
+	if c == nil || !s.endpoint.batchable(out) {
+		return false
+	}
+	p := c.lastBatchPacket()
+	if p.item != nil || !p.ack {
+		return false
+	}
+	socket := s.gsoSocket(out)
+	if socket == nil {
+		return false
+	}
+	w := s.writerFor(socket)
+	if w.full() {
+		return false
+	}
+	data := append([]byte(nil), out.Data...)
+	return s.queueWrite(w, newWriteEntry(c, nil, data, len(data), out, []batchPacket{p}))
+}
