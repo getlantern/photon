@@ -387,7 +387,8 @@ func (b *BBR) OnACK(e ACKEvent) {
 	// the ACK arrived in recovery (the Startup loss exit), and before the
 	// window is set, which bounds the restored window by the model.
 	if b.inRecovery {
-		for _, p := range e.Acked {
+		for i := range e.Acked {
+			p := &e.Acked[i]
 			if p.InFlight && p.SentAt.After(b.recoveryStart) {
 				b.inRecovery = false
 				b.restoreCwnd()

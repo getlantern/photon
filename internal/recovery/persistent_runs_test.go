@@ -79,7 +79,7 @@ func FuzzCongestionHistoryRuns(f *testing.F) {
 			case 0: // send, sampled unless arg says otherwise
 				space := Space(arg/64) % 3
 				at = at.Add(time.Duration(1+arg%7) * time.Millisecond)
-				h.sent(space, Packet{Number: next[space], SentAt: at, AckEliciting: arg%5 != 0, Bytes: 1200}, arg%11 != 0)
+				h.sent(space, &Packet{Number: next[space], SentAt: at, AckEliciting: arg%5 != 0, Bytes: 1200}, arg%11 != 0)
 				next[space]++
 			case 1: // declare an unresolved record lost
 				if e := pick(arg, func(e *congestionRecord) bool { return e.state == 0 }); e != nil {
@@ -110,7 +110,7 @@ func FuzzCongestionHistoryRuns(f *testing.F) {
 			case 7: // discard a space, or once in a while send with a clock regression
 				if arg%9 == 0 {
 					space := Space(arg/64) % 3
-					h.sent(space, Packet{Number: next[space], SentAt: at.Add(-5 * time.Millisecond), AckEliciting: true, Bytes: 1200}, true)
+					h.sent(space, &Packet{Number: next[space], SentAt: at.Add(-5 * time.Millisecond), AckEliciting: true, Bytes: 1200}, true)
 					next[space]++
 				} else {
 					h.discard(Space(arg % 3))
@@ -132,7 +132,7 @@ func BenchmarkPersistentDetectPinnedFront(b *testing.B) {
 	var pn uint64
 	send := func() {
 		at = at.Add(10 * time.Microsecond)
-		h.sent(Application, Packet{Number: pn, SentAt: at, AckEliciting: true, Bytes: 1200}, true)
+		h.sent(Application, &Packet{Number: pn, SentAt: at, AckEliciting: true, Bytes: 1200}, true)
 		pn++
 	}
 	send()
@@ -169,7 +169,7 @@ func BenchmarkLateACKLongRun(b *testing.B) {
 		lost := make([]Packet, n)
 		for pn := range uint64(n) {
 			at = at.Add(time.Microsecond)
-			h.sent(Application, Packet{Number: pn, SentAt: at, AckEliciting: true, Bytes: 1200}, true)
+			h.sent(Application, &Packet{Number: pn, SentAt: at, AckEliciting: true, Bytes: 1200}, true)
 			lost[pn] = Packet{Number: pn}
 		}
 		h.lost(Application, lost)

@@ -12,7 +12,7 @@ func TestCongestionHistoryReusesRecords(t *testing.T) {
 	now := time.Unix(100, 0)
 	var pn uint64
 	send := func() {
-		h.sent(Application, Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true}, true)
+		h.sent(Application, &Packet{Number: pn, SentAt: now, Bytes: 1200, AckEliciting: true}, true)
 		pn++
 	}
 	for range 16 { // fill past capacity, so the free list is in use

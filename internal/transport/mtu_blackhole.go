@@ -38,12 +38,14 @@ func (a *pathApplication) observeMTUBlackhole(acked, lost []recovery.Packet, now
 	b := &a.mtuBlackhole
 	// A newer successful large packet invalidates older failure evidence,
 	// irrespective of ACK range order or which callback reported the loss.
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		if (!p.MTUProbe || p.Bytes >= m.confirmed) && p.AckEliciting && p.Bytes > minimumQUICMTU && p.Number >= b.floor {
 			*b = mtuBlackholeState{floor: p.Number + 1}
 		}
 	}
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		if !p.MTUProbe && p.AckEliciting && p.Bytes <= minimumQUICMTU && p.Number >= b.floor && (!b.haveSmallACK || p.Number > b.lastSmallACK) {
 			b.lastSmallACK, b.haveSmallACK = p.Number, true
 		}

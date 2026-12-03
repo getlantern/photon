@@ -90,7 +90,8 @@ func (c *NewReno) OnACK(e ACKEvent) {
 		// filling, so grow as congestion avoidance from here.
 		c.threshold = c.window
 	}
-	for _, p := range e.Acked {
+	for i := range e.Acked {
+		p := &e.Acked[i]
 		if !p.InFlight || c.inRecovery(p.SentAt) {
 			continue
 		}

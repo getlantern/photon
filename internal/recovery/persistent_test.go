@@ -21,7 +21,7 @@ func TestPersistentCongestionHistory(t *testing.T) {
 			h := congestionHistory{capacity: 10}
 			start := time.Unix(1, 0)
 			for i := 0; i < 3; i++ {
-				h.sent(Space(i), Packet{Number: 0, SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, tc.sampled)
+				h.sent(Space(i), &Packet{Number: 0, SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, tc.sampled)
 			}
 			h.lost(Initial, []Packet{{Number: 0}})
 			if h.detect(time.Second) {
@@ -49,7 +49,7 @@ func TestPersistentLateACKAndDiscard(t *testing.T) {
 		h := congestionHistory{capacity: 10}
 		start := time.Unix(1, 0)
 		for i := 0; i < 3; i++ {
-			h.sent(Space(i), Packet{Number: 0, SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, true)
+			h.sent(Space(i), &Packet{Number: 0, SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, true)
 			h.lost(Space(i), []Packet{{Number: 0}})
 		}
 		if discard {
@@ -68,7 +68,7 @@ func TestPersistentDurationAndEndpoints(t *testing.T) {
 		h := congestionHistory{capacity: 10}
 		start := time.Unix(1, 0)
 		for i := 0; i < 2; i++ {
-			h.sent(Application, Packet{Number: uint64(i), SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: eliciting}, true)
+			h.sent(Application, &Packet{Number: uint64(i), SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: eliciting}, true)
 		}
 		h.lost(Application, []Packet{{Number: 0}, {Number: 1}})
 		if h.detect(time.Second) {
@@ -81,7 +81,7 @@ func TestPersistentDurationAndEndpoints(t *testing.T) {
 	h := congestionHistory{capacity: 2}
 	start := time.Unix(1, 0)
 	for i := 0; i < 3; i++ {
-		h.sent(Application, Packet{Number: uint64(i), SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, true)
+		h.sent(Application, &Packet{Number: uint64(i), SentAt: start.Add(time.Duration(i) * time.Second), AckEliciting: true}, true)
 	}
 	h.lost(Application, []Packet{{Number: 0}, {Number: 1}, {Number: 2}})
 	if h.detect(time.Second) {

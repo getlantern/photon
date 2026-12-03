@@ -92,7 +92,7 @@ func (l *packetLedger) packet(number uint64) (Packet, bool) {
 
 // add tracks p, numbered above every packet tracked, and returns its slot.
 // A ring that would span more than limit slots spills its oldest packets.
-func (l *packetLedger) add(p Packet, limit int) *ledgerSlot {
+func (l *packetLedger) add(p *Packet, limit int) *ledgerSlot {
 	if l.ringCount() == 0 {
 		l.head, l.base, l.span = 0, p.Number, 0
 	}
@@ -112,7 +112,7 @@ func (l *packetLedger) add(p Packet, limit int) *ledgerSlot {
 	}
 	l.span = need
 	s := l.slot(p.Number)
-	*s = ledgerSlot{packet: p, present: true}
+	*s = ledgerSlot{packet: *p, present: true}
 	l.count++
 	return s
 }

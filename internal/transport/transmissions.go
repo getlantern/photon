@@ -15,7 +15,8 @@ import (
 func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.Packet, complete func(*sendItem) error) error {
 	// An entry leaves only once its item is complete. A refused completion
 	// returns an error, on which every caller fails the connection.
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		item := source.sent.get(p.Number)
 		ok := item != nil
 		if !ok {

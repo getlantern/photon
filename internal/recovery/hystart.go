@@ -85,7 +85,8 @@ func (h *hystart) onACK(e ACKEvent) bool {
 // roundEnded reports whether acked holds an in-flight packet sent after the
 // round began.
 func (h *hystart) roundEnded(acked []Packet) bool {
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		if p.InFlight && p.SentAt.After(h.roundStart) {
 			return true
 		}

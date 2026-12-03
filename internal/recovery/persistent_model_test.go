@@ -52,7 +52,7 @@ func FuzzPersistentCongestionHistory(f *testing.F) {
 				id := transmissionID{Space(a % 3), uint64(pos)}
 				p := Packet{Number: id.number, SentAt: now, AckEliciting: b&1 != 0, MTUProbe: b&2 != 0}
 				sampled := b&4 != 0
-				h.sent(id.space, p, sampled)
+				h.sent(id.space, &p, sampled)
 				if len(ledger) == capacity {
 					ledger = ledger[1:]
 				}

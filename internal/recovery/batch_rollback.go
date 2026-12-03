@@ -202,7 +202,7 @@ func (r *Sent) cancelRange(first, end uint64) {
 			s.ecnDropped.remove(pn)
 		}
 		if p, tracked := s.ledger.packet(pn); tracked {
-			r.remove(s, p)
+			r.remove(s, &p)
 		}
 		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
 			r.history.forget(e)
