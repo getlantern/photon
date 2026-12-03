@@ -41,8 +41,7 @@ func (c *Conn) sealOrDefer(scratch *packet.Scratch, keys *packet.Keys, header, p
 func sealJobs(scratch *packet.Scratch, batch []byte, jobs []sealJob) error {
 	for _, j := range jobs {
 		end := j.offset + j.header + j.payload + j.keys.Overhead()
-		packetBytes := batch[j.offset:end:end]
-		if _, err := j.keys.SealPathIntoScratch(scratch, packetBytes, packetBytes[:j.header], packetBytes[j.header:j.header+j.payload], j.pn, j.pathID); err != nil {
+		if err := j.keys.SealInPlaceScratch(scratch, batch[j.offset:end], j.header, j.payload, j.pn, j.pathID); err != nil {
 			return err
 		}
 	}

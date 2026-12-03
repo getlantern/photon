@@ -352,6 +352,32 @@ func (k *Keys) OpenPath(packet []byte, pnOffset int, expected uint64, pathID uin
 	return k.open(nil, packet, pnOffset, expected, pathID)
 }
 
+// SealInPlaceScratch seals a packet laid out in buf: its header (headerLen
+// bytes, with the unprotected truncated packet number), its payload
+// (payloadLen bytes), then Overhead bytes of room for the tag, which buf
+// must hold exactly. Unlike SealInto, whose dst must not overlap its inputs,
+// the output overwrites the packet where it lies. That's sound because
+// sealing copies the header out as associated data before it writes, and
+// cipher.AEAD permits ciphertext to alias plaintext exactly. pathID 0 is
+// Seal's nonce; another is SealPath's, for a short header.
+func (k *Keys) SealInPlaceScratch(scratch *Scratch, buf []byte, headerLen, payloadLen int, pn uint64, pathID uint32) error {
+	if headerLen < 1 || payloadLen < 0 || len(buf) != headerLen+payloadLen+k.aead.Overhead() {
+		return ErrPacket
+	}
+	if pathID != 0 && buf[0]&0x80 != 0 {
+		return ErrPacket
+	}
+	buf = buf[:len(buf):len(buf)]
+	out, err := k.sealWith(&scratch.s, buf, buf[:headerLen], buf[headerLen:headerLen+payloadLen], pn, pathID)
+	if err != nil {
+		return err
+	}
+	if len(out) != len(buf) || &out[0] != &buf[0] {
+		return ErrPacket // sealed elsewhere: can't happen while buf holds the tag's room
+	}
+	return nil
+}
+
 // SealIntoScratch is SealInto using the caller's scratch.
 func (k *Keys) SealIntoScratch(scratch *Scratch, dst, header, payload []byte, pn uint64) ([]byte, error) {
 	if len(header) == 0 {

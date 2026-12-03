@@ -114,3 +114,40 @@ func FuzzSealStorage(f *testing.F) {
 		}
 	})
 }
+
+// Sealing in place, over the packet's own header and payload, gives the
+// bytes sealing into separate storage does, for every suite, both versions,
+// and with and without a path ID; and it refuses a buffer without exactly
+// the tag's room.
+func TestSealInPlaceMatchesSealInto(t *testing.T) {
+	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
+		for _, suite := range []uint16{tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384, tls.TLS_CHACHA20_POLY1305_SHA256} {
+			t.Run(fmt.Sprintf("%x/%x", v, suite), func(t *testing.T) {
+				hash, _, _ := suiteParams(suite)
+				k, err := TrafficKeys(v, suite, bytes.Repeat([]byte{42}, hash().Size()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var scratch Scratch
+				for _, path := range []uint32{0, 3} {
+					for i, size := range []int{3, 1400, 31} {
+						pn := uint64(i + 1)
+						h := []byte{0x43, 0, 0, 0, byte(pn)}
+						p := bytes.Repeat([]byte{byte(size)}, size)
+						want, err := k.SealPath(h, p, pn, path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						buf := append(append(bytes.Clone(h), p...), make([]byte, k.Overhead())...)
+						if err := k.SealInPlaceScratch(&scratch, buf, len(h), len(p), pn, path); err != nil || !bytes.Equal(buf, want) {
+							t.Fatal("in-place seal differs", err)
+						}
+						if err := k.SealInPlaceScratch(&scratch, buf[:len(buf)-1], len(h), len(p), pn, path); err == nil {
+							t.Fatal("a buffer short of the tag's room was sealed")
+						}
+					}
+				}
+			})
+		}
+	}
+}
