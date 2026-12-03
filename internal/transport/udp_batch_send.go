@@ -63,13 +63,23 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 		// The descriptors point at send items: let them go with their
 		// connection, not live on in the pool.
 		clear(storage.packets[:])
+		clear(storage.jobs[:])
 		batchStorage.Put(storage)
 	}()
 	segment := len(first.Data)
-	batch, packets, err := s.endpoint.extendBatch(first, limit, packetStorage, storage.data[:0], storage.packets[:0], now)
+	// Decide before building whether the batch is bound for the writer, as
+	// below decides after, so the writer can seal its further packets.
+	c := first.Conn
+	var w *socketWriter
+	if c.queuedWrites > 0 || !c.probesHeldSoon() {
+		w = s.writerFor(socket)
+	}
+	deferSeal := w != nil && (c.queuedWrites > 0 || !w.full())
+	batch, packets, jobs, err := s.endpoint.extendBatchJobs(first, limit, packetStorage, storage.data[:0], storage.packets[:0], storage.jobs[:0], deferSeal, now)
 	if len(packets) == 1 {
 		// first.Data is still in packetStorage unless building the next
-		// packet failed part way: only then does it need a copy.
+		// packet failed part way: only then does it need a copy. The first
+		// packet is sealed when it's built, so it has no job.
 		if err != nil {
 			first.Data = append([]byte(nil), batch...)
 		}
@@ -79,15 +89,23 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	// build meanwhile, or must, to keep the order of what it already queued
 	// (docs/PIPELINED_SENDS.md). A lone batch is written here: the handoff
 	// would only add a goroutine switch.
-	c := first.Conn
 	if c.queuedWrites > 0 || (c.moreToSend() && !c.probesHeldSoon()) {
-		w := s.writerFor(socket)
+		if w == nil {
+			w = s.writerFor(socket)
+		}
 		if c.queuedWrites > 0 || !w.full() {
-			if s.queueWrite(w, newWriteEntry(c, storage, batch, segment, first, packets)) {
+			entry := newWriteEntry(c, storage, batch, segment, first, packets)
+			entry.jobs = jobs
+			if s.queueWrite(w, entry) {
 				queued = true
 				return len(packets), false
 			}
 		}
+	}
+	// Written here after all: seal what was left for the writer.
+	if err := sealJobs(&c.protection, batch, jobs); err != nil {
+		s.endpoint.Remove(c)
+		return len(packets), true
 	}
 	return len(packets), !s.endpoint.writeBatch(udpBatchWriter{s, socket, first.Peer}, first, batch, segment, packets, now)
 }
@@ -98,6 +116,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 type batchBuffers struct {
 	data    [maxBatchBytes]byte
 	packets [maxGSOSegments]batchPacket
+	jobs    [maxGSOSegments]sealJob
 }
 
 var batchStorage = sync.Pool{New: func() any { return new(batchBuffers) }}
