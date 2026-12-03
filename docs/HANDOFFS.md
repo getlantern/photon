@@ -28,7 +28,7 @@ Execution traces (`-test.trace`, the same 2 × 64 MiB Bulk run for each implemen
 | goroutine wake-ups | 39,014 | 23,322 |
 | idle Ps started (`Idle->Running`) | **6,169** | **1,478** |
 
-Starting an idle P wakes an OS thread: a futex wake and a spinning M, costly on a VM. About a sixth of photon's wake-ups start one (16%), against 6% of quic-go's. With the deeper queue below, wake-ups fall but Ps started don't, so the share rises to a third (7,023 of 22,104). With more Ps there are more idle ones to start, which is why photon's CPU per byte rises with `GOMAXPROCS`.
+Starting an idle P wakes an OS thread: a futex wake and a spinning M, costly on a VM. About a sixth of photon's wake-ups start one (16%), against 6% of quic-go's. With the deeper queue below, wake-ups fall but Ps started don't, so the share rises to a third (7,023 of 22,104). These are aggregate counts: they don't establish which wake-ups started which Ps. The explanation this design rests on is a hypothesis. Each hand-off that finds an idle P starts it, and more Ps mean more idle ones, so photon's CPU per byte rises with `GOMAXPROCS`. It fits the sweep above, and each step below tests it by counting Ps started.
 
 Photon's wake-ups, by waker (`scratchpad trace-wakers.py` over `go tool trace -d=parsed`):
 
@@ -82,7 +82,11 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 
 **Pushing.** The reader pushes a whole `recvmmsg` batch under one lock, not one datagram at a time.
 
-**Notifying.** The reader notifies the owner through a one-slot channel with a non-blocking send, so at most one wake-up is pending however much arrives. The owner's loop drains the queue in bursts, as now.
+**Notifying.** The reader notifies the owner through a one-slot channel with a non-blocking send, so at most one wake-up is pending however much arrives.
+
+**Progress.** One notification can stand for far more than one burst. With 256 packets queued, the owner's 16-datagram receive turn (`maxReceiveBurst`) leaves 240 behind, and it has already consumed the notification. So the owner re-arms its own readiness while packets remain: after a turn that leaves the queue non-empty, it runs its send pass and commands as now, then takes another turn without waiting for a new notification. That keeps the fairness the burst bound gives sends and commands. The same rule frees a reader waiting for half-empty space, since the owner keeps draining.
+
+A test drives the queue full, sends nothing more, and requires every packet to be processed across several bursts, and the blocked reader to resume.
 
 **When the queue is full:**
 - **The choice.** quic-go drops; photon's reader blocks instead, leaving the datagrams in the kernel's socket buffer (7 MiB with #113). That keeps today's lossless back-pressure, with a bound of 256 for a dialed connection and 1,024 for a listener.
@@ -90,13 +94,19 @@ not throughput alone. The target is photon's throughput not falling as Ps are ad
 
 **Verification.**
 - **Ordering, completion and close.** A differential test runs the queue against a channel model: the same datagrams in order, nothing lost, and close and stop semantics unchanged (`readerDone`, the stop path, sharded handoffs).
-- **Sharing with handoff and sharded sockets.** The queue is also the forwarded-datagram path's for sharded sockets and packet handoff (`shard_server.go`, `packet_handoff.go`). Those keep their channels unless the trace shows them in the bulk path; this design changes only the socket-reader-to-owner queue.
+- **Sharded sockets.** `readSocket` delivers a sharded socket's datagrams straight into the owning shard's `UDPServer.packets` (`udp_server.go`, the `s.shards.owner` routing). That's the queue being replaced, so shard delivery adopts the new queue too: a reader pushes into, and waits on space in, the owning shard's queue, as it now sends on its channel.
+- **Other channels.** The packet-handoff and reset-handoff channels (`packet_handoff.go`, `resetHandoffs`) and the forwarded channel keep their channels. They're off the bulk path in the traces.
 
 ### 2. Wake the application reader once per receive burst
 
 `Receive.Push` marks the stream readable instead of waking the reader. The owner wakes every stream with new data once, when its receive burst ends: it already ends each burst with `signal()`.
 
-A reader blocked on a stream then wakes once for up to `maxReceiveBurst` datagrams, as quic-go's reader does through its one-slot `readChan`.
+A reader blocked on a stream then wakes once for up to `maxReceiveBurst` datagrams. That's this proposal's behaviour, not quic-go's. In v0.65.0, `handleStreamFrameImpl` calls `signalRead()` for every accepted STREAM frame, and its one-slot channel only coalesces signals still pending: a quic-go reader can wake, read and park again within one burst.
+
+**What counts as an update.** The pending-wake set takes every change that can let a blocked reader progress, not only new bytes:
+- data;
+- a FIN-only STREAM frame, which adds no bytes but must wake a reader to return EOF (`read_wait_test.go` requires it);
+- a reset or cancellation, whose wakes stay immediate as now.
 
 **Constraints.**
 - **Fast enough for RPC.** The wake must reach the reader before the owner's next blocking `select`. An RPC's single-packet response then wakes the reader in the same owner turn as now.
@@ -119,4 +129,4 @@ If Ps started per byte are near quic-go's and throughput rises with Ps, the hand
 
 **Each step is its own PR,** measured as above. A step that doesn't measurably cut Ps started, or doesn't change throughput at two and four Ps, is dropped.
 
-**Expected:** if photon stopped declining beyond two Ps, it would be near its two-P figure: about 0.78× quic-go at four Ps, against 0.59× now.
+**Expected:** if photon held its two-P throughput at four Ps, 332 MB/s against quic-go's 458 there, it would be about 0.72× quic-go, against 0.59× now. Matching its two-P ratio of 0.78× would need about 357 MB/s, so photon would also have to scale beyond two Ps.
