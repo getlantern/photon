@@ -28,7 +28,7 @@ Execution traces (`-test.trace`, the same 2 × 64 MiB Bulk run for each implemen
 | goroutine wake-ups | 39,014 | 23,322 |
 | idle Ps started (`Idle->Running`) | **6,169** | **1,478** |
 
-Starting an idle P wakes an OS thread: a futex wake and a spinning M, costly on a VM. A third of photon's wake-ups start one, against 6% of quic-go's. With more Ps there are more idle ones to start, which is why photon's CPU per byte rises with `GOMAXPROCS`.
+Starting an idle P wakes an OS thread: a futex wake and a spinning M, costly on a VM. About a sixth of photon's wake-ups start one (16%), against 6% of quic-go's. With the deeper queue below, wake-ups fall but Ps started don't, so the share rises to a third (7,023 of 22,104). With more Ps there are more idle ones to start, which is why photon's CPU per byte rises with `GOMAXPROCS`.
 
 Photon's wake-ups, by waker (`scratchpad trace-wakers.py` over `go tool trace -d=parsed`):
 
