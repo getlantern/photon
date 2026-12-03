@@ -73,7 +73,7 @@ func TestSentRangeRefuses(t *testing.T) {
 				sendTest(t, r, p)
 			}
 			before := snapshotSent(r)
-			if r.CancelSentRange(tc.first, tc.n) || r.WithdrawECNRange(tc.first, tc.n) {
+			if r.CancelSentRange(tc.first, tc.n) || r.WithdrawECNRange(tc.first, tc.n, true) {
 				t.Fatal("accepted")
 			}
 			if got := snapshotSent(r); got != before {
@@ -134,7 +134,7 @@ func TestSentRangePartlyRetired(t *testing.T) {
 		t.Fatal("setup:", len(ev.Acked), len(ev.Lost), err)
 	}
 	s := &r.spaces[Application]
-	if !r.WithdrawECNRange(0, 6) || r.ecnPath.state != ECNFailed {
+	if !r.WithdrawECNRange(0, 6, true) || r.ecnPath.state != ECNFailed {
 		t.Fatal("withdrawal over retired packets refused or left ECN on")
 	}
 	inFlight := r.BytesInFlight
@@ -165,7 +165,7 @@ func TestWithdrawECNRangeBelowNewerPackets(t *testing.T) {
 		sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true, ECN: ECT0})
 	}
 	inFlight := r.BytesInFlight
-	if !r.WithdrawECNRange(1, 2) {
+	if !r.WithdrawECNRange(1, 2, true) {
 		t.Fatal("refused")
 	}
 	s := &r.spaces[Application]
