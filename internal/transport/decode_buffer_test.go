@@ -41,11 +41,44 @@ func TestDecodeStorageDoesNotEscapeReceive(t *testing.T) {
 			if err != nil || string(datagram) != "retained datagram" {
 				t.Fatal("datagram aliases decode storage", err)
 			}
+			if cap(server.decodeFrames) == 0 {
+				t.Fatal("decoded frames not kept for reuse")
+			}
 			saved := server.decodeScratch
 			server.releaseTransportBuffers()
 			if server.decodeScratch != nil || !bytes.Equal(saved, make([]byte, len(saved))) {
 				t.Fatal("cleanup retained plaintext storage")
 			}
+			if server.decodeFrames != nil {
+				t.Fatal("cleanup retained decoded frames")
+			}
 		})
+	}
+}
+
+// The base path decodes each packet's frames into one reused slice, not a
+// new one per packet: two packets in turn leave the same array.
+func TestDecodeFramesReused(t *testing.T) {
+	p := streamParameters()
+	client, server := testPair(t, wire.Version1, p)
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, client, id, bytes.Repeat([]byte{1}, 3000))
+	drivePair(t, client, server, true, true)
+	if cap(server.decodeFrames) == 0 {
+		t.Fatal("decoded frames not kept for reuse")
+	}
+	first := &server.decodeFrames[:1][0]
+	id2, err := client.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAll(t, client, id2, bytes.Repeat([]byte{2}, 3000))
+	drivePair(t, client, server, true, true)
+	if &server.decodeFrames[:1][0] != first {
+		t.Fatal("a later packet's frames went into a new slice")
 	}
 }
