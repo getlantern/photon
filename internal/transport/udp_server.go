@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -478,6 +479,7 @@ func (s *UDPServer) deliver(target *receiveQueue, received receivedUDP, targetDo
 }
 
 func (s *UDPServer) run(packets *receiveQueue) {
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("owner", map[bool]string{true: "client", false: "server"}[s.endpoint.clientOnly])))
 	defer close(s.done)
 	defer func() {
 		if s.resetReturns != nil {
