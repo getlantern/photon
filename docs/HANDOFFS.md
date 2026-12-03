@@ -1,6 +1,6 @@
 # Goroutine hand-offs: design
 
-Status: proposal, for review before code. Written 2026-12-03. Follows docs/SENDER_OWNER.md, whose "Results and findings" this builds on.
+Status: steps 1 and 2 built (2026-12-03); see "Results and findings" at the end. Written 2026-12-03. Follows docs/SENDER_OWNER.md, whose "Results and findings" this builds on.
 
 ## Problem
 
@@ -134,3 +134,36 @@ If Ps started per byte are near quic-go's and throughput rises with Ps, the hand
 **Each step is its own PR,** measured as above. A step that doesn't measurably cut Ps started, or doesn't change throughput at two and four Ps, is dropped.
 
 **Ceiling, not a forecast:** these are arithmetic from the sweep's table above, not predictions of what the steps will deliver. If photon held its two-P throughput at four Ps, 332 MB/s against quic-go's 458 there, it would be about 0.72× quic-go, against 0.59× now. Matching its two-P ratio of 0.78× would need about 357 MB/s, so photon would also have to scale beyond two Ps.
+
+## Results and findings (2026-12-03)
+
+Steps 1 and 2 were built as designed, with the shrink described in step 1. Figures are from a DigitalOcean c-4 droplet: Bulk at `-benchtime 30x`, three interleaved rounds of `main`, the branch and quic-go, at `GOMAXPROCS` 2 and 4. Traces are 2 × 64 MiB Bulk runs at four Ps.
+
+### The hypothesis was wrong
+
+The steps did what they were meant to: goroutine wake-ups halved. But Ps started from idle rose, and throughput barely moved.
+
+| At four Ps | `main` | step 1 | steps 1 and 2 | quic-go |
+|---|---|---|---|---|
+| goroutine wake-ups | 41,000 | 23,800 | **20,200** | 23,500 |
+| idle Ps started | 5,900 | 7,200 | **9,900** | 924 |
+| … that then ran nothing | 29% | 34% | 40% | 35% |
+
+With fewer wake-ups than quic-go, photon starts ten times as many Ps. So Ps started don't follow wake-ups. They follow idle Ps: a wake-up starts a P only when one is idle, and photon leaves more idle. In the traces, photon's goroutines ran about 1.6 Ps' worth on average against quic-go's 2.2, and from the benchmark's own CPU figures photon kept about 2.3 of 4 Ps busy against quic-go's 3.3. Removing wake-ups left still more idle, and the scheduler spun up more of them only to find nothing to run.
+
+**No goroutine is saturated.** The busiest, an owner, ran about half the time. Photon's Bulk is bounded by the latency of the chain of hand-offs a round trip passes through, not by any one goroutine's work, and not by the number of hand-offs.
+
+### Throughput and CPU
+
+Medians of three rounds; photon's ratio to quic-go on the same droplet:
+
+| | 2 Ps | 4 Ps | CPU per byte at 4 Ps |
+|---|---|---|---|
+| `main` | 0.72× | 0.55× | 10.3 ns |
+| steps 1 and 2 | 0.74× | 0.56× | **9.9 ns (−4%)** |
+
+The CPU saving is clear: the runs don't overlap. The throughput change, 2–3%, is within the droplet's noise. Photon still slows from two Ps to four.
+
+### Kept anyway
+
+The steps cost less CPU per byte and less memory at idle, and they remove the channel ping-pong the traces showed. They stay. What limits Bulk is the next question: the latency of a round trip through the hand-off chain, and what bounds the bytes in flight across it.

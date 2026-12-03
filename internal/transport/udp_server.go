@@ -619,6 +619,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	var packetStorage [2048]byte
 	defer clear(packetStorage[:])
 	timer := time.NewTimer(time.Hour)
+	// An enlarged receive queue shrinks once traffic falls away. While
+	// datagrams flow, each burst checks it; when the owner would otherwise
+	// wait, a timer here does, since no connection's timer may come back.
+	var shrinkTimer *time.Timer
+	enlarged, shrinkArmed := false, false
 	defer timer.Stop()
 	for {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
@@ -674,7 +679,16 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
 		}
-		var wake <-chan time.Time
+		var wake, shrink <-chan time.Time
+		if enlarged {
+			if shrinkTimer == nil {
+				shrinkTimer = time.NewTimer(packets.shrinkInterval())
+			} else if !shrinkArmed {
+				shrinkTimer.Reset(packets.shrinkInterval())
+			}
+			shrinkArmed = true
+			shrink = shrinkTimer.C
+		}
 		deadline := s.endpoint.Deadline()
 		if more {
 			deadline = time.Now()
@@ -712,6 +726,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				}
 			}
 			s.wakes.Flush()
+			enlarged = packets.maybeShrink(time.Now())
 			// The notification stood for everything queued: re-arm it for
 			// what this burst left, after the send pass and commands.
 			if packets.len() > 0 {
@@ -770,6 +785,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				}
 			}
 			cmd.reply <- serverResult{err: err}
+		case now := <-shrink:
+			shrinkArmed = false
+			enlarged = packets.maybeShrink(now)
 		case now := <-wake:
 			activity = true
 			_ = s.endpoint.handleTimeoutTouching(now, touch)

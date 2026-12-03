@@ -1,7 +1,9 @@
 package transport
 
 import (
+	"context"
 	"math/rand/v2"
+	"net"
 	"net/netip"
 	"sync"
 	"testing"
@@ -21,7 +23,11 @@ func TestReceiveQueueMatchesModel(t *testing.T) {
 		q := newReceiveQueue(limit)
 		var model []int
 		next := 0
+		now := time.Unix(0, 0)
 		for range 500 {
+			// Shrinking, at random moments, keeps every queued datagram in order.
+			now = now.Add(time.Duration(r.IntN(600)) * time.Millisecond)
+			q.maybeShrink(now)
 			if r.IntN(3) != 0 {
 				ok, space := q.push(queued(next))
 				if ok != (len(model) < limit) {
@@ -55,7 +61,7 @@ func TestReceiveQueueMatchesModel(t *testing.T) {
 					model = model[1:]
 				}
 			}
-			if q.len() != len(model) || len(q.ring) > limit {
+			if q.len() != len(model) || len(q.ring) > limit || len(q.ring) < q.len() {
 				t.Fatal("size", q.len(), len(model), len(q.ring), limit)
 			}
 		}
@@ -187,5 +193,118 @@ func TestReceiveQueueStopReleasesBlockedReader(t *testing.T) {
 	close(targetDone)
 	if r := (&UDPServer{stop: make(chan struct{}), done: make(chan struct{})}).deliver(q, queued(1), targetDone); r != deliverDropped {
 		t.Fatal("stopped target", r)
+	}
+}
+
+// A steady flow that keeps more than a quarter of the ring in use never
+// shrinks it; once the flow stops, the ring returns to its initial size.
+func TestReceiveQueueShrinksOnlyAfterLoad(t *testing.T) {
+	q := newReceiveQueue(1024)
+	for i := range 300 {
+		q.push(queued(i))
+	}
+	if len(q.ring) != 512 {
+		t.Fatal("grown ring", len(q.ring))
+	}
+	for q.len() > 0 {
+		q.pop()
+	}
+	now := time.Unix(0, 0)
+	q.maybeShrink(now)
+	for i := range 500 { // five seconds of 10 ms bursts of 200 datagrams
+		now = now.Add(10 * time.Millisecond)
+		for j := range 200 {
+			q.push(queued(i*200 + j))
+		}
+		for range 200 {
+			q.pop()
+		}
+		if !q.maybeShrink(now) || len(q.ring) != 512 {
+			t.Fatal("shrank under steady load", i, len(q.ring))
+		}
+	}
+	// The interval that saw the flow's last bursts doesn't shrink; the next,
+	// idle throughout, goes straight back to the initial size.
+	now = now.Add(receiveQueueShrinkInterval)
+	q.maybeShrink(now)
+	now = now.Add(receiveQueueShrinkInterval)
+	if q.maybeShrink(now) || len(q.ring) != receiveQueueInitial {
+		t.Fatal("did not return to its initial size", len(q.ring))
+	}
+}
+
+// A ring mostly unused for an interval shrinks to twice its peak, rounded
+// up to a power of two, keeping what it holds.
+func TestReceiveQueueShrinksToTwiceItsPeak(t *testing.T) {
+	q := newReceiveQueue(1024)
+	for i := range 300 {
+		q.push(queued(i))
+	}
+	for range 280 {
+		q.pop()
+	}
+	now := time.Unix(0, 0)
+	q.maybeShrink(now) // starts the interval; peak resets to the 20 held
+	if !q.maybeShrink(now.Add(receiveQueueShrinkInterval)) || len(q.ring) != 64 {
+		t.Fatal("shrunk ring", len(q.ring))
+	}
+	for i := 280; i < 300; i++ {
+		if p, ok := q.pop(); !ok || int(p.peer.Port()) != i {
+			t.Fatal("order after shrinking", i, p.peer.Port(), ok)
+		}
+	}
+}
+
+// A running owner shrinks a queue a burst enlarged once traffic stops,
+// though no datagram or connection timer wakes it.
+func TestUDPServerShrinksIdleReceiveQueue(t *testing.T) {
+	s := testUDPServer(t)
+	s.packets.mu.Lock()
+	s.packets.after = 20 * time.Millisecond
+	s.packets.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	entered, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	held := make(chan error, 1)
+	go func() {
+		_, err := s.invoke(ctx, func(*ServerEndpoint) error { close(entered); <-hold; return nil }, false)
+		held <- err
+	}()
+	<-entered
+	sender, err := net.DialUDP("udp4", nil, s.socket.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	for range 100 {
+		if _, err := sender.Write([]byte("not quic")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for s.packets.len() < 100 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("datagrams not queued", s.packets.len())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	release()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s.packets.mu.Lock()
+		size := len(s.packets.ring)
+		s.packets.mu.Unlock()
+		if size == receiveQueueInitial {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("idle queue not shrunk", size)
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }
