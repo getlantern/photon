@@ -219,6 +219,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 				return nil, err
 			}
 			configureReceiveECN(udp)
+			configureSocketBuffers(udp)
 		}
 	}
 	if capable || (migration && !addresses[0].Addr().IsUnspecified()) {
