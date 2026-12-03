@@ -141,3 +141,72 @@ A packet's marking and send time are in its ledger slot already.
 - **Items 3–5 change recovery's bookkeeping,** so they also run the loss matrix (`BenchmarkLossMatrix`) and the existing ECN, persistent-congestion and late-ACK tests. A fuzz test checks each new structure against the map it replaces.
 
 **Expected:** items 1–5 remove at most the 0.87 s identified, 24% of the owner's time, so Bulk could gain up to about 30% on the droplet. The packet-building tail (1.47 s) is the next target, profiled again once these are in.
+
+## Results and findings (2026-12-03)
+
+Each figure is from a DigitalOcean c-4 droplet against the `main` of the time. Bulk was run at `-benchtime 30x` where the gain grows with transfer length.
+
+### The items
+
+| Item | Outcome |
+|---|---|
+| 1. Reset-token sync | **#107**: Bulk +3.5%, 100 conns −4.8% CPU. On its own the generation cache missed 44% of syncs, because every send rewrote the current peer ID; writing it only on first use fixed that. |
+| 2. `Router.Sync` gate | Not built: after #107 it was about 2% of the owner. |
+| 3. `sent` ring | Within noise alone (owner −2.6%). Merged in **#111** with item 4 and a path-zero cache. |
+| 4. ECN evidence in the ledger | **#111** (with item 3 and the path-zero cache): 30x Bulk +7.9%; scoreboard Bulk +4.5%, −2.6% CPU. |
+| 5. Loss-run summaries | **#110**: once an old lost record pinned the history's front, every loss walked up to six ledgers' worth of records, 11% of the owner in a 30x run. 30x Bulk +6.7%. |
+
+Two more came out of re-profiling:
+- **#109** builds a batch's further packets without repeating their setup (docs/BATCH_BUILD.md).
+- **#112** keeps a bulk sender's queue uniform without rescanning it. Selection with 1,024 items queued went from 8 µs to 54 ns.
+
+**Lesson: bundle small items.** Below about 5% of the owner, a change was invisible on the droplet alone. Items 3 and 4 and the path-zero cache, each 1–5%, were clear together.
+
+### A writer goroutine for `sendmsg`
+
+quic-go writes from a goroutine of its own (`sendQueue.Run`). Photon's equivalent (docs/PIPELINED_SENDS.md) was tried three times and never paid. Hardware counters (`perf stat`) show the writer variant running 6.9% more instructions for the same bytes, at an unchanged process-wide IPC (0.88). The extra cost is mostly extra work.
+
+That doesn't rule out some cross-core cache traffic. An aggregate IPC can hide coherence stalls behind a different instruction mix, and the droplet's VM doesn't expose the counters `perf c2c` needs. But the instructions themselves account for most of the extra cycles:
+- **`prioritizedStreamIndex`, a third of it.** With the owner no longer blocked in `sendmsg`, the queue runs deeper, and the index rescanned it on every append. That's fixed in #112.
+- **Handoff and scheduling.**
+- **Extra receive-side work.**
+
+With the writer and #112 together, the sending owner is no longer saturated (82%) and the process keeps only 2.4 of 4 cores busy, yet throughput matched `main`.
+
+### What limits it then
+
+| Experiment (with the writer and #112) | Result |
+|---|---|
+| Twice the congestion window | No gain, more CPU per byte. |
+| NewReno instead of BBR | −17% throughput, +21% CPU per byte. |
+| No pacing | +8.5% (+1% on `main`, where the owner is saturated). |
+| quic-go's pacing burst, `max(2 ms × rate, 10 packets)` with no cap, instead of photon's `min(max(1 ms × rate, 2 packets), 64 KB)` send quantum | The same as no pacing. Against `main`: +4.3% throughput for about +4% CPU per byte. |
+
+**The limits come in layers.** The sending owner's CPU binds first. Once it's freed, the 64 KB pacing bucket binds. Neither change is worth taking for about 4% on loopback: the writer adds complexity, and larger bursts mean burstier sending on real paths.
+
+### Socket buffers
+
+quic-go asks for 7 MiB `SO_RCVBUF` and `SO_SNDBUF` on every socket, forcing them on Linux when privileged. Photon set neither, so it ran on the kernel's 212,992-byte default. That's under a millisecond of a bulk transfer.
+
+The kernel's `RcvbufErrors` over one 30x Bulk run:
+
+| | Datagrams dropped |
+|---|---|
+| photon | **10,784 of 1.58M** |
+| photon with #113 applied | **0** |
+| quic-go | **0** |
+
+#113 gives Bulk +10% and −7% CPU per byte.
+
+### Where it stands
+
+**Photon against quic-go.** Absolute MB/s varies by about ±10% between droplets, which land on different hosts, so compare ratios measured on one droplet. Photon's Bulk was about 0.52× quic-go's there before #113, and about 0.56× with it: the buffers removed the drops, not the gap. In Docker on a fast host the two are at throughput parity.
+
+The scoreboard harness drives both identically. With #113 applied, so does the socket setup: GSO, ECN, DF, `recvmmsg` and 7 MiB buffers. On `main` before #113, photon still runs on the kernel's default buffers.
+
+**The packet-building path** is about at parity with quic-go's `appendOneShortHeaderPacket`, as is recording sent packets.
+
+**What remains** is that photon's sending owner also does:
+- application write turns, copying into the send buffer, 13% of it;
+- `sendmsg`, 26%;
+- ACK handling, at about twice quic-go's cost.
