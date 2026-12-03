@@ -123,6 +123,46 @@ func (s *UDPServer) queueSingle(out *Outbound) bool {
 	return s.queueWrite(c.writeQueue, newWriteEntry(c, nil, data, len(data), out, packets))
 }
 
+// lastSentDatagram reports whether the last application packet built on the
+// connection's sending path carried a DATAGRAM.
+func (c *Conn) lastSentDatagram() bool {
+	if app := c.batchPath(); app != nil {
+		return app.lastSentDatagram
+	}
+	return c.lastBaseDatagram
+}
+
+// queueACK hands an ACK-only packet to its socket's writer when the writer
+// has room, so the owner doesn't make the system call itself. A bulk
+// receiver's owner sends little else, and writing those ACKs inline cost it
+// about a tenth of its time, the stage that bounds Bulk. Only a packet that
+// could open a batch qualifies (batchable: confirmed, on the primary path,
+// no probe, migration or pending write); the writer settles a failure as it
+// does a batch's, and the connection's later packets queue behind it.
+func (s *UDPServer) queueACK(out *Outbound) bool {
+	c := out.Conn
+	if c == nil || !s.endpoint.batchable(out) {
+		return false
+	}
+	// A DATAGRAM keeps no send item either (packets carrying one aren't in
+	// the retransmission ledger), so a DATAGRAM with a bundled ACK looks
+	// ACK-only to the item check alone.
+	p := c.lastBatchPacket()
+	if p.item != nil || !p.ack || c.lastSentDatagram() {
+		return false
+	}
+	socket := s.gsoSocket(out)
+	if socket == nil {
+		return false
+	}
+	w := s.writerFor(socket)
+	if w.full() {
+		return false
+	}
+	data := append([]byte(nil), out.Data...)
+	return s.queueWrite(w, newWriteEntry(c, nil, data, len(data), out, []batchPacket{p}))
+}
+
 // settleWrites settles the results writers have posted. The owner runs it
 // before each received datagram and each pass of its loop, so a result is
 // settled before any ACK that depends on it. With nothing posted it costs
