@@ -20,7 +20,12 @@ type sentItems struct {
 	// old holds, ascending, entries the ring spilled: ones that lingered so
 	// long behind newer ones that keeping them in the ring would span more
 	// than maxSentSpan slots. Every one is older than the ring's entries.
-	old []sentEntry
+	// A removal leaves a tombstone (a nil item), never the first, and old
+	// is compacted once they're half of it: removals in any order, as ACKs
+	// and reclaimSent make them, stay amortized O(1) instead of shifting
+	// the slice each time.
+	old     []sentEntry
+	oldDead int // tombstones in old
 }
 
 type sentEntry struct {
@@ -39,7 +44,7 @@ const (
 )
 
 func (s *sentItems) len() int       { return s.count }
-func (s *sentItems) ringCount() int { return s.count - len(s.old) }
+func (s *sentItems) ringCount() int { return s.count - (len(s.old) - s.oldDead) }
 func (s *sentItems) slot(number uint64) **sendItem {
 	return &s.slots[(s.head+int(number-s.base))&(len(s.slots)-1)]
 }
@@ -67,7 +72,7 @@ func (s *sentItems) set(number uint64, item *sendItem) {
 	if s.ringCount() != 0 && number < s.base {
 		i, ok := s.oldIndex(number)
 		if ok {
-			s.old[i].item = item
+			s.reviveOld(i, item)
 			return
 		}
 		s.old = slices.Insert(s.old, i, sentEntry{number, item})
@@ -78,7 +83,7 @@ func (s *sentItems) set(number uint64, item *sendItem) {
 		if i, ok := s.oldIndex(number); len(s.old) != 0 && (ok || i < len(s.old)) {
 			// Below or among the spilled entries: keep them in order.
 			if ok {
-				s.old[i].item = item
+				s.reviveOld(i, item)
 			} else {
 				s.old = slices.Insert(s.old, i, sentEntry{number, item})
 				s.count++
@@ -131,18 +136,36 @@ func (s *sentItems) spill() {
 func (s *sentItems) remove(number uint64) {
 	if len(s.old) != 0 && (s.ringCount() == 0 || number < s.base) {
 		i, ok := s.oldIndex(number)
-		if !ok {
+		if !ok || s.old[i].item == nil {
 			return
 		}
-		if i == 0 {
-			// Oldest first, as they're usually drained: advance rather than
-			// shift the rest.
-			s.old[0] = sentEntry{}
-			s.old = s.old[1:]
-		} else {
-			s.old = slices.Delete(s.old, i, i+1)
-		}
 		s.count--
+		if last := len(s.old) - 1; i == last && i != 0 {
+			// The newest: truncate, with any tombstones before it.
+			s.old[last] = sentEntry{}
+			s.old = s.old[:last]
+			for n := len(s.old); n != 0 && s.old[n-1].item == nil; n-- {
+				s.old = s.old[:n-1]
+				s.oldDead--
+			}
+			return
+		}
+		if i != 0 {
+			s.old[i].item = nil
+			s.oldDead++
+			if 2*s.oldDead > len(s.old) {
+				s.compactOld()
+			}
+			return
+		}
+		// Oldest first, as they're usually drained: advance past it and any
+		// tombstones after it rather than shift the rest.
+		s.old[0] = sentEntry{}
+		s.old = s.old[1:]
+		for len(s.old) != 0 && s.old[0].item == nil {
+			s.old = s.old[1:]
+			s.oldDead--
+		}
 		if len(s.old) == 0 {
 			s.old = nil
 		}
@@ -158,6 +181,30 @@ func (s *sentItems) remove(number uint64) {
 	*p = nil
 	s.count--
 	s.trim()
+}
+
+// reviveOld maps old[i]'s number to item, whether it held one or a tombstone.
+func (s *sentItems) reviveOld(i int, item *sendItem) {
+	if s.old[i].item == nil {
+		s.oldDead--
+		s.count++
+	}
+	s.old[i].item = item
+}
+
+// compactOld drops old's tombstones.
+func (s *sentItems) compactOld() {
+	live := s.old[:0]
+	for _, e := range s.old {
+		if e.item != nil {
+			live = append(live, e)
+		}
+	}
+	clear(s.old[len(live):])
+	s.old, s.oldDead = live, 0
+	if len(s.old) == 0 {
+		s.old = nil
+	}
 }
 
 // trim drops the empty slots at the ring's front, and lets go of a large
@@ -183,7 +230,7 @@ func (s *sentItems) clear() {
 	if len(s.slots) > idleSentSlots {
 		s.slots = nil
 	}
-	s.head, s.base, s.span, s.count, s.old = 0, 0, 0, 0, nil
+	s.head, s.base, s.span, s.count, s.old, s.oldDead = 0, 0, 0, 0, nil, 0
 }
 
 // first returns the oldest mapped number.
@@ -197,7 +244,11 @@ func (s *sentItems) first() (uint64, bool) {
 // after returns the oldest mapped number above number.
 func (s *sentItems) after(number uint64) (uint64, bool) {
 	if len(s.old) != 0 {
-		if i, _ := s.oldIndex(number + 1); i < len(s.old) {
+		i, _ := s.oldIndex(number + 1)
+		for i < len(s.old) && s.old[i].item == nil {
+			i++
+		}
+		if i < len(s.old) {
 			return s.old[i].number, true
 		}
 	}

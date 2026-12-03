@@ -92,3 +92,27 @@ func FuzzSentItems(f *testing.F) {
 		_ = items
 	})
 }
+
+// BenchmarkSentItemsSpilledRemovals spills 20,000 entries into old, then
+// removes all but the oldest, oldest first, so every removal is in old's
+// interior with the rest after it: each must cost amortized O(1), not a
+// shift of everything after it.
+func BenchmarkSentItemsSpilledRemovals(b *testing.B) {
+	const n = 20000
+	item := &sendItem{}
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		var s sentItems
+		for pn := range uint64(n) {
+			s.set(pn, item)
+		}
+		s.set(n+maxSentSpan, item) // spills all n into old
+		b.StartTimer()
+		for pn := uint64(1); pn < n; pn++ {
+			s.remove(pn)
+		}
+		if s.len() != 2 {
+			b.Fatal("left", s.len())
+		}
+	}
+}
