@@ -119,6 +119,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 			return nil, c.fail(err)
 		}
 		f = ack
+		if l, ok := ackLargest(ack); ok && !c.config.Server {
+			rttAcked(l, 5)
+		}
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
 	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
@@ -280,6 +283,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		app.sent.CheckpointBatch()
 	}
 	out, err := c.sealOrDefer(&c.protection, keys, header, payload, pn, uint32(id))
+	if c.config.Server && id == 0 && err == nil {
+		rttStage(pn, 1)
+	}
 	if err != nil {
 		return nil, c.fail(err)
 	}

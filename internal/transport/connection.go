@@ -1495,6 +1495,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			if err != nil {
 				return nil, c.fail(err)
 			}
+			if space == applicationSpace && !c.config.Server && len(ack.Ranges) > 0 {
+				rttAcked(ack.Ranges[0].Largest, 5)
+			}
 			if space != applicationSpace {
 				ack.Delay = 0
 			}

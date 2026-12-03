@@ -177,6 +177,11 @@ func (w *socketWriter) write(e *writeEntry) {
 	}
 	marking := e.marking
 	written, err := w.writeOnce(e, marking)
+	if err == nil && e.conn != nil && e.conn.config.Server {
+		for _, p := range e.packets {
+			rttStage(p.number, 2)
+		}
+	}
 	if err != nil && written == 0 && marking != recovery.NotECT && unsupportedECNError(err) {
 		w.post(writeCompletion{entry: e, ecnRejected: true}, true)
 		marking = recovery.NotECT

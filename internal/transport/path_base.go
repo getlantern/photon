@@ -35,6 +35,9 @@ func (c *Conn) activateBasePath(local, remote netip.AddrPort) error {
 // appendPathACK appends ack as pathWireFrame would convert it, without
 // boxing it into a wire.Frame twice for every packet that carries one.
 func (c *Conn) appendPathACK(dst []byte, ack wire.PathAckFrame) ([]byte, error) {
+	if !c.config.Server && len(ack.Ranges) > 0 {
+		rttAcked(ack.Ranges[0].Largest, 5)
+	}
 	if c.multipath != nil && c.multipath.baseOnly && ack.PathID == 0 {
 		return ack.AckFrame.Append(dst)
 	}

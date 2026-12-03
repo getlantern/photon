@@ -127,6 +127,9 @@ func (c *Conn) openApplicationPathInto(dst []byte, pathID uint32, raw []byte, pn
 			numbers.largest = pn
 			numbers.haveLargest = true
 		}
+		if !c.config.Server {
+			rttStage(pn, 4)
+		}
 		return header, plain, pn, nil
 	}
 	if errors.Is(err, packet.ErrReservedBits) {

@@ -171,6 +171,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				app := state.application
 				limited = app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(acknowledgedPath)
 			}
+			if l, ok := ackLargest(f); ok && c.config.Server {
+				rttAcked(l, 7)
+			}
 			events, err := c.multipath.receiveReliableACK(f, now, exponent, maxDelay, limited, func(item *sendItem) error {
 				if err := c.ackStreamFrame(item.frame); err != nil {
 					return err

@@ -71,6 +71,7 @@ type receivedUDP struct {
 	data          []byte
 	peer          netip.AddrPort
 	err           error
+	readAt        time.Time
 }
 
 var errOperationWouldBlock = errors.New("quic: runtime operation would block")
@@ -426,7 +427,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				data = append([]byte(nil), buffer[:n]...)
 			}
 		}
-		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
+		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err, readAt: time.Now()}
 		target, targetDone := packets, s.done
 		if s.shards != nil && err == nil {
 			if shard := s.shards.owner(data); shard != s {
@@ -841,6 +842,9 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 // the datagram changed through touch, or setting wakeAll when the change can't
 // be attributed to one connection.
 func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, touch func(*Conn), wakeAll *bool) bool {
+	if !p.readAt.IsZero() {
+		rttQueued(s.endpoint.clientOnly, time.Since(p.readAt))
+	}
 	// A write's result is settled before any datagram that could depend
 	// on it: its packets left the host before such a datagram arrived.
 	s.settleWrites(touch)

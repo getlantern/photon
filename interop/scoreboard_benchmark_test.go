@@ -17,6 +17,7 @@ import (
 	"time"
 
 	quic "github.com/getlantern/photon"
+	"github.com/getlantern/photon/internal/transport"
 	upstream "github.com/quic-go/quic-go"
 )
 
@@ -335,6 +336,7 @@ func BenchmarkScoreBulk(b *testing.B) {
 			}
 			b.SetBytes(size)
 			b.ResetTimer()
+			transport.ScratchRTT()
 			m := startScoreMeter()
 			for range b.N {
 				if err := download(ctx, c, size, buf); err != nil {
@@ -342,6 +344,7 @@ func BenchmarkScoreBulk(b *testing.B) {
 				}
 			}
 			cpu, _, bytes, wall := m.stop()
+			b.Log(transport.ScratchRTT())
 			total := float64(size) * float64(b.N)
 			b.ReportMetric(total/wall.Seconds()/1e6, "MB/s")
 			b.ReportMetric(float64(cpu.Nanoseconds())/total, "cpu-ns/B")
