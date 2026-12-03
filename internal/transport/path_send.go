@@ -209,7 +209,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if err != nil {
 		return nil, c.fail(err)
 	}
-	if c.multipath.baseOnly {
+	// A STREAM frame is valid in any 1-RTT packet from either side: only
+	// the rarer frames need the check.
+	if _, stream := f.(wire.StreamFrame); c.multipath.baseOnly && !stream {
 		if err := wire.ValidateFrame(f, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: c.config.Server, ResetStreamAtEnabled: c.peerParams.ResetStreamAt, MaxDatagramFrameSize: c.peerParams.MaxDatagramFrameSize}, len(payload)); err != nil {
 			return nil, c.fail(err)
 		}

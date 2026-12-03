@@ -194,3 +194,38 @@ func TestSendBufferReusedAcrossConnections(t *testing.T) {
 		t.Fatal("the shared pool kept a buffer it handed out")
 	}
 }
+
+// A connection with stream data queued or in flight caches retired buffers
+// up to the busy bound, so an ACK's burst doesn't spill into the shared pool.
+// The put that finds nothing queued any more trims the cache back to the
+// idle bound, clearing what it gives the shared pool.
+func TestSendBufferCacheGrowsWhileBusyAndTrimsWhenIdle(t *testing.T) {
+	saved := sharedSendBuffers
+	pool := &stackSendBufferPool{}
+	sharedSendBuffers = pool
+	defer func() { sharedSendBuffers = saved }()
+
+	c := &Conn{queuedBytes: 1}
+	for range maxBusySendBuffers + 10 {
+		c.putSendBuffer(bytes.Repeat([]byte{0x41}, maxCachedSendBufferSize))
+	}
+	if len(c.sendBuffers) != maxBusySendBuffers || c.cachedSendBufferBytes != maxBusySendBuffers*maxCachedSendBufferSize {
+		t.Fatal("busy cache holds", len(c.sendBuffers), "buffers,", c.cachedSendBufferBytes, "bytes")
+	}
+	if len(pool.buffers) != 10 {
+		t.Fatal("past the busy bound", len(pool.buffers), "buffers went to the shared pool, want 10")
+	}
+	c.queuedBytes = 0
+	c.putSendBuffer(make([]byte, maxCachedSendBufferSize))
+	if len(c.sendBuffers) != maxCachedSendBufferBytes/maxCachedSendBufferSize || c.cachedSendBufferBytes != maxCachedSendBufferBytes {
+		t.Fatal("idle cache holds", len(c.sendBuffers), "buffers,", c.cachedSendBufferBytes, "bytes")
+	}
+	if want := 10 + maxBusySendBuffers + 1 - maxCachedSendBufferBytes/maxCachedSendBufferSize; len(pool.buffers) != want {
+		t.Fatal("the trim gave the shared pool", len(pool.buffers), "buffers, want", want)
+	}
+	for _, b := range pool.buffers {
+		if !bytes.Equal(b.(*[maxCachedSendBufferSize]byte)[:], make([]byte, maxCachedSendBufferSize)) {
+			t.Fatal("a trimmed buffer entered the shared pool uncleared")
+		}
+	}
+}
