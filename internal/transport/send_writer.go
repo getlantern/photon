@@ -1,8 +1,10 @@
 package transport
 
 import (
+	"context"
 	"net"
 	"net/netip"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -119,6 +121,7 @@ func (w *socketWriter) enqueue(e *writeEntry) bool {
 }
 
 func (w *socketWriter) run() {
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("owner", "writer")))
 	idle := time.NewTimer(w.idle)
 	defer idle.Stop()
 	for {
