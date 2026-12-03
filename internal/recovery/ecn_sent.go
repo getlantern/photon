@@ -162,7 +162,7 @@ func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint
 // ecnGet returns pn's evidence, wherever it's held.
 func (s *packetSpace) ecnGet(pn uint64) (ecnTransmission, bool) {
 	if slot := s.ledger.get(pn); slot != nil && slot.ecnHeld {
-		return ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: !slot.ecnOldPath}, true
+		return ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: true}, true
 	}
 	e, ok := s.ecnPending[pn]
 	return e, ok
@@ -171,7 +171,7 @@ func (s *packetSpace) ecnGet(pn uint64) (ecnTransmission, bool) {
 // ecnDelete drops pn's evidence, wherever it's held.
 func (s *packetSpace) ecnDelete(pn uint64) {
 	if slot := s.ledger.get(pn); slot != nil && slot.ecnHeld {
-		slot.ecnHeld, slot.ecnOldPath = false, false
+		slot.ecnHeld = false
 		s.ecnInLedger--
 		return
 	}
@@ -190,8 +190,8 @@ func (s *packetSpace) ecnSpill(slot *ledgerSlot, pn uint64) bool {
 	if s.ecnPending == nil {
 		s.ecnPending = make(map[uint64]ecnTransmission)
 	}
-	s.ecnPending[pn] = ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: !slot.ecnOldPath}
-	slot.ecnHeld, slot.ecnOldPath = false, false
+	s.ecnPending[pn] = ecnTransmission{marking: slot.packet.ECN, sentAt: slot.packet.SentAt, currentPath: true}
+	slot.ecnHeld = false
 	s.ecnInLedger--
 	return true
 }
@@ -207,7 +207,7 @@ func (s *packetSpace) ecnSpillAll() {
 func (s *packetSpace) ecnDropLedger() {
 	for pn, ok := s.ledger.first(); ok && s.ecnInLedger > 0; pn, ok = s.ledger.after(pn) {
 		if slot := s.ledger.get(pn); slot.ecnHeld {
-			slot.ecnHeld, slot.ecnOldPath = false, false
+			slot.ecnHeld = false
 			s.ecnInLedger--
 		}
 	}
