@@ -34,7 +34,22 @@ func TestConfigureSocketBuffersRaisesButNeverLowers(t *testing.T) {
 	_ = small.SetReadBuffer(16 << 10)
 	before := receiveBuffer(t, small)
 	configureSocketBuffers(small)
-	if after := receiveBuffer(t, small); after <= before {
+	after := receiveBuffer(t, small)
+	if after < before {
+		t.Fatal("receive buffer lowered:", before, "to", after)
+	}
+	// Raising is best effort: a kernel may refuse the size outright, as
+	// Darwin does above kern.ipc.maxsockbuf. Expect growth only where a
+	// plain request for it, on another socket, gets some.
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = probe.SetReadBuffer(16 << 10)
+	_ = probe.SetReadBuffer(socketBufferSize)
+	grows := receiveBuffer(t, probe) > before
+	probe.Close()
+	if grows && after <= before {
 		t.Fatal("receive buffer not raised:", before, "to", after)
 	}
 
