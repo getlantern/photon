@@ -121,7 +121,7 @@ func (index *resetTokenIndex) scan(c *Conn) {
 			add(state.peer)
 		}
 	} else {
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if c.multipath.abandonment(id) == nil {
 				add(state.peer)
 			}

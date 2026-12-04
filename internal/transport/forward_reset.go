@@ -44,7 +44,7 @@ func (snapshot *forwardResetSnapshot) matches(c *Conn, local netip.AddrPort) boo
 		return len(snapshot.paths) == 0 && len(snapshot.peers) == 0 && len(snapshot.tokens) == 0
 	}
 	paths := 0
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if c.multipath.abandonment(id) != nil {
 			continue
 		}
@@ -83,7 +83,7 @@ func (route *handoffRoute) publishResetHints(c *Conn) {
 		next.paths = make(map[uint64]forwardResetPathSnapshot, len(c.multipath.paths))
 		next.peers = make(map[netip.AddrPort]struct{}, len(c.multipath.paths))
 		next.tokens = make(map[[16]byte]struct{}, len(c.multipath.paths))
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if c.multipath.abandonment(id) != nil {
 				continue
 			}

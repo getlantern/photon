@@ -12,7 +12,7 @@ func (c *Conn) armTimer(now time.Time) {
 		return
 	}
 	if c.multipath != nil && c.confirmed {
-		for id := range c.multipath.paths {
+		for id := range c.multipath.all() {
 			c.armPathRecovery(id, now)
 		}
 		return

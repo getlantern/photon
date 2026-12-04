@@ -566,7 +566,7 @@ func (c *Conn) queueCredit(frame wire.Frame) error {
 }
 func (c *Conn) retireFrames(same func(wire.Frame) bool) {
 	if c.multipath != nil && c.confirmed {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if state.application != nil {
 				c.retirePathFrames(state.application.space, same)
 			}

@@ -5,6 +5,7 @@ import (
 
 	"bytes"
 	"errors"
+	"iter"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -26,6 +27,11 @@ type pathCIDState struct {
 }
 type pathCIDBinding struct{ path, sequence uint64 }
 
+type pathEntry struct {
+	id    uint64
+	state *pathCIDState
+}
+
 // pathCIDs owns CID state for negotiated multipath, serialized by the connection
 // owner. Creating CID state does not initiate or validate a network path. The
 // engine must queue abandonment frames and manage packet numbers and recovery.
@@ -43,6 +49,13 @@ type pathCIDs struct {
 	haveEnqueued     bool
 	haveScheduled    bool
 	paths            map[uint64]*pathCIDState
+	// order lists paths as setPath added them, for loops that visit every
+	// path: ranging over a map costs far more than over a slice, and the
+	// engine visits every path several times per packet. It is replaced,
+	// never changed in place, so a walk in progress keeps its view, and
+	// version tells the walk when to check that view against paths.
+	order   []pathEntry
+	version uint64
 	// zero is paths[0], cached: only() runs several times per packet sent,
 	// and every write to paths goes through setPath or deletePath.
 	zero                              *pathCIDState
@@ -64,7 +77,7 @@ func newPathCIDs(localCID, peerCID []byte, localMax, peerMax, localLimit, peerLi
 	local, peer := newLocalIDs(localCID), newPeerIDs(peerCID, localLimit)
 	binding := pathCIDBinding{}
 	zero := &pathCIDState{local: local, peer: peer}
-	return &pathCIDs{localTemplate: &localIDs{length: local.length, used: local.used}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: zero}, zero: zero, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
+	return &pathCIDs{localTemplate: &localIDs{length: local.length, used: local.used}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: zero}, order: []pathEntry{{0, zero}}, zero: zero, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
 }
 
 func pathCIDViolation(typ uint64, reason string) error {
@@ -201,7 +214,7 @@ func (p *pathCIDs) lookupLocal(cid []byte) (uint64, bool) {
 	if s, ok := p.only(); ok {
 		return 0, s.local.accept(cid)
 	}
-	for id, s := range p.paths {
+	for id, s := range p.all() {
 		if s.local.accept(cid) {
 			return id, true
 		}
@@ -258,15 +271,67 @@ func (p *pathCIDs) abandonment(id uint64) *pathAbandonment {
 }
 
 func (p *pathCIDs) setPath(id uint64, s *pathCIDState) {
+	// prepare returns an existing path's own state, so committing a CID or
+	// status update stores the same pointer again. A walk in progress sees
+	// those field changes through the pointer it holds; nothing to copy.
+	if old, ok := p.paths[id]; ok && old == s {
+		return
+	}
 	p.paths[id] = s
 	if id == 0 {
 		p.zero = s
 	}
+	order := make([]pathEntry, 0, len(p.order)+1)
+	replaced := false
+	for _, e := range p.order {
+		if e.id == id {
+			e.state, replaced = s, true
+		}
+		order = append(order, e)
+	}
+	if !replaced {
+		order = append(order, pathEntry{id, s})
+	}
+	p.order = order
+	p.version++
 }
 
 func (p *pathCIDs) deletePath(id uint64) {
 	delete(p.paths, id)
 	if id == 0 {
 		p.zero = nil
+	}
+	order := make([]pathEntry, 0, len(p.order))
+	for _, e := range p.order {
+		if e.id != id {
+			order = append(order, e)
+		}
+	}
+	p.order = order
+	p.version++
+}
+
+// all yields every path, as ranging over paths would: a path deleted during
+// the walk is not yielded after its deletion, a replaced one is yielded with
+// its new state, and one added during the walk may not be yielded at all.
+// Unlike a map, the order is the order paths were added.
+func (p *pathCIDs) all() iter.Seq2[uint64, *pathCIDState] {
+	return func(yield func(uint64, *pathCIDState) bool) {
+		if verifyPathZero && len(p.order) != len(p.paths) {
+			panic("quic: paths written without setPath or deletePath")
+		}
+		version := p.version
+		for _, e := range p.order {
+			state := e.state
+			if p.version != version {
+				var ok bool
+				if state, ok = p.paths[e.id]; !ok {
+					continue
+				}
+			}
+			if !yield(e.id, state) {
+				return
+			}
+		}
 	}
 }

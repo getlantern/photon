@@ -36,7 +36,7 @@ func (c *Conn) isStatelessReset(data []byte) bool {
 		}
 	}
 	if c.multipath != nil {
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if c.multipath.abandonment(id) == nil {
 				check(state.peer)
 			}

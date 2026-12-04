@@ -20,10 +20,20 @@ import (
 // the path engine on path zero alone (activateBasePath).
 func batchTestPair(t testing.TB, v wire.Version, owned ...bool) (c, peer *Conn, e *ServerEndpoint) {
 	t.Helper()
+	return batchTestPairWith(t, v, batchParameters(), owned...)
+}
+
+func batchParameters() wire.TransportParameters {
 	p := streamParameters()
 	p.MaxDatagramFrameSize = 65535
 	p.InitialMaxData = 1 << 21
 	p.InitialMaxStreamDataBidiLocal, p.InitialMaxStreamDataBidiRemote = 1<<20, 1<<20
+	return p
+}
+
+// batchTestPairWith is batchTestPair with the given transport parameters.
+func batchTestPairWith(t testing.TB, v wire.Version, p wire.TransportParameters, owned ...bool) (c, peer *Conn, e *ServerEndpoint) {
+	t.Helper()
 	c, peer = testPair(t, v, p)
 	c.config.InitialPacketSize = 1452
 	useNewReno(t, c) // a rejected write mustn't cut the window

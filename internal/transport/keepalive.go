@@ -85,7 +85,7 @@ func (c *Conn) keepAliveACKDelay() time.Duration {
 // Prefer the smallest base PTO so a slow retained path cannot delay a healthy
 // path's probe. Packet output still enforces pacing and congestion control.
 func (c *Conn) keepAlivePath(maxDelay time.Duration) (selected uint64, pto time.Duration, found bool) {
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
 			continue

@@ -97,7 +97,7 @@ type collectedPath struct {
 
 func (p *pathCIDs) collectAbandoned(now time.Time) []collectedPath {
 	var disposed []collectedPath
-	for id := range p.paths {
+	for id := range p.all() {
 		a := p.abandonment(id)
 		if a == nil || !a.sent || !a.received || now.Before(a.retainUntil) {
 			continue

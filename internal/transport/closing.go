@@ -159,7 +159,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	if c.multipath != nil {
 		app := c.multipath.path(closePath).application
 		c.closing.pathID, c.closing.network, c.closing.budget = closePath, app.network, app.budget
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil {
 				app.space.releaseQueue()
 				app.space.sent, app.space.untracked = sentItems{}, nil

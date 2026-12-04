@@ -49,7 +49,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			continue
 		}
 		var affected []uint64
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			app := state.application
 			// Peer-initiated preferred migration can use a different local
 			// socket from the established path. Cancel it before scheduling

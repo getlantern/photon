@@ -39,7 +39,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	// Negotiated path state is bounded at 64, including retained paths.
 	var storage [64]uint64
 	ids := storage[:0]
-	for id, state := range p.paths {
+	for id, state := range p.all() {
 		if state.application != nil {
 			ids = append(ids, id)
 		}

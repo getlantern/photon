@@ -18,7 +18,7 @@ func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 	selected := preferred
 	if !usable(selected) {
 		found := false
-		for id := range c.multipath.paths {
+		for id := range c.multipath.all() {
 			if usable(id) && (!found || id < selected) {
 				selected = id
 				found = true

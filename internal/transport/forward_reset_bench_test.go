@@ -49,10 +49,10 @@ func resetPublicationBenchmarkConn(local, remote netip.AddrPort, paths int) *Con
 		tuple := pathTuple{local, remote}
 		token := [16]byte{0x77}
 		binary.BigEndian.PutUint64(token[8:], uint64(i+1))
-		c.multipath.paths[uint64(i)] = &pathCIDState{
+		c.multipath.setPath(uint64(i), &pathCIDState{
 			application: &pathApplication{network: &tuple},
 			peer:        &peerIDs{active: map[uint64]peerID{0: {used: true, hasToken: true, token: token}}},
-		}
+		})
 	}
 	return c
 }

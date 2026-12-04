@@ -63,7 +63,7 @@ func (c *Conn) startRuntimeMTUSearches() error {
 	if ceiling <= minimumQUICMTU {
 		return nil
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		a := state.application
 		if a == nil || a.network == nil || a.mtu != nil || c.multipath.abandonment(id) != nil || (id != 0 && a.validation.state != PathValidated) {
 			continue

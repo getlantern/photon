@@ -111,7 +111,7 @@ func (c *Conn) ackDelay() time.Duration {
 func (c *Conn) expireACKDelays(now time.Time) {
 	c.spaces[applicationSpace].expireACKDelay(now)
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil {
 				app.space.expireACKDelay(now)
 			}
@@ -123,7 +123,7 @@ func (c *Conn) expireACKDelays(now time.Time) {
 func (c *Conn) ackDeadline() time.Time {
 	at := c.spaces[applicationSpace].ackDueAt
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil && !app.space.ackDueAt.IsZero() && (at.IsZero() || app.space.ackDueAt.Before(at)) {
 				at = app.space.ackDueAt
 			}

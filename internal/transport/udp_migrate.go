@@ -140,7 +140,7 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.A
 		if c.Closing() && c.closing.network != nil && e.socketCovers(socket, c.closing.network.local) {
 			return
 		}
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if c.multipath.abandonment(id) != nil || state.application == nil {
 				continue
 			}

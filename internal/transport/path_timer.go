@@ -24,7 +24,7 @@ func (c *Conn) multipathRecoveryDeadline() time.Time {
 	if c.multipath == nil {
 		return at
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 			continue
 		}
@@ -49,7 +49,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 		return ErrHandshakeUnconfirmed
 	}
 	maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 			continue
 		}

@@ -239,12 +239,12 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 			return 0, tuple, raw, err
 		}
 	} else {
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if err := c.prepareBoundPath(id, state); err != nil {
 				return 0, pathTuple{}, nil, err
 			}
 		}
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			if raw, tuple, err := c.nextBoundProbe(id, state, now); err != nil || raw != nil {
 				return id, tuple, raw, err
 			}

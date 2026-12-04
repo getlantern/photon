@@ -170,7 +170,7 @@ func (c *Conn) noteMultipathSendIdle() {
 	if c.multipath == nil {
 		return
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(id) {
 			app.sent.MarkAppLimited()
 		}
@@ -202,7 +202,7 @@ func (c *Conn) pathHasData(id uint64) bool {
 	if held || !c.mayBorrow(id) {
 		return false
 	}
-	for source, state := range c.multipath.paths {
+	for source, state := range c.multipath.all() {
 		if !c.mayLend(source, id) {
 			continue
 		}

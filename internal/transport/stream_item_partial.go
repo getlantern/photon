@@ -188,7 +188,7 @@ func (c *Conn) rewritePartialStreamQueues() {
 	}
 	rewrite(&c.spaces[applicationSpace])
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if state.application != nil {
 				rewrite(state.application.space)
 			}

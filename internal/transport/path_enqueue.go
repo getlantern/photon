@@ -15,7 +15,7 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 	for _, backup := range []bool{false, true} {
 		var first, next uint64
 		haveFirst, haveNext := false, false
-		for id, state := range p.paths {
+		for id, state := range p.all() {
 			app := state.application
 			if app == nil || p.abandonment(id) != nil || state.backup != backup || len(state.peer.active[state.peer.current].cid) == 0 {
 				continue

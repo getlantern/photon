@@ -11,31 +11,50 @@ import (
 
 // BenchmarkEngineBulk measures the engine's cost per packet for a bulk
 // transfer, with no sockets: one connection writes a stream that its peer
-// reads, both on the path engine as every public connection is, and every packet each way is processed. It reports the CPU per
+// reads, and every packet each way is processed. It reports the CPU per
 // data packet sent, building, sealing, receiving and acknowledging it
 // included, which the Linux scoreboard's Bulk row spends about 10 us of on
 // the sender alone (docs/PIPELINED_SENDS.md, "Result").
+//
+// "path" runs both connections on the path engine, as a connection with a
+// network owner is; "base" runs both on the base path. The difference is
+// the path engine's own cost for a connection with one path.
 func BenchmarkEngineBulk(b *testing.B) {
+	b.Run("path", func(b *testing.B) { benchmarkEngineBulk(b, true) })
+	b.Run("base", func(b *testing.B) { benchmarkEngineBulk(b, false) })
+}
+
+func benchmarkEngineBulk(b *testing.B, onPath bool) {
 	// The tests' reset-sync check would scan on every skipped sync.
 	defer func(verify bool) { verifyResetSync = verify }(verifyResetSync)
 	verifyResetSync = false
-	c, peer, e := batchTestPair(b, wire.Version1, true)
+	c, peer, e := batchTestPair(b, wire.Version1, onPath)
 	openWindow(c)
 	id, err := c.OpenStream(false)
 	if err != nil {
 		b.Fatal(err)
 	}
 	local, remote := netip.MustParseAddrPort("127.0.0.1:5000"), netip.MustParseAddrPort("127.0.0.1:443")
-	// The peer receives and replies through a network owner of its own, as
-	// a server endpoint's connections do, so both directions take the path
-	// engine.
-	peer.config.EnableMigration = true
-	owner, err := newNetworkOwner(peer, remote, local)
-	if err != nil {
-		b.Fatal(err)
-	}
-	if err := owner.activate(time.Unix(100, 0)); err != nil || peer.multipath == nil {
-		b.Fatal("peer not on the path engine", err)
+	// On the path engine, the peer receives and replies through a network
+	// owner of its own, as a server endpoint's connections do.
+	receive := func(data []byte, now time.Time) error { return peer.HandleDatagram(data, now) }
+	reply := func(now time.Time) ([]byte, error) { return peer.NextDatagram(now) }
+	if onPath {
+		peer.config.EnableMigration = true
+		owner, err := newNetworkOwner(peer, remote, local)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := owner.activate(time.Unix(100, 0)); err != nil || peer.multipath == nil {
+			b.Fatal("peer not on the path engine", err)
+		}
+		receive = func(data []byte, now time.Time) error { return owner.receive(data, remote, local, now) }
+		reply = func(now time.Time) ([]byte, error) {
+			_, _, data, err := owner.next(now)
+			return data, err
+		}
+	} else if c.multipath != nil || peer.multipath != nil {
+		b.Fatal("not on the base path")
 	}
 	chunk := make([]byte, 16<<10)
 	read := make([]byte, 64<<10)
@@ -64,7 +83,7 @@ func BenchmarkEngineBulk(b *testing.B) {
 			}
 			packets++
 			bytes += len(out.Data)
-			if err := owner.receive(out.Data, remote, local, now); err != nil {
+			if err := receive(out.Data, now); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -76,14 +95,14 @@ func BenchmarkEngineBulk(b *testing.B) {
 		}
 		// The peer acknowledges and grants credit; the sender takes it in.
 		for {
-			_, _, reply, err := owner.next(now)
+			data, err := reply(now)
 			if err != nil {
 				b.Fatal(err)
 			}
-			if reply == nil {
+			if data == nil {
 				break
 			}
-			if _, _, err := e.handleNetworkDatagramECN(context.Background(), reply, local, remote, now, 0); err != nil {
+			if _, _, err := e.handleNetworkDatagramECN(context.Background(), data, local, remote, now, 0); err != nil {
 				b.Fatal(err)
 			}
 		}

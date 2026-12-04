@@ -146,7 +146,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 			}
 		}
 		unchanged := true
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			saved, ok := route.paths[id]
 			if !ok || saved.local != state.local || saved.highest != state.local.highest || saved.activeCount != len(state.local.active) {
 				unchanged = false
@@ -159,7 +159,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 	}
 	desired := make(map[string]struct{})
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			for _, id := range state.local.active {
 				desired[string(id.cid)] = struct{}{}
 			}
@@ -218,7 +218,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 	route.paths = nil
 	if c.multipath != nil {
 		route.paths = make(map[uint64]routeCIDState, len(c.multipath.paths))
-		for id, state := range c.multipath.paths {
+		for id, state := range c.multipath.all() {
 			route.paths[id] = routeCIDState{local: state.local, highest: state.local.highest, activeCount: len(state.local.active)}
 		}
 	}
