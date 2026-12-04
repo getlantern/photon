@@ -1,35 +1,78 @@
 package transport
 
 import (
-	"github.com/getlantern/photon/internal/wire"
 	"net/netip"
+	"slices"
 	"time"
+
+	"github.com/getlantern/photon/internal/wire"
 )
+
+// maxLocalMigrations bounds a path's concurrent staged candidates. Each holds
+// a peer CID, a socket and validation timers; four covers probing each of a
+// client's interfaces (Wi-Fi, cellular, wired, VPN) at once.
+const maxLocalMigrations = 4
+
+func (a *pathApplication) ownsLocalMigration(candidate *migrationCandidate) bool {
+	return candidate != nil && slices.Contains(a.localMigrations, candidate)
+}
+
+// heldMigration returns the automatic migration that holds this path's ordinary
+// output. Staged and preferred-address candidates leave it sendable.
+func (a *pathApplication) heldMigration() *migrationCandidate {
+	if len(a.localMigrations) == 1 {
+		if c := a.localMigrations[0]; !c.preferred && !c.explicitSwitch {
+			return c
+		}
+	}
+	return nil
+}
+
+// migratingTo reports whether a local candidate probes remote.
+func (a *pathApplication) migratingTo(remote netip.AddrPort) bool {
+	for _, c := range a.localMigrations {
+		if c.tuple.remote == remote {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *pathApplication) localMigrationOn(local netip.AddrPort) *migrationCandidate {
+	for _, c := range a.localMigrations {
+		if c.tuple.local == local {
+			return c
+		}
+	}
+	return nil
+}
+
+func (a *pathApplication) removeLocalMigration(candidate *migrationCandidate) {
+	a.localMigrations = slices.DeleteFunc(a.localMigrations, func(c *migrationCandidate) bool { return c == candidate })
+	if len(a.localMigrations) == 0 {
+		a.localMigrations = nil
+	}
+}
 
 // prepareLocalMigration reserves a new local tuple and a fresh destination CID.
 // The socket owner must first register the concrete local address. This operation
 // sends no packet, moves no binding, and changes no shared packet/recovery state.
 func (c *Conn) prepareLocalMigration(id uint64, local netip.AddrPort, now time.Time) (*migrationCandidate, error) {
-	return c.prepareClientMigration(id, local, netip.AddrPort{}, false, now)
+	return c.prepareClientMigration(id, local, netip.AddrPort{}, false, false, now)
 }
 
 // prepareLocalPathProbe reserves a candidate for separate validation and switching.
 // Only probing frames may be sent on it until the caller commits it explicitly.
 // The established path remains eligible for ordinary application traffic.
 func (c *Conn) prepareLocalPathProbe(id uint64, local netip.AddrPort, now time.Time) (*migrationCandidate, error) {
-	candidate, err := c.prepareLocalMigration(id, local, now)
-	if err != nil {
-		return nil, err
-	}
-	candidate.explicitSwitch = true
-	return candidate, nil
+	return c.prepareClientMigration(id, local, netip.AddrPort{}, false, true, now)
 }
 
 // preparePreferredMigration authorizes only a destination advertised in this
 // connection's authenticated transport parameters. Socket selection stays with
 // the owner; this operation does not send or switch the established binding.
 func (c *Conn) preparePreferredMigration(local, remote netip.AddrPort, now time.Time) (*migrationCandidate, error) {
-	return c.prepareClientMigration(0, local, remote, true, now)
+	return c.prepareClientMigration(0, local, remote, true, false, now)
 }
 
 func (c *Conn) preferredDestination(remote netip.AddrPort) bool {
@@ -50,7 +93,10 @@ func matchesPreferredAddress(p *wire.PreferredAddress, remote netip.AddrPort) bo
 		(p.IPv6Port != 0 && !v6.IsUnspecified() && remote == netip.AddrPortFrom(v6, p.IPv6Port))
 }
 
-func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, preferred bool, now time.Time) (*migrationCandidate, error) {
+// A staged (explicit) candidate can join other staged ones on distinct local
+// sockets. An automatic candidate pauses the path's output, and a preferred one
+// changes its peer address on commit, so either requires that none is pending.
+func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, preferred, explicit bool, now time.Time) (*migrationCandidate, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -62,8 +108,18 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 		return nil, errPathInitiation
 	}
 	app := state.application
-	if app.network == nil || app.localMigration != nil || (app.migration != nil && app.migration.candidate != nil) || (id != 0 && app.validation.state != PathValidated) {
+	if app.network == nil || (app.migration != nil && app.migration.candidate != nil) || (id != 0 && app.validation.state != PathValidated) {
 		return nil, errPathInitiation
+	}
+	if len(app.localMigrations) != 0 {
+		if !explicit || len(app.localMigrations) >= maxLocalMigrations {
+			return nil, errPathInitiation
+		}
+		for _, other := range app.localMigrations {
+			if !other.explicitSwitch {
+				return nil, errPathInitiation
+			}
+		}
 	}
 	if preferred {
 		if id != 0 || !c.preferredDestination(remote) {
@@ -76,7 +132,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	if err != nil {
 		return nil, err
 	}
-	if tuple == *app.network || (!preferred && tuple.local == app.network.local) || tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() {
+	if tuple == *app.network || (!preferred && tuple.local == app.network.local) || tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || app.localMigrationOn(tuple.local) != nil {
 		return nil, errPathBinding
 	}
 	if tuple.local != app.network.local && c.peerParams.DisableActiveMigration && (!c.handshakeRemote.IsValid() || tuple.remote == c.handshakeRemote) {
@@ -88,6 +144,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	}
 	candidate.freshCID = true
 	candidate.preferred = preferred
+	candidate.explicitSwitch = explicit
 	candidate.peerSequence, candidate.hasPeerSequence = state.peer.reserveMigrationID(candidate)
 	if !candidate.hasPeerSequence {
 		return nil, errPathCIDCapacity
@@ -95,7 +152,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	// Clients are not subject to the server's anti-amplification limit. Reachability
 	// validation is still pending and must not be inferred from this budget flag.
 	candidate.budget.Validate()
-	app.localMigration = candidate
+	app.localMigrations = append(app.localMigrations, candidate)
 	return candidate, nil
 }
 
@@ -109,17 +166,18 @@ func (c *Conn) cancelLocalMigration(id uint64, candidate *migrationCandidate) er
 		return errPathInitiation
 	}
 	state := c.multipath.path(id)
-	if state == nil || state.application == nil || candidate == nil || state.application.localMigration != candidate {
+	if state == nil || state.application == nil || !state.application.ownsLocalMigration(candidate) {
 		return errMigrationState
 	}
 	app := state.application
-	app.localMigration = nil
+	at := slices.Index(app.localMigrations, candidate)
+	app.removeLocalMigration(candidate)
 	var keep *migrationCandidate
 	if app.migration != nil {
 		keep = app.migration.candidate
 	}
 	if err := c.retireMigrationReservations(id, keep); err != nil {
-		app.localMigration = candidate
+		app.localMigrations = slices.Insert(app.localMigrations, at, candidate)
 		return err
 	}
 	return nil

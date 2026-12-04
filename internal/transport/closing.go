@@ -169,7 +169,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 				*app.validation = pathValidation{}
 				app.probePending = false
 				app.migration = nil
-				app.localMigration = nil
+				app.localMigrations = nil
 				app.migrationResponse = nil
 				app.pacingAt = time.Time{}
 			}

@@ -53,7 +53,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	// PATH_RESPONSE and padding are probing, so they cannot cancel nomination.
 	// Preferred-address validation sends only probing frames, so the established
 	// destination must remain usable until proof permits switching.
-	if candidate := app.localMigration; candidate != nil && !candidate.preferred && !candidate.explicitSwitch && candidate.validation.state != PathValidationFailed {
+	if candidate := app.heldMigration(); candidate != nil && candidate.validation.state != PathValidationFailed {
 		if !allowResponses || ackPath != id || !app.hasPathResponse() {
 			return nil, nil
 		}

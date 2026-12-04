@@ -102,7 +102,7 @@ func TestMigrationResponseAcrossTuples(t *testing.T) {
 						}
 						app := receiver.multipath.paths[0].application
 						if localMigration {
-							if app.network.local != old || app.localMigration != candidate {
+							if app.network.local != old || !app.ownsLocalMigration(candidate) {
 								t.Fatal("proof bypassed owner commit")
 							}
 							if err := client.commitLocalMigration(0, candidate); err != nil {

@@ -196,7 +196,7 @@ func TestKeepAliveIgnoresBlockedPathQueue(t *testing.T) {
 			c.idle.received(time.Unix(110, 0))
 			if blocked == 0 {
 				// An in-progress local migration holds ordinary output on path zero.
-				c.multipath.paths[0].application.localMigration = &migrationCandidate{}
+				c.multipath.paths[0].application.localMigrations = []*migrationCandidate{{}}
 			}
 			good := c.multipath.paths[healthy].application
 			good.validation.state = PathValidated
@@ -326,7 +326,7 @@ func TestMultipathKeepAlivePTOSelection(t *testing.T) {
 					}
 					switch blocked {
 					case "migration":
-						app.localMigration = &migrationCandidate{}
+						app.localMigrations = []*migrationCandidate{{}}
 					case "mtu":
 						app.mtuNeedsValidation = true
 					case "queued":

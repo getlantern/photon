@@ -74,14 +74,14 @@ func TestLocalMigrationProbeOutputAndExpiry(t *testing.T) {
 				if _, _, err := client.nextLocalMigrationProbe(0, candidate.validation.expires); err != nil {
 					t.Fatal(err)
 				}
-				if app.localMigration != candidate || !client.multipathPathsDeadline().IsZero() {
+				if !app.ownsLocalMigration(candidate) || !client.multipathPathsDeadline().IsZero() {
 					t.Fatal("blocked expiry lost state or retained expired deadline")
 				}
 				client.queuedBytes = beforeBytes
 				if _, _, err := client.nextLocalMigrationProbe(0, candidate.validation.expires); err != nil {
 					t.Fatal(err)
 				}
-				if app.localMigration != nil || app.network.local != local || client.queuedBytes != beforeBytes+32 {
+				if len(app.localMigrations) != 0 || app.network.local != local || client.queuedBytes != beforeBytes+32 {
 					t.Fatal("expiry did not retire CID on established path")
 				}
 			})

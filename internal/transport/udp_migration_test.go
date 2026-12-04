@@ -131,7 +131,7 @@ func TestUDPActorLocalMigration(t *testing.T) {
 				}
 				if err := cr.Do(ctx, func(e *ServerEndpoint) error {
 					app := client.multipath.paths[0].application
-					if app.localMigration != nil || app.network.local != next || len(e.locals) != 1 {
+					if len(app.localMigrations) != 0 || app.network.local != next || len(e.locals) != 1 {
 						return errors.New("canceled migration retained candidate socket or changed binding")
 					}
 					return nil

@@ -232,7 +232,7 @@ func TestFastBatchEligibility(t *testing.T) {
 		{"server, NEW_TOKEN pending", server(true, false), false},
 		{"server, not announced", server(false, true), false},
 		{"peer ID reserved for a migration", func(c *Conn, _ *ServerEndpoint) { c.multipath.paths[0].peer.reserved = true }, false},
-		{"local migration under way", func(c *Conn, _ *ServerEndpoint) { c.batchPath().localMigration = &migrationCandidate{} }, false},
+		{"local migration under way", func(c *Conn, _ *ServerEndpoint) { c.batchPath().localMigrations = []*migrationCandidate{{}} }, false},
 		{"forward-publication handoff", func(_ *Conn, e *ServerEndpoint) { e.router.handoff = &packetHandoff{} }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

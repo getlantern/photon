@@ -17,7 +17,7 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 		return errMigrationState
 	}
 	app := state.application
-	if candidate == nil || app.localMigration != candidate || candidate.validation.state != PathValidated || app.network == nil || app.space.discarded {
+	if !app.ownsLocalMigration(candidate) || candidate.validation.state != PathValidated || app.network == nil || app.space.discarded {
 		return errMigrationState
 	}
 	if c.pendingWrite != nil {
@@ -54,7 +54,7 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 	app.resetMTU()
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
-	app.localMigration = nil
+	app.removeLocalMigration(candidate)
 	app.migration = nil
 	app.migrationResponse = candidate.responsePending
 	candidate.responsePending = nil

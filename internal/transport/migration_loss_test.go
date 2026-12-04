@@ -184,7 +184,7 @@ func TestLocalMigrationValidationPacketLoss(t *testing.T) {
 					wantRemote := next
 					if !wantCommit {
 						wantRemote = old
-						if client.multipath.paths[0].application.localMigration != nil || candidate.validation.state != PathValidationFailed {
+						if len(client.multipath.paths[0].application.localMigrations) != 0 || candidate.validation.state != PathValidationFailed {
 							t.Fatal("failed validation retained candidate")
 						}
 					}

@@ -50,7 +50,7 @@ func TestKeepAliveWithRetainedStagedProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		app := c.multipath.paths[0].application
-		if candidate.validation.state != PathValidated || candidate.committed || app.localMigration != candidate {
+		if candidate.validation.state != PathValidated || candidate.committed || !app.ownsLocalMigration(candidate) {
 			t.Fatal("fixture: validated candidate not retained")
 		}
 		// The handle stays staged until Switch or Close; the established tuple

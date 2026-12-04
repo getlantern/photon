@@ -50,7 +50,7 @@ func TestPreferredMigrationValidationAndCommit(t *testing.T) {
 						if _, _, err := client.nextLocalMigrationProbe(0, candidate.validation.expires); err != nil {
 							t.Fatal(err)
 						}
-						if app.localMigration != nil || *app.network != old || client.peerIDs.current != 0 {
+						if len(app.localMigrations) != 0 || *app.network != old || client.peerIDs.current != 0 {
 							t.Fatal("failed validation changed established path")
 						}
 						return
@@ -128,7 +128,7 @@ func TestPreferredMigrationRejectsUnauthorizedDestination(t *testing.T) {
 			if candidate, err := client.preparePreferredMigration(local, remote, time.Unix(101, 0)); candidate != nil || err == nil {
 				t.Fatal("unauthorized migration accepted")
 			}
-			if client.multipath.paths[0].application.localMigration != nil {
+			if len(client.multipath.paths[0].application.localMigrations) != 0 {
 				t.Fatal("rejection retained candidate")
 			}
 			for _, id := range client.peerIDs.active {

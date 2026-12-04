@@ -116,7 +116,7 @@ func (p *MigrationPath) available(e *ServerEndpoint) error {
 	}
 	if candidate := p.candidate; candidate != nil && !candidate.committed {
 		state := p.conn.multipath.path(0)
-		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || state.application.localMigration != candidate {
+		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || !state.application.ownsLocalMigration(candidate) {
 			return errMigrationState
 		}
 		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); !owned {
@@ -181,8 +181,10 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		}
 		// A canceled attempt can retain its slot until reliable CID retirement
 		// fits in the send queue. Let normal output finish that cleanup first.
-		if old := p.conn.multipath.path(0).application.localMigration; old != nil && old.validation.state == PathValidationFailed {
-			return false, nil
+		for _, old := range p.conn.multipath.path(0).application.localMigrations {
+			if old.validation.state == PathValidationFailed {
+				return false, nil
+			}
 		}
 		var err error
 		p.candidate, err = p.conn.prepareLocalPathProbe(0, p.local, time.Now())
@@ -230,7 +232,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		}
 		if candidate != nil && !candidate.committed && p.conn.check() == nil && p.conn.multipath != nil {
 			state := p.conn.multipath.path(0)
-			if state != nil && state.application != nil && state.application.localMigration == candidate {
+			if state != nil && state.application != nil && state.application.ownsLocalMigration(candidate) {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
 				if cancelErr := p.conn.cancelLocalMigration(0, candidate); cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
@@ -301,7 +303,7 @@ func (p *MigrationPath) Close() error {
 		candidate := p.candidate
 		if candidate != nil && !candidate.committed && p.conn.multipath != nil {
 			state := p.conn.multipath.path(0)
-			if state != nil && state.application != nil && state.application.localMigration == candidate {
+			if state != nil && state.application != nil && state.application.ownsLocalMigration(candidate) {
 				candidate.validation.state = PathValidationFailed
 				candidate.failure = ErrPathClosed
 				candidate.responsePending = nil

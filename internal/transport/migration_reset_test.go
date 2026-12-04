@@ -48,7 +48,7 @@ func TestLocalProbeResetEligibility(t *testing.T) {
 				case "failed":
 					candidate.validation.state = PathValidationFailed
 				case "detached":
-					state.application.localMigration = nil
+					state.application.localMigrations = nil
 				case "retired":
 					seq := candidate.peerSequence + 1
 					replacement := state.peer.active[seq]

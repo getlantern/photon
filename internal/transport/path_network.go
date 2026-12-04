@@ -149,7 +149,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		// failed authentication cannot consume the ID or bind an address.
 		state.application = newPathApplication(c.multipath.congestionControl)
 	} else if state.application.network == nil || *state.application.network != tuple {
-		if state.application.localMigration != nil && !c.config.Server {
+		if len(state.application.localMigrations) != 0 && !c.config.Server {
 			return c.receiveLocalMigrationCandidate(raw, tuple, now)
 		}
 		if c.config.allowCandidateMigration {
@@ -278,7 +278,7 @@ func (c *Conn) nextBoundProbe(id uint64, state *pathCIDState, now time.Time) ([]
 	if state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil, pathTuple{}, nil
 	}
-	if state.application.localMigration != nil {
+	if len(state.application.localMigrations) != 0 {
 		raw, tuple, err := c.nextLocalMigrationProbe(id, now)
 		if err != nil || raw != nil {
 			return raw, tuple, err

@@ -105,7 +105,7 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 				if !testedProof || !testedBlockedResponse || candidate.validation.state != PathValidated || server.multipath.paths[0].application.network.remote != next {
 					t.Fatal("mutual proof exchange did not validate")
 				}
-				if app.network.local != old || app.localMigration != candidate || app.space.received.Expected() != expected || app.space.ackPending {
+				if app.network.local != old || !app.ownsLocalMigration(candidate) || app.space.received.Expected() != expected || app.space.ackPending {
 					t.Fatal("candidate receive crossed local admission boundary")
 				}
 				payload, _ := (wire.StreamFrame{StreamID: 1, Data: []byte("withheld"), Fin: true}).Append(nil)
@@ -165,7 +165,7 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 				}
 				client.queuedBytes = beforeBytes
 				localSnapshot, remoteSnapshot, ok := client.CurrentPathAddresses(0)
-				if !ok || localSnapshot != next || remoteSnapshot != remote || app.network.local != next || app.localMigration != nil || client.multipath.paths[0].peer.current != candidate.peerSequence {
+				if !ok || localSnapshot != next || remoteSnapshot != remote || app.network.local != next || len(app.localMigrations) != 0 || client.multipath.paths[0].peer.current != candidate.peerSequence {
 					t.Fatal("local commit did not switch ownership and snapshots")
 				}
 

@@ -35,7 +35,7 @@ func TestEndpointPreferredMigration(t *testing.T) {
 					t.Fatal("automatic probe", out, err)
 				}
 				app := client.multipath.paths[0].application
-				candidate := app.localMigration
+				candidate := soleLocalMigration(app)
 				if candidate == nil || !client.preferredAttempted || app.network.remote != original {
 					t.Fatal("admission moved established binding")
 				}
@@ -48,7 +48,7 @@ func TestEndpointPreferredMigration(t *testing.T) {
 					if _, err := endpoint.NextDatagram(now); err != nil {
 						t.Fatal(err)
 					}
-					if app.network.remote != preferred || !candidate.committed || app.localMigration != nil {
+					if app.network.remote != preferred || !candidate.committed || len(app.localMigrations) != 0 {
 						t.Fatal("owner failed to commit validated destination")
 					}
 				} else {
@@ -56,14 +56,14 @@ func TestEndpointPreferredMigration(t *testing.T) {
 					if _, err := endpoint.NextDatagram(now); err != nil {
 						t.Fatal(err)
 					}
-					if app.localMigration != nil || app.network.remote != original {
+					if len(app.localMigrations) != 0 || app.network.remote != original {
 						t.Fatal("expired attempt failed to preserve original path")
 					}
 					for range 5 {
 						if err := endpoint.startPreferredMigration(client, now); err != nil {
 							t.Fatal(err)
 						}
-						if app.localMigration != nil {
+						if len(app.localMigrations) != 0 {
 							t.Fatal("failed preferred validation restarted")
 						}
 					}
@@ -92,7 +92,7 @@ func TestPreferredSocketSelection(t *testing.T) {
 			if err := endpoint.startPreferredMigration(client, time.Unix(101, 0)); err != nil {
 				t.Fatal(err)
 			}
-			candidate := client.multipath.paths[0].application.localMigration
+			candidate := soleLocalMigration(client.multipath.paths[0].application)
 			if alternate {
 				if candidate == nil || candidate.tuple.local != chosen || candidate.tuple.remote != netip.MustParseAddrPort("[2001:db8::3]:8443") {
 					t.Fatal("wrong alternate socket", candidate)
@@ -102,4 +102,13 @@ func TestPreferredSocketSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// soleLocalMigration returns a path's only local candidate, or nil. Preferred
+// and automatic migrations are always alone.
+func soleLocalMigration(app *pathApplication) *migrationCandidate {
+	if len(app.localMigrations) != 1 {
+		return nil
+	}
+	return app.localMigrations[0]
 }

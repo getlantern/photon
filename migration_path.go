@@ -17,8 +17,10 @@ var ErrPathNotValidated = transport.ErrPathNotValidated
 // or switching. The Transport must have a concrete address of the current peer's
 // address family, and the connection must already have a concrete local binding.
 // Probe validates reachability; Switch later selects the socket.
-// The Transport retains ownership of its socket. Currently only one uncommitted
-// probe candidate per QUIC path is supported; other associations can remain idle.
+// The Transport retains ownership of its socket. Several handles can probe at
+// once, and Switch can select any validated one, including after another switch.
+// Each pending probe holds one of the peer's spare connection IDs (three with the
+// default limit); a Probe beyond that waits for one to free up.
 func (c *Conn) AddPath(t *Transport) (*Path, error) {
 	if c == nil || c.server == nil || c.raw == nil || t == nil {
 		return nil, errors.New("quic: connection and Transport are required")

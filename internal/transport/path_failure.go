@@ -45,7 +45,7 @@ func (c *Conn) evacuatePath(id uint64) error {
 func (c *Conn) evacuatePathTo(id, dest uint64) {
 	app := c.multipath.path(id).application
 	app.migration = nil
-	app.localMigration = nil
+	app.localMigrations = nil
 	app.migrationResponse = nil
 	app.timer.DiscardKeys()
 	app.probePending = false
@@ -179,7 +179,7 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 				add(v.next)
 			}
 		}
-		if candidate := state.application.localMigration; candidate != nil {
+		for _, candidate := range state.application.localMigrations {
 			if candidate.validation.state == PathValidating {
 				add(candidate.validation.expires)
 				add(candidate.pacingAt)

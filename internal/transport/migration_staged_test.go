@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"testing"
@@ -109,7 +110,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if candidate.committed || app.localMigration != candidate || app.network.local != old {
+					if candidate.committed || !app.ownsLocalMigration(candidate) || app.network.local != old {
 						t.Fatal("automatic switch")
 					}
 					checkOldOutput("after proof")
@@ -127,7 +128,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if candidate.committed || app.localMigration != nil || app.network.local != old {
+						if candidate.committed || len(app.localMigrations) != 0 || app.network.local != old {
 							t.Fatal("cancellation switched or retained candidate")
 						}
 						if err := c.commitLocalMigration(0, candidate); err == nil {
@@ -138,7 +139,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 					if err := c.commitLocalMigration(0, candidate); err != nil {
 						t.Fatal(err)
 					}
-					if !candidate.committed || app.network.local != next || app.localMigration != nil {
+					if !candidate.committed || app.network.local != next || len(app.localMigrations) != 0 {
 						t.Fatal("explicit switch failed")
 					}
 				})
@@ -146,4 +147,119 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 		}
 	}
 
+}
+
+// Staged candidates share a path, one per local socket and at most
+// maxLocalMigrations; an automatic migration needs the path to itself. Every
+// pending candidate gets probe output, and cancelling one keeps the others.
+func TestStagedLocalProbeAdmission(t *testing.T) {
+	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
+		for _, base := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/base=%v", v, base), func(t *testing.T) {
+				params := streamParameters()
+				params.ActiveConnectionIDLimit = maxLocalMigrations + 2 // a spare peer CID per candidate
+				c, peer := testPair(t, v, params)
+				drivePair(t, c, peer, false, false)
+				old := netip.MustParseAddrPort("192.0.2.1:443")
+				remote := netip.MustParseAddrPort("192.0.2.2:444")
+				if err := c.activateBasePath(old, remote); err != nil {
+					t.Fatal(err)
+				}
+				if err := peer.activateBasePath(remote, old); err != nil {
+					t.Fatal(err)
+				}
+				c.multipath.baseOnly, peer.multipath.baseOnly = base, base
+				c.peerParams.DisableActiveMigration = false
+				now := time.Unix(101, 0)
+				// Each candidate reserves its own peer CID.
+				for seq := uint64(len(c.multipath.path(0).peer.active)); len(c.multipath.path(0).peer.active) <= maxLocalMigrations; seq++ {
+					if _, err := c.multipath.receiveNew(pathNew(0, seq, 0, fmt.Sprintf("peer%04d", seq))); err != nil {
+						t.Fatal("supply peer CID", seq, err)
+					}
+				}
+				local := func(i int) netip.AddrPort { return netip.AddrPortFrom(old.Addr(), uint16(500+i)) }
+				var staged []*migrationCandidate
+				for i := range maxLocalMigrations {
+					candidate, err := c.prepareLocalPathProbe(0, local(i), now)
+					if err != nil {
+						t.Fatal("staged candidate", i, err)
+					}
+					staged = append(staged, candidate)
+					if i == 0 {
+						if _, err := c.prepareLocalPathProbe(0, local(0), now); !errors.Is(err, errPathBinding) {
+							t.Fatal("second candidate on one socket", err)
+						}
+						if _, err := c.prepareLocalMigration(0, local(9), now); !errors.Is(err, errPathInitiation) {
+							t.Fatal("automatic migration beside a staged one", err)
+						}
+					}
+				}
+				if _, err := c.prepareLocalPathProbe(0, local(maxLocalMigrations), now); !errors.Is(err, errPathInitiation) {
+					t.Fatal("candidate beyond the limit", err)
+				}
+				probed := map[netip.AddrPort]bool{}
+				for range 2 * maxLocalMigrations {
+					raw, tuple, err := c.nextLocalMigrationProbe(0, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if raw == nil {
+						break
+					}
+					probed[tuple.local] = true
+				}
+				for i := range maxLocalMigrations {
+					if !probed[local(i)] {
+						t.Fatal("candidate never probed", i, probed)
+					}
+				}
+				if err := c.cancelLocalMigration(0, staged[1]); err != nil {
+					t.Fatal(err)
+				}
+				app := c.multipath.path(0).application
+				if len(app.localMigrations) != maxLocalMigrations-1 || app.ownsLocalMigration(staged[1]) || !app.ownsLocalMigration(staged[0]) || !app.ownsLocalMigration(staged[2]) {
+					t.Fatal("cancel removed the wrong candidates", len(app.localMigrations))
+				}
+				for _, candidate := range app.localMigrations {
+					if _, owned := c.multipath.path(0).peer.migrationID(candidate, candidate.peerSequence); !owned {
+						t.Fatal("cancel released another candidate's CID")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Servicing runs before every output pass while a candidate is pending, and a
+// validated staged candidate can wait indefinitely for Switch.
+func TestServiceLocalMigrationsAllocationFree(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, peer, false, false)
+	old := netip.MustParseAddrPort("192.0.2.1:443")
+	next := netip.MustParseAddrPort("192.0.2.1:445")
+	remote := netip.MustParseAddrPort("192.0.2.2:444")
+	if err := c.activateBasePath(old, remote); err != nil {
+		t.Fatal(err)
+	}
+	c.peerParams.DisableActiveMigration = false
+	e, err := NewClientEndpoint(c, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.locals = map[netip.AddrPort]bool{old: true, next: true}
+	candidate, err := c.prepareLocalPathProbe(0, next, time.Unix(101, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.validation.state = PathValidated
+	if allocs := testing.AllocsPerRun(100, func() {
+		if err := e.serviceLocalMigrations(c); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("%v allocations per service pass", allocs)
+	}
+	if !c.multipath.path(0).application.ownsLocalMigration(candidate) {
+		t.Fatal("service dropped the validated staged candidate")
+	}
 }
