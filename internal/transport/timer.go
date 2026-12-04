@@ -111,6 +111,9 @@ func (c *Conn) RecoveryDeadline() time.Time {
 	if ack := c.ackDeadline(); c.pendingWrite == nil && !ack.IsZero() && (at.IsZero() || ack.Before(at)) {
 		at = ack
 	}
+	if credit := c.streams.creditDueAt; c.pendingWrite == nil && !credit.IsZero() && (at.IsZero() || credit.Before(at)) {
+		at = credit
+	}
 	return at
 }
 
@@ -157,6 +160,9 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	c.expireACKDelays(now)
 	if c.pendingWrite != nil {
 		return nil
+	}
+	if err := c.expireStreamCredit(now); err != nil {
+		return err
 	}
 	if err := c.queueKeepAlive(now); err != nil {
 		return err

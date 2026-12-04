@@ -67,10 +67,19 @@ type streamSet struct {
 	// Released peer streams whose credit awaits ReleaseStreamCredit. Each entry
 	// holds one unreturned credit, so the peer's stream limit bounds the set.
 	creditWithheld map[uint64]struct{}
-	ids            *stream.IDs
-	receive        *stream.Flow
-	send           *stream.SendFlow
-	objects        map[uint64]*streamState
+	// creditOwed counts released peer streams, bidirectional then
+	// unidirectional, whose credit no MAX_STREAMS frame has sent yet
+	// (advertiseStreamCredit).
+	creditOwed [2]uint64
+	// creditDueAt is when owed credit must be sent; zero if none is owed.
+	creditDueAt time.Time
+	// peerBlocked is the highest limit, per direction, a STREAMS_BLOCKED frame
+	// from the peer said it reached: streams it opened, sent on or not.
+	peerBlocked [2]uint64
+	ids         *stream.IDs
+	receive     *stream.Flow
+	send        *stream.SendFlow
+	objects     map[uint64]*streamState
 }
 
 func (c *Conn) initStreams() {
@@ -415,13 +424,23 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 		return c.updateConnectionSendLimit(v.Maximum)
 	case wire.MaxStreamsFrame:
 		return c.updateSendStreamLimit(v.Unidirectional, v.Maximum)
-	case wire.DataBlockedFrame, wire.StreamsBlockedFrame:
+	case wire.StreamsBlockedFrame:
+		d := streamDirection(v.Unidirectional)
+		c.streams.peerBlocked[d] = max(c.streams.peerBlocked[d], v.Limit)
+		return c.advertiseStreamCredit(v.Unidirectional, false)
+	case wire.DataBlockedFrame:
 		return nil
 	default:
 		return ErrUnsupportedFrame
 	}
 	if err := c.streams.ids.Observe(id, receive); err != nil {
 		return c.streamFailure(f, err)
+	}
+	// A stream the peer opened uses up credit, which can make owed credit due.
+	if c.streams.creditOwed != [2]uint64{} {
+		if err := c.advertiseStreamCredit(id&2 != 0, false); err != nil {
+			return err
+		}
 	}
 	if c.streams.closed.Contains(id) {
 		if err := c.streams.partialClosed.validate(id, f); err != nil {

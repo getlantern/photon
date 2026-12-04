@@ -327,7 +327,8 @@ func TestPartialResetHistoryProtectedEviction(t *testing.T) {
 					t.Fatal("oldest actual release was not evicted")
 				}
 				consumed, limit := receiver.streams.receive.Consumed(), receiver.streams.receive.Limit()
-				streams := receiver.streams.ids.ReceiveLimit(true)
+				// Released credit is advertised or still owed (advertiseStreamCredit).
+				streams := receiver.streams.ids.ReceiveLimit(true) + receiver.streams.creditOwed[1]
 				if consumed != 16*(partialResetHistoryCapacity+1) || streams != 2*(partialResetHistoryCapacity+1) {
 					t.Fatal("incorrect release credit", consumed, streams)
 				}
@@ -341,7 +342,7 @@ func TestPartialResetHistoryProtectedEviction(t *testing.T) {
 					if err := deliver(frame); err != nil {
 						t.Fatalf("evicted metadata should not be reconstructed: %v", err)
 					}
-					if len(receiver.streams.objects) != 0 || receiver.streams.receive.Consumed() != consumed || receiver.streams.receive.Limit() != limit || receiver.streams.ids.ReceiveLimit(true) != streams {
+					if len(receiver.streams.objects) != 0 || receiver.streams.receive.Consumed() != consumed || receiver.streams.receive.Limit() != limit || receiver.streams.ids.ReceiveLimit(true)+receiver.streams.creditOwed[1] != streams {
 						t.Fatal("late packet recreated stream state or credit")
 					}
 				}

@@ -120,4 +120,7 @@ func (s *IDs) Accept(uni bool) (uint64, error) {
 
 func (s *IDs) ReceiveLimit(uni bool) uint64 { return s.receiveLimit[direction(uni)] }
 
+// PeerOpened is how many streams the peer has opened in a direction.
+func (s *IDs) PeerOpened(uni bool) uint64 { return s.peerOpened[direction(uni)] }
+
 func (s *IDs) SendLimit(uni bool) uint64 { return s.sendLimit[direction(uni)] }
