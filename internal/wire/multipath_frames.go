@@ -1,6 +1,6 @@
 package wire
 
-// Draft-ietf-quic-multipath-21 section 4. Path IDs remain uint64 at the wire
+// RFC 10069 section 4 (unchanged from draft-ietf-quic-multipath-21). Path IDs remain uint64 at the wire
 // boundary so the engine can report PROTOCOL_VIOLATION for out-of-limit IDs,
 // rather than incorrectly turning syntactically valid frames into encoding errors.
 const (
@@ -14,6 +14,15 @@ const (
 	FrameMaxPathID              uint64 = 0x3e7a
 	FramePathsBlocked           uint64 = 0x3e7b
 	FramePathCIDsBlocked        uint64 = 0x3e7c
+)
+
+// PATH_ABANDON reasons, RFC 10069 section 4.2.1. NO_ERROR (0) abandons a path
+// without any error, including the reply to the peer's own PATH_ABANDON.
+const (
+	PathAbandonApplication   uint64 = 0x3e   // APPLICATION_ABANDON_PATH
+	PathAbandonResourceLimit uint64 = 0x3e75 // PATH_RESOURCE_LIMIT_REACHED
+	PathAbandonUnstable      uint64 = 0x3e76 // PATH_UNSTABLE_OR_POOR
+	PathAbandonNoCID         uint64 = 0x3e77 // NO_CID_AVAILABLE_FOR_PATH
 )
 
 func multipathFrameType(typ uint64) bool {

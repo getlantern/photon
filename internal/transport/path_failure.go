@@ -100,7 +100,7 @@ func (c *Conn) abandonFailedPath(id uint64) error {
 	if !ok {
 		return c.fail(&TransportError{Code: 0x10, Reason: "path validation failed without a surviving path"})
 	}
-	if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id}); err != nil {
+	if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
 		return c.fail(err)
 	}
 	if _, err := c.multipath.beginAbandon(id); err != nil {

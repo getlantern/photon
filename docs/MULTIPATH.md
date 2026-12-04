@@ -3,9 +3,21 @@
 The extension was published as [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html)
 in November 2026. Production code was written from draft-21; its assigned values were
 compared with the RFC on 2026-11-22 and match (see [standards freshness](REMAINING.md#standards-freshness)).
-The RFC's normative text has not been diffed against draft-21, and the dated
-sections below describe checks made against that draft.
+On 2026-12-04 the RFC's text was diffed against draft-21 (both normalized,
+compared sentence by sentence): every change is editorial (punctuation,
+capitalization, expanded acronyms such as AEAD and ECN, author details) or
+in the IANA section, which now records final assignments and drops the
+provisional ones. No requirement was added, removed or reworded, so the dated
+draft-21 checks below apply to the RFC unchanged.
 This is an evidence inventory, not a completed conformance audit.
+
+**PATH_ABANDON error codes (RFC section 4.2.1).** `internal/wire` names the four
+reasons. A requested abandonment (`AbandonPath`, `Path.Close`) sends
+APPLICATION_ABANDON_PATH. A path that fails validation, or whose local socket
+fails, sends PATH_UNSTABLE_OR_POOR. The reply to the peer's own PATH_ABANDON
+sends NO_ERROR. PATH_RESOURCE_LIMIT_REACHED and NO_CID_AVAILABLE_FOR_PATH have
+no sender: photon never abandons a path for those reasons. Received codes are
+validated but not surfaced to applications.
 
 | Draft area | Implementation and focused evidence | Limits / remaining gates |
 | --- | --- | --- |

@@ -53,6 +53,9 @@ func TestRequestedAbandonPreflight(t *testing.T) {
 	if c.multipath.abandoned[0] == nil || len(source.space.queue) != 0 || !item.queued || item.acked {
 		t.Fatal("failed evacuation")
 	}
+	if code := queuedAbandonCode(t, c, 0); code != wire.PathAbandonApplication {
+		t.Fatalf("requested abandonment sent error code %#x", code)
+	}
 	count := 0
 	for _, entry := range dest.space.queue {
 		if entry == item {
@@ -75,4 +78,33 @@ func TestRequestedAbandonPreflight(t *testing.T) {
 	if c.Err() != nil || c.multipath.abandoned[1] != nil {
 		t.Fatal("rejection killed final path")
 	}
+}
+
+// queuedAbandonCode returns the error code of the one PATH_ABANDON queued for
+// id, on whichever path the abandonment chose.
+func queuedAbandonCode(t *testing.T, c *Conn, id uint64) uint64 {
+	t.Helper()
+	queues := [][]*sendItem{c.spaces[applicationSpace].queue}
+	for _, state := range c.multipath.paths {
+		if state.application != nil {
+			queues = append(queues, state.application.space.queue)
+		}
+	}
+	var codes []uint64
+	seen := map[*sendItem]bool{}
+	for _, q := range queues {
+		for _, item := range q {
+			visitSendLeaves(item, func(part *sendItem) bool {
+				if f, ok := part.frame.(wire.PathAbandonFrame); ok && f.PathID == id && !seen[part] {
+					seen[part] = true
+					codes = append(codes, f.ErrorCode)
+				}
+				return false
+			})
+		}
+	}
+	if len(codes) != 1 {
+		t.Fatalf("%d PATH_ABANDON frames queued for path %d", len(codes), id)
+	}
+	return codes[0]
 }

@@ -74,7 +74,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			continue
 		}
 		for _, id := range affected {
-			if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id}); err != nil {
+			if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
 				failed = true
 				break
 			}
