@@ -37,6 +37,9 @@ func TestFailedPathEvacuatesAndRetainsLateACK(t *testing.T) {
 	if client.multipath.abandoned[1] == nil || len(app.space.queue) != 0 || !original.queued || original.acked {
 		t.Fatal("failed path did not transfer data")
 	}
+	if code := queuedAbandonCode(t, client, 1); code != wire.PathAbandonUnstable {
+		t.Fatalf("failed validation sent error code %#x", code)
+	}
 	if app.space.sent.get(0) != original {
 		t.Fatal("lost late ACK mapping")
 	}

@@ -47,7 +47,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 		return errors.New("quic: abandoning path requires a validated alternative")
 	}
 	// Preflight above makes beginAbandon infallible after queue admission.
-	if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id}); err != nil {
+	if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonApplication}); err != nil {
 		return err
 	}
 	if _, err := p.beginAbandon(id); err != nil {

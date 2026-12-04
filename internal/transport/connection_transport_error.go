@@ -24,6 +24,16 @@ func (c TransportErrorCode) String() string {
 	if c < TransportErrorCode(len(names)) {
 		return names[c]
 	}
+	switch uint64(c) {
+	case wire.PathAbandonApplication:
+		return "APPLICATION_ABANDON_PATH"
+	case wire.PathAbandonResourceLimit:
+		return "PATH_RESOURCE_LIMIT_REACHED"
+	case wire.PathAbandonUnstable:
+		return "PATH_UNSTABLE_OR_POOR"
+	case wire.PathAbandonNoCID:
+		return "NO_CID_AVAILABLE_FOR_PATH"
+	}
 	if c.IsCryptoError() {
 		return fmt.Sprintf("CRYPTO_ERROR %#x", uint64(c))
 	}

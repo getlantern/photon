@@ -53,6 +53,9 @@ func TestSocketFailureStopsAllAffectedPathsBeforeEvacuation(t *testing.T) {
 		if c.multipath.abandoned[id] == nil || len(c.multipath.paths[id].application.space.queue) != 0 {
 			t.Fatal("failed socket path retained output")
 		}
+		if code := queuedAbandonCode(t, c, id); code != wire.PathAbandonUnstable {
+			t.Fatalf("socket failure sent error code %#x for path %d", code, id)
+		}
 	}
 	q := c.multipath.paths[2].application.space.queue
 	for _, want := range items {
