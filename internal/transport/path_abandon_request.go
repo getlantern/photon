@@ -29,7 +29,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 	}
 	var dest uint64
 	found := false
-	for candidate, state := range p.paths {
+	for candidate, state := range p.all() {
 		app := state.application
 		if candidate == id || p.abandonment(candidate) != nil || app == nil || app.network == nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			continue

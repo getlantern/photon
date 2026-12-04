@@ -42,7 +42,7 @@ func (c *Conn) clearDuePacing(now time.Time) {
 	if c.multipath == nil {
 		return
 	}
-	for _, state := range c.multipath.paths {
+	for _, state := range c.multipath.all() {
 		if app := state.application; app != nil && !app.pacingAt.IsZero() && !now.Before(app.pacingAt) {
 			app.pacingAt = time.Time{}
 		}
@@ -58,7 +58,7 @@ func (c *Conn) probesHeld() bool { return c.queuedWrites > 0 }
 // migrationProbeDue reports whether any of c's paths has a migration that
 // may send a probe.
 func (c *Conn) migrationProbeDue() bool {
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && app.migrating() {
 			return true
 		}

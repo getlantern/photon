@@ -44,7 +44,7 @@ func FuzzResetTokenIndexLifecycle(f *testing.F) {
 			if state == nil {
 				tuple := pathTuple{locals[0], peers[0]}
 				state = &pathCIDState{application: &pathApplication{network: &tuple}, peer: &peerIDs{active: make(map[uint64]peerID)}}
-				c.multipath.paths[path] = state
+				c.multipath.setPath(path, state)
 			}
 			entry := state.peer.active[sequence]
 			switch op {
@@ -74,7 +74,7 @@ func FuzzResetTokenIndexLifecycle(f *testing.F) {
 				entry.hasToken = value%2 != 0
 				state.peer.setActive(sequence, entry)
 			case 11:
-				delete(c.multipath.paths, path)
+				c.multipath.deletePath(path)
 			case 12:
 				state.peer.setActive(sequence+2, entry) // Repeated token within one owner.
 			}

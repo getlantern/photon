@@ -56,7 +56,7 @@ func (c *Conn) advanceKeyNumbers() {
 	}
 	advance(&c.applicationKeys.keyPhaseNumbers, c.spaces[applicationSpace].nextPN)
 	if c.multipath != nil {
-		for id, s := range c.multipath.paths {
+		for id, s := range c.multipath.all() {
 			if id != 0 && s.application != nil {
 				advance(&s.application.keyNumbers, s.application.space.nextPN)
 			}
@@ -416,7 +416,7 @@ func (c *Conn) applicationDataQueued() bool {
 		return true
 	}
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil && queued(app.space.queue) {
 				return true
 			}

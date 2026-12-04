@@ -82,7 +82,7 @@ func (c *Conn) countRetirements(path uint64) int {
 	}
 	spaces := []*numberSpace{&c.spaces[applicationSpace]}
 	if c.multipath != nil {
-		for _, state := range c.multipath.paths {
+		for _, state := range c.multipath.all() {
 			if state.application != nil && state.application.space != &c.spaces[applicationSpace] {
 				spaces = append(spaces, state.application.space)
 			}
@@ -153,7 +153,7 @@ func (c *Conn) queuedFrames() int {
 		return len(state.application.space.queue)
 	}
 	n := 0
-	for _, state := range c.multipath.paths {
+	for _, state := range c.multipath.all() {
 		if state.application != nil {
 			n += len(state.application.space.queue)
 		}

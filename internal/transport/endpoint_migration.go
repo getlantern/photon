@@ -12,7 +12,7 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 	if state, ok := c.multipath.only(); ok && (state.application == nil || len(state.application.localMigrations) == 0) {
 		return nil
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if state.application == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}

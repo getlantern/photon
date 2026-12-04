@@ -12,7 +12,7 @@ func (c *Conn) retentionPTO(application bool, maxDelay time.Duration) time.Durat
 		return pto
 	}
 	var acrossPaths time.Duration
-	for _, state := range c.multipath.paths {
+	for _, state := range c.multipath.all() {
 		if state.application != nil {
 			acrossPaths = max(acrossPaths, state.application.sent.RTT.PTO(true, true, maxDelay, 0))
 		}

@@ -32,7 +32,7 @@ func (c *Conn) resetTupleKnown(tuple pathTuple, now time.Time) bool {
 	if state, ok := c.multipath.only(); ok {
 		return c.resetTupleOn(0, state, tuple, now)
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if c.resetTupleOn(id, state, tuple, now) {
 			return true
 		}

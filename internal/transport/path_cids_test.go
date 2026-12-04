@@ -231,3 +231,68 @@ func FuzzPathCIDTable(f *testing.F) {
 		}
 	})
 }
+
+// A walk over all() sees paths as a range over the map would: one deleted
+// during the walk is not yielded after its deletion, a replaced one is
+// yielded with its new state, and paths come in the order they were added.
+func TestPathsWalkLikeAMap(t *testing.T) {
+	p := testPathCIDs(t, 8)
+	states := map[uint64]*pathCIDState{0: p.zero}
+	for _, id := range []uint64{3, 1, 2} {
+		states[id] = &pathCIDState{}
+		p.setPath(id, states[id])
+	}
+	var order []uint64
+	for id, state := range p.all() {
+		if state != states[id] {
+			t.Fatal("path", id, "has the wrong state")
+		}
+		order = append(order, id)
+	}
+	if fmt.Sprint(order) != "[0 3 1 2]" {
+		t.Fatal("order", order)
+	}
+	replacement := &pathCIDState{}
+	order = order[:0]
+	for id, state := range p.all() {
+		order = append(order, id)
+		if id == 3 {
+			p.deletePath(1)
+			p.setPath(2, replacement)
+			p.setPath(4, &pathCIDState{})
+		}
+		if id == 2 && state != replacement {
+			t.Fatal("replaced path yielded with its old state")
+		}
+	}
+	if fmt.Sprint(order) != "[0 3 2]" {
+		t.Fatal("walk with changes", order)
+	}
+	order = order[:0]
+	for id := range p.all() {
+		order = append(order, id)
+		if id == 0 {
+			break
+		}
+	}
+	if fmt.Sprint(order) != "[0]" {
+		t.Fatal("break", order)
+	}
+}
+
+// Walking the paths allocates nothing: the engine does it several times per
+// packet.
+func TestPathsWalkAllocationFree(t *testing.T) {
+	p := testPathCIDs(t, 8)
+	p.setPath(1, &pathCIDState{})
+	sum := uint64(0)
+	if allocs := testing.AllocsPerRun(100, func() {
+		for id, state := range p.all() {
+			if state != nil {
+				sum += id
+			}
+		}
+	}); allocs != 0 {
+		t.Fatal(allocs, "allocations per walk")
+	}
+}

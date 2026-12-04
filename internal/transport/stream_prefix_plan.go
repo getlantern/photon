@@ -48,7 +48,7 @@ func (c *Conn) prepareStreamPrefix(id, end uint64, resetCharge int) (*streamPref
 	}
 	collect(&c.spaces[applicationSpace])
 	if c.multipath != nil {
-		for _, path := range c.multipath.paths {
+		for _, path := range c.multipath.all() {
 			if path.application != nil {
 				collect(path.application.space)
 			}

@@ -14,7 +14,7 @@ func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 	}
 	var selected uint64
 	found := false
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			continue
 		}
@@ -121,7 +121,7 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 	if c.multipath == nil || !c.confirmed {
 		return ErrHandshakeUnconfirmed
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if state.application == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
@@ -137,7 +137,7 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 			}
 		}
 	}
-	for id := range c.multipath.paths {
+	for id := range c.multipath.all() {
 		if c.multipath.abandonment(id) != nil {
 			if err := c.evacuatePath(id); err != nil {
 				return c.fail(err)
@@ -161,7 +161,7 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 	if c.multipath == nil {
 		return at
 	}
-	for id, state := range c.multipath.paths {
+	for id, state := range c.multipath.all() {
 		if a := c.multipath.abandonment(id); a != nil {
 			if a.sent && a.received {
 				add(a.retainUntil)
