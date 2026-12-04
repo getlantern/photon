@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -551,6 +552,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// activity records a change unkeyed commands might care about since the
 	// last signal, so a datagram that changed nothing re-runs nothing.
 	wakeAll, activity := false, false
+	// replied records that a parked command completed since it was cleared:
+	// its goroutine is ready (see the receive burst below).
+	replied := false
 	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if parked.has(c) {
@@ -595,6 +599,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			}
 		}
 		pc.state.Store(parkDone)
+		replied = true
 		pc.reply <- serverResult{err: err}
 	}
 	// signal re-runs the parked commands the recorded activity concerns, until
@@ -763,7 +768,20 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			if packets.len() > 0 {
 				packets.rearm()
 			}
+			replied = false
 			signal()
+			// A goroutine this loop readies runs on this P, but not before the
+			// loop blocks or yields: the runtime keeps it in the P's runnext
+			// slot, which other Ps steal only after a delay. The loop's next
+			// send pass can take a syscall's time first, an ACK or a staged
+			// write, so a burst that completed a parked command (an
+			// AcceptStream the burst's stream answered, a Write its ACKs
+			// made room for) lets that goroutine run now. In a droplet's RPC
+			// exchange, the accept ran 17 µs after its reply without this,
+			// 1.7 µs with it.
+			if replied {
+				runtime.Gosched()
+			}
 		case p := <-s.forwarded:
 			if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 				return
