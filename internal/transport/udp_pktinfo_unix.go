@@ -4,8 +4,11 @@ package transport
 
 import (
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strconv"
+	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -86,7 +89,7 @@ func receivedPacketSource(oob []byte) (packetSource, bool) {
 			if src.addr.Is6() && src.addr.IsLinkLocalUnicast() && src.ifindex != 0 {
 				// A link-local address means nothing without its interface,
 				// which its zone keeps for the path and for replies.
-				src.addr = src.addr.WithZone(strconv.FormatUint(uint64(src.ifindex), 10))
+				src.addr = src.addr.WithZone(zones.name(src.ifindex))
 			}
 			return src, true
 		}
@@ -99,11 +102,82 @@ func receivedPacketSource(oob []byte) (packetSource, bool) {
 func sourceAddress(local netip.Addr) packetSource {
 	src := packetSource{addr: local}
 	if zone := local.Zone(); zone != "" {
-		if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
-			src.ifindex = uint32(index)
-		}
+		src.ifindex = zones.index(zone)
 	}
 	return src
+}
+
+// zones maps interface indexes to the names Go's UDP reads put in a peer's
+// zone, and back, so a learned link-local address compares equal to the same
+// address read or dialed elsewhere. Like Go's own cache, an entry is looked
+// up again after a minute, as interfaces can come and go.
+var zones = &zoneCache{names: map[uint32]zoneCacheEntry{}, indexes: map[string]zoneCacheEntry{}}
+
+type zoneCacheEntry struct {
+	name  string
+	index uint32
+	at    time.Time
+}
+
+type zoneCache struct {
+	mu      sync.Mutex
+	names   map[uint32]zoneCacheEntry
+	indexes map[string]zoneCacheEntry
+}
+
+const zoneCacheTTL = time.Minute
+
+// name is index's interface name, or the index in decimal if it has none.
+func (z *zoneCache) name(index uint32) string {
+	now := time.Now()
+	z.mu.Lock()
+	entry, ok := z.names[index]
+	z.mu.Unlock()
+	if ok && now.Sub(entry.at) < zoneCacheTTL {
+		return entry.name
+	}
+	entry = zoneCacheEntry{name: strconv.FormatUint(uint64(index), 10), index: index, at: now}
+	if ifi, err := net.InterfaceByIndex(int(index)); err == nil {
+		entry.name = ifi.Name
+	}
+	z.store(entry)
+	return entry.name
+}
+
+// index is the interface zone names: a name, or an index in decimal.
+// Zero means unknown.
+func (z *zoneCache) index(zone string) uint32 {
+	if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
+		return uint32(index)
+	}
+	now := time.Now()
+	z.mu.Lock()
+	entry, ok := z.indexes[zone]
+	z.mu.Unlock()
+	if ok && now.Sub(entry.at) < zoneCacheTTL {
+		return entry.index
+	}
+	entry = zoneCacheEntry{name: zone, at: now}
+	if ifi, err := net.InterfaceByName(zone); err == nil {
+		entry.index = uint32(ifi.Index)
+	}
+	z.store(entry)
+	return entry.index
+}
+
+func (z *zoneCache) store(entry zoneCacheEntry) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	// Interfaces are few; a peer can't choose the zones looked up. Still,
+	// never let the maps grow without bound.
+	if len(z.names) > 256 || len(z.indexes) > 256 {
+		clear(z.names)
+		clear(z.indexes)
+	}
+	if entry.index != 0 {
+		z.names[entry.index] = entry
+	}
+	z.indexes[entry.name] = entry
 }
 
 // packetSourceControlSpace bounds encodePacketSource's output.
