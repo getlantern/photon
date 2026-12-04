@@ -84,11 +84,17 @@ func (c *Conn) ReleaseStream(id uint64) error {
 }
 
 // grantStreamCredit returns a released peer stream's credit. It is owed until
-// advertiseStreamCredit sends it, by ackDelay at the latest.
+// advertiseStreamCredit sends it, ackDelay after the release at the latest.
+// A release carries no time, being an API call or deep in frame handling, so
+// the deadline counts from the connection's last activity, the latest time
+// its caller's clock gave it.
 func (c *Conn) grantStreamCredit(uni bool) error {
 	c.streams.creditOwed[streamDirection(uni)]++
 	if c.streams.creditDueAt.IsZero() {
-		c.streams.creditDueAt = time.Now().Add(c.ackDelay())
+		if c.idle.last.IsZero() {
+			return c.advertiseStreamCredit(uni, true)
+		}
+		c.streams.creditDueAt = c.idle.last.Add(c.ackDelay())
 	}
 	return c.advertiseStreamCredit(uni, false)
 }

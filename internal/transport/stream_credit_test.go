@@ -63,12 +63,10 @@ func TestStreamCreditAdvertisedAtHalfWindow(t *testing.T) {
 				}
 			}
 			// One stream used of four: three unused is more than half.
-			before := time.Now()
 			exchange()
 			check("first release", 4, 1)
-			due := server.streams.creditDueAt
-			if due.Before(before.Add(server.ackDelay())) || due.After(time.Now().Add(server.ackDelay())) {
-				t.Fatalf("credit due %v, want ackDelay after the release", due)
+			if due, want := server.streams.creditDueAt, time.Unix(101, 0).Add(server.ackDelay()); !due.Equal(want) {
+				t.Fatalf("credit due %v, want %v", due, want)
 			}
 			// Opening a second leaves two unused, half, so the first's credit
 			// goes; with it, the second's release leaves three unused again.
@@ -123,10 +121,17 @@ func TestStreamCreditDeadline(t *testing.T) {
 	if server.streams.ids.ReceiveLimit(true) != 100 || server.streams.creditOwed[1] != 49 || due.IsZero() {
 		t.Fatal("credit advertised early", server.streams.ids.ReceiveLimit(true), server.streams.creditOwed[1], due)
 	}
-	if err := server.expireStreamCredit(due.Add(-time.Nanosecond)); err != nil || server.streams.creditOwed[1] != 49 {
+	// The deadline is on the clock the connection's callers supply.
+	if want := time.Unix(101, 0).Add(server.ackDelay()); !due.Equal(want) {
+		t.Fatalf("credit due %v, want %v", due, want)
+	}
+	if deadline := server.RecoveryDeadline(); deadline.After(due) {
+		t.Fatalf("recovery deadline %v after credit due %v", deadline, due)
+	}
+	if err := server.HandleTimeout(due.Add(-time.Nanosecond)); err != nil || server.streams.creditOwed[1] != 49 {
 		t.Fatal("credit sent before its deadline", err)
 	}
-	if err := server.expireStreamCredit(due); err != nil {
+	if err := server.HandleTimeout(due); err != nil {
 		t.Fatal(err)
 	}
 	if server.streams.ids.ReceiveLimit(true) != 149 || server.streams.creditOwed[1] != 0 || !server.streams.creditDueAt.IsZero() {
