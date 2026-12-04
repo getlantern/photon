@@ -437,3 +437,52 @@ func TestSocketCoversPrecedence(t *testing.T) {
 		}
 	}
 }
+
+// TestWildcardWithoutOwnerRepliesFromWildcard runs a wildcard server with
+// neither migration nor multipath, so it installs no address-aware registry.
+// It must not learn locals then: a version negotiation reply naming a
+// concrete local would find no socket and be dropped.
+func TestWildcardWithoutOwnerRepliesFromWildcard(t *testing.T) {
+	_, template := testPair(t, wire.Version1, streamParameters())
+	template.config.EnableMigration = false
+	codec, _ := token.NewRetryTokens([32]byte{17}, nil, time.Minute)
+	endpoint, err := NewServerEndpoint(template.config, codec, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := listenWildcard(t, "udp4")
+	sr, err := NewUDPServer(ss, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sr.Close() })
+	if sr.packetInfo {
+		t.Fatal("learning locals without an address-aware registry")
+	}
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { probe.Close() })
+	// A long header with an unknown version, padded to 1200 bytes.
+	initial := make([]byte, 1200)
+	initial[0] = 0xc0
+	copy(initial[1:5], []byte{0x0a, 0x1a, 0x2a, 0x3a})
+	initial[5] = 8
+	copy(initial[6:14], "destcid0")
+	initial[14] = 8
+	copy(initial[15:23], "srccid00")
+	server := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), ss.LocalAddr().(*net.UDPAddr).AddrPort().Port())
+	if _, err := probe.WriteToUDPAddrPort(initial, server); err != nil {
+		t.Fatal(err)
+	}
+	probe.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buffer := make([]byte, 1500)
+	n, _, err := probe.ReadFromUDPAddrPort(buffer)
+	if err != nil {
+		t.Fatalf("no version negotiation reply: %v", err)
+	}
+	if n < 7 || buffer[0]&0x80 == 0 || [4]byte(buffer[1:5]) != [4]byte{} {
+		t.Fatalf("reply is not version negotiation: % x", buffer[:min(n, 16)])
+	}
+}

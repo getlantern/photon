@@ -255,6 +255,11 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 			return nil, err
 		}
 	}
+	// Learned addresses need the address-aware registry to route replies:
+	// without it, output names e.local, the wildcard itself.
+	if endpoint.networks == nil {
+		packetInfo, endpoint.packetInfo, endpoint.v6Only = false, false, nil
+	}
 	if len(endpoint.config.PreferredAddresses) > 0 && !endpoint.config.preferredSocketsReady {
 		return nil, errors.New("quic: preferred addresses require concrete registered sockets")
 	}
