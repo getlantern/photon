@@ -11,7 +11,7 @@ import (
 // unused IDs are consumed. A separate history prevents duplicate candidate
 // packets from repeatedly queuing retirement responses.
 func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) error {
-	app := c.multipath.paths[packet.pathID].application
+	app := c.multipath.path(packet.pathID).application
 	if receivedPacketNumber(app.space.received, packet.number) || receivedPacketNumber(app.candidateCIDControls, packet.number) {
 		return nil
 	}

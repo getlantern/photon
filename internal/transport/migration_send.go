@@ -14,7 +14,7 @@ import (
 // separate recovery treatment, probes conservatively use established congestion
 // and pacing limits as well. They are tracked in flight, never as reliable data.
 func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	app := state.application
 	var candidate *migrationCandidate
 	if app.migration != nil {
@@ -34,12 +34,12 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 // explicit-switch and preferred-address probes contain only probing frames.
 // validation alone does not authorize ordinary traffic to switch bindings.
 func (c *Conn) nextLocalMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	candidate := app.localMigration
 	if candidate == nil {
 		return nil, pathTuple{}, nil
 	}
-	_, owned := c.multipath.paths[id].peer.migrationID(candidate, candidate.peerSequence)
+	_, owned := c.multipath.path(id).peer.migrationID(candidate, candidate.peerSequence)
 	if candidate.expire(now) || !owned {
 		if !owned {
 			candidate.validation.state = PathValidationFailed
@@ -60,7 +60,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if c.pendingWrite != nil {
 		return nil, pathTuple{}, nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	app := state.application
 	candidate.pacingAt = time.Time{}
 	var frame wire.Frame

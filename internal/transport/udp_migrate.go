@@ -27,10 +27,10 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		if err := c.check(); err != nil {
 			return err
 		}
-		if c.config.Server || !c.confirmed || c.multipath == nil || c.multipath.abandoned[id] != nil || c.multipath.paths[id] == nil {
+		if c.config.Server || !c.confirmed || c.multipath == nil || c.multipath.abandonment(id) != nil || c.multipath.path(id) == nil {
 			return errPathInitiation
 		}
-		app := c.multipath.paths[id].application
+		app := c.multipath.path(id).application
 		if app == nil || app.network == nil || app.localMigration != nil {
 			return errPathInitiation
 		}
@@ -64,7 +64,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		if prepareErr == nil {
 			// Socket opening may overlap a completed migration. Capture the
 			// predecessor in the same transaction that reserves this candidate.
-			old = c.multipath.paths[id].application.network.local
+			old = c.multipath.path(id).application.network.local
 		}
 		if errors.Is(prepareErr, errPathCIDCapacity) {
 			return false, nil
@@ -82,7 +82,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			if err := c.check(); err != nil {
 				return true, err
 			}
-			if c.multipath == nil || c.multipath.abandoned[id] != nil || c.multipath.paths[id].application.localMigration != candidate || candidate.validation.state == PathValidationFailed {
+			if c.multipath == nil || c.multipath.abandonment(id) != nil || c.multipath.path(id).application.localMigration != candidate || candidate.validation.state == PathValidationFailed {
 				return true, errMigrationState
 			}
 			return false, nil
@@ -97,8 +97,8 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			s.removeUnusedMigrationSocket(e, old)
 			return nil
 		}
-		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.paths[id] != nil {
-			app := c.multipath.paths[id].application
+		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
+			app := c.multipath.path(id).application
 			if app != nil && app.localMigration == candidate {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
@@ -138,7 +138,7 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.A
 			return
 		}
 		for id, state := range c.multipath.paths {
-			if c.multipath.abandoned[id] != nil || state.application == nil {
+			if c.multipath.abandonment(id) != nil || state.application == nil {
 				continue
 			}
 			app := state.application

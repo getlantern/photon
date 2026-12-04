@@ -157,7 +157,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	}
 	c.closing.budget = &c.budget
 	if c.multipath != nil {
-		app := c.multipath.paths[closePath].application
+		app := c.multipath.path(closePath).application
 		c.closing.pathID, c.closing.network, c.closing.budget = closePath, app.network, app.budget
 		for _, state := range c.multipath.paths {
 			if app := state.application; app != nil {

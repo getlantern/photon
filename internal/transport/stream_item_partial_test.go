@@ -15,10 +15,9 @@ func TestRetainStreamItemPrefixAcrossPaths(t *testing.T) {
 		c.spaces[applicationSpace] = *initial
 		base := &c.spaces[applicationSpace]
 		second := &numberSpace{sent: sentItems{}}
-		c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{
-			0: {application: &pathApplication{space: base}},
-			1: {application: &pathApplication{space: second}},
-		}}
+		c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{}}
+		c.multipath.setPath(0, &pathCIDState{application: &pathApplication{space: base}})
+		c.multipath.setPath(1, &pathCIDState{application: &pathApplication{space: second}})
 		original := root.frame.(wire.StreamFrame)
 		original.Data[1199] = 42
 		calls := 0

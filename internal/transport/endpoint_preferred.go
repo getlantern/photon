@@ -14,8 +14,8 @@ func (e *ServerEndpoint) startPreferredMigration(c *Conn, now time.Time) error {
 	if c.config.Server || !c.confirmed || c.preferredAttempted || c.multipath == nil || c.peerParams == nil || c.peerParams.PreferredAddress == nil || c.Closing() || c.Draining() {
 		return nil
 	}
-	state := c.multipath.paths[0]
-	if state == nil || state.application == nil || c.multipath.abandoned[0] != nil {
+	state := c.multipath.path(0)
+	if state == nil || state.application == nil || c.multipath.abandonment(0) != nil {
 		return nil
 	}
 	app := state.application

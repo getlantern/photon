@@ -778,7 +778,7 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 		if !ok {
 			return c.fail(&TransportError{Code: 0x10, Reason: "no viable path for application output"})
 		}
-		destination = c.multipath.paths[id].application.space
+		destination = c.multipath.path(id).application.space
 		selectedPath = id
 	}
 	if destination.discarded {
@@ -1848,14 +1848,14 @@ func (c *Conn) RotatePeerID() error {
 
 	destination := &c.spaces[applicationSpace]
 	if c.multipath != nil {
-		if c.multipath.abandoned[0] != nil {
+		if c.multipath.abandonment(0) != nil {
 			return errPathAbandoned
 		}
 		id, ok := c.survivingPath(^uint64(0))
 		if !ok {
 			return errNoPathForControl
 		}
-		destination = c.multipath.paths[id].application.space
+		destination = c.multipath.path(id).application.space
 	}
 	if destination.discarded {
 		return errNoPathForControl
@@ -1900,7 +1900,7 @@ func (c *Conn) CanRotatePeerID() bool {
 	if c.check() != nil || !c.confirmed || c.peerIDs == nil {
 		return false
 	}
-	if c.multipath != nil && c.multipath.abandoned[0] != nil {
+	if c.multipath != nil && c.multipath.abandonment(0) != nil {
 		return false
 	}
 	_, ok := c.peerIDs.nextUnused()

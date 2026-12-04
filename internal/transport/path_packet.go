@@ -104,7 +104,7 @@ func (c *Conn) authenticateMultipathPacketInto(raw []byte, now time.Time, markin
 	if !ok {
 		return false, nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state.application == nil {
 		return false, nil
 	}
@@ -150,7 +150,7 @@ func (c *Conn) recordMultipathPacketInto(authenticated *authenticatedPathPacket,
 		return nil, errPathBinding
 	}
 	decoded := authenticated.packet
-	state := c.multipath.paths[decoded.pathID]
+	state := c.multipath.path(decoded.pathID)
 	if state == nil || state.application == nil {
 		return nil, errPathBinding
 	}

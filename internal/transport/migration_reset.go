@@ -37,7 +37,7 @@ func (c *Conn) resetTupleKnown(tuple pathTuple, now time.Time) bool {
 }
 
 func (c *Conn) resetTupleOn(id uint64, state *pathCIDState, tuple pathTuple, now time.Time) bool {
-	if c.multipath.abandoned[id] != nil {
+	if c.multipath.abandonment(id) != nil {
 		return false
 	}
 	app := state.application

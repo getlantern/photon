@@ -22,7 +22,7 @@ type pathAbandonment struct {
 // Local CIDs remain routable for packets already in flight. Tombstones survive
 // resource reclamation so a path ID can never acquire fresh packet numbers.
 func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
-	if a := p.abandoned[id]; a != nil {
+	if a := p.abandonment(id); a != nil {
 		return a, nil
 	}
 	if len(p.abandoned) >= maxAbandonedPaths {
@@ -30,7 +30,7 @@ func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
 	}
 	a := new(pathAbandonment)
 	p.abandoned[id] = a
-	if s := p.paths[id]; s != nil {
+	if s := p.path(id); s != nil {
 		s.peer.clearActive()
 	}
 	return a, nil
@@ -41,7 +41,7 @@ func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
 // recovery must retransmit that frame on a surviving path. Closing the final
 // usable path is a connection-level decision, not a CID-table operation.
 func (p *pathCIDs) beginAbandon(id uint64) (bool, error) {
-	if id > p.localMax || (id > p.peerMax && (p.abandoned[id] == nil || !p.abandoned[id].received)) {
+	if id > p.localMax || (id > p.peerMax && (p.abandonment(id) == nil || !p.abandonment(id).received)) {
 		return false, errors.New("quic: abandonment exceeds negotiated path limits")
 	}
 	a, err := p.stop(id)
@@ -98,12 +98,12 @@ type collectedPath struct {
 func (p *pathCIDs) collectAbandoned(now time.Time) []collectedPath {
 	var disposed []collectedPath
 	for id := range p.paths {
-		a := p.abandoned[id]
+		a := p.abandonment(id)
 		if a == nil || !a.sent || !a.received || now.Before(a.retainUntil) {
 			continue
 		}
 		result := collectedPath{ID: id}
-		if app := p.paths[id].application; app != nil {
+		if app := p.path(id).application; app != nil {
 			result.Lost = app.sent.Abandon(recovery.Application)
 			result.Reliable = detachItems(app.space)
 			app.timer.DiscardKeys()
@@ -122,7 +122,7 @@ func (p *pathCIDs) receiveStatus(f wire.PathStatusFrame) (bool, error) {
 	if f.Sequence > wire.MaxVarint {
 		return false, &TransportError{Code: 7, FrameType: f.Type(), Reason: "invalid path status sequence"}
 	}
-	if p.abandoned[f.PathID] != nil {
+	if p.abandonment(f.PathID) != nil {
 		return false, nil
 	}
 	s, err := p.prepare(f.PathID)

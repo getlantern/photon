@@ -13,8 +13,8 @@ func (c *Conn) startPathMTUSearch(id uint64, ceiling int) error {
 	if c.multipath == nil || !c.confirmed || c.peerParams == nil {
 		return ErrHandshakeUnconfirmed
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return errNoPathForControl
 	}
 	app := state.application
@@ -65,7 +65,7 @@ func (c *Conn) startRuntimeMTUSearches() error {
 	}
 	for id, state := range c.multipath.paths {
 		a := state.application
-		if a == nil || a.network == nil || a.mtu != nil || c.multipath.abandoned[id] != nil || (id != 0 && a.validation.state != PathValidated) {
+		if a == nil || a.network == nil || a.mtu != nil || c.multipath.abandonment(id) != nil || (id != 0 && a.validation.state != PathValidated) {
 			continue
 		}
 		if err := c.startPathMTUSearch(id, ceiling); err != nil {

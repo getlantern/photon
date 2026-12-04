@@ -43,7 +43,7 @@ func (s *UDPServer) AddMigrationPath(ctx context.Context, c *Conn, source *UDPSe
 		if err := e.networks[c].activate(time.Now()); err != nil {
 			return err
 		}
-		if c.config.Server || !c.confirmed || c.multipath == nil || c.multipath.paths[0] == nil || c.multipath.paths[0].application == nil {
+		if c.config.Server || !c.confirmed || c.multipath == nil || c.multipath.path(0) == nil || c.multipath.path(0).application == nil {
 			return errPathInitiation
 		}
 		if c.peerParams.DisableActiveMigration {
@@ -72,7 +72,7 @@ func (s *UDPServer) AddMigrationPath(ctx context.Context, c *Conn, source *UDPSe
 		if err := check(e); err != nil {
 			return err
 		}
-		network := c.multipath.paths[0].application.network
+		network := c.multipath.path(0).application.network
 		if network == nil || network.local == route.local || network.remote.Addr().Is4() != route.local.Addr().Is4() {
 			return errPathBinding
 		}
@@ -115,8 +115,8 @@ func (p *MigrationPath) available(e *ServerEndpoint) error {
 		return ErrPathClosed
 	}
 	if candidate := p.candidate; candidate != nil && !candidate.committed {
-		state := p.conn.multipath.paths[0]
-		if state == nil || state.application == nil || p.conn.multipath.abandoned[0] != nil || state.application.localMigration != candidate {
+		state := p.conn.multipath.path(0)
+		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || state.application.localMigration != candidate {
 			return errMigrationState
 		}
 		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); !owned {
@@ -138,10 +138,10 @@ func (p *MigrationPath) active() bool {
 	if p.candidate == nil || !p.candidate.committed || p.route.revoked.Load() {
 		return false
 	}
-	if c.multipath == nil || c.multipath.paths[0] == nil || c.multipath.paths[0].application == nil {
+	if c.multipath == nil || c.multipath.path(0) == nil || c.multipath.path(0).application == nil {
 		return false
 	}
-	network := c.multipath.paths[0].application.network
+	network := c.multipath.path(0).application.network
 	return network != nil && network.local == p.local
 }
 
@@ -181,7 +181,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		}
 		// A canceled attempt can retain its slot until reliable CID retirement
 		// fits in the send queue. Let normal output finish that cleanup first.
-		if old := p.conn.multipath.paths[0].application.localMigration; old != nil && old.validation.state == PathValidationFailed {
+		if old := p.conn.multipath.path(0).application.localMigration; old != nil && old.validation.state == PathValidationFailed {
 			return false, nil
 		}
 		var err error
@@ -229,7 +229,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			return nil
 		}
 		if candidate != nil && !candidate.committed && p.conn.check() == nil && p.conn.multipath != nil {
-			state := p.conn.multipath.paths[0]
+			state := p.conn.multipath.path(0)
 			if state != nil && state.application != nil && state.application.localMigration == candidate {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
@@ -300,7 +300,7 @@ func (p *MigrationPath) Close() error {
 		}()
 		candidate := p.candidate
 		if candidate != nil && !candidate.committed && p.conn.multipath != nil {
-			state := p.conn.multipath.paths[0]
+			state := p.conn.multipath.path(0)
 			if state != nil && state.application != nil && state.application.localMigration == candidate {
 				candidate.validation.state = PathValidationFailed
 				candidate.failure = ErrPathClosed

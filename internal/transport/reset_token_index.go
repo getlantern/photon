@@ -117,12 +117,12 @@ func (index *resetTokenIndex) scan(c *Conn) {
 	if c.multipath == nil {
 		add(c.peerIDs)
 	} else if state, ok := c.multipath.only(); ok {
-		if c.multipath.abandoned[0] == nil {
+		if c.multipath.abandonment(0) == nil {
 			add(state.peer)
 		}
 	} else {
 		for id, state := range c.multipath.paths {
-			if c.multipath.abandoned[id] == nil {
+			if c.multipath.abandonment(id) == nil {
 				add(state.peer)
 			}
 		}
@@ -152,7 +152,7 @@ func resetKeyOf(index *resetTokenIndex, c *Conn) (resetSyncKey, bool) {
 	if !ok || state.peer == nil {
 		return resetSyncKey{}, false
 	}
-	return resetSyncKey{index: index, peer: state.peer, generation: state.peer.generation, abandoned: c.multipath.abandoned[0] != nil}, true
+	return resetSyncKey{index: index, peer: state.peer, generation: state.peer.generation, abandoned: c.multipath.abandonment(0) != nil}, true
 }
 
 // sameTokens reports whether a and b hold the same set of tokens, in any

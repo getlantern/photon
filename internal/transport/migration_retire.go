@@ -11,8 +11,8 @@ import (
 // IDs already used for probes. The current candidate is preserved. Queue pressure
 // leaves all state unchanged so normal output can drain and retry this operation.
 func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) error {
-	state := c.multipath.paths[id]
-	if state == nil || c.multipath.abandoned[id] != nil || !state.peer.reserved {
+	state := c.multipath.path(id)
+	if state == nil || c.multipath.abandonment(id) != nil || !state.peer.reserved {
 		return nil
 	}
 	var sequences []uint64
@@ -61,7 +61,7 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 	if !ok {
 		return errNoPathForControl
 	}
-	space := c.multipath.paths[dest].application.space
+	space := c.multipath.path(dest).application.space
 	if space.discarded {
 		return errNoPathForControl
 	}

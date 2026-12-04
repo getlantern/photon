@@ -30,7 +30,7 @@ func (e *ServerEndpoint) openFastBatch(c *Conn) {
 		return
 	}
 	state, ok := c.multipath.only()
-	if !ok || state.application == nil || state.application != c.batchPath() || c.multipath.abandoned[0] != nil {
+	if !ok || state.application == nil || state.application != c.batchPath() || c.multipath.abandonment(0) != nil {
 		return
 	}
 	app := state.application

@@ -40,8 +40,8 @@ func (c *Conn) bindPreparedPath(id uint64, local, remote netip.AddrPort) error {
 	if err != nil {
 		return err
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return errPathBinding
 	}
 	app := state.application
@@ -138,10 +138,10 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if !ok {
 		return nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	accepting := state.application == nil
 	if accepting {
-		if !c.config.Server || id == 0 || id > c.multipath.peerMax || c.multipath.abandoned[id] != nil || len(state.peer.active[state.peer.current].cid) == 0 || uint64(len(raw)) > c.config.Parameters.MaxUDPPayloadSize {
+		if !c.config.Server || id == 0 || id > c.multipath.peerMax || c.multipath.abandonment(id) != nil || len(state.peer.active[state.peer.current].cid) == 0 || uint64(len(raw)) > c.config.Parameters.MaxUDPPayloadSize {
 			return nil
 		}
 		// CID state and advertised local routing already exist. Allocate only a
@@ -185,7 +185,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
 		return err
 	}
-	if accepting && c.multipath.abandoned[id] == nil {
+	if accepting && c.multipath.abandonment(id) == nil {
 		if err := c.validateMultipathPath(id); err != nil {
 			return c.fail(err)
 		}
@@ -257,7 +257,7 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 	if err != nil || raw == nil {
 		return id, pathTuple{}, raw, err
 	}
-	return id, *c.multipath.paths[id].application.network, raw, nil
+	return id, *c.multipath.path(id).application.network, raw, nil
 }
 
 // prepareBoundPath clears a path's route block for this send pass and checks
@@ -266,7 +266,7 @@ func (c *Conn) prepareBoundPath(id uint64, state *pathCIDState) error {
 	if state.application != nil {
 		state.application.routeBlocked = false
 	}
-	if c.multipath.abandoned[id] == nil && state.application != nil && len(state.peer.active[state.peer.current].cid) > 0 && state.application.network == nil {
+	if c.multipath.abandonment(id) == nil && state.application != nil && len(state.peer.active[state.peer.current].cid) > 0 && state.application.network == nil {
 		return errPathBinding
 	}
 	return nil
@@ -275,7 +275,7 @@ func (c *Conn) prepareBoundPath(id uint64, state *pathCIDState) error {
 // nextBoundProbe builds a path's pending migration probe, if it has one,
 // before any ordinary packet, and retires stale migration reservations.
 func (c *Conn) nextBoundProbe(id uint64, state *pathCIDState, now time.Time) ([]byte, pathTuple, error) {
-	if state.application == nil || c.multipath.abandoned[id] != nil {
+	if state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil, pathTuple{}, nil
 	}
 	if state.application.localMigration != nil {

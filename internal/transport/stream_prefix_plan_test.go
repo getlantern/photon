@@ -49,7 +49,9 @@ func TestStreamPrefixPlanFundsPrefixFromAbandonedTail(t *testing.T) {
 	base := &c.spaces[applicationSpace]
 	other := &numberSpace{queue: []*sendItem{tail}, sent: sentOf(map[uint64]*sendItem{10: head, 11: tail})}
 	base.queue = base.queue[:1]
-	c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{0: {application: &pathApplication{space: base}}, 1: {application: &pathApplication{space: other}}}}
+	c.multipath = &pathCIDs{paths: map[uint64]*pathCIDState{}}
+	c.multipath.setPath(0, &pathCIDState{application: &pathApplication{space: base}})
+	c.multipath.setPath(1, &pathCIDState{application: &pathApplication{space: other}})
 	c.queuedBytes = maxSendBytes
 	beforeHead := head.bytes
 	tailCharge := tail.bytes

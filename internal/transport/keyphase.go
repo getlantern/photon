@@ -40,7 +40,7 @@ func (c *Conn) keyNumbers(pathID uint32) *keyPhaseNumbers {
 		return &c.applicationKeys.keyPhaseNumbers
 	}
 	if c.multipath != nil {
-		if s := c.multipath.paths[uint64(pathID)]; s != nil && s.application != nil {
+		if s := c.multipath.path(uint64(pathID)); s != nil && s.application != nil {
 			return &s.application.keyNumbers
 		}
 	}
@@ -369,7 +369,7 @@ func (c *Conn) updateKeysBeforeLimit(now time.Time) error {
 	// the PTO pacing above bounds the cost of not counting on it.
 	destination := c.spaces[applicationSpace].queue
 	if c.multipath != nil {
-		destination = c.multipath.paths[selected].application.space.queue
+		destination = c.multipath.path(selected).application.space.queue
 	}
 	if pingIn(destination) {
 		return nil

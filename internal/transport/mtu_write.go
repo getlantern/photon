@@ -24,7 +24,7 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 	if c.multipath == nil || c.Closing() {
 		return nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil {
 		return nil
 	}
@@ -171,7 +171,7 @@ func (c *Conn) outboundLargeStream(id uint64, size int, storage *outboundLargeSt
 	if size <= minimumQUICMTU || c.multipath == nil || c.Closing() {
 		return nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil {
 		return nil
 	}
@@ -201,7 +201,7 @@ func (c *Conn) outboundLargeDatagram(id uint64, size int, storage *outboundMTUPr
 	if size <= minimumQUICMTU || c.multipath == nil || c.Closing() {
 		return nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil {
 		return nil
 	}

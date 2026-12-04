@@ -45,7 +45,7 @@ func adoptPathZero(c *Conn, localMax, peerMax uint64, capacity int) (*pathCIDs, 
 		mtuChallenge:       c.baseMTUChallenge,
 		validation:         &c.validation, budget: &c.budget, space: &c.spaces[applicationSpace], sent: c.recovery, congestion: c.congestion, timer: &c.timer, pacer: &c.pacer,
 	}})
-	c.seedInitialPathMTU(p.paths[0].application)
+	c.seedInitialPathMTU(p.path(0).application)
 	c.baseMTUChallenge, c.baseMTUNeedsValidation = nil, false
 	return p, nil
 }

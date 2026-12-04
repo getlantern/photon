@@ -43,7 +43,7 @@ func (c *Conn) publishStatistics() {
 	r, congestion := c.recovery, c.congestion
 	if c.multipath != nil {
 		if id, ok := c.survivingPath(^uint64(0)); ok {
-			r, congestion = c.multipath.paths[id].application.sent, c.multipath.paths[id].application.congestion
+			r, congestion = c.multipath.path(id).application.sent, c.multipath.path(id).application.congestion
 		}
 	}
 	if congestion != nil {

@@ -29,8 +29,8 @@ func (c *Conn) activateNegotiatedMultipath(local, remote netip.AddrPort) (bool, 
 	if err != nil {
 		return false, err
 	}
-	p.paths[0].application.network = &tuple
-	p.paths[0].local.bindAuthenticated(tuple)
+	p.path(0).application.network = &tuple
+	p.path(0).local.bindAuthenticated(tuple)
 	c.multipath = p
 	if !c.handshakeRemote.IsValid() {
 		c.handshakeRemote = tuple.remote

@@ -49,7 +49,7 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	if c.multipath != nil && c.confirmed {
 		rtt = 0
 		for id, path := range c.multipath.paths {
-			if c.multipath.abandoned[id] != nil || path.application == nil {
+			if c.multipath.abandonment(id) != nil || path.application == nil {
 				continue
 			}
 			sample := path.application.sent.RTT

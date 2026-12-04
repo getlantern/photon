@@ -12,8 +12,8 @@ var errNoPathForControl = errors.New("quic: no path for control response")
 // amplification, congestion and pacing checks belong to the outgoing scheduler.
 func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 	usable := func(id uint64) bool {
-		s := c.multipath.paths[id]
-		return s != nil && s.application != nil && c.multipath.abandoned[id] == nil && len(s.peer.active[s.peer.current].cid) > 0
+		s := c.multipath.path(id)
+		return s != nil && s.application != nil && c.multipath.abandonment(id) == nil && len(s.peer.active[s.peer.current].cid) > 0
 	}
 	selected := preferred
 	if !usable(selected) {
@@ -33,8 +33,8 @@ func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 
 // queueFrameOnPath preserves path affinity for challenge/response frames.
 func (c *Conn) queueFrameOnPath(selected uint64, frame wire.Frame) error {
-	state := c.multipath.paths[selected]
-	if state == nil || state.application == nil || c.multipath.abandoned[selected] != nil {
+	state := c.multipath.path(selected)
+	if state == nil || state.application == nil || c.multipath.abandonment(selected) != nil {
 		return errNoPathForControl
 	}
 	frame = c.pathWireFrame(frame)
@@ -51,7 +51,7 @@ func (c *Conn) queueFrameOnPath(selected uint64, frame wire.Frame) error {
 	if size > c.availableSendBytes() {
 		return ErrSendBuffer
 	}
-	s := c.multipath.paths[selected].application.space
+	s := c.multipath.path(selected).application.space
 	s.appendQueue(&sendItem{frame: frame, bytes: size, queued: true})
 	c.countRetire(s.queue[len(s.queue)-1])
 	if frame.Type() == 0x1a || frame.Type() == 0x1b {
@@ -84,11 +84,11 @@ func (p *pathCIDs) receivePathCIDsBlocked(f wire.PathCIDsBlockedFrame) error {
 	if f.PathID > p.localMax {
 		return pathCIDViolation(f.Type(), "blocked CID path exceeds advertised maximum")
 	}
-	if p.abandoned[f.PathID] != nil {
+	if p.abandonment(f.PathID) != nil {
 		return nil
 	}
 	var next uint64
-	if s := p.paths[f.PathID]; s != nil && s.local.issued {
+	if s := p.path(f.PathID); s != nil && s.local.issued {
 		next = s.local.highest + 1
 	}
 	if f.NextSequence > next {

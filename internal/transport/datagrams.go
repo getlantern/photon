@@ -56,7 +56,7 @@ func (c *Conn) SendDatagram(data []byte) error {
 		maxPayload = c.basePacketPayloadLimit() - (1 + 20 + 4 + 16 + 1)
 		if c.multipath != nil && c.confirmed {
 			if id, ok := c.applicationEnqueuePath(); ok {
-				maxPayload = c.multipath.paths[id].application.packetPayloadLimit() - (1 + 20 + 4 + 16 + 1)
+				maxPayload = c.multipath.path(id).application.packetPayloadLimit() - (1 + 20 + 4 + 16 + 1)
 			}
 		}
 	}

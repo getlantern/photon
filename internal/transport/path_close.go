@@ -17,7 +17,7 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	if !ok {
 		return 0, nil, &TransportError{Code: 0x10, Reason: "no viable path for connection close"}
 	}
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	if err := c.prepareApplicationKeys(); err != nil {
 		return 0, nil, err
 	}
@@ -37,7 +37,7 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	if err != nil {
 		return 0, nil, err
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	peer := state.peer.active[state.peer.current]
 	first := c.greaseQUICBit(0x43)
 	if c.applicationKeys.phase {
@@ -78,7 +78,7 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 	if !ok {
 		return c.err
 	}
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	if app == nil || app.network == nil || *app.network != tuple || app.space.received == nil {
 		return c.err
 	}
