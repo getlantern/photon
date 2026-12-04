@@ -82,18 +82,60 @@ func (c *Conn) ReleaseStream(id uint64) error {
 	return c.grantStreamCredit(id&2 != 0)
 }
 
+// grantStreamCredit returns a released peer stream's credit. It is owed until
+// advertiseStreamCredit sends it.
 func (c *Conn) grantStreamCredit(uni bool) error {
+	c.streams.creditOwed[streamDirection(uni)]++
+	return c.advertiseStreamCredit(uni)
+}
+
+// advertiseStreamCredit sends the owed credit in one MAX_STREAMS frame once
+// the peer's unused credit is at most half the initial limit, as Chromium's
+// QUIC does, rather than a frame per released stream. A frame per stream cost
+// a request-response exchange an extra datagram, sent ahead of the response:
+// the request acknowledges the previous response, so it releases the previous
+// stream.
+//
+// Released streams, streams the peer opens and its STREAMS_BLOCKED frames all
+// call it, so whenever the peer's unused credit is at most half the limit,
+// nothing is owed. The peer's use is the streams it has sent on, or the limit
+// a STREAMS_BLOCKED frame says it reached, if more: a peer can open streams
+// without sending on them. Such a peer, blocked by streams it holds unused,
+// waits a round trip for its STREAMS_BLOCKED frame to bring the credit.
+func (c *Conn) advertiseStreamCredit(uni bool) error {
+	d := streamDirection(uni)
+	owed := c.streams.creditOwed[d]
+	if owed == 0 {
+		return nil
+	}
+	window := c.config.Parameters.InitialMaxStreamsBidi
+	if uni {
+		window = c.config.Parameters.InitialMaxStreamsUni
+	}
 	limit := c.streams.ids.ReceiveLimit(uni)
-	if limit < stream.MaxStreams {
-		limit++
-		if err := c.queueCredit(wire.MaxStreamsFrame{Unidirectional: uni, Maximum: limit}); err != nil {
-			return err
-		}
-		if err := c.streams.ids.UpdateReceiveLimit(uni, limit); err != nil {
-			return c.fail(err)
-		}
+	used := min(max(c.streams.ids.PeerOpened(uni), c.streams.peerBlocked[d]), limit)
+	if limit-used > window/2 {
+		return nil
+	}
+	c.streams.creditOwed[d] = 0
+	next := min(limit+owed, stream.MaxStreams)
+	if next == limit {
+		return nil
+	}
+	if err := c.queueCredit(wire.MaxStreamsFrame{Unidirectional: uni, Maximum: next}); err != nil {
+		return err
+	}
+	if err := c.streams.ids.UpdateReceiveLimit(uni, next); err != nil {
+		return c.fail(err)
 	}
 	return nil
+}
+
+func streamDirection(uni bool) int {
+	if uni {
+		return 1
+	}
+	return 0
 }
 
 // RequireStreamCreditRelease reports the immutable per-connection setting.

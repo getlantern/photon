@@ -102,15 +102,29 @@ func TestNegotiatedStreamConcurrency(t *testing.T) {
 					t.Fatalf("retained %d streams", len(c.streams.objects))
 				}
 			}
+			// Released credit is advertised once the peer has at most half the
+			// limit unused (advertiseStreamCredit): the releases advertise until
+			// the sender has just over half, and the streams it then opens
+			// advertise the rest.
 			for _, x := range transfers {
-				for i := 0; i < count; i++ {
-					if _, err := x.sender.OpenStream(x.uni); err != nil {
-						t.Fatalf("replenished %d: %v", i, err)
+				open := func(want int) {
+					t.Helper()
+					for i := 0; i < want; i++ {
+						id, err := x.sender.OpenStream(x.uni)
+						if err != nil {
+							t.Fatalf("replenished %d of %d: %v", i, want, err)
+						}
+						if _, err := x.sender.WriteStream(id, []byte{1}, true); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := x.sender.OpenStream(x.uni); !errors.Is(err, stream.ErrWouldBlock) {
+						t.Fatalf("excess replenished credit after %d: %v", want, err)
 					}
 				}
-				if _, err := x.sender.OpenStream(x.uni); !errors.Is(err, stream.ErrWouldBlock) {
-					t.Fatalf("excess replenished credit: %v", err)
-				}
+				open(count/2 + 1)
+				drivePair(t, client, server, false, false)
+				open(count/2 - 1)
 			}
 		})
 	}
