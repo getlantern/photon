@@ -137,8 +137,8 @@ func compareFastAndFull(t *testing.T, short uint64, payload int, setup func(c *C
 		// Verification would run the skipped setup for every fast packet,
 		// so the fast run wouldn't be the production fast path: turn it off
 		// here, as the full run doesn't use it anyway.
+		defer func(verify bool) { disableBatchFast, verifyBatchFast = false, verify }(verifyBatchFast)
 		disableBatchFast, verifyBatchFast = disable, false
-		defer func() { disableBatchFast, verifyBatchFast = false, true }()
 		c, peer, e := fastBatchPair(t, short, payload)
 		setup(c)
 		now := time.Unix(101, 0)
