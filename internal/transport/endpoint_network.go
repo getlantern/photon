@@ -6,23 +6,28 @@ import (
 )
 
 // bindNetworkOwner installs address-aware processing before the socket actor
-// starts. Concrete local addresses are required until packet-info support can
-// identify destinations received through wildcard sockets. This endpoint owns
-// a fixed set of sockets; output selecting an unregistered tuple is rejected.
+// starts. A wildcard address is accepted only with packet info, which binds
+// each datagram to the concrete address it reached; connections on it get
+// their owners once that address is known. This endpoint owns a fixed set of
+// sockets; output selecting an unregistered tuple is rejected.
 func (e *ServerEndpoint) bindNetworkOwner(addresses ...netip.AddrPort) error {
 	if len(addresses) == 0 {
 		return errors.New("quic: no socket addresses")
 	}
 	locals := make(map[netip.AddrPort]bool)
 	for _, address := range addresses {
-		tuple, err := canonicalPathTuple(address, address)
-		if err != nil {
+		local := canonicalPeer(address)
+		if local.Addr().IsUnspecified() && e.packetInfo && local.Port() != 0 {
+			// Packet info names each datagram's concrete destination.
+		} else if tuple, err := canonicalPathTuple(address, address); err != nil {
 			return err
+		} else {
+			local = tuple.local
 		}
-		if locals[tuple.local] {
+		if locals[local] {
 			return errors.New("quic: duplicate socket address")
 		}
-		locals[tuple.local] = true
+		locals[local] = true
 	}
 	for _, preferred := range e.config.PreferredAddresses {
 		if !locals[canonicalPeer(preferred)] {
@@ -31,12 +36,14 @@ func (e *ServerEndpoint) bindNetworkOwner(addresses ...netip.AddrPort) error {
 	}
 	local := canonicalPeer(addresses[0])
 	owners := make(map[*Conn]*networkOwner)
-	for _, c := range e.conns {
-		owner, err := newNetworkOwner(c, local, e.router.entries[c].peer)
-		if err != nil {
-			return err
+	if !local.Addr().IsUnspecified() {
+		for _, c := range e.conns {
+			owner, err := newNetworkOwner(c, local, e.router.entries[c].peer)
+			if err != nil {
+				return err
+			}
+			owners[c] = owner
 		}
-		owners[c] = owner
 	}
 	e.config.allowActiveMigration = e.config.EnableMigration
 	e.config.preferredSocketsReady = len(e.config.PreferredAddresses) > 0

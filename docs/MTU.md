@@ -1,13 +1,15 @@
 # Datagram size and fragmentation status
 
-Concrete-address Linux/macOS UDP runtimes now start discovery automatically
+Linux/macOS UDP runtimes now start discovery automatically
 after handshake confirmation, and on additional paths after validation. The
 public original-path payload limit defaults to 1280 bytes. Config.InitialPacketSize
 clips nonzero values to 1200–1452. Authenticated probe ACKs can raise the usable
 limit to the smaller of 1452 bytes and the peer's advertised limit. Public
 Config.DisablePathMTUDiscovery disables upward probes, not the configured starting
-size. Wildcard sockets use the configured size through the base packet builder,
-but lack address-aware discovery. Oversized STREAM/DATAGRAM local EMSGSIZE now
+size. Wildcard sockets learn each datagram's destination from packet info
+(IP_PKTINFO / IPV6_PKTINFO), so they get the same address-aware discovery
+(`TestWildcardSocketsUsePathEngine`); on other platforms they use the configured
+size through the base packet builder. Oversized STREAM/DATAGRAM local EMSGSIZE now
 uses the base builder's 1200-byte validation and fallback path as well. New or reset paths use
 1200. The standalone engine retains a zero-value default of 1200. Full reference
 migration-policy parity and constrained-path validation remain unfinished.
@@ -242,8 +244,8 @@ sizes on both endpoints without invoking the staging hook, and checking the
 opt-out. Admission tests cover unbound/unvalidated paths, peer caps and preserving
 an existing search. Root race tests and vet pass. These loopback checks do not
 establish behavior on actual constrained routes or complete RFC 8899 compliance.
-Remaining work includes constrained-network validation and discovery on wildcard
-and additional-platform sockets. Small-packet, DATAGRAM and unrelated write
+Remaining work includes constrained-network validation and discovery on
+additional-platform sockets. Small-packet, DATAGRAM and unrelated write
 failures still follow existing runtime failure handling.
 
 `TestUDPDiscoveryConstrainedRelay` now runs both versions through a real UDP

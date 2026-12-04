@@ -30,9 +30,12 @@ Requires Go 1.26 or newer. Cryptography uses Go's standard library and
 `golang.org/x/crypto`; no cryptographic primitives are implemented from scratch.
 
 Experimental multipath is opt-in through `Config.EnableMultipath`, following
-[RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html). Both endpoints must enable it. Bind listeners to a
-concrete IP and set the client's `Config.LocalAddr` to a concrete IP (port zero
-is allowed). `ConnectionState.SupportsMultipath` reports negotiation.
+[RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html). Both endpoints must enable it. On Linux and
+macOS listeners and clients can use wildcard addresses: packet info binds each
+datagram to the concrete address it reached, and replies leave from that
+address. Elsewhere, bind listeners to a concrete IP and set the client's
+`Config.LocalAddr` to one (port zero is allowed).
+`ConnectionState.SupportsMultipath` reports negotiation.
 `Conn.OpenPath(ctx, id, local, remote)` opens and validates additional client
 paths with IDs 1–3 in increasing initiation order; `Path.Close` abandons the path and closes its socket.
 `Conn.AbandonPath(ctx, id)` retires a path (including primary ID zero) while
@@ -59,8 +62,8 @@ shutdown; their presence does not imply that a path remains usable.
 IP changes reset RTT and congestion estimates; port-only changes retain them.
 Independent v1/v2 multipath interoperability has been exercised in both roles
 against pinned Picoquic, including selected loss cases; see [interop](interop/picoquic/README.md).
-Address-family changes, wildcard packet-info, and comparative multipath performance
-evaluation remain open.
+Migrating an existing path across address families and comparative multipath
+performance evaluation remain open.
 
 HTTP/3 now has an experimental [HTTP/3 server](http3/README.md),
 with independent QPACK, standard Go handlers, bounded request scheduling and
@@ -70,8 +73,8 @@ rejection retries. General retry policy, push, extended CONNECT
 and 0-RTT remain unfinished.
 See [HTTP/3 status](docs/HTTP3.md).
 
-Linux/macOS UDP sockets explicitly disable IP fragmentation. Concrete-address runtimes
-automatically probe UDP payload sizes up to 1452 bytes, bounded by the peer limit.
+Linux/macOS UDP sockets explicitly disable IP fragmentation. Their runtimes, on
+concrete or (through packet info) wildcard addresses, automatically probe UDP payload sizes up to 1452 bytes, bounded by the peer limit.
 `InitialPacketSize` defaults to 1280 bytes; nonzero values are clipped to
 1200–1452. `DisablePathMTUDiscovery` disables upward probes while retaining that
 original-path starting size. Migration or size failures can reset a path to 1200.
@@ -79,11 +82,12 @@ Constrained-network
 validation and broader platform support remain unfinished; see
 [datagram size status](docs/MTU.md).
 
-Concrete-address listeners also support ordinary QUIC client rebinding without
-multipath negotiation when both endpoints use nonzero CIDs. This uses RFC 9000
-frames and the same validation/recovery policy. Wildcard listeners, zero-length
-peer CIDs, and connections whose peer CID history was retired before handoff
-retain the fixed-address engine. Clients with a concrete `Config.LocalAddr` also
+Listeners also support ordinary QUIC client rebinding without multipath
+negotiation when both endpoints use nonzero CIDs. This uses RFC 9000 frames and
+the same validation/recovery policy. Wildcard listeners without packet info
+(platforms other than Linux and macOS), zero-length peer CIDs, and connections
+whose peer CID history was retired before handoff retain the fixed-address
+engine. Clients with a concrete or (with packet info) wildcard `Config.LocalAddr` also
 activate ordinary path ownership after confirmation and expose path-zero address
 snapshots without negotiating multipath. `Conn.Migrate(ctx, local)` opens a new
 concrete client socket and validates/commits primary-path migration, waiting for

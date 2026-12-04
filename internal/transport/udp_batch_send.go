@@ -53,6 +53,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	if socket == nil {
 		return 0, false
 	}
+	_, src := s.outboundRoute(first)
 	first.Conn.padFullPackets = true
 	storage := batchStorage.Get().(*batchBuffers)
 	queued := false
@@ -94,7 +95,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 			w = s.writerFor(socket)
 		}
 		if c.queuedWrites > 0 || !w.full() {
-			entry := newWriteEntry(c, storage, batch, segment, first, packets)
+			entry := newWriteEntry(c, storage, batch, segment, first, src, packets)
 			entry.jobs = jobs
 			if s.queueWrite(w, entry) {
 				queued = true
@@ -107,7 +108,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 		s.endpoint.Remove(c)
 		return len(packets), true
 	}
-	return len(packets), !s.endpoint.writeBatch(udpBatchWriter{s, socket, first.Peer}, first, batch, segment, packets, now)
+	return len(packets), !s.endpoint.writeBatch(udpBatchWriter{s, socket, first.Peer, src}, first, batch, segment, packets, now)
 }
 
 // batchBuffers hold a batch while it is built and written, pooled rather
@@ -133,21 +134,16 @@ type udpBatchWriter struct {
 	server *UDPServer
 	socket *net.UDPConn
 	peer   netip.AddrPort
+	src    packetSource
 }
 
 func (w udpBatchWriter) writeSegmented(batch []byte, segment int, marking recovery.ECNMark) error {
-	_, err := writeGSO(w.socket, batch, segment, w.peer, marking)
+	_, err := writeGSOFrom(w.socket, batch, segment, w.peer, w.src, marking)
 	return err
 }
 
 func (w udpBatchWriter) writeDatagram(datagram []byte, marking recovery.ECNMark) error {
-	var err error
-	if marking == recovery.NotECT {
-		_, err = w.socket.WriteToUDPAddrPort(datagram, w.peer)
-	} else {
-		_, err = writeECNDatagram(w.socket, datagram, w.peer, marking)
-	}
-	return err
+	return writeDatagramTo(w.socket, datagram, w.peer, w.src, marking)
 }
 
 func (w udpBatchWriter) disableSegmentation() { w.server.gso[w.socket] = false }

@@ -81,35 +81,38 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // finish promptly and must not call back into UDPServer. This is an internal
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
-	accepts                *acceptQueue
-	shards                 *serverShards // nil unless one of several owners behind a reader
-	shardIndex             int
-	resetHandoffs          chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
-	nudgeMu                sync.Mutex
-	nudged                 []*Conn          // connections writers asked to drain (Nudge)
-	nudgedSpare            []*Conn          // owner only: the array takeNudged swaps in for nudged, reused
-	nudgedSet              map[*Conn]bool   // members of nudged, so a burst of writes lists a connection once
-	nudge                  chan struct{}    // one slot: wakes the owner for nudged and abandoned
-	abandoned              []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
-	parkStopped            bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
-	parked                 parkedSet        // owner only: WaitConn commands waiting to run again
-	socketMu               sync.Mutex
-	packets                *receiveQueue
-	wakes                  stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
-	resetReturns           *resetReturnMailbox
-	returned               <-chan resetReturnResult
-	handoff                *packetHandoff // receiver owner only
-	forwarded              <-chan receivedUDP
-	routesChanged          chan struct{}
-	publicationChanged     <-chan struct{}
-	foreignWriter          *packetWriter
-	foreignWrites          <-chan *foreignWrite
-	sockets                map[netip.AddrPort]net.PacketConn
-	readers                atomic.Int32
-	watches                map[*Conn]connectionWatch
-	socket                 *net.UDPConn
-	packetConn             net.PacketConn
-	primaryAddress         netip.AddrPort
+	accepts            *acceptQueue
+	shards             *serverShards // nil unless one of several owners behind a reader
+	shardIndex         int
+	resetHandoffs      chan receivedUDP // sharded only: datagrams to check for this shard's reset tokens
+	nudgeMu            sync.Mutex
+	nudged             []*Conn          // connections writers asked to drain (Nudge)
+	nudgedSpare        []*Conn          // owner only: the array takeNudged swaps in for nudged, reused
+	nudgedSet          map[*Conn]bool   // members of nudged, so a burst of writes lists a connection once
+	nudge              chan struct{}    // one slot: wakes the owner for nudged and abandoned
+	abandoned          []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
+	parkStopped        bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
+	parked             parkedSet        // owner only: WaitConn commands waiting to run again
+	socketMu           sync.Mutex
+	packets            *receiveQueue
+	wakes              stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
+	resetReturns       *resetReturnMailbox
+	returned           <-chan resetReturnResult
+	handoff            *packetHandoff // receiver owner only
+	forwarded          <-chan receivedUDP
+	routesChanged      chan struct{}
+	publicationChanged <-chan struct{}
+	foreignWriter      *packetWriter
+	foreignWrites      <-chan *foreignWrite
+	sockets            map[netip.AddrPort]net.PacketConn
+	readers            atomic.Int32
+	watches            map[*Conn]connectionWatch
+	socket             *net.UDPConn
+	packetConn         net.PacketConn
+	primaryAddress     netip.AddrPort
+	// packetInfo is set when every wildcard socket reports each datagram's
+	// destination, so its readers learn the concrete local address.
+	packetInfo             bool
 	borrowedSocket         net.PacketConn
 	endpoint               *ServerEndpoint
 	commands               chan serverCommand
@@ -222,7 +225,8 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	if len(sockets) > 1 && !capable && !migration {
 		return nil, errors.New("quic: multiple sockets require address-aware owner")
 	}
-	for _, sock := range sockets {
+	packetInfo, wildcard := udpSupportsPacketInfo && allOOB, false
+	for i, sock := range sockets {
 		// Any socket can take larger buffers; fragmentation and ECN need
 		// ancillary I/O.
 		configureSocketBuffers(sock)
@@ -231,12 +235,30 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 				return nil, err
 			}
 			configureReceiveECN(udp)
+			if addresses[i].Addr().IsUnspecified() {
+				wildcard = true
+				v6Only, err := configureReceivePacketInfo(udp)
+				packetInfo = packetInfo && err == nil
+				if v6Only && addresses[i].Addr().Is6() {
+					if endpoint.v6Only == nil {
+						endpoint.v6Only = make(map[netip.AddrPort]bool)
+					}
+					endpoint.v6Only[canonicalPeer(addresses[i])] = true
+				}
+			}
 		}
 	}
-	if capable || (migration && !addresses[0].Addr().IsUnspecified()) {
+	packetInfo = packetInfo && wildcard
+	endpoint.packetInfo = packetInfo
+	if capable || (migration && (packetInfo || !addresses[0].Addr().IsUnspecified())) {
 		if err := endpoint.bindNetworkOwner(addresses...); err != nil {
 			return nil, err
 		}
+	}
+	// Learned addresses need the address-aware registry to route replies:
+	// without it, output names e.local, the wildcard itself.
+	if endpoint.networks == nil {
+		packetInfo, endpoint.packetInfo, endpoint.v6Only = false, false, nil
 	}
 	if len(endpoint.config.PreferredAddresses) > 0 && !endpoint.config.preferredSocketsReady {
 		return nil, errors.New("quic: preferred addresses require concrete registered sockets")
@@ -247,7 +269,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		c.config.enablePathMTUDiscovery = endpoint.config.enablePathMTUDiscovery
 		c.config.enableECN = endpoint.config.enableECN
 	}
-	s := &UDPServer{accepts: endpoint.acceptQueue(), sockets: socketMap, packetConn: socket, primaryAddress: addresses[0], endpoint: endpoint, commands: make(chan serverCommand), stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
+	s := &UDPServer{accepts: endpoint.acceptQueue(), sockets: socketMap, packetConn: socket, primaryAddress: addresses[0], packetInfo: packetInfo, endpoint: endpoint, commands: make(chan serverCommand), stop: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{})}
 	s.socket, _ = socket.(*net.UDPConn)
 	if borrowed {
 		s.borrowedSocket = socket
@@ -346,6 +368,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
 	defer batch.release()
+	learn := s.packetInfo && local.Addr().IsUnspecified()
 	for {
 		var buffer []byte
 		var pooled *readBuffer
@@ -417,6 +440,14 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			n = 0
 		}
 		marking := receivedECN(control, flags)
+		to := local
+		if learn {
+			// A wildcard socket's datagram is bound to the address it reached.
+			// One without packet info keeps the wildcard, which no path accepts.
+			if src, ok := receivedPacketSource(control); ok {
+				to = netip.AddrPortFrom(src.addr, local.Port())
+			}
+		}
 		owned, data := pooled, buffer[:n]
 		if pooled == nil {
 			// Raw reception: copy out of the scratch array.
@@ -427,7 +458,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				data = append([]byte(nil), buffer[:n]...)
 			}
 		}
-		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
+		received := receivedUDP{marking: marking, local: to, buffer: owned, data: data, peer: peer, err: err}
 		target, targetDone := packets, s.done
 		if s.shards != nil && err == nil {
 			if shard := s.shards.owner(data); shard != s {
@@ -1193,18 +1224,39 @@ func (s *UDPServer) closeSockets() {
 
 // outboundSocket is the socket out is written on.
 func (s *UDPServer) outboundSocket(out *Outbound) net.PacketConn {
+	connection, _ := s.outboundRoute(out)
+	return connection
+}
+
+// outboundRoute is the socket out is written on and the source address the
+// datagram must name: set only when a wildcard socket carries out.Local.
+func (s *UDPServer) outboundRoute(out *Outbound) (net.PacketConn, packetSource) {
 	connection := s.packetConn
 	if connection == nil {
 		connection = s.socket
 	}
 	if out.Local.IsValid() {
-		connection = s.sockets[canonicalPeer(out.Local)]
+		local := canonicalPeer(out.Local)
+		e := s.endpoint
+		if e.locals == nil || local.Addr().IsUnspecified() {
+			return s.sockets[local], packetSource{}
+		}
+		// Resolve through the live registry: a removed socket stays in
+		// s.sockets, closed, and must not shadow a wildcard that carries
+		// its address now.
+		switch socket := registeredSocket(e.locals, e.v6Only, local); {
+		case socket == local:
+			return s.sockets[local], packetSource{}
+		case socket.IsValid():
+			return s.sockets[socket], sourceAddress(local.Addr())
+		}
+		return s.sockets[local], packetSource{}
 	}
-	return connection
+	return connection, packetSource{}
 }
 
 func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
-	connection := s.outboundSocket(out)
+	connection, src := s.outboundRoute(out)
 	if connection == nil {
 		return 0, errPathBinding
 	}
@@ -1215,10 +1267,7 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if !udp {
 		if controlSocket, ok := connection.(OOBCapablePacketConn); ok {
 			return writeWithECNFallback(out, func(marking recovery.ECNMark) (int, error) {
-				if marking == recovery.NotECT {
-					return connection.WriteTo(out.Data, net.UDPAddrFromAddrPort(out.Peer))
-				}
-				return writeECNDatagram(controlSocket, out.Data, out.Peer, marking)
+				return writeDatagramFrom(controlSocket, out.Data, out.Peer, src, marking)
 			})
 		}
 		if out.ECN != recovery.NotECT {
@@ -1231,11 +1280,11 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	}
 	if out.ECN != recovery.NotECT {
 		return writeWithECNFallback(out, func(marking recovery.ECNMark) (int, error) {
-			if marking == recovery.NotECT {
-				return socket.WriteToUDPAddrPort(out.Data, out.Peer)
-			}
-			return writeECNDatagram(socket, out.Data, out.Peer, marking)
+			return writeDatagramFrom(socket, out.Data, out.Peer, src, marking)
 		})
+	}
+	if src.addr.IsValid() {
+		return writeDatagramFrom(socket, out.Data, out.Peer, src, recovery.NotECT)
 	}
 	return socket.WriteToUDPAddrPort(out.Data, out.Peer)
 }

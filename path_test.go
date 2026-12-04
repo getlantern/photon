@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/transport"
 )
 
 func TestPublicMultipath(t *testing.T) {
@@ -179,12 +181,58 @@ func TestPublicMultipathFallback(t *testing.T) {
 	if _, err := c.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr)); err == nil {
 		t.Fatal("opened unnegotiated path")
 	}
-	if _, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{EnableMultipath: true}); err == nil {
-		t.Fatal("accepted wildcard client")
+}
+
+// TestPublicWildcardMultipath dials and listens on wildcard sockets, which
+// packet info lets use multipath: both ends report the concrete loopback
+// address, and a second path opens from another socket.
+func TestPublicWildcardMultipath(t *testing.T) {
+	if !transport.SupportsPacketInfo {
+		clientTLS, serverTLS := dialTLS(t)
+		if _, err := ListenAddr("0.0.0.0:0", serverTLS, &Config{EnableMultipath: true}); err == nil {
+			t.Fatal("accepted wildcard listener without packet info")
+		}
+		if _, err := DialAddr(context.Background(), "127.0.0.1:1", clientTLS, &Config{EnableMultipath: true}); err == nil {
+			t.Fatal("accepted wildcard client without packet info")
+		}
+		return
 	}
-	if wildcard, err := ListenAddr("0.0.0.0:0", serverTLS, &Config{EnableMultipath: true}); err == nil {
-		wildcard.Close()
-		t.Fatal("accepted wildcard listener")
+	for _, version := range []Version{Version1, Version2} {
+		t.Run(fmt.Sprintf("%x", version), func(t *testing.T) {
+			clientTLS, serverTLS := dialTLS(t)
+			l, err := ListenAddr("0.0.0.0:0", serverTLS, &Config{EnableMultipath: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: l.Addr().(*net.UDPAddr).Port}
+			c, err := DialAddr(ctx, target.String(), clientTLS, &Config{Versions: []Version{version}, EnableMultipath: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.CloseWithError(0, "")
+			server, err := l.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.ConnectionState().SupportsMultipath || !server.ConnectionState().SupportsMultipath {
+				t.Fatal("multipath not negotiated")
+			}
+			if got := server.LocalAddr().String(); got != target.String() {
+				t.Fatalf("server local %s, want %s", got, target)
+			}
+			if got := c.LocalAddr().(*net.UDPAddr); !got.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+				t.Fatalf("client local %s, want 127.0.0.1", got)
+			}
+			if _, err := c.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, target); err != nil {
+				t.Fatal(err)
+			}
+			if local, _, ok := server.PathAddresses(1); !ok || local.String() != target.String() {
+				t.Fatalf("server path 1 local %v %t, want %s", local, ok, target)
+			}
+		})
 	}
 }
 

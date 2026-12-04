@@ -38,19 +38,22 @@ func gsoSupported(socket *net.UDPConn) bool {
 // datagrams of segment bytes, the last possibly shorter, every one carrying
 // marking. It sends all of data or none of it.
 func writeGSO(socket *net.UDPConn, data []byte, segment int, peer netip.AddrPort, marking recovery.ECNMark) (int, error) {
+	return writeGSOFrom(socket, data, segment, peer, packetSource{}, marking)
+}
+
+// writeGSOFrom is writeGSO leaving from src when it is set.
+func writeGSOFrom(socket *net.UDPConn, data []byte, segment int, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) (int, error) {
 	if marking > recovery.ECT0 {
 		return 0, errors.New("quic: invalid outgoing ECN marking")
 	}
-	var control [64]byte
+	var control [128]byte
 	size := unix.CmsgSpace(2)
 	header := (*unix.Cmsghdr)(unsafe.Pointer(&control[0]))
 	header.Level = unix.IPPROTO_UDP
 	header.Type = unix.UDP_SEGMENT
 	header.SetLen(unix.CmsgLen(2))
 	binary.NativeEndian.PutUint16(control[unix.CmsgLen(0):], uint16(segment))
-	if marking != recovery.NotECT {
-		size += encodeECNControl(control[size:], peer, marking)
-	}
+	size += encodeDatagramControl(control[size:], peer, src, marking)
 	n, _, err := socket.WriteMsgUDPAddrPort(data, control[:size], peer)
 	return n, err
 }

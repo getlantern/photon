@@ -36,6 +36,7 @@ type writeEntry struct {
 	data    []byte
 	segment int
 	peer    netip.AddrPort
+	src     packetSource // set when a wildcard socket must name the source
 	marking recovery.ECNMark
 
 	conn    *Conn
@@ -218,7 +219,7 @@ func (w *socketWriter) writeOnce(e *writeEntry, marking recovery.ECNMark) (int, 
 	if w.writeFn != nil {
 		err = w.writeFn(e.data, e.segment, e.peer, marking)
 	} else {
-		_, err = writeGSO(w.socket, e.data, e.segment, e.peer, marking)
+		_, err = writeGSOFrom(w.socket, e.data, e.segment, e.peer, e.src, marking)
 	}
 	if err != nil {
 		return 0, err
@@ -231,7 +232,7 @@ func (w *socketWriter) writeOnce(e *writeEntry, marking recovery.ECNMark) (int, 
 func (w *socketWriter) writeDatagrams(e *writeEntry, marking recovery.ECNMark) (int, error) {
 	written := 0
 	for start := 0; start < len(e.data); start += e.segment {
-		if err := w.writeDatagram(e.data[start:min(start+e.segment, len(e.data))], e.peer, marking); err != nil {
+		if err := w.writeDatagram(e.data[start:min(start+e.segment, len(e.data))], e.peer, e.src, marking); err != nil {
 			return written, err
 		}
 		written++
@@ -239,19 +240,19 @@ func (w *socketWriter) writeDatagrams(e *writeEntry, marking recovery.ECNMark) (
 	return written, nil
 }
 
-func (w *socketWriter) writeDatagram(datagram []byte, peer netip.AddrPort, marking recovery.ECNMark) error {
+func (w *socketWriter) writeDatagram(datagram []byte, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) error {
 	if w.writeFn != nil {
 		return w.writeFn(datagram, len(datagram), peer, marking)
 	}
-	return writeDatagramTo(w.socket, datagram, peer, marking)
+	return writeDatagramTo(w.socket, datagram, peer, src, marking)
 }
 
-func writeDatagramTo(socket *net.UDPConn, datagram []byte, peer netip.AddrPort, marking recovery.ECNMark) error {
+func writeDatagramTo(socket *net.UDPConn, datagram []byte, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) error {
 	var err error
-	if marking == recovery.NotECT {
+	if marking == recovery.NotECT && !src.addr.IsValid() {
 		_, err = socket.WriteToUDPAddrPort(datagram, peer)
 	} else {
-		_, err = writeECNDatagram(socket, datagram, peer, marking)
+		_, err = writeDatagramFrom(socket, datagram, peer, src, marking)
 	}
 	return err
 }

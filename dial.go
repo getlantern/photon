@@ -189,9 +189,13 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 		if peer.Addr().Is4() {
 			network = "udp4"
 		}
-		if cfg.EnableMultipath && (cfg.LocalAddr == nil || cfg.LocalAddr.IP.IsUnspecified() || cfg.LocalAddr.IP.To16() == nil || cfg.LocalAddr.IP.IsMulticast()) {
+		if cfg.EnableMultipath && cfg.LocalAddr != nil && (cfg.LocalAddr.IP.To16() == nil && cfg.LocalAddr.IP != nil || cfg.LocalAddr.IP.IsMulticast()) {
 			endpoint.Close()
-			return nil, errors.New("quic: multipath requires a concrete Config.LocalAddr")
+			return nil, errors.New("quic: multipath requires a unicast Config.LocalAddr")
+		}
+		if cfg.EnableMultipath && !transport.SupportsPacketInfo && (cfg.LocalAddr == nil || cfg.LocalAddr.IP == nil || cfg.LocalAddr.IP.IsUnspecified()) {
+			endpoint.Close()
+			return nil, errors.New("quic: multipath requires a concrete Config.LocalAddr on this platform")
 		}
 		socket, err := net.ListenUDP(network, cfg.LocalAddr)
 		if err != nil {

@@ -68,8 +68,8 @@ Switch. Resets during eligible locally initiated probes are also covered by an
 independent restarted-upstream fixture that disables the original socket in both
 directions. Expired, unused, retired and canceled candidates do not grant reset
 authority. Ambiguous normal-CID/reset dispatch, independent preferred-address and
-broader multipath/source-sharing combinations, and wildcard original bindings
-remain gaps.
+and broader multipath/source-sharing combinations remain gaps. Wildcard original
+bindings use packet info on Linux and macOS.
 
 Owned-socket dispatch now handles resets whose random prefix matches a different
 local connection's CID: authentication takes precedence, then a unique eligible

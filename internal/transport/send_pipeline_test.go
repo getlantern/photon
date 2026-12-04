@@ -190,7 +190,7 @@ func pipelineTestServer(e *ServerEndpoint) *UDPServer { return &UDPServer{endpoi
 func queuedBatch(t *testing.T, c *Conn, e *ServerEndpoint, now time.Time) *writeEntry {
 	t.Helper()
 	first, batch, packets := openBatch(t, e, 4, now)
-	entry := newWriteEntry(c, nil, batch, len(first.Data), first, append([]batchPacket(nil), packets...))
+	entry := newWriteEntry(c, nil, batch, len(first.Data), first, packetSource{}, append([]batchPacket(nil), packets...))
 	c.queuedWrites++
 	return entry
 }

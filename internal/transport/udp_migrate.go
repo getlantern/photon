@@ -124,17 +124,20 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 // A primary socket may also back other connections or paths. Retire it only
 // after checking all current bindings and pending migrations on this owner.
 func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.AddrPort) {
-	if !e.locals[local] || len(e.locals) <= 1 {
+	// local is the address the path used. A wildcard socket carried it when
+	// packet info named it, and that socket may carry other bindings too.
+	socket := registeredSocket(e.locals, e.v6Only, local)
+	if !socket.IsValid() || len(e.locals) <= 1 {
 		return
 	}
 	for c, owner := range e.networks {
 		if c.multipath == nil {
-			if owner.primary.local == local {
+			if e.socketCovers(socket, owner.primary.local) {
 				return
 			}
 			continue
 		}
-		if c.Closing() && c.closing.network != nil && c.closing.network.local == local {
+		if c.Closing() && c.closing.network != nil && e.socketCovers(socket, c.closing.network.local) {
 			return
 		}
 		for id, state := range c.multipath.paths {
@@ -142,13 +145,22 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.A
 				continue
 			}
 			app := state.application
-			if app.network != nil && app.network.local == local {
+			if app.network != nil && e.socketCovers(socket, app.network.local) {
 				return
 			}
-			if app.localMigrationOn(local) != nil {
-				return
+			for _, candidate := range app.localMigrations {
+				if e.socketCovers(socket, candidate.tuple.local) {
+					return
+				}
 			}
 		}
 	}
-	_ = s.removeSocketOnOwner(e, local)
+	// e.local is where a client without an owner sends: one still waiting
+	// for its first reply, or one AddClient adds later through a wildcard.
+	// Only a dedicated dial endpoint, which takes no more clients, can
+	// retire it.
+	if socket == e.local && (len(e.networks) < len(e.conns) || socket.Addr().IsUnspecified() && !e.closeWhenIdle) {
+		return
+	}
+	_ = s.removeSocketOnOwner(e, socket)
 }
