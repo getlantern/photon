@@ -87,7 +87,7 @@ func (c *Conn) keepAliveACKDelay() time.Duration {
 func (c *Conn) keepAlivePath(maxDelay time.Duration) (selected uint64, pto time.Duration, found bool) {
 	for id, state := range c.multipath.paths {
 		app := state.application
-		if app == nil || c.multipath.abandoned[id] != nil {
+		if app == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
 		if len(state.peer.active[state.peer.current].cid) == 0 || app.mtuNeedsValidation || (id != 0 && app.validation.state != PathValidated) {

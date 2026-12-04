@@ -72,7 +72,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 func (c *Conn) mayBorrow(dest uint64) bool {
 	p := c.multipath
 	state := p.paths[dest]
-	if state == nil || state.application == nil || p.abandoned[dest] != nil || len(state.peer.active[state.peer.current].cid) == 0 {
+	if state == nil || state.application == nil || p.abandonment(dest) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 		return false
 	}
 	target := state.application
@@ -81,8 +81,8 @@ func (c *Conn) mayBorrow(dest uint64) bool {
 
 // mayLend reports whether path source's queue may lend to path dest.
 func (c *Conn) mayLend(source, dest uint64) bool {
-	state := c.multipath.paths[source]
-	return source != dest && state != nil && state.application != nil && c.multipath.abandoned[source] == nil && !state.application.probePending
+	state := c.multipath.path(source)
+	return source != dest && state != nil && state.application != nil && c.multipath.abandonment(source) == nil && !state.application.probePending
 }
 
 // borrowable reports whether item, queued on another path, can be carried by
@@ -97,7 +97,7 @@ func (c *Conn) borrowable(item *sendItem, dest uint64) bool {
 	case wire.StreamFrame:
 		return true
 	case wire.DatagramFrame:
-		state := c.multipath.paths[dest]
+		state := c.multipath.path(dest)
 		peer := state.peer
 		return datagramFitsPath(f, state.application.packetPayloadLimit(), len(peer.active[peer.current].cid))
 	}

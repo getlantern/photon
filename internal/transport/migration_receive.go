@@ -44,7 +44,7 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	p := c.multipath
 	state := p.paths[packet.pathID]
 	app := state.application
-	if p.abandoned[packet.pathID] != nil || app.network == nil || *app.network == tuple || (packet.pathID != 0 && app.validation.state != PathValidated) {
+	if p.abandonment(packet.pathID) != nil || app.network == nil || *app.network == tuple || (packet.pathID != 0 && app.validation.state != PathValidated) {
 		return nil
 	}
 	if app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple != tuple {

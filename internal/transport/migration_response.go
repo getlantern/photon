@@ -8,8 +8,8 @@ import (
 // receiveMigrationResponse runs only after authentication. A token validates
 // the tuple on which its challenge was sent, not the response's arrival tuple.
 func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame, now time.Time) error {
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil
 	}
 	app := state.application

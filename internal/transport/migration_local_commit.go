@@ -12,8 +12,8 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 	if c.config.Server || !c.confirmed || c.multipath == nil {
 		return errMigrationState
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return errMigrationState
 	}
 	app := state.application

@@ -8,8 +8,8 @@ import (
 )
 
 func (c *Conn) armPathRecovery(id uint64, now time.Time) {
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || state.application.routeBlocked || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 		return
 	}
 	peer := state.peer.active[state.peer.current]
@@ -25,7 +25,7 @@ func (c *Conn) multipathRecoveryDeadline() time.Time {
 		return at
 	}
 	for id, state := range c.multipath.paths {
-		if state.application == nil || state.application.routeBlocked || c.multipath.abandoned[id] != nil {
+		if state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 			continue
 		}
 		app := state.application
@@ -50,7 +50,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 	}
 	maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	for id, state := range c.multipath.paths {
-		if state.application == nil || state.application.routeBlocked || c.multipath.abandoned[id] != nil {
+		if state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 			continue
 		}
 		app := state.application
@@ -87,7 +87,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 }
 
 func (c *Conn) queuePathProbe(id uint64) error {
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	app := state.application
 	if app.hasPathResponse() {
 		return nil

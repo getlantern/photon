@@ -53,7 +53,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			if app != nil && app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple.local == local {
 				app.migration.candidate = nil
 			}
-			if c.multipath.abandoned[id] == nil && app != nil && app.network != nil && app.network.local == local {
+			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && app.network.local == local {
 				affected = append(affected, id)
 			}
 		}

@@ -16,8 +16,8 @@ func (c *Conn) validateMultipathPath(id uint64) error {
 	if c.multipath == nil || !c.confirmed {
 		return ErrHandshakeUnconfirmed
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return errNoPathForControl
 	}
 	app := state.application
@@ -39,7 +39,7 @@ func (c *Conn) queueChallengeOnPath(id uint64) error {
 	if _, err := rand.Read(token[:]); err != nil {
 		return err
 	}
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	if app.mtuNeedsValidation {
 		app.mtuChallenge = &wire.PathChallengeFrame{Data: token}
 	} else if err := c.queueFrameOnPath(id, wire.PathChallengeFrame{Data: token}); err != nil {
@@ -52,7 +52,7 @@ func (c *Conn) queueChallengeOnPath(id uint64) error {
 }
 
 func (c *Conn) retireChallengesOnPath(id uint64) {
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	app.mtuChallenge = nil
 	for _, item := range app.space.queue {
 		if _, ok := item.frame.(wire.PathChallengeFrame); ok && !item.acked {
@@ -63,8 +63,8 @@ func (c *Conn) retireChallengesOnPath(id uint64) {
 }
 
 func (c *Conn) expireValidationOnPath(id uint64, now time.Time) error {
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil
 	}
 	v := state.application.validation
@@ -86,8 +86,8 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 	if err := c.expireValidationOnPath(id, now); err != nil {
 		return err
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil
 	}
 	app := state.application

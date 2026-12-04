@@ -73,7 +73,7 @@ func pathCIDViolation(typ uint64, reason string) error {
 
 // prepare returns new, uncommitted state so invalid frames cannot consume slots.
 func (p *pathCIDs) prepare(id uint64) (*pathCIDState, error) {
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return nil, errPathAbandoned
 	}
 	if s := p.paths[id]; s != nil {
@@ -110,7 +110,7 @@ func (p *pathCIDs) receiveNew(frame wire.Frame) ([]wire.PathRetireConnectionIDFr
 	if len(f.ConnectionID) < 1 || len(f.ConnectionID) > 20 || f.Sequence > wire.MaxVarint || f.RetirePriorTo > f.Sequence {
 		return nil, &TransportError{Code: 7, FrameType: typ, Reason: "invalid connection ID frame"}
 	}
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return nil, nil
 	}
 	binding := pathCIDBinding{id, f.Sequence}
@@ -163,7 +163,7 @@ func (p *pathCIDs) issue(id uint64) ([]wire.PathNewConnectionIDFrame, error) {
 }
 
 func (p *pathCIDs) markSent(id, sequence uint64) {
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return
 	}
 	if s := p.paths[id]; s != nil {
@@ -185,7 +185,7 @@ func (p *pathCIDs) receiveRetire(frame wire.Frame, packetDCID []byte) (bool, err
 	if id > p.localMax {
 		return false, pathCIDViolation(frame.Type(), "retirement path exceeds advertised maximum")
 	}
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return false, nil
 	}
 	s := p.paths[id]
@@ -234,6 +234,28 @@ func (p *pathCIDs) only() (*pathCIDState, bool) {
 // verifyPathZero makes only() check its cached path zero against the map;
 // tests set it, so a write that bypasses setPath or deletePath fails loudly.
 var verifyPathZero bool
+
+// path returns id's path, or nil. Path zero, the only path of most
+// connections, comes from its cached pointer rather than the map: a packet
+// looks paths up dozens of times.
+func (p *pathCIDs) path(id uint64) *pathCIDState {
+	if id == 0 {
+		if verifyPathZero && p.zero != p.paths[0] {
+			panic("quic: paths written without setPath or deletePath")
+		}
+		return p.zero
+	}
+	return p.paths[id]
+}
+
+// abandonment returns id's abandonment, or nil. Most connections never
+// abandon a path, and an empty map is checked without a lookup.
+func (p *pathCIDs) abandonment(id uint64) *pathAbandonment {
+	if len(p.abandoned) == 0 {
+		return nil
+	}
+	return p.abandoned[id]
+}
 
 func (p *pathCIDs) setPath(id uint64, s *pathCIDState) {
 	p.paths[id] = s

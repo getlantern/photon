@@ -10,12 +10,12 @@ import (
 // Validation and credit are still enforced when its queued packets are sent.
 func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 	if state, ok := c.multipath.only(); ok {
-		return 0, exclude != 0 && state.application != nil && c.multipath.abandoned[0] == nil && len(state.peer.active[state.peer.current].cid) != 0
+		return 0, exclude != 0 && state.application != nil && c.multipath.abandonment(0) == nil && len(state.peer.active[state.peer.current].cid) != 0
 	}
 	var selected uint64
 	found := false
 	for id, state := range c.multipath.paths {
-		if id == exclude || state.application == nil || c.multipath.abandoned[id] != nil || len(state.peer.active[state.peer.current].cid) == 0 {
+		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			continue
 		}
 		if !found || id < selected {
@@ -29,7 +29,7 @@ func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 // logical items once. Path-affine probes and obsolete CID advertisements are
 // discarded; queued application data keeps its existing memory charge.
 func (c *Conn) evacuatePath(id uint64) error {
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil {
 		return nil
 	}
@@ -43,22 +43,22 @@ func (c *Conn) evacuatePath(id uint64) error {
 
 // evacuatePathTo requires live source/destination contexts, selected by the owner.
 func (c *Conn) evacuatePathTo(id, dest uint64) {
-	app := c.multipath.paths[id].application
+	app := c.multipath.path(id).application
 	app.migration = nil
 	app.localMigration = nil
 	app.migrationResponse = nil
 	app.timer.DiscardKeys()
 	app.probePending = false
 	app.pacingAt = time.Time{}
-	destination := c.multipath.paths[dest].application.space
+	destination := c.multipath.path(dest).application.space
 	discard := func(item *sendItem) bool {
 		switch f := item.frame.(type) {
 		case wire.PathChallengeFrame, wire.PathResponseFrame:
 			return true
 		case wire.NewConnectionIDFrame:
-			return c.multipath.abandoned[0] != nil
+			return c.multipath.abandonment(0) != nil
 		case wire.PathNewConnectionIDFrame:
-			return c.multipath.abandoned[f.PathID] != nil
+			return c.multipath.abandonment(f.PathID) != nil
 		}
 		return false
 	}
@@ -93,7 +93,7 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 }
 
 func (c *Conn) abandonFailedPath(id uint64) error {
-	if c.multipath.abandoned[id] != nil {
+	if c.multipath.abandonment(id) != nil {
 		return nil
 	}
 	dest, ok := c.survivingPath(id)
@@ -122,7 +122,7 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 		return ErrHandshakeUnconfirmed
 	}
 	for id, state := range c.multipath.paths {
-		if state.application == nil || c.multipath.abandoned[id] != nil {
+		if state.application == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
 		if state.application.migration != nil {
@@ -138,7 +138,7 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 		}
 	}
 	for id := range c.multipath.paths {
-		if c.multipath.abandoned[id] != nil {
+		if c.multipath.abandonment(id) != nil {
 			if err := c.evacuatePath(id); err != nil {
 				return c.fail(err)
 			}
@@ -162,7 +162,7 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 		return at
 	}
 	for id, state := range c.multipath.paths {
-		if a := c.multipath.abandoned[id]; a != nil {
+		if a := c.multipath.abandonment(id); a != nil {
 			if a.sent && a.received {
 				add(a.retainUntil)
 			}

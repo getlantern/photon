@@ -38,7 +38,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				return err
 			}
 		case wire.NewConnectionIDFrame, wire.PathNewConnectionIDFrame:
-			if receivedPacketNumber(c.multipath.paths[decoded.pathID].application.candidateCIDControls, decoded.number) {
+			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
 				continue
 			}
 			retire, err := c.multipath.receiveNew(f)
@@ -55,11 +55,11 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 					return c.fail(err)
 				}
 			}
-			if zero := c.multipath.paths[0]; zero != nil && c.multipath.abandoned[0] == nil {
+			if zero := c.multipath.path(0); zero != nil && c.multipath.abandonment(0) == nil {
 				c.peerCID = clone(zero.peer.active[zero.peer.current].cid)
 			}
 		case wire.RetireConnectionIDFrame, wire.PathRetireConnectionIDFrame:
-			if receivedPacketNumber(c.multipath.paths[decoded.pathID].application.candidateCIDControls, decoded.number) {
+			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
 				continue
 			}
 			changed, err := c.multipath.receiveRetire(f, decoded.destinationCID)
@@ -82,10 +82,10 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				}
 			}
 		case wire.PathChallengeFrame:
-			if challengesHandled || receivedPacketNumber(c.multipath.paths[decoded.pathID].application.candidateChallenges, decoded.number) {
+			if challengesHandled || receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateChallenges, decoded.number) {
 				continue
 			}
-			if c.multipath.abandoned[decoded.pathID] == nil {
+			if c.multipath.abandonment(decoded.pathID) == nil {
 				if err := c.queuePathResponse(decoded.pathID, wire.PathResponseFrame{Data: f.Data}); err != nil {
 					return c.fail(err)
 				}
@@ -100,7 +100,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 		case wire.PathAbandonFrame:
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			pto := c.retentionPTO(true, maxDelay)
-			if state := c.multipath.paths[f.PathID]; state != nil && state.application != nil {
+			if state := c.multipath.path(f.PathID); state != nil && state.application != nil {
 				pto = state.application.sent.RTT.PTO(true, true, maxDelay, 0)
 			}
 			if err := c.multipath.validateAbandon(f, now, pto); err != nil {
@@ -165,7 +165,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			}
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			exponent := uint8(c.peerParams.AckDelayExponent)
-			state := c.multipath.paths[acknowledgedPath]
+			state := c.multipath.path(acknowledgedPath)
 			limited := true
 			if state != nil && state.application != nil {
 				app := state.application

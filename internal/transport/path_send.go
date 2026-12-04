@@ -35,8 +35,8 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if c.multipath == nil || !c.confirmed {
 		return nil, ErrHandshakeUnconfirmed
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil, errNoPathForControl
 	}
 	peer, ok := state.peer.active[state.peer.current]
@@ -94,7 +94,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	mtuSize, confirmProbe := 0, false
 	var f wire.Frame
 	var item *sendItem
-	ackState := c.multipath.paths[ackPath]
+	ackState := c.multipath.path(ackPath)
 	if ackState == nil || ackState.application == nil {
 		return nil, errNoPathForControl
 	}

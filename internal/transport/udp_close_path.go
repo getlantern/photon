@@ -43,7 +43,7 @@ func (s *UDPServer) closeOpenedPathOnOwner(e *ServerEndpoint, c *Conn, id uint64
 		if state.application == nil || state.application.network == nil || state.application.network.local != local {
 			return errPathBinding
 		}
-	} else if p.abandoned[id] == nil {
+	} else if p.abandonment(id) == nil {
 		return errPathInitiation
 	}
 	s.socketMu.Lock()

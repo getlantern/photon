@@ -45,7 +45,7 @@ func (c *Conn) CancelWriteAt(id, code, reliable uint64) error {
 		if !ok {
 			return c.fail(&TransportError{Code: 0x10, Reason: "no viable path for partial reset"})
 		}
-		destination = c.multipath.paths[path].application.space
+		destination = c.multipath.path(path).application.space
 	}
 	if destination.discarded {
 		return stream.ErrSendClosed

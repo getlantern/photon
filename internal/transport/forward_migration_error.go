@@ -21,7 +21,7 @@ func (c *Conn) outboundMigration(id uint64, tuple pathTuple, route *handoffRoute
 	if c.multipath == nil || c.Closing() {
 		return nil
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil {
 		return nil
 	}
@@ -46,7 +46,7 @@ func (e *ServerEndpoint) rejectForeignMigration(out *Outbound, result foreignWri
 	if probe.candidate.committed || c.multipath == nil {
 		return false
 	}
-	state := c.multipath.paths[probe.pathID]
+	state := c.multipath.path(probe.pathID)
 	current := state != nil && state.application == probe.app && probe.app.sent == probe.sent
 	if current && result.n == 0 {
 		if !probe.sent.RejectMigrationProbe(probe.number) {

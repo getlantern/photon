@@ -260,7 +260,7 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 	} // Worst-case 0-RTT header and STREAM encodings.
 	if c.multipath != nil && c.confirmed {
 		if id, ok := c.applicationEnqueuePath(); ok {
-			payloadLimit = c.multipath.paths[id].application.streamPayloadLimit()
+			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
 		}
 	}
 	reserve := 0

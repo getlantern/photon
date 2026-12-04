@@ -19,7 +19,7 @@ func (c *Conn) initiateMultipathPath(id uint64, local, remote netip.AddrPort) er
 		return ErrHandshakeUnconfirmed
 	}
 	p := c.multipath
-	if c.config.Server || id <= p.highestInitiated || id > p.localMax || id > p.peerMax || p.abandoned[id] != nil {
+	if c.config.Server || id <= p.highestInitiated || id > p.localMax || id > p.peerMax || p.abandonment(id) != nil {
 		return errPathInitiation
 	}
 	tuple, err := canonicalPathTuple(local, remote)

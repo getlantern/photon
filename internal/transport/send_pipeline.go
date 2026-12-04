@@ -59,7 +59,7 @@ func (c *Conn) probesHeld() bool { return c.queuedWrites > 0 }
 // may send a probe.
 func (c *Conn) migrationProbeDue() bool {
 	for id, state := range c.multipath.paths {
-		if app := state.application; app != nil && c.multipath.abandoned[id] == nil && app.migrating() {
+		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && app.migrating() {
 			return true
 		}
 	}

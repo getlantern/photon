@@ -57,8 +57,8 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	if c.config.Server || !c.confirmed || c.peerParams == nil || c.multipath == nil {
 		return nil, errPathInitiation
 	}
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil, errPathInitiation
 	}
 	app := state.application
@@ -108,7 +108,7 @@ func (c *Conn) cancelLocalMigration(id uint64, candidate *migrationCandidate) er
 	if c.multipath == nil {
 		return errPathInitiation
 	}
-	state := c.multipath.paths[id]
+	state := c.multipath.path(id)
 	if state == nil || state.application == nil || candidate == nil || state.application.localMigration != candidate {
 		return errMigrationState
 	}

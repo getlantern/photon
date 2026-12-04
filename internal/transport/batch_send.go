@@ -101,7 +101,7 @@ func (c *Conn) batchPath() *pathApplication {
 	if c.multipath == nil || !c.multipath.baseOnly {
 		return nil
 	}
-	state := c.multipath.paths[0]
+	state := c.multipath.path(0)
 	if state == nil || state.application == nil {
 		return nil
 	}

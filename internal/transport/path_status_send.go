@@ -18,7 +18,7 @@ func (c *Conn) setPathBackup(id uint64, backup bool) error {
 		return ErrHandshakeUnconfirmed
 	}
 	state := p.paths[id]
-	if id > p.peerMax || state == nil || state.application == nil || p.abandoned[id] != nil {
+	if id > p.peerMax || state == nil || state.application == nil || p.abandonment(id) != nil {
 		return errPathInitiation
 	}
 	if state.localStatusKnown && state.localBackup == backup {

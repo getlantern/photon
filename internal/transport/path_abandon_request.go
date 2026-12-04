@@ -17,7 +17,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 	if p == nil || !c.confirmed {
 		return ErrHandshakeUnconfirmed
 	}
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return nil
 	}
 	source := p.paths[id]
@@ -31,7 +31,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 	found := false
 	for candidate, state := range p.paths {
 		app := state.application
-		if candidate == id || p.abandoned[candidate] != nil || app == nil || app.network == nil || len(state.peer.active[state.peer.current].cid) == 0 {
+		if candidate == id || p.abandonment(candidate) != nil || app == nil || app.network == nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			continue
 		}
 		// Confirmation establishes the primary path. Additional paths require

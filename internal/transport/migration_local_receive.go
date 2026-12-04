@@ -26,17 +26,17 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 	if !ok {
 		return nil
 	}
-	if selected := c.multipath.paths[id].application; selected == nil || selected.localMigration == nil || selected.localMigration.tuple.remote != tuple.remote {
+	if selected := c.multipath.path(id).application; selected == nil || selected.localMigration == nil || selected.localMigration.tuple.remote != tuple.remote {
 		return nil
 	}
 	authenticated, err := c.authenticateMultipathPacket(raw, now)
 	if err != nil || authenticated == nil {
 		return err
 	}
-	state := c.multipath.paths[authenticated.packet.pathID]
+	state := c.multipath.path(authenticated.packet.pathID)
 	app := state.application
 	candidate := app.localMigration
-	if c.multipath.abandoned[authenticated.packet.pathID] != nil || candidate == nil || candidate.tuple.remote != tuple.remote || candidate.expire(now) {
+	if c.multipath.abandonment(authenticated.packet.pathID) != nil || candidate == nil || candidate.tuple.remote != tuple.remote || candidate.expire(now) {
 		return nil
 	}
 	if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {

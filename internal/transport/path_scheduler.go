@@ -30,7 +30,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 		// Base mode owns exactly path zero: no path sorting, backup selection or
 		// cross-path queue search is needed. Packet construction retains all gates.
 		state := p.paths[0]
-		if state == nil || state.application == nil || p.abandoned[0] != nil || len(state.peer.active[state.peer.current].cid) == 0 {
+		if state == nil || state.application == nil || p.abandonment(0) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			return 0, nil, nil
 		}
 		packet, err := c.nextPacketOnPath(0, now)
@@ -47,7 +47,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	slices.Sort(ids)
 	usable := func(id uint64) bool {
 		state := p.paths[id]
-		return p.abandoned[id] == nil && len(state.peer.active[state.peer.current].cid) > 0
+		return p.abandonment(id) == nil && len(state.peer.active[state.peer.current].cid) > 0
 	}
 	// Service pending responses on their receive path before unrelated ACKs.
 	// Blocked responses retain all send gates and do not stop other paths.

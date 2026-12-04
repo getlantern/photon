@@ -6,8 +6,8 @@ import "github.com/getlantern/photon/internal/wire"
 // changes retain recovery estimates; IP changes reset the network recovery
 // context under RFC 9000 section 9.4. Local-address changes use commitLocalMigration.
 func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bool, error) {
-	state := c.multipath.paths[id]
-	if state == nil || state.application == nil || c.multipath.abandoned[id] != nil {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return false, errMigrationState
 	}
 	app := state.application

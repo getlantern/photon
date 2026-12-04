@@ -56,7 +56,7 @@ func newPathApplication(algorithm recovery.Algorithm) *pathApplication {
 // network path, never merely because a CID or status frame arrived. The owner
 // must enforce client-only initiation and perform network address validation.
 func (p *pathCIDs) application(id uint64) (*pathApplication, error) {
-	if p.abandoned[id] != nil {
+	if p.abandonment(id) != nil {
 		return nil, errPathAbandoned
 	}
 	s := p.paths[id]
@@ -115,7 +115,7 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 	}
 	s := p.paths[id]
 	if s == nil || s.application == nil {
-		if p.abandoned[id] != nil {
+		if p.abandonment(id) != nil {
 			return recovery.Events{}, nil
 		}
 		return recovery.Events{}, pathCIDViolation(frame.Type(), "ACK for path without sent packets")
@@ -169,7 +169,7 @@ func (c *Conn) noteMultipathSendIdle() {
 		return
 	}
 	for id, state := range c.multipath.paths {
-		if app := state.application; app != nil && c.multipath.abandoned[id] == nil && app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(id) {
+		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(id) {
 			app.sent.MarkAppLimited()
 		}
 	}
@@ -183,7 +183,7 @@ func (c *Conn) noteMultipathSendIdle() {
 // an owed ACK or the path's own queue, don't count: they pass within a send
 // pass and don't leave the window unused.
 func (c *Conn) pathHasData(id uint64) bool {
-	own := c.multipath.paths[id].application
+	own := c.multipath.path(id).application
 	if own == nil {
 		return false
 	}
