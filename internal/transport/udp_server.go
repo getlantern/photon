@@ -72,6 +72,10 @@ type receivedUDP struct {
 	data          []byte
 	peer          netip.AddrPort
 	err           error
+	// at is when the reader took the datagram from the socket, the time the
+	// owner handles it at: as quic-go's receive time, it leaves out the wait
+	// in the owner's queue, and a batch of reads shares one clock read.
+	at time.Time
 }
 
 var errOperationWouldBlock = errors.New("quic: runtime operation would block")
@@ -427,7 +431,11 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				data = append([]byte(nil), buffer[:n]...)
 			}
 		}
-		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err}
+		at := time.Now()
+		if batched {
+			at = batch.receivedAt()
+		}
+		received := receivedUDP{marking: marking, local: local, buffer: owned, data: data, peer: peer, err: err, at: at}
 		target, targetDone := packets, s.done
 		if s.shards != nil && err == nil {
 			if shard := s.shards.owner(data); shard != s {
@@ -936,7 +944,11 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		return true
 	}
 	before, admitted := s.endpoint.authenticatedDatagrams, len(s.endpoint.conns)
-	conn, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
+	now := p.at
+	if now.IsZero() {
+		now = time.Now()
+	}
+	conn, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, now, p.marking)
 	// The endpoint returns the connection a datagram routed to whether or not
 	// it authenticated. Only progress counts: an authenticated packet, a
 	// stateless reset, or a newly admitted connection.

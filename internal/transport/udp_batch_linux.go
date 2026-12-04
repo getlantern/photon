@@ -37,8 +37,9 @@ type batchReader struct {
 	names [receiveBatch]unix.RawSockaddrInet6
 	oobs  [receiveBatch][128]byte
 	bufs  [receiveBatch]*readBuffer
-	count int // datagrams the last call returned
-	next  int // the next of them to hand out
+	count int       // datagrams the last call returned
+	next  int       // the next of them to hand out
+	at    time.Time // when the last call returned: its datagrams' receive time
 	// recv is b.recvmmsg as a method value, made once: a closure passed to
 	// RawConn.Read per call would allocate for every datagram.
 	recv    func(fd uintptr) bool
@@ -135,13 +136,16 @@ func (b *batchReader) fill() error {
 		}
 		return &net.OpError{Op: "read", Net: "udp", Err: callErr}
 	}
-	b.count, b.next = count, 0
+	b.count, b.next, b.at = count, 0, time.Now()
 	return nil
 }
 
 // pending reports datagrams the last call returned that aren't handed out
 // yet.
 func (b *batchReader) pending() bool { return b.next < b.count }
+
+// receivedAt is when the datagram read last was taken from the socket.
+func (b *batchReader) receivedAt() time.Time { return b.at }
 
 // release returns the buffers the reader still holds. A nil reader holds
 // none.
