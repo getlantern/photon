@@ -22,36 +22,40 @@ type packetSource struct {
 }
 
 // configureReceivePacketInfo asks a wildcard socket to report each datagram's
-// destination address, and reports whether an IPv6 socket is IPv6-only. It
-// fails only if neither family accepts the option.
+// destination address, and reports whether an IPv6 socket is IPv6-only. An
+// IPv6 socket needs only IPV6_RECVPKTINFO: Linux and macOS report a
+// dual-stack socket's IPv4 datagrams through it as v4-mapped addresses
+// (TestWildcardSocketsUsePathEngine's dual-stack case). Any failure means the
+// socket can't learn every datagram's destination.
 func configureReceivePacketInfo(socket socketController) (v6Only bool, err error) {
 	raw, err := socket.SyscallConn()
 	if err != nil {
 		return false, err
 	}
-	var v4, v6 error = unix.EINVAL, unix.EINVAL
+	var setErr error
 	if err := raw.Control(func(fd uintptr) {
 		address, err := unix.Getsockname(int(fd))
 		if err != nil {
-			v4 = err
+			setErr = err
 			return
 		}
 		switch address.(type) {
 		case *unix.SockaddrInet4:
-			v4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, udpReceivePacketInfo4, 1)
+			setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, udpReceivePacketInfo4, 1)
 		case *unix.SockaddrInet6:
-			v6 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
-			only6, err := unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
-			v6Only = err != nil || only6 != 0
-			if !v6Only {
-				v4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, udpReceivePacketInfo4, 1)
+			if setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1); setErr != nil {
+				return
 			}
+			only6, err := unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
+			setErr, v6Only = err, only6 != 0
+		default:
+			setErr = unix.EAFNOSUPPORT
 		}
 	}); err != nil {
 		return false, err
 	}
-	if v4 != nil && v6 != nil {
-		return false, v4
+	if setErr != nil {
+		return false, setErr
 	}
 	return v6Only, nil
 }
