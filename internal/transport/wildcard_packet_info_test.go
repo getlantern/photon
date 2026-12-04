@@ -295,3 +295,51 @@ func TestWildcardMigrationClosesUnusedSocket(t *testing.T) {
 		t.Fatal("unused wildcard socket still open")
 	}
 }
+
+// TestWildcardPendingDialSurvivesOtherSocket removes another socket while a
+// client dialed through a wildcard socket still waits for its first reply,
+// and so has no network owner. Its own socket is fine, so it must survive.
+func TestWildcardPendingDialSurvivesOtherSocket(t *testing.T) {
+	if !udpSupportsPacketInfo {
+		t.Skip("packet info unsupported")
+	}
+	silent, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { silent.Close() })
+	client, _ := testPair(t, wire.Version1, streamParameters())
+	client.config.EnableMigration = true
+	ce, err := NewClientEndpoint(client, silent.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr, err := NewUDPServer(listenWildcard(t, "udp4"), ce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cr.Close() })
+	other, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cr.addSocket(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		if e.networks[client] != nil {
+			return fmt.Errorf("owner bound before any reply")
+		}
+		if err := cr.removeSocketOnOwner(e, canonicalPeer(other.LocalAddr().(*net.UDPAddr).AddrPort())); err != nil {
+			return err
+		}
+		if _, ok := e.router.entries[client]; !ok || client.Err() != nil {
+			return fmt.Errorf("pending dial failed with another socket: routed=%t err=%v", ok, client.Err())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -18,8 +18,13 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 	for _, c := range append([]*Conn(nil), e.conns...) {
 		owner := e.networks[c]
 		if owner == nil {
-			c.fail(cause)
-			e.Remove(c)
+			// Without address-aware ownership every connection uses the one
+			// socket. With it, only a client dialed through a wildcard socket
+			// lacks an owner, until its first reply, and it sends on e.local.
+			if e.networks == nil || local == e.local {
+				c.fail(cause)
+				e.Remove(c)
+			}
 			continue
 		}
 		if c.multipath == nil {
