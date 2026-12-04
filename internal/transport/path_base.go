@@ -22,8 +22,8 @@ func (c *Conn) activateBasePath(local, remote netip.AddrPort) error {
 		return err
 	}
 	p.baseOnly = true
-	p.paths[0].application.network = &tuple
-	p.paths[0].local.bindAuthenticated(tuple)
+	p.path(0).application.network = &tuple
+	p.path(0).local.bindAuthenticated(tuple)
 	c.multipath = p
 	if !c.handshakeRemote.IsValid() {
 		c.handshakeRemote = tuple.remote

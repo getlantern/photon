@@ -38,7 +38,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if p == nil || c.config.Server || id <= p.highestInitiated || id > 3 || id > p.localMax || id > p.peerMax || p.abandonment(id) != nil {
 			return true, errPathInitiation
 		}
-		state := p.paths[id]
+		state := p.path(id)
 		if state == nil {
 			return false, nil
 		}
@@ -94,7 +94,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if p == nil || p.abandonment(id) != nil {
 			return true, errors.New("quic: path abandoned during validation")
 		}
-		state := p.paths[id]
+		state := p.path(id)
 		if state == nil || state.application == nil {
 			return true, errPathInitiation
 		}

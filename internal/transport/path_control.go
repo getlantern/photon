@@ -88,7 +88,7 @@ func (p *pathCIDs) receivePathCIDsBlocked(f wire.PathCIDsBlockedFrame) error {
 		return nil
 	}
 	var next uint64
-	if s := p.paths[f.PathID]; s != nil && s.local.issued {
+	if s := p.path(f.PathID); s != nil && s.local.issued {
 		next = s.local.highest + 1
 	}
 	if f.NextSequence > next {

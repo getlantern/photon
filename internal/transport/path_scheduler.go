@@ -29,7 +29,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	if p.baseOnly {
 		// Base mode owns exactly path zero: no path sorting, backup selection or
 		// cross-path queue search is needed. Packet construction retains all gates.
-		state := p.paths[0]
+		state := p.path(0)
 		if state == nil || state.application == nil || p.abandonment(0) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 			return 0, nil, nil
 		}
@@ -46,13 +46,13 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	}
 	slices.Sort(ids)
 	usable := func(id uint64) bool {
-		state := p.paths[id]
+		state := p.path(id)
 		return p.abandonment(id) == nil && len(state.peer.active[state.peer.current].cid) > 0
 	}
 	// Service pending responses on their receive path before unrelated ACKs.
 	// Blocked responses retain all send gates and do not stop other paths.
 	for _, id := range ids {
-		if !usable(id) || !p.paths[id].application.hasPathResponse() {
+		if !usable(id) || !p.path(id).application.hasPathResponse() {
 			continue
 		}
 		b, err := c.nextPacketOnPathMode(id, id, now, false)
@@ -65,8 +65,8 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	}
 	// Retained abandoned receive spaces remain eligible ACK sources.
 	for _, source := range ids {
-		p.paths[source].application.space.expireACKDelay(now)
-		if !p.paths[source].application.space.ackPending {
+		p.path(source).application.space.expireACKDelay(now)
+		if !p.path(source).application.space.ackPending {
 			continue
 		}
 		if usable(source) {
@@ -98,7 +98,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
 			id := ids[(start+offset)%len(ids)]
-			if !usable(id) || p.paths[id].backup != backup {
+			if !usable(id) || p.path(id).backup != backup {
 				continue
 			}
 			b, err := c.nextPacketOnPathMode(id, id, now, false)
@@ -120,7 +120,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
 			id := ids[(start+offset)%len(ids)]
-			if !usable(id) || p.paths[id].backup != backup || p.paths[id].application.mtu == nil {
+			if !usable(id) || p.path(id).backup != backup || p.path(id).application.mtu == nil {
 				continue
 			}
 			b, err := c.nextPacketOnPathMode(id, id, now, true)

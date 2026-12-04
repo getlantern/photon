@@ -20,7 +20,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 	if p.abandonment(id) != nil {
 		return nil
 	}
-	source := p.paths[id]
+	source := p.path(id)
 	if id > p.localMax || id > p.peerMax || source == nil || source.application == nil {
 		return errors.New("quic: unknown active path")
 	}

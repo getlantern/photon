@@ -59,7 +59,7 @@ func (c *Conn) advertisePathCIDs(id uint64) error {
 	staged.used = state.local.used
 	*state.local = staged
 	p.setPath(id, state)
-	s := p.paths[dest].application.space
+	s := p.path(dest).application.space
 	s.appendQueue(items...)
 	c.queuedBytes += total
 	return nil

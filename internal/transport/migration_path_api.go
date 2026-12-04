@@ -115,7 +115,7 @@ func (p *MigrationPath) available(e *ServerEndpoint) error {
 		return ErrPathClosed
 	}
 	if candidate := p.candidate; candidate != nil && !candidate.committed {
-		state := p.conn.multipath.paths[0]
+		state := p.conn.multipath.path(0)
 		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || state.application.localMigration != candidate {
 			return errMigrationState
 		}
@@ -181,7 +181,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		}
 		// A canceled attempt can retain its slot until reliable CID retirement
 		// fits in the send queue. Let normal output finish that cleanup first.
-		if old := p.conn.multipath.paths[0].application.localMigration; old != nil && old.validation.state == PathValidationFailed {
+		if old := p.conn.multipath.path(0).application.localMigration; old != nil && old.validation.state == PathValidationFailed {
 			return false, nil
 		}
 		var err error
@@ -229,7 +229,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			return nil
 		}
 		if candidate != nil && !candidate.committed && p.conn.check() == nil && p.conn.multipath != nil {
-			state := p.conn.multipath.paths[0]
+			state := p.conn.multipath.path(0)
 			if state != nil && state.application != nil && state.application.localMigration == candidate {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
@@ -300,7 +300,7 @@ func (p *MigrationPath) Close() error {
 		}()
 		candidate := p.candidate
 		if candidate != nil && !candidate.committed && p.conn.multipath != nil {
-			state := p.conn.multipath.paths[0]
+			state := p.conn.multipath.path(0)
 			if state != nil && state.application != nil && state.application.localMigration == candidate {
 				candidate.validation.state = PathValidationFailed
 				candidate.failure = ErrPathClosed

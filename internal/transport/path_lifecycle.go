@@ -30,7 +30,7 @@ func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
 	}
 	a := new(pathAbandonment)
 	p.abandoned[id] = a
-	if s := p.paths[id]; s != nil {
+	if s := p.path(id); s != nil {
 		s.peer.clearActive()
 	}
 	return a, nil
@@ -103,7 +103,7 @@ func (p *pathCIDs) collectAbandoned(now time.Time) []collectedPath {
 			continue
 		}
 		result := collectedPath{ID: id}
-		if app := p.paths[id].application; app != nil {
+		if app := p.path(id).application; app != nil {
 			result.Lost = app.sent.Abandon(recovery.Application)
 			result.Reliable = detachItems(app.space)
 			app.timer.DiscardKeys()

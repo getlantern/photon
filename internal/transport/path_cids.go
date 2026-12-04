@@ -76,7 +76,7 @@ func (p *pathCIDs) prepare(id uint64) (*pathCIDState, error) {
 	if p.abandonment(id) != nil {
 		return nil, errPathAbandoned
 	}
-	if s := p.paths[id]; s != nil {
+	if s := p.path(id); s != nil {
 		return s, nil
 	}
 	if len(p.paths) >= p.capacity {
@@ -166,7 +166,7 @@ func (p *pathCIDs) markSent(id, sequence uint64) {
 	if p.abandonment(id) != nil {
 		return
 	}
-	if s := p.paths[id]; s != nil {
+	if s := p.path(id); s != nil {
 		s.local.markSent(sequence)
 	}
 }
@@ -188,7 +188,7 @@ func (p *pathCIDs) receiveRetire(frame wire.Frame, packetDCID []byte) (bool, err
 	if p.abandonment(id) != nil {
 		return false, nil
 	}
-	s := p.paths[id]
+	s := p.path(id)
 	if s == nil {
 		return false, pathCIDViolation(frame.Type(), "retirement for unissued path CID")
 	}

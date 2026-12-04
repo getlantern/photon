@@ -12,7 +12,7 @@ import (
 // The same sendItem retains memory charges and any earlier sent-packet references.
 func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]byte, error) {
 	p := c.multipath
-	target := p.paths[dest].application
+	target := p.path(dest).application
 	// An ACK owed, or the path's own work, goes first.
 	if !c.mayBorrow(dest) || target.space.ackPending || len(target.space.queue) != 0 {
 		return nil, nil
@@ -21,7 +21,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 		if !c.mayLend(source, dest) {
 			continue
 		}
-		state := p.paths[source]
+		state := p.path(source)
 		queue := state.application.space
 		preferred, _ := c.prioritizedStreamIndex(queue)
 		for offset := 0; offset < len(queue.queue); offset++ {
@@ -71,7 +71,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 // owes an ACK or has its own queue to send.
 func (c *Conn) mayBorrow(dest uint64) bool {
 	p := c.multipath
-	state := p.paths[dest]
+	state := p.path(dest)
 	if state == nil || state.application == nil || p.abandonment(dest) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
 		return false
 	}

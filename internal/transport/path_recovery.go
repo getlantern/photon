@@ -59,7 +59,7 @@ func (p *pathCIDs) application(id uint64) (*pathApplication, error) {
 	if p.abandonment(id) != nil {
 		return nil, errPathAbandoned
 	}
-	s := p.paths[id]
+	s := p.path(id)
 	if s == nil {
 		return nil, errors.New("quic: no CID state for application path")
 	}
@@ -113,7 +113,7 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 	if exponent > 20 || maxDelay < 0 {
 		return recovery.Events{}, errors.New("quic: invalid peer ACK delay configuration")
 	}
-	s := p.paths[id]
+	s := p.path(id)
 	if s == nil || s.application == nil {
 		if p.abandonment(id) != nil {
 			return recovery.Events{}, nil
@@ -242,7 +242,7 @@ func (p *pathCIDs) receiveReliableACK(frame wire.Frame, now time.Time, exponent 
 		id = f.PathID
 		ack = f.AckFrame
 	}
-	if state := p.paths[id]; state != nil && state.application != nil {
+	if state := p.path(id); state != nil && state.application != nil {
 		if err := acknowledgeItems(state.application.space, ack, events.Acked, complete); err != nil {
 			return events, err
 		}
