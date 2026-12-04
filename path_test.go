@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -319,5 +320,73 @@ func TestConcurrentPathClosePreservesSurvivor(t *testing.T) {
 	data, err := io.ReadAll(receive)
 	if err != nil || string(data) != "survived" {
 		t.Fatalf("data=%q err=%v", data, err)
+	}
+}
+
+// A path can use the other address family when the server has an address in
+// it: the handshake runs over one family, path 1 opens in the other to the
+// server's preferred address there, and the first path is abandoned.
+func TestCrossFamilyPath(t *testing.T) {
+	for _, version := range []Version{Version1, Version2} {
+		for _, family := range [][2]string{{"127.0.0.1", "::1"}, {"::1", "127.0.0.1"}} {
+			t.Run(fmt.Sprintf("%v/%s-to-%s", version, family[0], family[1]), func(t *testing.T) {
+				first, second := netip.MustParseAddr(family[0]), netip.MustParseAddr(family[1])
+				clientTLS, serverTLS := dialTLS(t)
+				clientTLS.ServerName = "127.0.0.1" // The fixture certificate authenticates this identity over either family.
+				l, err := ListenAddr(netip.AddrPortFrom(first, 0).String(), serverTLS, &Config{Versions: []Version{version}, EnableMultipath: true, PreferredAddresses: []netip.AddrPort{netip.AddrPortFrom(second, 0)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer l.Close()
+				other := l.PreferredAddresses()[0]
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{Versions: []Version{version}, EnableMultipath: true, LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(first, 0))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.server.Close()
+				server, err := l.Accept(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path, err := client.OpenPath(ctx, 1, net.UDPAddrFromAddrPort(netip.AddrPortFrom(second, 0)), net.UDPAddrFromAddrPort(other))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := client.AbandonPath(ctx, 0); err != nil {
+					t.Fatal(err)
+				}
+				for _, pair := range [][2]*Conn{{client, server}, {server, client}} {
+					send, err := pair[0].OpenUniStreamSync(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := make([]byte, 200_000)
+					for i := range want {
+						want[i] = byte(i)
+					}
+					if _, err := send.Write(want); err != nil {
+						t.Fatal(err)
+					}
+					if err := send.Close(); err != nil {
+						t.Fatal(err)
+					}
+					receive, err := pair[1].AcceptUniStream(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					receive.SetReadDeadline(time.Now().Add(3 * time.Second))
+					got, err := io.ReadAll(receive)
+					if err != nil || string(got) != string(want) {
+						t.Fatal("transfer over the other family", len(got), err)
+					}
+				}
+				local, remote, ok := server.PathAddresses(1)
+				if !ok || local.String() != other.String() || remote.String() != path.LocalAddr().String() {
+					t.Fatal("server path 1 addresses", local, remote, path.LocalAddr())
+				}
+			})
+		}
 	}
 }

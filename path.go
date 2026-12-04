@@ -91,8 +91,10 @@ func (p *Path) Close() error {
 // The context bounds CID exchange and validation. Cancellation closes the new
 // socket; an ID whose probe was queued remains consumed. The peer can use its
 // existing listener address. Servers can validate client NAT address rebinding;
-// local socket migration is available through Conn.Migrate and Path.Migrate; address-family
-// changes remain unsupported.
+// local socket migration is available through Conn.Migrate and Path.Migrate,
+// which keep the path's address family. To move to the other family, open a
+// path there (local and remote must share a family, so the server needs an
+// address in it, such as a preferred address) and abandon the old one.
 func (c *Conn) OpenPath(ctx context.Context, id uint64, local, remote *net.UDPAddr) (*Path, error) {
 	if local == nil || remote == nil || local.Port < 0 || local.Port > 65535 || remote.Port < 1 || remote.Port > 65535 {
 		return nil, errors.New("quic: explicit path addresses required")
