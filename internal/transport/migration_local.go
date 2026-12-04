@@ -94,7 +94,8 @@ func matchesPreferredAddress(p *wire.PreferredAddress, remote netip.AddrPort) bo
 }
 
 // A staged (explicit) candidate can join other staged ones on distinct local
-// sockets; any other candidate requires that none is pending.
+// sockets. An automatic candidate pauses the path's output, and a preferred one
+// changes its peer address on commit, so either requires that none is pending.
 func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, preferred, explicit bool, now time.Time) (*migrationCandidate, error) {
 	if err := c.check(); err != nil {
 		return nil, err

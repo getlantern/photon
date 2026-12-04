@@ -15,8 +15,12 @@ reserved peer CID. Probe output takes turns in creation order, each candidate
 sending only when its own timer is due. A PATH_RESPONSE arriving on any tuple
 can validate whichever candidate sent the challenge (RFC 9000 section 8.2.2).
 Switch commits one; the others stay validated and can be switched to later.
-Automatic migration (Migrate) and preferred-address migration hold ordinary
-output, so each still requires the path to have no other candidate.
+Two kinds of candidate still require the path to have no other candidate:
+- **Automatic migration (Migrate):** it pauses ordinary output on the path
+  until it commits.
+- **Preferred-address migration:** it leaves ordinary output on the
+  established path, but committing it changes the peer address, which would
+  leave staged candidates probing the old one.
 
 Own-peer public tests cover v1/v2 with and without multipath, six successive
 switches, stream exchanges on both sides of switching, canceled-probe retry,
