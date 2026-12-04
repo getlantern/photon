@@ -64,22 +64,6 @@ func (e *ServerEndpoint) socketCovers(socket, local netip.AddrPort) bool {
 	return !e.v6Only[socket] && !e.locals[netip.AddrPortFrom(netip.IPv4Unspecified(), local.Port())]
 }
 
-// wildcardSocket is the registered wildcard socket that carries local, if any.
-func (s *UDPServer) wildcardSocket(local netip.AddrPort) netip.AddrPort {
-	if !s.packetInfo || !local.IsValid() || local.Addr().IsUnspecified() {
-		return netip.AddrPort{}
-	}
-	if local.Addr().Is4() {
-		if v4 := netip.AddrPortFrom(netip.IPv4Unspecified(), local.Port()); s.sockets[v4] != nil {
-			return v4
-		}
-	}
-	if v6 := netip.AddrPortFrom(netip.IPv6Unspecified(), local.Port()); s.sockets[v6] != nil && (local.Addr().Is6() || !s.endpoint.v6Only[v6]) {
-		return v6
-	}
-	return netip.AddrPort{}
-}
-
 // ownsTuple reports whether output on tuple can leave through one of the
 // endpoint's sockets. A connection without a network owner sends on e.local.
 func (e *ServerEndpoint) ownsTuple(c *Conn, tuple pathTuple) bool {

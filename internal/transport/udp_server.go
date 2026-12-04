@@ -1232,11 +1232,20 @@ func (s *UDPServer) outboundRoute(out *Outbound) (net.PacketConn, packetSource) 
 	}
 	if out.Local.IsValid() {
 		local := canonicalPeer(out.Local)
-		if connection = s.sockets[local]; connection == nil {
-			if wildcard := s.wildcardSocket(local); wildcard.IsValid() {
-				return s.sockets[wildcard], sourceAddress(local.Addr())
-			}
+		e := s.endpoint
+		if e.locals == nil || local.Addr().IsUnspecified() {
+			return s.sockets[local], packetSource{}
 		}
+		// Resolve through the live registry: a removed socket stays in
+		// s.sockets, closed, and must not shadow a wildcard that carries
+		// its address now.
+		switch socket := registeredSocket(e.locals, e.v6Only, local); {
+		case socket == local:
+			return s.sockets[local], packetSource{}
+		case socket.IsValid():
+			return s.sockets[socket], sourceAddress(local.Addr())
+		}
+		return s.sockets[local], packetSource{}
 	}
 	return connection, packetSource{}
 }

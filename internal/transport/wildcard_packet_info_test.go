@@ -266,33 +266,77 @@ func TestWildcardIPv6OnlySocketFailureSparesIPv4(t *testing.T) {
 // TestWildcardMigrationClosesUnusedSocket migrates a client dialed through a
 // wildcard socket to a concrete one. The wildcard socket carried the old
 // path's address and nothing else, so it closes.
+//
+// Only a dedicated dial endpoint (CloseWhenIdle, as DialAddr sets) retires
+// it: on any other, the wildcard stays e.local, where a client AddClient adds
+// later sends before its first reply, so it must stay open.
 func TestWildcardMigrationClosesUnusedSocket(t *testing.T) {
 	if !udpSupportsPacketInfo {
 		t.Skip("packet info unsupported")
 	}
-	ss, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	for _, dedicated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dedicated=%t", dedicated), func(t *testing.T) {
+			ss, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { ss.Close() })
+			cs := listenWildcard(t, "udp4")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+			if dedicated {
+				if err := cr.Do(ctx, func(e *ServerEndpoint) error { e.CloseWhenIdle(); return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
+				t.Fatal(err)
+			}
+			wildcard := canonicalPeer(cs.LocalAddr().(*net.UDPAddr).AddrPort())
+			if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+				if e.locals[wildcard] == dedicated {
+					return fmt.Errorf("wildcard socket %v registered=%t", wildcard, e.locals[wildcard])
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, err = cs.WriteToUDPAddrPort([]byte{0}, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+			if open := err == nil; open == dedicated {
+				t.Fatalf("wildcard socket open=%t (write error %v)", open, err)
+			}
+		})
+	}
+}
+
+// TestOutboundRouteSkipsRetiredSocket removes a concrete socket that shares
+// its port with a wildcard. The closed socket stays in s.sockets, but output
+// for its address must leave through the wildcard, naming the source.
+func TestOutboundRouteSkipsRetiredSocket(t *testing.T) {
+	if !udpSupportsPacketInfo {
+		t.Skip("packet info unsupported")
+	}
+	wildcard := listenWildcard(t, "udp4")
+	port := wildcard.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	retired, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ss.Close() })
-	cs := listenWildcard(t, "udp4")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
-	if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
-		t.Fatal(err)
+	retired.Close()
+	local := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+	wildcardKey := netip.AddrPortFrom(netip.IPv4Unspecified(), port)
+	s := &UDPServer{
+		sockets:  map[netip.AddrPort]net.PacketConn{wildcardKey: wildcard, local: retired},
+		endpoint: &ServerEndpoint{locals: map[netip.AddrPort]bool{wildcardKey: true}, packetInfo: true},
 	}
-	wildcard := canonicalPeer(cs.LocalAddr().(*net.UDPAddr).AddrPort())
-	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
-		if e.locals[wildcard] {
-			return fmt.Errorf("unused wildcard socket %v still registered", wildcard)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	connection, src := s.outboundRoute(&Outbound{Local: local})
+	if connection != net.PacketConn(wildcard) || src.addr != local.Addr() {
+		t.Fatalf("routed to %v from %v, want the wildcard from %v", connection, src.addr, local.Addr())
 	}
-	if _, err := cs.WriteToUDPAddrPort([]byte{0}, ss.LocalAddr().(*net.UDPAddr).AddrPort()); err == nil {
-		t.Fatal("unused wildcard socket still open")
+	s.endpoint.locals[local] = true
+	if connection, src := s.outboundRoute(&Outbound{Local: local}); connection != net.PacketConn(retired) || src.addr.IsValid() {
+		t.Fatalf("a registered concrete socket must take its own address")
 	}
 }
 

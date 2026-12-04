@@ -155,9 +155,11 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.A
 			}
 		}
 	}
-	// A client still waiting for its first reply has no owner yet and sends
-	// on e.local.
-	if socket == e.local && len(e.networks) < len(e.conns) {
+	// e.local is where a client without an owner sends: one still waiting
+	// for its first reply, or one AddClient adds later through a wildcard.
+	// Only a dedicated dial endpoint, which takes no more clients, can
+	// retire it.
+	if socket == e.local && (len(e.networks) < len(e.conns) || socket.Addr().IsUnspecified() && !e.closeWhenIdle) {
 		return
 	}
 	_ = s.removeSocketOnOwner(e, socket)
