@@ -284,6 +284,9 @@ type Conn struct {
 	// would otherwise allocate per packet sealed or opened: the owner
 	// protects one packet at a time.
 	protection packet.Scratch
+	// routeSynced is what the router last found unchanged for this
+	// connection (Router.Sync).
+	routeSynced routeSyncKey
 	// resetSynced is what the reset-token index last read this connection's
 	// tokens from (reset_token_index.go).
 	resetSynced resetSyncKey

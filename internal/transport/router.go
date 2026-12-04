@@ -90,8 +90,10 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 	}
 	peer = canonicalPeer(peer)
 	r.entries[c] = connectionRoute{peer: peer}
+	c.routeSynced = routeSyncKey{}
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
+		c.routeSynced = routeSyncKey{}
 		r.limits.releaseRoute()
 		return err
 	}
@@ -106,6 +108,23 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 // remain registered until the connection becomes closed. The original Initial
 // routing alias remains for the connection's lifetime to prevent readmission.
 func (r *Router) Sync(c *Conn) (result error) {
+	// A connection whose local IDs are as this router last synced them needs
+	// nothing but the reset index's own check: skip the route lookups, which
+	// ran for every packet sent and received.
+	if c.routeSynced.router == r && !c.closed {
+		if key, ok := routeSyncKeyOf(r, c); ok && key == c.routeSynced {
+			r.pruneForwardRoutes()
+			if verifyRouteSync {
+				if route, registered := r.entries[c]; !registered || !routeUnchanged(route, c) {
+					panic("quic: route changed without its sync key changing")
+				}
+			}
+			if r.resetIndex != nil {
+				r.resetIndex.sync(c)
+			}
+			return nil
+		}
+	}
 	defer func() {
 		if result == nil && r.resetIndex != nil {
 			if _, registered := r.entries[c]; registered {
@@ -128,34 +147,9 @@ func (r *Router) Sync(c *Conn) (result error) {
 		highest = c.localIDs.highest
 		count = len(c.localIDs.active)
 	}
-	// Local CID values are immutable. Issuance increases highest, retirement
-	// decreases count, and replacing the owner changes its pointer. Marking an
-	// issued CID sent does not change its routing reservation. Config's Initial
-	// alias and the registered peer address are immutable after registration.
-	if c.multipath == nil && route.multipath == nil && route.synced && route.local == c.localIDs && route.highest == highest && route.activeCount == count {
+	if routeUnchanged(route, c) {
+		c.routeSynced, _ = routeSyncKeyOf(r, c)
 		return nil
-	}
-	// A multipath route has the same immutable CID invariant, independently
-	// for every local-ID owner. Snapshot membership also detects path collection
-	// and replacement even when the number of paths does not change.
-	if c.multipath != nil && route.synced && route.multipath == c.multipath && len(route.paths) == len(c.multipath.paths) {
-		if state, ok := c.multipath.only(); ok {
-			saved, ok := route.paths[0]
-			if ok && saved.local == state.local && saved.highest == state.local.highest && saved.activeCount == len(state.local.active) {
-				return nil
-			}
-		}
-		unchanged := true
-		for id, state := range c.multipath.paths {
-			saved, ok := route.paths[id]
-			if !ok || saved.local != state.local || saved.highest != state.local.highest || saved.activeCount != len(state.local.active) {
-				unchanged = false
-				break
-			}
-		}
-		if unchanged {
-			return nil
-		}
 	}
 	desired := make(map[string]struct{})
 	if c.multipath != nil {
@@ -223,8 +217,73 @@ func (r *Router) Sync(c *Conn) (result error) {
 		}
 	}
 	r.entries[c] = route
+	c.routeSynced, _ = routeSyncKeyOf(r, c)
 	return nil
 }
+
+// routeUnchanged reports whether route still reflects c's local IDs. Local
+// CID values are immutable: issuance increases highest, retirement decreases
+// count, and replacing the owner changes its pointer. Marking an issued CID
+// sent does not change its routing reservation. Config's Initial alias and
+// the registered peer address are immutable after registration.
+func routeUnchanged(route connectionRoute, c *Conn) bool {
+	if !route.synced {
+		return false
+	}
+	if c.multipath == nil {
+		var highest uint64
+		var count int
+		if c.localIDs != nil {
+			highest, count = c.localIDs.highest, len(c.localIDs.active)
+		}
+		return route.multipath == nil && route.local == c.localIDs && route.highest == highest && route.activeCount == count
+	}
+	// A multipath route has the same immutable CID invariant, independently
+	// for every local-ID owner. Snapshot membership also detects path collection
+	// and replacement even when the number of paths does not change.
+	if route.multipath != c.multipath || len(route.paths) != len(c.multipath.paths) {
+		return false
+	}
+	for id, state := range c.multipath.paths {
+		saved, ok := route.paths[id]
+		if !ok || saved.local != state.local || saved.highest != state.local.highest || saved.activeCount != len(state.local.active) {
+			return false
+		}
+	}
+	return true
+}
+
+// routeSyncKey is what Sync last found unchanged for a connection with one
+// local-ID owner (routeSyncKeyOf); the zero key matches no connection.
+type routeSyncKey struct {
+	router    *Router
+	multipath *pathCIDs
+	local     *localIDs
+	highest   uint64
+	count     int
+}
+
+// routeSyncKeyOf is c's sync key on r, if c has a single local-ID owner: its
+// own, or its one path's.
+func routeSyncKeyOf(r *Router, c *Conn) (routeSyncKey, bool) {
+	if c.multipath != nil {
+		state, ok := c.multipath.only()
+		if !ok {
+			return routeSyncKey{}, false
+		}
+		return routeSyncKey{router: r, multipath: c.multipath, local: state.local, highest: state.local.highest, count: len(state.local.active)}, true
+	}
+	key := routeSyncKey{router: r, local: c.localIDs}
+	if c.localIDs != nil {
+		key.highest, key.count = c.localIDs.highest, len(c.localIDs.active)
+	}
+	return key, true
+}
+
+// verifyRouteSync makes Sync check a sync-key hit against the route; on for
+// tests (reset_sync_verify_test.go's TestMain).
+var verifyRouteSync bool
+
 func (r *Router) Remove(c *Conn) {
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
@@ -244,6 +303,7 @@ func (r *Router) Remove(c *Conn) {
 		delete(r.peers, route.peer)
 	}
 	delete(r.entries, c)
+	c.routeSynced = routeSyncKey{}
 	r.limits.releaseRoute()
 }
 
