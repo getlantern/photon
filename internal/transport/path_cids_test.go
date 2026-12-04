@@ -296,3 +296,18 @@ func TestPathsWalkAllocationFree(t *testing.T) {
 		t.Fatal(allocs, "allocations per walk")
 	}
 }
+
+// Committing an update to an existing path stores its own state again, as
+// prepare returns it; that neither copies the path list nor allocates.
+func TestSetPathSameStateKeepsOrder(t *testing.T) {
+	p := testPathCIDs(t, 8)
+	state := &pathCIDState{}
+	p.setPath(1, state)
+	order, version := p.order, p.version
+	if allocs := testing.AllocsPerRun(100, func() { p.setPath(1, state) }); allocs != 0 {
+		t.Fatal(allocs, "allocations storing the same state")
+	}
+	if p.version != version || &p.order[0] != &order[0] {
+		t.Fatal("path list copied for an unchanged path")
+	}
+}

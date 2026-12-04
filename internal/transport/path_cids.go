@@ -271,6 +271,12 @@ func (p *pathCIDs) abandonment(id uint64) *pathAbandonment {
 }
 
 func (p *pathCIDs) setPath(id uint64, s *pathCIDState) {
+	// prepare returns an existing path's own state, so committing a CID or
+	// status update stores the same pointer again. A walk in progress sees
+	// those field changes through the pointer it holds; nothing to copy.
+	if old, ok := p.paths[id]; ok && old == s {
+		return
+	}
 	p.paths[id] = s
 	if id == 0 {
 		p.zero = s
