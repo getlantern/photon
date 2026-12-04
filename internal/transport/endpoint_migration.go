@@ -1,9 +1,6 @@
 package transport
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 // serviceLocalMigrations runs before output on the serialized socket owner.
 // A dead candidate socket cancels the attempt; a validated live socket can
@@ -19,9 +16,12 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 		if state.application == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		// Cancellation edits the list; a commit only ever takes an automatic
-		// candidate, which is the path's only one.
-		for _, candidate := range slices.Clone(state.application.localMigrations) {
+		// Cancellation edits the list, so walk a copy. It lives on the stack:
+		// this runs before every output pass while any candidate is pending.
+		// A commit only ever takes an automatic candidate, the path's only one.
+		var snapshot [maxLocalMigrations]*migrationCandidate
+		n := copy(snapshot[:], state.application.localMigrations)
+		for _, candidate := range snapshot[:n] {
 			var err error
 			if !e.localSocketAvailable(c, candidate.tuple.local) {
 				candidate.validation.state = PathValidationFailed

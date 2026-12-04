@@ -229,3 +229,37 @@ func TestStagedLocalProbeAdmission(t *testing.T) {
 		}
 	}
 }
+
+// Servicing runs before every output pass while a candidate is pending, and a
+// validated staged candidate can wait indefinitely for Switch.
+func TestServiceLocalMigrationsAllocationFree(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, peer, false, false)
+	old := netip.MustParseAddrPort("192.0.2.1:443")
+	next := netip.MustParseAddrPort("192.0.2.1:445")
+	remote := netip.MustParseAddrPort("192.0.2.2:444")
+	if err := c.activateBasePath(old, remote); err != nil {
+		t.Fatal(err)
+	}
+	c.peerParams.DisableActiveMigration = false
+	e, err := NewClientEndpoint(c, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.locals = map[netip.AddrPort]bool{old: true, next: true}
+	candidate, err := c.prepareLocalPathProbe(0, next, time.Unix(101, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.validation.state = PathValidated
+	if allocs := testing.AllocsPerRun(100, func() {
+		if err := e.serviceLocalMigrations(c); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("%v allocations per service pass", allocs)
+	}
+	if !c.multipath.path(0).application.ownsLocalMigration(candidate) {
+		t.Fatal("service dropped the validated staged candidate")
+	}
+}
