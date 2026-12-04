@@ -193,7 +193,7 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 			endpoint.Close()
 			return nil, errors.New("quic: multipath requires a unicast Config.LocalAddr")
 		}
-		if cfg.EnableMultipath && !transport.SupportsPacketInfo && (cfg.LocalAddr == nil || cfg.LocalAddr.IP.IsUnspecified()) {
+		if cfg.EnableMultipath && !transport.SupportsPacketInfo && (cfg.LocalAddr == nil || cfg.LocalAddr.IP == nil || cfg.LocalAddr.IP.IsUnspecified()) {
 			endpoint.Close()
 			return nil, errors.New("quic: multipath requires a concrete Config.LocalAddr on this platform")
 		}
