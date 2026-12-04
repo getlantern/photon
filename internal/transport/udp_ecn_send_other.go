@@ -19,4 +19,8 @@ func writeECNDatagram(socket OOBCapablePacketConn, data []byte, peer netip.AddrP
 	return socket.WriteTo(data, net.UDPAddrFromAddrPort(peer))
 }
 
+func writeDatagramFrom(socket OOBCapablePacketConn, data []byte, peer netip.AddrPort, _ packetSource, marking recovery.ECNMark) (int, error) {
+	return writeECNDatagram(socket, data, peer, marking)
+}
+
 func unsupportedECNError(error) bool { return false }

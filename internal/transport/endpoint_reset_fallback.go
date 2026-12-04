@@ -8,6 +8,9 @@ import (
 func (e *ServerEndpoint) receiveRoutedDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) error {
 	before := c.authenticatedPackets
 	var err error
+	if e.networks != nil && e.networks[c] == nil {
+		e.bindLearnedOwner(c, local, peer)
+	}
 	if owner := e.networks[c]; owner != nil {
 		err = owner.receiveECN(data, local, peer, now, marking)
 	} else {

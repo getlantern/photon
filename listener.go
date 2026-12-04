@@ -137,7 +137,8 @@ type Config struct {
 	InitialPacketSize uint16
 	// DisablePathMTUDiscovery disables upward size probes. The original path
 	// starts at InitialPacketSize; write failure or migration can reduce it.
-	// Discovery is supported on concrete-address Linux/macOS sockets up to 1452.
+	// Discovery is supported on Linux/macOS sockets up to 1452, including
+	// wildcard ones, which learn each datagram's destination from packet info.
 	DisablePathMTUDiscovery bool
 	// CongestionControl selects the congestion controller for the
 	// connection's paths. The zero value is BBR.
@@ -168,13 +169,15 @@ type Config struct {
 	// send at most that much before the path confirms it.
 	CarefulResumeMaxJump uint64
 	// EnableMultipath opts into RFC 10069 multipath, with path IDs 0–3.
-	// Both endpoints must opt in. ListenAddr requires a concrete bind address.
+	// Both endpoints must opt in. ListenAddr requires a concrete bind address
+	// except on Linux and macOS, where packet info serves wildcard ones.
 	// Servers validate client address rebinding within the existing socket family,
 	// reserving an unused peer
 	// CID for probes when the client changes its destination CID.
 	EnableMultipath bool
 	// LocalAddr is the client UDP bind address; ListenAddr ignores it.
-	// DialAddr requires a concrete IP here when EnableMultipath is set.
+	// DialAddr requires a concrete IP here when EnableMultipath is set, except
+	// on Linux and macOS, where packet info serves a wildcard or nil address.
 	LocalAddr *net.UDPAddr
 	// PreferredAddresses configures server sockets advertised after the handshake,
 	// at most one concrete IP per family. Port zero selects an ephemeral port.

@@ -32,11 +32,11 @@ func (e *ServerEndpoint) startPreferredMigration(c *Conn, now time.Time) error {
 			continue
 		}
 		var local netip.AddrPort
-		if app.network.local.Addr().Is4() == remote.Addr().Is4() && e.locals[app.network.local] {
+		if app.network.local.Addr().Is4() == remote.Addr().Is4() && coveredLocal(e.locals, app.network.local) {
 			local = app.network.local
 		} else {
 			for candidate, live := range e.locals {
-				if live && candidate.Addr().Is4() == remote.Addr().Is4() && (!local.IsValid() || candidate.Compare(local) < 0) {
+				if live && !candidate.Addr().IsUnspecified() && candidate.Addr().Is4() == remote.Addr().Is4() && (!local.IsValid() || candidate.Compare(local) < 0) {
 					local = candidate
 				}
 			}

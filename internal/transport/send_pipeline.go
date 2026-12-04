@@ -78,8 +78,8 @@ func (c *Conn) probesHeldSoon() bool {
 
 // newWriteEntry describes a write of data, its packets described by packets
 // (nil when they can't be settled), for c on its current path.
-func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out *Outbound, packets []batchPacket) *writeEntry {
-	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, marking: out.ECN, conn: c, packets: packets}
+func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out *Outbound, src packetSource, packets []batchPacket) *writeEntry {
+	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets}
 	if len(packets) != 0 {
 		e.first = packets[0].number
 	}
@@ -111,7 +111,8 @@ func (s *UDPServer) queueSingle(out *Outbound) bool {
 	if c == nil || c.queuedWrites == 0 || c.writeQueue == nil {
 		return false
 	}
-	socket, ok := s.outboundSocket(out).(*net.UDPConn)
+	connection, src := s.outboundRoute(out)
+	socket, ok := connection.(*net.UDPConn)
 	if !ok || socket != c.writeQueue.socket {
 		return false
 	}
@@ -120,7 +121,7 @@ func (s *UDPServer) queueSingle(out *Outbound) bool {
 		packets = []batchPacket{c.lastBatchPacket()}
 	}
 	data := append([]byte(nil), out.Data...)
-	return s.queueWrite(c.writeQueue, newWriteEntry(c, nil, data, len(data), out, packets))
+	return s.queueWrite(c.writeQueue, newWriteEntry(c, nil, data, len(data), out, src, packets))
 }
 
 // lastSentDatagram reports whether the last application packet built on the
@@ -160,7 +161,8 @@ func (s *UDPServer) queueACK(out *Outbound) bool {
 		return false
 	}
 	data := append([]byte(nil), out.Data...)
-	return s.queueWrite(w, newWriteEntry(c, nil, data, len(data), out, []batchPacket{p}))
+	_, src := s.outboundRoute(out)
+	return s.queueWrite(w, newWriteEntry(c, nil, data, len(data), out, src, []batchPacket{p}))
 }
 
 // settleWrites settles the results writers have posted. The owner runs it

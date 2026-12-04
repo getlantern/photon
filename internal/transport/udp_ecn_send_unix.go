@@ -20,21 +20,43 @@ const udpSupportsECN = true
 // The caller must account for the selected marking and handle write failure.
 // DSCP is zero; a future DSCP policy must compose its bits with this codepoint.
 func writeECNDatagram(socket OOBCapablePacketConn, data []byte, peer netip.AddrPort, marking recovery.ECNMark) (int, error) {
+	return writeDatagramFrom(socket, data, peer, packetSource{}, marking)
+}
+
+// writeDatagramFrom writes one datagram with marking, leaving from src when
+// it is set: a wildcard socket's reply must use the address its peer reached.
+func writeDatagramFrom(socket OOBCapablePacketConn, data []byte, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) (int, error) {
 	if marking > recovery.ECT0 {
 		return 0, errors.New("quic: invalid outgoing ECN marking")
 	}
 	if udp, ok := socket.(*net.UDPConn); ok {
 		// Keep this buffer separate from the interface call below: passing it
 		// to an arbitrary implementation would force native sends to allocate.
-		var control [64]byte
-		size := encodeECNControl(control[:], peer, marking)
+		var control [96]byte
+		size := encodeDatagramControl(control[:], peer, src, marking)
+		if size == 0 {
+			return udp.WriteToUDPAddrPort(data, peer)
+		}
 		n, _, err := udp.WriteMsgUDPAddrPort(data, control[:size], peer)
 		return n, err
 	}
-	var control [64]byte
-	size := encodeECNControl(control[:], peer, marking)
+	var control [96]byte
+	size := encodeDatagramControl(control[:], peer, src, marking)
+	if size == 0 {
+		return socket.WriteTo(data, net.UDPAddrFromAddrPort(peer))
+	}
 	n, _, err := socket.WriteMsgUDP(data, control[:size], net.UDPAddrFromAddrPort(peer))
 	return n, err
+}
+
+// encodeDatagramControl writes a datagram's ECN and source control messages,
+// each only when needed, and returns their length.
+func encodeDatagramControl(control []byte, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) int {
+	size := 0
+	if marking != recovery.NotECT {
+		size = encodeECNControl(control, peer, marking)
+	}
+	return size + encodePacketSource(control[size:], src)
 }
 
 func encodeECNControl(control []byte, peer netip.AddrPort, marking recovery.ECNMark) int {

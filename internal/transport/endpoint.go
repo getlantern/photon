@@ -65,24 +65,26 @@ type ServerEndpoint struct {
 	// Configure before starting the socket owner; retained across restarts.
 	VerifySourceAddress func(netip.AddrPort) bool
 	locals              map[netip.AddrPort]bool
-	networks            map[*Conn]*networkOwner
-	local               netip.AddrPort
-	clientOnly          bool
-	listenerClosed      bool
-	listenerGeneration  uint64
-	accepted            map[*Conn]bool
-	closeWhenIdle       bool
-	onTerminal          func(*Conn, error)
-	accepts             *acceptQueue   // shared with acceptors; see acceptQueue
-	runtime             *UDPServer     // the owner running this endpoint, once built
-	shard               *endpointShard // nil unless one of several shards
-	announced           map[*Conn]bool
-	config              Config
-	tokens              *token.RetryTokens
-	router              *Router
-	conns               []*Conn
-	cursor              int
-	closed              bool
+	// packetInfo lets locals hold wildcard sockets (endpoint_wildcard.go).
+	packetInfo         bool
+	networks           map[*Conn]*networkOwner
+	local              netip.AddrPort
+	clientOnly         bool
+	listenerClosed     bool
+	listenerGeneration uint64
+	accepted           map[*Conn]bool
+	closeWhenIdle      bool
+	onTerminal         func(*Conn, error)
+	accepts            *acceptQueue   // shared with acceptors; see acceptQueue
+	runtime            *UDPServer     // the owner running this endpoint, once built
+	shard              *endpointShard // nil unless one of several shards
+	announced          map[*Conn]bool
+	config             Config
+	tokens             *token.RetryTokens
+	router             *Router
+	conns              []*Conn
+	cursor             int
+	closed             bool
 }
 
 func NewServerEndpoint(config Config, tokens *token.RetryTokens, capacity int) (*ServerEndpoint, error) {
@@ -148,7 +150,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 		return nil, nil, errors.New("quic: invalid ECN codepoint")
 	}
 
-	if e.networks != nil && !e.locals[canonicalPeer(local)] {
+	if e.networks != nil && !coveredLocal(e.locals, canonicalPeer(local)) {
 		return nil, nil, errPathBinding
 	}
 	if e.closed {
@@ -332,7 +334,7 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 		var tuple pathTuple
 		var ticket *foreignWriteReservation
 		pathID, tuple, data, ticket, err = e.nextConnectionPacket(c, now, packetStorage)
-		if len(data) > 0 && !e.locals[tuple.local] && e.networks[c] != nil && ticket == nil {
+		if len(data) > 0 && !e.ownsTuple(c, tuple) && ticket == nil {
 			e.Remove(c)
 			return nil, errPathBinding
 		}
@@ -641,7 +643,9 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 	if err := e.router.Add(c, peer); err != nil {
 		return err
 	}
-	if e.networks != nil {
+	// On a wildcard socket the owner waits for the first reply, which names
+	// the local address (receiveRoutedDatagram).
+	if e.networks != nil && !e.local.Addr().IsUnspecified() {
 		owner, err := newNetworkOwner(c, e.local, peer)
 		if err != nil {
 			e.router.Remove(c)

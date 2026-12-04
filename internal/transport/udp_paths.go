@@ -23,7 +23,7 @@ func (s *UDPServer) initiatePath(ctx context.Context, c *Conn, id uint64, local,
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
 		}
-		if !e.locals[tuple.local] {
+		if !coveredLocal(e.locals, tuple.local) {
 			return errPathBinding
 		}
 		return c.initiateMultipathPath(id, tuple.local, tuple.remote)
@@ -38,7 +38,7 @@ func (s *UDPServer) prepareLocalMigration(ctx context.Context, c *Conn, id uint6
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
 		}
-		if !e.locals[local] {
+		if !coveredLocal(e.locals, local) {
 			return errPathBinding
 		}
 		_, err := c.prepareLocalMigration(id, local, time.Now())
