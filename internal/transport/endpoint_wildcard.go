@@ -44,18 +44,24 @@ func (e *ServerEndpoint) coveredLocal(local netip.AddrPort) bool {
 // limitedBroadcast reaches a wildcard socket but can't be a reply's source.
 var limitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
-// socketCovers reports whether the socket bound to socket carries local.
+// socketCovers reports whether the socket bound to socket carries local,
+// with registeredSocket's precedence: a concrete socket for local, then an
+// IPv4 wildcard, then a dual-stack [::] one. socket itself may already be
+// gone from locals, as when failLocalSocket asks.
 func (e *ServerEndpoint) socketCovers(socket, local netip.AddrPort) bool {
 	if socket == local {
 		return true
 	}
-	if !socket.Addr().IsUnspecified() || socket.Port() != local.Port() || !local.IsValid() || local.Addr().IsUnspecified() {
+	if !socket.Addr().IsUnspecified() || socket.Port() != local.Port() || !local.IsValid() || local.Addr().IsUnspecified() || e.locals[local] {
 		return false
 	}
 	if socket.Addr().Is4() {
 		return local.Addr().Is4()
 	}
-	return local.Addr().Is6() || !e.v6Only[socket]
+	if local.Addr().Is6() {
+		return true
+	}
+	return !e.v6Only[socket] && !e.locals[netip.AddrPortFrom(netip.IPv4Unspecified(), local.Port())]
 }
 
 // wildcardSocket is the registered wildcard socket that carries local, if any.

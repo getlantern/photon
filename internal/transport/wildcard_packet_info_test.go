@@ -343,3 +343,53 @@ func TestWildcardPendingDialSurvivesOtherSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSocketCoversPrecedence checks which registered socket carries a path,
+// as outbound routing picks it: a concrete socket beats a wildcard on its
+// port, and 0.0.0.0 beats a dual-stack [::] for IPv4. A failing wildcard
+// must leave the others' paths alone.
+func TestSocketCoversPrecedence(t *testing.T) {
+	v4 := netip.MustParseAddrPort("0.0.0.0:443")
+	v6 := netip.MustParseAddrPort("[::]:443")
+	concrete := netip.MustParseAddrPort("127.0.0.1:443")
+	other := netip.MustParseAddrPort("127.0.0.2:443")
+	global6 := netip.MustParseAddrPort("[2001:db8::1]:443")
+	cases := []struct {
+		name          string
+		locals        []netip.AddrPort
+		v6Only        bool
+		socket, local netip.AddrPort
+		want          bool
+	}{
+		{"concrete beats 0.0.0.0", []netip.AddrPort{v4, concrete}, false, v4, concrete, false},
+		{"0.0.0.0 carries the rest", []netip.AddrPort{v4, concrete}, false, v4, other, true},
+		{"concrete owns itself", []netip.AddrPort{v4, concrete}, false, concrete, concrete, true},
+		{"0.0.0.0 beats dual-stack [::]", []netip.AddrPort{v4, v6}, false, v6, concrete, false},
+		{"dual-stack [::] alone carries IPv4", []netip.AddrPort{v6}, false, v6, concrete, true},
+		{"IPv6-only [::] carries no IPv4", []netip.AddrPort{v6}, true, v6, concrete, false},
+		{"[::] carries IPv6", []netip.AddrPort{v4, v6}, true, v6, global6, true},
+		{"0.0.0.0 carries no IPv6", []netip.AddrPort{v4, v6}, false, v4, global6, false},
+		{"other port", []netip.AddrPort{v4}, false, v4, netip.MustParseAddrPort("127.0.0.1:444"), false},
+	}
+	for _, tc := range cases {
+		e := &ServerEndpoint{locals: map[netip.AddrPort]bool{}}
+		for _, l := range tc.locals {
+			e.locals[l] = true
+		}
+		if tc.v6Only {
+			e.v6Only = map[netip.AddrPort]bool{v6: true}
+		}
+		if got := e.socketCovers(tc.socket, tc.local); got != tc.want {
+			t.Errorf("%s: socketCovers(%v, %v) = %t", tc.name, tc.socket, tc.local, got)
+		}
+		// The answer must agree with registeredSocket's, and still hold once
+		// failLocalSocket has deregistered the failing socket.
+		if got := registeredSocket(e.locals, e.v6Only, tc.local) == tc.socket; got != tc.want && tc.socket != tc.local {
+			t.Errorf("%s: registeredSocket disagrees", tc.name)
+		}
+		delete(e.locals, tc.socket)
+		if got := e.socketCovers(tc.socket, tc.local); got != tc.want {
+			t.Errorf("%s: after deregistering, socketCovers = %t", tc.name, got)
+		}
+	}
+}
