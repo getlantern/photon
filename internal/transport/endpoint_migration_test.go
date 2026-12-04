@@ -45,7 +45,7 @@ func TestLocalMigrationSocketFailure(t *testing.T) {
 				t.Fatal("socket failure destroyed viable connection")
 			}
 			if scenario == "old-after-validation" {
-				if app.network.local != next || app.localMigration != nil || c.multipath.abandoned[0] != nil {
+				if app.network.local != next || len(app.localMigrations) != 0 || c.multipath.abandoned[0] != nil {
 					t.Fatal("validated replacement lost on old socket failure")
 				}
 				return
@@ -54,7 +54,7 @@ func TestLocalMigrationSocketFailure(t *testing.T) {
 				t.Fatal("dead candidate became established")
 			}
 			if scenario == "candidate-queue-full" {
-				if app.localMigration != candidate || candidate.validation.state != PathValidationFailed {
+				if !app.ownsLocalMigration(candidate) || candidate.validation.state != PathValidationFailed {
 					t.Fatal("blocked cancellation lost ownership")
 				}
 				raw, _, err := c.nextLocalMigrationProbe(0, time.Unix(102, 0))
@@ -66,7 +66,7 @@ func TestLocalMigrationSocketFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if app.localMigration != nil {
+			if len(app.localMigrations) != 0 {
 				t.Fatal("failed candidate retained")
 			}
 			if _, ok := c.multipath.paths[0].peer.active[candidate.peerSequence]; ok {

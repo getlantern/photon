@@ -81,7 +81,7 @@ func TestMigrationHandleRejectsRetiredProof(t *testing.T) {
 						t.Fatal("retired CID produced output", err)
 					}
 				}
-				if state.application.localMigration != candidate || candidate.validation.state != PathValidationFailed || !errors.Is(candidate.failure, errMigrationState) || candidate.responsePending != nil {
+				if !state.application.ownsLocalMigration(candidate) || candidate.validation.state != PathValidationFailed || !errors.Is(candidate.failure, errMigrationState) || candidate.responsePending != nil {
 					t.Fatal("retained canceled candidate still claims proof")
 				}
 				if err := handle.available(e); !errors.Is(err, errMigrationState) {
@@ -94,7 +94,7 @@ func TestMigrationHandleRejectsRetiredProof(t *testing.T) {
 				if err := e.serviceLocalMigrations(c); err != nil {
 					t.Fatal(err)
 				}
-				if state.application.localMigration != nil || state.application.network.local != local || c.closed {
+				if len(state.application.localMigrations) != 0 || state.application.network.local != local || c.closed {
 					t.Fatal("cleanup failed or changed primary")
 				}
 				if c.queuedBytes != savedBytes+32 {

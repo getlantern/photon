@@ -93,7 +93,7 @@ func (c *Conn) releaseTransportBuffers() {
 			app.keyNumbers = keyPhaseNumbers{}
 			app.probePending = false
 			app.migration = nil
-			app.localMigration = nil
+			app.localMigrations = nil
 			app.migrationResponse = nil
 			app.pacingAt = time.Time{}
 		}

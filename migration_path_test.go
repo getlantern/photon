@@ -142,6 +142,91 @@ func TestPublicAddPathProbeSwitch(t *testing.T) {
 	}
 }
 
+// A client can probe several networks at once and switch to any validated one,
+// as quic-go's Conn.AddPath allows. Both candidates probe concurrently, the
+// client switches to the second, then back to the first.
+func TestPublicAddPathConcurrentCandidates(t *testing.T) {
+	for _, v := range []Version{Version1, Version2} {
+		for _, mp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v/multipath=%v", v, mp), func(t *testing.T) {
+				ct, st := dialTLS(t)
+				cfg := &Config{Versions: []Version{v}, EnableMultipath: mp}
+				listener, err := ListenAddr("127.0.0.1:0", st, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				primary, first, second := migrationTransport(t), migrationTransport(t), migrationTransport(t)
+				client, err := primary.Dial(ctx, listener.Addr(), ct, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.CloseWithError(0, "done")
+				server, err := listener.Accept(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := client.AddPath(first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := client.AddPath(second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				probes := make(chan error, 2)
+				go func() { probes <- a.Probe(ctx) }()
+				go func() { probes <- b.Probe(ctx) }()
+				for range 2 {
+					if err := <-probes; err != nil {
+						t.Fatal("concurrent probe", err)
+					}
+				}
+				if client.LocalAddr().String() != primary.Conn.LocalAddr().String() {
+					t.Fatal("probing moved ordinary traffic")
+				}
+				exchange := func(via *Transport) {
+					t.Helper()
+					stream, err := client.OpenStreamSync(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := stream.Write([]byte("ping")); err != nil {
+						t.Fatal(err)
+					}
+					stream.Close()
+					received, err := server.AcceptStream(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					received.SetReadDeadline(time.Now().Add(time.Second))
+					if data, err := io.ReadAll(received); err != nil || string(data) != "ping" {
+						t.Fatal("payload", string(data), err)
+					}
+					received.Close()
+					if server.RemoteAddr().String() != via.Conn.LocalAddr().String() {
+						t.Fatal("server sees", server.RemoteAddr(), "want", via.Conn.LocalAddr())
+					}
+				}
+				if err := b.Switch(); err != nil {
+					t.Fatal("switch to second", err)
+				}
+				exchange(second)
+				if err := a.Switch(); err != nil {
+					t.Fatal("switch to first after second", err)
+				}
+				exchange(first)
+				if err := b.Close(); err != nil {
+					t.Fatal("close replaced candidate", err)
+				}
+				exchange(first)
+			})
+		}
+	}
+}
+
 func TestPublicAddPathCloseBeforeProbe(t *testing.T) {
 	ct, st := dialTLS(t)
 	listener, err := ListenAddr("127.0.0.1:0", st, nil)

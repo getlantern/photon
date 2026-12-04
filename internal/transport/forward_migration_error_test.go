@@ -41,7 +41,7 @@ func TestForeignMigrationWriteFailurePreservesPrimary(t *testing.T) {
 				old := *app.network
 				request.complete(n, syscall.ENETUNREACH)
 				out, err := e.NextDatagram(time.Unix(101, 0).Add(time.Millisecond))
-				if err != nil || c.closed || c.pendingWrite != nil || *app.network != old || app.localMigration != nil {
+				if err != nil || c.closed || c.pendingWrite != nil || *app.network != old || len(app.localMigrations) != 0 {
 					t.Fatal("alternative failure destroyed established path", err)
 				}
 				if !route.revoked.Load() || e.foreignWriterCount != 0 || candidate.validation.state != PathValidationFailed || !errors.Is(candidate.failure, syscall.ENETUNREACH) {
@@ -75,14 +75,14 @@ func TestForeignMigrationFailureQueuePressure(t *testing.T) {
 	c.queuedBytes = maxSendBytes
 	request.complete(0, syscall.ECONNREFUSED)
 	_, err := e.NextDatagram(time.Unix(101, 0).Add(time.Millisecond))
-	if err != nil || c.closed || candidate.validation.state != PathValidationFailed || c.multipath.paths[1].application.localMigration != candidate {
+	if err != nil || c.closed || candidate.validation.state != PathValidationFailed || !c.multipath.paths[1].application.ownsLocalMigration(candidate) {
 		t.Fatal("queue pressure lost cancellation ownership", err)
 	}
 	c.queuedBytes = before
 	if err := e.serviceLocalMigrations(c); err != nil {
 		t.Fatal(err)
 	}
-	if c.multipath.paths[1].application.localMigration != nil {
+	if len(c.multipath.paths[1].application.localMigrations) != 0 {
 		t.Fatal("cancellation did not retry")
 	}
 }
@@ -131,7 +131,7 @@ func TestForeignMigrationLateFailurePreservesReplacement(t *testing.T) {
 	if _, err := e.NextDatagram(time.Unix(101, 0).Add(time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if c.closed || c.multipath.paths[1].application.localMigration != replacement || replacement.validation.state != PathValidating || replacement.failure != nil {
+	if c.closed || !c.multipath.paths[1].application.ownsLocalMigration(replacement) || replacement.validation.state != PathValidating || replacement.failure != nil {
 		t.Fatal("old failure canceled replacement candidate")
 	}
 	if route.revoked.Load() || e.foreignWriters[c][route.local].route != route || e.foreignWriterCount != 1 {

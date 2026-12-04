@@ -27,7 +27,7 @@ func resetHintPeers(c *Conn, state *pathCIDState, local netip.AddrPort) (bound, 
 		bound = app.network.remote
 	}
 	if !c.config.Server {
-		if attempt := state.resetCandidate(); attempt != nil && attempt.tuple.local == local {
+		if attempt := state.resetCandidateOn(local); attempt != nil {
 			candidate = attempt.tuple.remote
 		}
 	}

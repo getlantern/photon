@@ -46,7 +46,7 @@ func TestLocalMigrationAdmissionAndCancellation(t *testing.T) {
 		}
 		peers.setActive(candidate.peerSequence, reserved)
 		candidate.validation.state = PathValidating
-		if app.network.local != local || app.localMigration != candidate || peers.current != current || c.queuedBytes != beforeBytes || app.space.nextPN != pn {
+		if app.network.local != local || !app.ownsLocalMigration(candidate) || peers.current != current || c.queuedBytes != beforeBytes || app.space.nextPN != pn {
 			t.Fatal("rejected commit mutated established state")
 		}
 		if err := c.retireMigrationReservations(0, nil); err != nil {
@@ -58,7 +58,7 @@ func TestLocalMigrationAdmissionAndCancellation(t *testing.T) {
 		if err := c.cancelLocalMigration(0, candidate); err != nil {
 			t.Fatal(err)
 		}
-		if app.localMigration != nil || peers.active[candidate.peerSequence].reservation != nil || c.queuedBytes != beforeBytes {
+		if len(app.localMigrations) != 0 || peers.active[candidate.peerSequence].reservation != nil || c.queuedBytes != beforeBytes {
 			t.Fatal("unsent cancellation consumed state")
 		}
 		candidate, err = c.prepareLocalMigration(0, next, now)
@@ -67,14 +67,14 @@ func TestLocalMigrationAdmissionAndCancellation(t *testing.T) {
 		}
 		peers.sentMigrationID(candidate, candidate.peerSequence)
 		c.queuedBytes = maxSendBytes
-		if err := c.cancelLocalMigration(0, candidate); !errors.Is(err, ErrSendBuffer) || app.localMigration != candidate {
+		if err := c.cancelLocalMigration(0, candidate); !errors.Is(err, ErrSendBuffer) || !app.ownsLocalMigration(candidate) {
 			t.Fatal("blocked cancellation lost reservation", err)
 		}
 		c.queuedBytes = beforeBytes
 		if err := c.cancelLocalMigration(0, candidate); err != nil {
 			t.Fatal(err)
 		}
-		if app.localMigration != nil || c.queuedBytes != beforeBytes+32 {
+		if len(app.localMigrations) != 0 || c.queuedBytes != beforeBytes+32 {
 			t.Fatal("spent cancellation did not queue retirement")
 		}
 		if _, ok := peers.active[candidate.peerSequence]; ok {
@@ -126,7 +126,7 @@ func TestLocalMigrationPolicyRejectionIsAtomic(t *testing.T) {
 			if candidate, err := c.prepareLocalMigration(id, next, now); err == nil || candidate != nil {
 				t.Fatal("invalid local migration admitted")
 			}
-			if app.localMigration != nil || c.queuedBytes != before || app.space.nextPN != pn || app.network.local != local {
+			if len(app.localMigrations) != 0 || c.queuedBytes != before || app.space.nextPN != pn || app.network.local != local {
 				t.Fatal("rejected operation mutated state")
 			}
 			for _, peer := range c.multipath.paths[id].peer.active {

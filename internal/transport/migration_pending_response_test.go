@@ -101,7 +101,7 @@ func TestLocalMigrationAllowsEstablishedPathResponse(t *testing.T) {
 			if server.multipath.paths[0].application.validation.state != PathValidated {
 				t.Fatal("peer validation remained blocked")
 			}
-			if app.localMigration != candidate || *app.network != (pathTuple{local, remote}) || !app.space.ackPending {
+			if !app.ownsLocalMigration(candidate) || *app.network != (pathTuple{local, remote}) || !app.space.ackPending {
 				t.Fatal("response changed migration or ACK state")
 			}
 			if b, err := client.nextPacketOnPath(0, now.Add(2*time.Millisecond)); err != nil || b != nil {

@@ -68,7 +68,7 @@ func TestPreferredValidationRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				if mode == "response-after-expiry" {
-					if app.localMigration != nil || app.network.remote != original || client.peerIDs.current != 0 {
+					if len(app.localMigrations) != 0 || app.network.remote != original || client.peerIDs.current != 0 {
 						t.Fatal("late proof revived expired migration")
 					}
 					return
@@ -87,7 +87,7 @@ func TestPreferredValidationRecovery(t *testing.T) {
 				if err := client.handleBoundMultipathPacket(duplicate, local, preferred, now); err != nil {
 					t.Fatal(err)
 				}
-				if app.localMigration != nil || app.network.remote != preferred {
+				if len(app.localMigrations) != 0 || app.network.remote != preferred {
 					t.Fatal("reordered proof changed committed state")
 				}
 			})

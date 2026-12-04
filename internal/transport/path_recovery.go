@@ -30,19 +30,21 @@ type pathApplication struct {
 	// Fixed per-path response slot transferred from a committed migration.
 	migrationResponse *wire.PathResponseFrame
 	migration         *migrationSelection
-	localMigration    *migrationCandidate
-	network           *pathTuple
-	probePending      bool
-	evacuated         bool // sent items have surviving owners; the map only serves late ACKs
-	pacingAt          time.Time
-	validation        *pathValidation
-	budget            *Amplification
-	keyNumbers        keyPhaseNumbers
-	space             *numberSpace
-	sent              *recovery.Sent
-	congestion        recovery.Controller
-	timer             *recovery.Timer
-	pacer             *recovery.Pacer
+	// Locally initiated candidates. An automatic or preferred-address
+	// migration is always the only one; staged (AddPath) candidates can share.
+	localMigrations []*migrationCandidate
+	network         *pathTuple
+	probePending    bool
+	evacuated       bool // sent items have surviving owners; the map only serves late ACKs
+	pacingAt        time.Time
+	validation      *pathValidation
+	budget          *Amplification
+	keyNumbers      keyPhaseNumbers
+	space           *numberSpace
+	sent            *recovery.Sent
+	congestion      recovery.Controller
+	timer           *recovery.Timer
+	pacer           *recovery.Pacer
 }
 
 func newPathApplication(algorithm recovery.Algorithm) *pathApplication {

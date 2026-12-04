@@ -13,7 +13,7 @@ func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame,
 		return nil
 	}
 	app := state.application
-	if candidate := app.localMigration; candidate != nil {
+	for _, candidate := range app.localMigrations {
 		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); owned {
 			candidate.responseProof(frame, now)
 		}

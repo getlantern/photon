@@ -35,7 +35,7 @@ func TestPreferredAndLocalMigrationSerialization(t *testing.T) {
 						if err := endpoint.startPreferredMigration(client, now); err != nil {
 							t.Fatal(err)
 						}
-						first = app.localMigration
+						first = soleLocalMigration(app)
 						if first == nil || !first.preferred {
 							t.Fatal("preferred migration not started")
 						}
@@ -54,7 +54,7 @@ func TestPreferredAndLocalMigrationSerialization(t *testing.T) {
 							t.Fatal("deferred preferred address marked attempted")
 						}
 					}
-					if app.localMigration != first || app.network.local != local || app.network.remote != original {
+					if !app.ownsLocalMigration(first) || app.network.local != local || app.network.remote != original {
 						t.Fatal("competing request mutated migration")
 					}
 					reservations := 0
@@ -86,7 +86,7 @@ func TestPreferredAndLocalMigrationSerialization(t *testing.T) {
 							if err := endpoint.startPreferredMigration(client, now); err != nil {
 								t.Fatal(err)
 							}
-							if app.localMigration != nil || client.preferredAttempted {
+							if len(app.localMigrations) != 0 || client.preferredAttempted {
 								t.Fatal("CID exhaustion consumed deferred attempt")
 							}
 						}
@@ -104,7 +104,7 @@ func TestPreferredAndLocalMigrationSerialization(t *testing.T) {
 						if err := endpoint.startPreferredMigration(client, now); err != nil {
 							t.Fatal(err)
 						}
-						second := app.localMigration
+						second := soleLocalMigration(app)
 						if second == nil || !second.preferred || second.tuple.remote != preferred || !client.preferredAttempted {
 							t.Fatal("preferred attempt not resumed")
 						}

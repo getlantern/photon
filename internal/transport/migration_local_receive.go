@@ -26,7 +26,7 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 	if !ok {
 		return nil
 	}
-	if selected := c.multipath.path(id).application; selected == nil || selected.localMigration == nil || selected.localMigration.tuple.remote != tuple.remote {
+	if selected := c.multipath.path(id).application; selected == nil || !selected.migratingTo(tuple.remote) {
 		return nil
 	}
 	authenticated, err := c.authenticateMultipathPacket(raw, now)
@@ -35,21 +35,32 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 	}
 	state := c.multipath.path(authenticated.packet.pathID)
 	app := state.application
-	candidate := app.localMigration
-	if c.multipath.abandonment(authenticated.packet.pathID) != nil || candidate == nil || candidate.tuple.remote != tuple.remote || candidate.expire(now) {
+	if c.multipath.abandonment(authenticated.packet.pathID) != nil {
 		return nil
 	}
-	if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
-		return nil
+	owned := func(candidate *migrationCandidate) bool {
+		_, ok := state.peer.migrationID(candidate, candidate.peerSequence)
+		return ok && candidate.tuple.remote == tuple.remote && !candidate.expire(now)
 	}
-	if candidate.tuple != tuple {
+	// A response validates the tuple its challenge went out on, wherever it
+	// arrives (RFC 9000 section 8.2.2), so every candidate may claim it.
+	proof := func(skip *migrationCandidate) {
 		for _, frame := range authenticated.packet.frames {
 			if response, ok := frame.(wire.PathResponseFrame); ok {
-				candidate.responseProof(response, now)
+				for _, other := range app.localMigrations {
+					if other != skip && owned(other) {
+						other.responseProof(response, now)
+					}
+				}
 			}
 		}
+	}
+	candidate := app.localMigrationOn(tuple.local)
+	if candidate == nil || candidate.tuple != tuple || !owned(candidate) {
+		proof(nil)
 		return nil
 	}
+	proof(candidate)
 	if err := c.receiveMigrationCIDControl(&authenticated.packet, now); err != nil {
 		return err
 	}

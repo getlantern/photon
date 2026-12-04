@@ -26,7 +26,7 @@ func (c *Conn) outboundMigration(id uint64, tuple pathTuple, route *handoffRoute
 		return nil
 	}
 	app := state.application
-	candidate := app.localMigration
+	candidate := app.localMigrationOn(tuple.local)
 	if candidate == nil || candidate.committed || candidate.tuple != tuple || app.network == nil || app.network.local == tuple.local || app.space.nextPN == 0 {
 		return nil
 	}
@@ -60,7 +60,7 @@ func (e *ServerEndpoint) rejectForeignMigration(out *Outbound, result foreignWri
 	candidate.validation.state = PathValidationFailed
 	candidate.responsePending = nil
 	candidate.responseTail = pathResponseQueue{}
-	if current && probe.app.localMigration == candidate {
+	if current && probe.app.ownsLocalMigration(candidate) {
 		if err := c.cancelLocalMigration(probe.pathID, candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
 			return false
 		}

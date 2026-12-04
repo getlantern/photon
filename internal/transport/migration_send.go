@@ -33,27 +33,38 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 // Immediate migration probes include PING to nominate the new source address;
 // explicit-switch and preferred-address probes contain only probing frames.
 // validation alone does not authorize ordinary traffic to switch bindings.
+// Staged candidates take turns in creation order: each sends only when its own
+// validation or pacing timer is due, so an earlier one cannot starve the rest.
 func (c *Conn) nextLocalMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
 	app := c.multipath.path(id).application
-	candidate := app.localMigration
-	if candidate == nil {
-		return nil, pathTuple{}, nil
-	}
-	_, owned := c.multipath.path(id).peer.migrationID(candidate, candidate.peerSequence)
-	if candidate.expire(now) || !owned {
-		if !owned {
-			candidate.validation.state = PathValidationFailed
-			candidate.failure = errMigrationState
-			candidate.responsePending = nil
-			candidate.responseTail = pathResponseQueue{}
+	for i := 0; i < len(app.localMigrations); {
+		candidate := app.localMigrations[i]
+		_, owned := c.multipath.path(id).peer.migrationID(candidate, candidate.peerSequence)
+		if candidate.expire(now) || !owned {
+			if !owned {
+				candidate.validation.state = PathValidationFailed
+				candidate.failure = errMigrationState
+				candidate.responsePending = nil
+				candidate.responseTail = pathResponseQueue{}
+			}
+			err := c.cancelLocalMigration(id, candidate)
+			if errors.Is(err, ErrSendBuffer) {
+				// Retained for a later retry; move past it.
+				i++
+				continue
+			}
+			if err != nil {
+				return nil, pathTuple{}, err
+			}
+			continue // removed: index i now holds the next candidate
 		}
-		err := c.cancelLocalMigration(id, candidate)
-		if errors.Is(err, ErrSendBuffer) {
-			err = nil
+		raw, tuple, err := c.sealMigrationProbe(id, candidate, now, true)
+		if err != nil || raw != nil {
+			return raw, tuple, err
 		}
-		return nil, pathTuple{}, err
+		i++
 	}
-	return c.sealMigrationProbe(id, candidate, now, true)
+	return nil, pathTuple{}, nil
 }
 
 func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now time.Time, local bool) ([]byte, pathTuple, error) {

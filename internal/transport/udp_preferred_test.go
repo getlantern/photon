@@ -127,7 +127,7 @@ func TestUDPPreferredMigration(t *testing.T) {
 							return false, err
 						}
 						app := client.multipath.paths[0].application
-						return client.preferredAttempted && app.localMigration == nil && app.network.remote == want, nil
+						return client.preferredAttempted && len(app.localMigrations) == 0 && app.network.remote == want, nil
 					}); err != nil {
 						t.Fatal("migration outcome", err)
 					}

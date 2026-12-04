@@ -19,7 +19,7 @@ func (e *ServerEndpoint) startPreferredMigration(c *Conn, now time.Time) error {
 		return nil
 	}
 	app := state.application
-	if app.network == nil || app.localMigration != nil || (app.migration != nil && app.migration.candidate != nil) {
+	if app.network == nil || len(app.localMigrations) != 0 || (app.migration != nil && app.migration.candidate != nil) {
 		return nil
 	}
 	p := c.peerParams.PreferredAddress

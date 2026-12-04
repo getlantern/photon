@@ -144,3 +144,95 @@ func TestIndependentRepeatedProbeUpstreamCIDExhaustion(t *testing.T) {
 	}
 	testIndependentStagedProbeServer(t, false, 5)
 }
+
+// Our client probes two candidates at once against an upstream server, then
+// switches to the second and back to the first.
+func TestIndependentConcurrentProbesUpstreamServer(t *testing.T) {
+	for _, version := range []quic.Version{quic.Version1, quic.Version2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			ct, st := tlsConfigs(t)
+			l, err := upstream.ListenAddr("127.0.0.1:0", st, &upstream.Config{Versions: []upstream.Version{upstream.Version(version)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			makeTransport := func() *quic.Transport {
+				socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr := &quic.Transport{Conn: socket}
+				t.Cleanup(func() { tr.Close(); socket.Close() })
+				return tr
+			}
+			original, first, second := makeTransport(), makeTransport(), makeTransport()
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			peer, err := original.Dial(ctx, l.Addr(), ct, &quic.Config{Versions: []quic.Version{version}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.CloseWithError(0, "")
+			server, err := l.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := peer.AddPath(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			b, err := peer.AddPath(second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			probes := make(chan error, 2)
+			go func() { probes <- a.Probe(ctx) }()
+			go func() { probes <- b.Probe(ctx) }()
+			for range 2 {
+				if err := <-probes; err != nil {
+					t.Fatal("concurrent probe", err)
+				}
+			}
+			transfer := func(want net.Addr) {
+				t.Helper()
+				tx, err := peer.OpenUniStreamSync(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = tx.Write([]byte("concurrent probes")); err != nil {
+					t.Fatal(err)
+				}
+				if err = tx.Close(); err != nil {
+					t.Fatal(err)
+				}
+				rx, err := server.AcceptUniStream(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rx.SetReadDeadline(time.Now().Add(time.Second))
+				data, err := io.ReadAll(rx)
+				if err != nil || string(data) != "concurrent probes" {
+					t.Fatal(string(data), err)
+				}
+				deadline := time.Now().Add(time.Second)
+				for server.RemoteAddr().String() != want.String() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if server.RemoteAddr().String() != want.String() {
+					t.Fatal("wrong peer binding", server.RemoteAddr(), want)
+				}
+			}
+			transfer(original.Conn.LocalAddr())
+			if err := b.Switch(); err != nil {
+				t.Fatal("switch to second", err)
+			}
+			transfer(second.Conn.LocalAddr())
+			if err := a.Switch(); err != nil {
+				t.Fatal("switch to first", err)
+			}
+			transfer(first.Conn.LocalAddr())
+		})
+	}
+}

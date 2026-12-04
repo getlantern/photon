@@ -1,14 +1,18 @@
 package transport
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
-// resetCandidate admits only a locally initiated attempt that has actually used
-// its still-owned peer CID. A remote probing tuple does not gain reset authority.
-func (state *pathCIDState) resetCandidate() *migrationCandidate {
+// resetCandidateOn admits only a locally initiated attempt on local that has
+// actually used its still-owned peer CID. A remote probing tuple does not gain
+// reset authority.
+func (state *pathCIDState) resetCandidateOn(local netip.AddrPort) *migrationCandidate {
 	if state.application == nil || state.peer == nil {
 		return nil
 	}
-	candidate := state.application.localMigration
+	candidate := state.application.localMigrationOn(local)
 	if candidate == nil || candidate.committed || !candidate.hasPeerSequence || (candidate.validation.state != PathValidating && candidate.validation.state != PathValidated) {
 		return nil
 	}
@@ -47,6 +51,6 @@ func (c *Conn) resetTupleOn(id uint64, state *pathCIDState, tuple pathTuple, now
 	if c.config.Server {
 		return false
 	}
-	candidate := state.resetCandidate()
+	candidate := state.resetCandidateOn(tuple.local)
 	return candidate != nil && candidate.tuple == tuple && (candidate.validation.state == PathValidated || now.IsZero() || now.Before(candidate.validation.expires))
 }

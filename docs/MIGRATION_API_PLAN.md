@@ -9,6 +9,15 @@ Close cancels an unused association, is idempotent and rejects the active path.
 Closing a handle does not close the Transport or borrowed socket. Atomic address
 snapshots avoid reading engine state outside its owner.
 
+Several handles can probe at once (as of 2026-12-04). A path keeps a list of
+local candidates, at most four and one per local socket, each with its own
+reserved peer CID. Probe output takes turns in creation order, each candidate
+sending only when its own timer is due. A PATH_RESPONSE arriving on any tuple
+can validate whichever candidate sent the challenge (RFC 9000 section 8.2.2).
+Switch commits one; the others stay validated and can be switched to later.
+Automatic migration (Migrate) and preferred-address migration hold ordinary
+output, so each still requires the path to have no other candidate.
+
 Own-peer public tests cover v1/v2 with and without multipath, six successive
 switches, stream exchanges on both sides of switching, canceled-probe retry,
 waiting caller cancellation, path/source/owner closure and primary traffic after

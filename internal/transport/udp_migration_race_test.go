@@ -114,7 +114,7 @@ func TestMigrationCancellationCommitRace(t *testing.T) {
 				}
 				if err := cr.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
 					app := client.multipath.paths[0].application
-					if app.localMigration != nil || len(e.locals) != 1 || !e.locals[moved] {
+					if len(app.localMigrations) != 0 || len(e.locals) != 1 || !e.locals[moved] {
 						return true, errors.New("migration cleanup retained candidate or incorrect socket")
 					}
 					return cr.readers.Load() == 1, nil

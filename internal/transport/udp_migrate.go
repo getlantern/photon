@@ -31,7 +31,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			return errPathInitiation
 		}
 		app := c.multipath.path(id).application
-		if app == nil || app.network == nil || app.localMigration != nil {
+		if app == nil || app.network == nil || len(app.localMigrations) != 0 {
 			return errPathInitiation
 		}
 		return nil
@@ -82,7 +82,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			if err := c.check(); err != nil {
 				return true, err
 			}
-			if c.multipath == nil || c.multipath.abandonment(id) != nil || c.multipath.path(id).application.localMigration != candidate || candidate.validation.state == PathValidationFailed {
+			if c.multipath == nil || c.multipath.abandonment(id) != nil || !c.multipath.path(id).application.ownsLocalMigration(candidate) || candidate.validation.state == PathValidationFailed {
 				return true, errMigrationState
 			}
 			return false, nil
@@ -99,7 +99,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		}
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
 			app := c.multipath.path(id).application
-			if app != nil && app.localMigration == candidate {
+			if app != nil && app.ownsLocalMigration(candidate) {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
 				if cancelErr := c.cancelLocalMigration(id, candidate); cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
@@ -145,7 +145,7 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.A
 			if app.network != nil && app.network.local == local {
 				return
 			}
-			if app.localMigration != nil && app.localMigration.tuple.local == local {
+			if app.localMigrationOn(local) != nil {
 				return
 			}
 		}
