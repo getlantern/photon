@@ -65,8 +65,10 @@ type ServerEndpoint struct {
 	// Configure before starting the socket owner; retained across restarts.
 	VerifySourceAddress func(netip.AddrPort) bool
 	locals              map[netip.AddrPort]bool
-	// packetInfo lets locals hold wildcard sockets (endpoint_wildcard.go).
+	// packetInfo lets locals hold wildcard sockets (endpoint_wildcard.go);
+	// v6Only marks the [::] ones that carry no IPv4.
 	packetInfo         bool
+	v6Only             map[netip.AddrPort]bool
 	networks           map[*Conn]*networkOwner
 	local              netip.AddrPort
 	clientOnly         bool
@@ -150,7 +152,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 		return nil, nil, errors.New("quic: invalid ECN codepoint")
 	}
 
-	if e.networks != nil && !coveredLocal(e.locals, canonicalPeer(local)) {
+	if e.networks != nil && !e.coveredLocal(canonicalPeer(local)) {
 		return nil, nil, errPathBinding
 	}
 	if e.closed {

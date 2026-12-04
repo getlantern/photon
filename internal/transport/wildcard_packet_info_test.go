@@ -178,3 +178,120 @@ func TestWildcardRepliesFromReachedAddress(t *testing.T) {
 		})
 	}
 }
+
+// wildcardRuntimes starts a server on serverSockets and a client on
+// clientSocket dialing serverAddress, both with migration enabled, and
+// returns them once the server has accepted.
+func wildcardRuntimes(t *testing.T, ctx context.Context, v wire.Version, serverSockets []*net.UDPConn, clientSocket *net.UDPConn, serverAddress netip.AddrPort) (client, server *Conn, cr, sr *UDPServer) {
+	t.Helper()
+	client, template := testPair(t, v, streamParameters())
+	client.config.EnableMigration = true
+	template.config.EnableMigration = true
+	template.config.Parameters.DisableActiveMigration = false
+	codec, _ := token.NewRetryTokens([32]byte{17}, nil, time.Minute)
+	endpoint, err := NewServerEndpoint(template.config, codec, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, err = NewUDPServerWithSockets(serverSockets, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sr.Close() })
+	ce, err := NewClientEndpoint(client, serverAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr, err = NewUDPServer(clientSocket, ce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cr.Close() })
+	server, _, err = sr.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []struct {
+		runtime *UDPServer
+		conn    *Conn
+	}{{cr, client}, {sr, server}} {
+		if err := pair.runtime.Wait(ctx, func(*ServerEndpoint) (bool, error) { return pair.conn.multipath != nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client, server, cr, sr
+}
+
+// TestWildcardIPv6OnlySocketFailureSparesIPv4 runs a server on 0.0.0.0:P and
+// an IPv6-only [::]:P. The IPv6 socket carries no IPv4 paths, so its failure
+// must leave an IPv4 connection on the other socket alone.
+func TestWildcardIPv6OnlySocketFailureSparesIPv4(t *testing.T) {
+	if !udpSupportsPacketInfo {
+		t.Skip("packet info unsupported")
+	}
+	s4 := listenWildcard(t, "udp4")
+	port := s4.LocalAddr().(*net.UDPAddr).Port
+	s6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: port})
+	if err != nil {
+		t.Skipf("IPv6-only socket beside IPv4 on one port: %v", err)
+	}
+	t.Cleanup(func() { s6.Close() })
+	cs, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	serverAddress := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port))
+	_, server, _, sr := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{s4, s6}, cs, serverAddress)
+	v6 := netip.AddrPortFrom(netip.IPv6Unspecified(), uint16(port))
+	if err := sr.Do(ctx, func(e *ServerEndpoint) error {
+		if !e.v6Only[v6] {
+			return fmt.Errorf("[::]:%d not marked IPv6-only", port)
+		}
+		if got := registeredSocket(e.locals, e.v6Only, serverAddress); got != netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(port)) {
+			return fmt.Errorf("%v carried by %v", serverAddress, got)
+		}
+		e.failLocalSocket(v6, errSocketRemoved)
+		if _, ok := e.router.entries[server]; !ok || server.Err() != nil {
+			return fmt.Errorf("IPv4 connection failed with the IPv6 socket: routed=%t err=%v", ok, server.Err())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWildcardMigrationClosesUnusedSocket migrates a client dialed through a
+// wildcard socket to a concrete one. The wildcard socket carried the old
+// path's address and nothing else, so it closes.
+func TestWildcardMigrationClosesUnusedSocket(t *testing.T) {
+	if !udpSupportsPacketInfo {
+		t.Skip("packet info unsupported")
+	}
+	ss, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ss.Close() })
+	cs := listenWildcard(t, "udp4")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
+		t.Fatal(err)
+	}
+	wildcard := canonicalPeer(cs.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		if e.locals[wildcard] {
+			return fmt.Errorf("unused wildcard socket %v still registered", wildcard)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.WriteToUDPAddrPort([]byte{0}, ss.LocalAddr().(*net.UDPAddr).AddrPort()); err == nil {
+		t.Fatal("unused wildcard socket still open")
+	}
+}

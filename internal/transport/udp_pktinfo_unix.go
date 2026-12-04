@@ -5,6 +5,7 @@ package transport
 import (
 	"encoding/binary"
 	"net/netip"
+	"strconv"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -21,11 +22,12 @@ type packetSource struct {
 }
 
 // configureReceivePacketInfo asks a wildcard socket to report each datagram's
-// destination address. It fails only if neither family accepts the option.
-func configureReceivePacketInfo(socket socketController) error {
+// destination address, and reports whether an IPv6 socket is IPv6-only. It
+// fails only if neither family accepts the option.
+func configureReceivePacketInfo(socket socketController) (v6Only bool, err error) {
 	raw, err := socket.SyscallConn()
 	if err != nil {
-		return err
+		return false, err
 	}
 	var v4, v6 error = unix.EINVAL, unix.EINVAL
 	if err := raw.Control(func(fd uintptr) {
@@ -39,17 +41,19 @@ func configureReceivePacketInfo(socket socketController) error {
 			v4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, udpReceivePacketInfo4, 1)
 		case *unix.SockaddrInet6:
 			v6 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
-			if only6, err := unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY); err == nil && only6 == 0 {
+			only6, err := unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
+			v6Only = err != nil || only6 != 0
+			if !v6Only {
 				v4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, udpReceivePacketInfo4, 1)
 			}
 		}
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if v4 != nil && v6 != nil {
-		return v4
+		return false, v4
 	}
-	return nil
+	return v6Only, nil
 }
 
 // receivedPacketSource returns the destination address in a datagram's packet
@@ -74,10 +78,28 @@ func receivedPacketSource(oob []byte) (packetSource, bool) {
 			if len(data) != 20 {
 				return packetSource{}, false
 			}
-			return packetSource{addr: netip.AddrFrom16([16]byte(data[:16])).Unmap(), ifindex: binary.NativeEndian.Uint32(data[16:])}, true
+			src := packetSource{addr: netip.AddrFrom16([16]byte(data[:16])).Unmap(), ifindex: binary.NativeEndian.Uint32(data[16:])}
+			if src.addr.Is6() && src.addr.IsLinkLocalUnicast() && src.ifindex != 0 {
+				// A link-local address means nothing without its interface,
+				// which its zone keeps for the path and for replies.
+				src.addr = src.addr.WithZone(strconv.FormatUint(uint64(src.ifindex), 10))
+			}
+			return src, true
 		}
 	}
 	return packetSource{}, false
+}
+
+// sourceAddress is the source for a reply from local, an address learned
+// from packet info: a link-local one names its interface in its zone.
+func sourceAddress(local netip.Addr) packetSource {
+	src := packetSource{addr: local}
+	if zone := local.Zone(); zone != "" {
+		if index, err := strconv.ParseUint(zone, 10, 32); err == nil {
+			src.ifindex = uint32(index)
+		}
+	}
+	return src
 }
 
 // packetSourceControlSpace bounds encodePacketSource's output.

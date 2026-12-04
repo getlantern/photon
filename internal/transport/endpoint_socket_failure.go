@@ -23,14 +23,14 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			continue
 		}
 		if c.multipath == nil {
-			if socketCovers(local, owner.primary.local) {
+			if e.socketCovers(local, owner.primary.local) {
 				c.fail(cause)
 				e.Remove(c)
 			}
 			continue
 		}
 		if c.Closing() {
-			if c.closing.network != nil && socketCovers(local, c.closing.network.local) {
+			if c.closing.network != nil && e.socketCovers(local, c.closing.network.local) {
 				e.Remove(c)
 			}
 			continue
@@ -50,10 +50,10 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			// socket from the established path. Cancel it before scheduling
 			// can emit another probe through the failed socket. The normal
 			// probe scheduler retires any used reservation, retrying on pressure.
-			if app != nil && app.migration != nil && app.migration.candidate != nil && socketCovers(local, app.migration.candidate.tuple.local) {
+			if app != nil && app.migration != nil && app.migration.candidate != nil && e.socketCovers(local, app.migration.candidate.tuple.local) {
 				app.migration.candidate = nil
 			}
-			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && socketCovers(local, app.network.local) {
+			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && e.socketCovers(local, app.network.local) {
 				affected = append(affected, id)
 			}
 		}

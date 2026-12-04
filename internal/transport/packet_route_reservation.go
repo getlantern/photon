@@ -11,6 +11,7 @@ import (
 // during selection. Unused tickets must be canceled when selection ends.
 type packetRouteReservations struct {
 	locals  map[netip.AddrPort]bool
+	v6Only  map[netip.AddrPort]bool // IPv6-only wildcard sockets among locals
 	foreign map[netip.AddrPort]foreignPacketRoute
 	ticket  *foreignWriteReservation
 	tuple   pathTuple
@@ -27,7 +28,7 @@ func (p *packetRouteReservations) reserve(tuple pathTuple) bool {
 	// Capacity belongs only to the packet ultimately selected, never that attempt.
 	p.cancel()
 	p.err = nil
-	if coveredLocal(p.locals, tuple.local) {
+	if coveredLocal(p.locals, p.v6Only, tuple.local) {
 		return true
 	}
 	selected, ok := p.foreign[tuple.local]
@@ -54,7 +55,7 @@ func (p *packetRouteReservations) cancel() {
 // Empty output and construction errors must instead call cancel.
 func (p *packetRouteReservations) take(tuple pathTuple) (*foreignWriteReservation, error) {
 	if p.ticket == nil {
-		if coveredLocal(p.locals, tuple.local) {
+		if coveredLocal(p.locals, p.v6Only, tuple.local) {
 			return nil, nil
 		}
 		return nil, errPathBinding

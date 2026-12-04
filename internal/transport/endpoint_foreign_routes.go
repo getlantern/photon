@@ -12,7 +12,7 @@ func (e *ServerEndpoint) bindForeignWriter(c *Conn, writer *packetWriter, route 
 	if _, ok := e.router.entries[c]; !ok {
 		return errPathBinding
 	}
-	if writer == nil || route == nil || writer.router != route.router || route.target == nil || route.target != e.router.handoff || !route.local.IsValid() || route.local.Port() == 0 || route.local.Addr().IsUnspecified() || canonicalPeer(route.local) != route.local || coveredLocal(e.locals, route.local) {
+	if writer == nil || route == nil || writer.router != route.router || route.target == nil || route.target != e.router.handoff || !route.local.IsValid() || route.local.Port() == 0 || route.local.Addr().IsUnspecified() || canonicalPeer(route.local) != route.local || e.coveredLocal(route.local) {
 		return errPathBinding
 	}
 	if !c.confirmed || c.multipath == nil || e.networks[c] == nil {
@@ -93,7 +93,7 @@ func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
 // A pending or failed alternative remains absent without closing the primary.
 // Source closure/revocation is rechecked again by reservation and socket write.
 func (e *ServerEndpoint) foreignPacketRoutes(c *Conn) *packetRouteReservations {
-	scope := &packetRouteReservations{locals: e.locals}
+	scope := &packetRouteReservations{locals: e.locals, v6Only: e.v6Only}
 	if e.closed || c == nil || c.closed {
 		return scope
 	}
@@ -132,7 +132,7 @@ func (e *ServerEndpoint) foreignPacketRoutes(c *Conn) *packetRouteReservations {
 // A registered foreign socket can keep a candidate alive before publication is
 // ready. Output authorization remains the stricter per-selection snapshot.
 func (e *ServerEndpoint) localSocketAvailable(c *Conn, local netip.AddrPort) bool {
-	if coveredLocal(e.locals, local) {
+	if e.coveredLocal(local) {
 		return true
 	}
 	binding, ok := e.foreignWriters[c][local]

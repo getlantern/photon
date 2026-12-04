@@ -15,7 +15,11 @@ import (
 func TestPublicClientAddressRebinding(t *testing.T) {
 	// A wildcard listener learns each datagram's destination from packet
 	// info, so it validates rebinding as a concrete one does.
-	for _, bind := range []string{"127.0.0.1:0", "0.0.0.0:0"} {
+	binds := []string{"127.0.0.1:0"}
+	if transport.SupportsPacketInfo {
+		binds = append(binds, "0.0.0.0:0")
+	}
+	for _, bind := range binds {
 		for _, multipath := range []bool{false, true} {
 			for _, version := range []Version{Version1, Version2} {
 				for _, fresh := range []bool{false, true} {

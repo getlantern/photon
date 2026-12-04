@@ -237,7 +237,14 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 			configureReceiveECN(udp)
 			if addresses[i].Addr().IsUnspecified() {
 				wildcard = true
-				packetInfo = packetInfo && configureReceivePacketInfo(udp) == nil
+				v6Only, err := configureReceivePacketInfo(udp)
+				packetInfo = packetInfo && err == nil
+				if v6Only && addresses[i].Addr().Is6() {
+					if endpoint.v6Only == nil {
+						endpoint.v6Only = make(map[netip.AddrPort]bool)
+					}
+					endpoint.v6Only[canonicalPeer(addresses[i])] = true
+				}
 			}
 		}
 	}
@@ -1227,7 +1234,7 @@ func (s *UDPServer) outboundRoute(out *Outbound) (net.PacketConn, packetSource) 
 		local := canonicalPeer(out.Local)
 		if connection = s.sockets[local]; connection == nil {
 			if wildcard := s.wildcardSocket(local); wildcard.IsValid() {
-				return s.sockets[wildcard], packetSource{addr: local.Addr()}
+				return s.sockets[wildcard], sourceAddress(local.Addr())
 			}
 		}
 	}
