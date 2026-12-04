@@ -63,8 +63,13 @@ func TestStreamCreditAdvertisedAtHalfWindow(t *testing.T) {
 				}
 			}
 			// One stream used of four: three unused is more than half.
+			before := time.Now()
 			exchange()
 			check("first release", 4, 1)
+			due := server.streams.creditDueAt
+			if due.Before(before.Add(server.ackDelay())) || due.After(time.Now().Add(server.ackDelay())) {
+				t.Fatalf("credit due %v, want ackDelay after the release", due)
+			}
 			// Opening a second leaves two unused, half, so the first's credit
 			// goes; with it, the second's release leaves three unused again.
 			exchange()
@@ -78,6 +83,53 @@ func TestStreamCreditAdvertisedAtHalfWindow(t *testing.T) {
 			// A later release finds the peer still at its blocked limit.
 			exchange()
 			check("release after STREAMS_BLOCKED", 8, 0)
+			if !server.streams.creditDueAt.IsZero() {
+				t.Fatal("deadline kept with nothing owed")
+			}
 		})
+	}
+}
+
+// Owed credit goes by its deadline even when the peer's view never makes it
+// due: a peer that opened streams without sending on them, and sends no
+// STREAMS_BLOCKED frame, is not left waiting (RFC 9000 section 4.6).
+func TestStreamCreditDeadline(t *testing.T) {
+	p := streamParameters()
+	p.InitialMaxStreamsUni = 100
+	client, server := testPair(t, wire.Version1, p)
+	drivePair(t, client, server, false, false)
+	pn := uint64(100)
+	for i := uint64(0); i < 49; i++ {
+		id := 2 + 4*i
+		if err := server.HandleDatagram(makePeerPacket(t, client, applicationSpace, pn, wire.StreamFrame{StreamID: id, Data: []byte("x"), Fin: true}), time.Unix(101, 0)); err != nil {
+			t.Fatal(err)
+		}
+		pn++
+		if _, err := server.AcceptStream(true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.ReadStream(id, make([]byte, 2)); err != nil && err != io.EOF {
+			t.Fatal(err)
+		}
+		if _, err := server.ReadStream(id, make([]byte, 1)); err != io.EOF {
+			t.Fatalf("EOF: %v", err)
+		}
+		if err := server.ReleaseStream(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 51 of 100 unused is more than half: the 49 released stay owed.
+	due := server.streams.creditDueAt
+	if server.streams.ids.ReceiveLimit(true) != 100 || server.streams.creditOwed[1] != 49 || due.IsZero() {
+		t.Fatal("credit advertised early", server.streams.ids.ReceiveLimit(true), server.streams.creditOwed[1], due)
+	}
+	if err := server.expireStreamCredit(due.Add(-time.Nanosecond)); err != nil || server.streams.creditOwed[1] != 49 {
+		t.Fatal("credit sent before its deadline", err)
+	}
+	if err := server.expireStreamCredit(due); err != nil {
+		t.Fatal(err)
+	}
+	if server.streams.ids.ReceiveLimit(true) != 149 || server.streams.creditOwed[1] != 0 || !server.streams.creditDueAt.IsZero() {
+		t.Fatal("due credit not sent", server.streams.ids.ReceiveLimit(true), server.streams.creditOwed[1])
 	}
 }

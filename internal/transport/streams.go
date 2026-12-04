@@ -71,6 +71,8 @@ type streamSet struct {
 	// unidirectional, whose credit no MAX_STREAMS frame has sent yet
 	// (advertiseStreamCredit).
 	creditOwed [2]uint64
+	// creditDueAt is when owed credit must be sent; zero if none is owed.
+	creditDueAt time.Time
 	// peerBlocked is the highest limit, per direction, a STREAMS_BLOCKED frame
 	// from the peer said it reached: streams it opened, sent on or not.
 	peerBlocked [2]uint64
@@ -425,7 +427,7 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	case wire.StreamsBlockedFrame:
 		d := streamDirection(v.Unidirectional)
 		c.streams.peerBlocked[d] = max(c.streams.peerBlocked[d], v.Limit)
-		return c.advertiseStreamCredit(v.Unidirectional)
+		return c.advertiseStreamCredit(v.Unidirectional, false)
 	case wire.DataBlockedFrame:
 		return nil
 	default:
@@ -436,7 +438,7 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	}
 	// A stream the peer opened uses up credit, which can make owed credit due.
 	if c.streams.creditOwed != [2]uint64{} {
-		if err := c.advertiseStreamCredit(id&2 != 0); err != nil {
+		if err := c.advertiseStreamCredit(id&2 != 0, false); err != nil {
 			return err
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/wire"
 	"io"
+	"time"
 )
 
 // ReleaseStream relinquishes the application's stream object after both sides
@@ -83,26 +84,29 @@ func (c *Conn) ReleaseStream(id uint64) error {
 }
 
 // grantStreamCredit returns a released peer stream's credit. It is owed until
-// advertiseStreamCredit sends it.
+// advertiseStreamCredit sends it, by ackDelay at the latest.
 func (c *Conn) grantStreamCredit(uni bool) error {
 	c.streams.creditOwed[streamDirection(uni)]++
-	return c.advertiseStreamCredit(uni)
+	if c.streams.creditDueAt.IsZero() {
+		c.streams.creditDueAt = time.Now().Add(c.ackDelay())
+	}
+	return c.advertiseStreamCredit(uni, false)
 }
 
-// advertiseStreamCredit sends the owed credit in one MAX_STREAMS frame once
-// the peer's unused credit is at most half the initial limit, as Chromium's
-// QUIC does, rather than a frame per released stream. A frame per stream cost
-// a request-response exchange an extra datagram, sent ahead of the response:
-// the request acknowledges the previous response, so it releases the previous
-// stream.
+// advertiseStreamCredit sends the owed credit in one MAX_STREAMS frame, rather
+// than a frame per released stream: a frame per stream cost a request-response
+// exchange an extra datagram, sent ahead of the response, since the request
+// acknowledges the previous response and so releases the previous stream.
 //
-// Released streams, streams the peer opens and its STREAMS_BLOCKED frames all
-// call it, so whenever the peer's unused credit is at most half the limit,
-// nothing is owed. The peer's use is the streams it has sent on, or the limit
-// a STREAMS_BLOCKED frame says it reached, if more: a peer can open streams
-// without sending on them. Such a peer, blocked by streams it holds unused,
-// waits a round trip for its STREAMS_BLOCKED frame to bring the credit.
-func (c *Conn) advertiseStreamCredit(uni bool) error {
+// Credit goes once due (expireStreamCredit forces it, ackDelay after the first
+// release that owed it, as a delayed ACK waits), or sooner once the peer's
+// unused credit is at most half the initial limit, as Chromium's QUIC sends
+// it. Released streams, streams the peer opens and its STREAMS_BLOCKED frames
+// all check. The peer's use is the streams it has sent on, or the limit a
+// STREAMS_BLOCKED frame says it reached, if more: a peer can open streams
+// without sending on them, so the deadline, not its STREAMS_BLOCKED frame,
+// bounds how long such a peer can wait (RFC 9000 section 4.6).
+func (c *Conn) advertiseStreamCredit(uni, force bool) error {
 	d := streamDirection(uni)
 	owed := c.streams.creditOwed[d]
 	if owed == 0 {
@@ -114,19 +118,33 @@ func (c *Conn) advertiseStreamCredit(uni bool) error {
 	}
 	limit := c.streams.ids.ReceiveLimit(uni)
 	used := min(max(c.streams.ids.PeerOpened(uni), c.streams.peerBlocked[d]), limit)
-	if limit-used > window/2 {
+	if !force && limit-used > window/2 {
 		return nil
+	}
+	if next := min(limit+owed, stream.MaxStreams); next != limit {
+		if err := c.queueCredit(wire.MaxStreamsFrame{Unidirectional: uni, Maximum: next}); err != nil {
+			return err
+		}
+		if err := c.streams.ids.UpdateReceiveLimit(uni, next); err != nil {
+			return c.fail(err)
+		}
 	}
 	c.streams.creditOwed[d] = 0
-	next := min(limit+owed, stream.MaxStreams)
-	if next == limit {
+	if c.streams.creditOwed == [2]uint64{} {
+		c.streams.creditDueAt = time.Time{}
+	}
+	return nil
+}
+
+// expireStreamCredit sends all owed stream credit once it is due.
+func (c *Conn) expireStreamCredit(now time.Time) error {
+	if due := c.streams.creditDueAt; due.IsZero() || now.Before(due) {
 		return nil
 	}
-	if err := c.queueCredit(wire.MaxStreamsFrame{Unidirectional: uni, Maximum: next}); err != nil {
-		return err
-	}
-	if err := c.streams.ids.UpdateReceiveLimit(uni, next); err != nil {
-		return c.fail(err)
+	for _, uni := range []bool{false, true} {
+		if err := c.advertiseStreamCredit(uni, true); err != nil {
+			return err
+		}
 	}
 	return nil
 }
