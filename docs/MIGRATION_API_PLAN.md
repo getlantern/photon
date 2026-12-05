@@ -26,7 +26,8 @@ candidates (as of 2026-12-05). Committing it changes the peer address, so the
 staged candidates move to the preferred address on the same sockets and
 validate again: old challenges and owed responses are dropped, a peer CID
 already sent to the old address is retired and replaced (RFC 9000 section 9.5),
-and a handle must Probe again before Switch. A staged probe can't join while a
+and until the new validation completes Switch returns ErrPathNotValidated and
+Probe waits for it. A staged probe can't join while a
 pending preferred migration targets the other family. RFC 9000 section 9.6.1 has the
 client stop using the old server address. The attempt waits while a staged
 candidate's socket is in the other family, which couldn't reach the new

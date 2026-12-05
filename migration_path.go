@@ -22,8 +22,8 @@ var ErrPathNotValidated = transport.ErrPathNotValidated
 // Each pending probe holds one of the peer's spare connection IDs (three with the
 // default limit); a Probe beyond that waits for one to free up. When the
 // connection moves to the server's preferred address, handles move with it:
-// RemoteAddr reports the new address, and a validated handle must Probe again
-// before Switch.
+// RemoteAddr reports the new address, and a handle validates again there.
+// Until it has, Switch returns ErrPathNotValidated and Probe waits.
 func (c *Conn) AddPath(t *Transport) (*Path, error) {
 	if c == nil || c.server == nil || c.raw == nil || t == nil {
 		return nil, errors.New("quic: connection and Transport are required")
