@@ -85,6 +85,7 @@ func multipathDownload(tb testing.TB, links []wanLink, n, window uint64) time.Du
 	relays := make([]*wanRelay, len(links))
 	for i, link := range links {
 		relays[i] = newWANRelay(tb, l.Addr().String(), link, link)
+		defer relays[i].close() // per download, not when the benchmark ends
 	}
 	dialCfg := *cfg
 	dialCfg.LocalAddr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
