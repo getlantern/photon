@@ -19,7 +19,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if !local.IsValid() || local.Addr().IsUnspecified() || local.Addr().IsMulticast() {
 		return errPathBinding
 	}
-	var old netip.AddrPort
+	var old, preferredRemote netip.AddrPort
 	if err := s.Do(ctx, func(e *ServerEndpoint) error {
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
@@ -33,6 +33,18 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		app := c.multipath.path(id).application
 		if app == nil || app.network == nil || len(app.localMigrations) != 0 {
 			return errPathInitiation
+		}
+		remote, cross, err := c.crossFamilyRemote(id, local)
+		if err != nil {
+			return err
+		}
+		if cross {
+			if app.migration != nil && app.migration.candidate != nil {
+				return errPathInitiation
+			}
+			// This migration is the preferred-address one: the automatic
+			// attempt must neither start on the new socket nor move back.
+			preferredRemote, c.preferredAttempted = remote, true
 		}
 		return nil
 	}); err != nil {
@@ -60,7 +72,11 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			return true, errPathBinding
 		}
 		var prepareErr error
-		candidate, prepareErr = c.prepareLocalMigration(id, address, time.Now())
+		if preferredRemote.IsValid() {
+			candidate, prepareErr = c.preparePreferredMigration(address, preferredRemote, time.Now())
+		} else {
+			candidate, prepareErr = c.prepareLocalMigration(id, address, time.Now())
+		}
 		if prepareErr == nil {
 			// Socket opening may overlap a completed migration. Capture the
 			// predecessor in the same transaction that reserves this candidate.

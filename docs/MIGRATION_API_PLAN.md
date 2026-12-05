@@ -121,7 +121,8 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 [publication measurements](benchmarks/foreign-reset-publication.md).
 
 Remaining restrictions: one uncommitted candidate per QUIC path, concrete source
-addresses of the current peer's address family, no cross-family migration,
+addresses of the current peer's address family for AddPath (Conn.Migrate alone
+crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established
 foreign binding or eligible local probe now have token-hint forwarding; broader
 probe/reset combinations and ambiguous CID/token dispatch remain incomplete.

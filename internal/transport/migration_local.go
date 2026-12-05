@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
@@ -73,6 +74,38 @@ func (c *Conn) prepareLocalPathProbe(id uint64, local netip.AddrPort, now time.T
 // the owner; this operation does not send or switch the established binding.
 func (c *Conn) preparePreferredMigration(local, remote netip.AddrPort, now time.Time) (*migrationCandidate, error) {
 	return c.prepareClientMigration(0, local, remote, true, false, now)
+}
+
+var (
+	errFamilyNoPreferred = errors.New("quic: the server has no preferred address in the new address family")
+	errFamilyPath        = errors.New("quic: only the primary path can migrate to the other address family; open a path there instead")
+)
+
+// crossFamilyRemote returns the server address that migrating path id to
+// local's address family targets, when that family differs from the path's.
+// The server's address changes with the family, and a client may migrate only
+// to the server's preferred address (RFC 9000, section 9.6), which servers
+// accept only on the primary path.
+func (c *Conn) crossFamilyRemote(id uint64, local netip.AddrPort) (netip.AddrPort, bool, error) {
+	app := c.multipath.path(id).application
+	v4 := local.Addr().Unmap().Is4()
+	if v4 == app.network.remote.Addr().Is4() {
+		return netip.AddrPort{}, false, nil
+	}
+	if id != 0 {
+		return netip.AddrPort{}, false, errFamilyPath
+	}
+	if c.peerParams != nil && c.peerParams.PreferredAddress != nil {
+		p := c.peerParams.PreferredAddress
+		remote := netip.AddrPortFrom(netip.AddrFrom16(p.IPv6), p.IPv6Port)
+		if v4 {
+			remote = netip.AddrPortFrom(netip.AddrFrom4(p.IPv4), p.IPv4Port)
+		}
+		if matchesPreferredAddress(p, remote) {
+			return remote, true, nil
+		}
+	}
+	return netip.AddrPort{}, false, errFamilyNoPreferred
 }
 
 func (c *Conn) preferredDestination(remote netip.AddrPort) bool {

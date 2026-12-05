@@ -65,7 +65,9 @@ shutdown; their presence does not imply that a path remains usable.
 IP changes reset RTT and congestion estimates; port-only changes retain them.
 Independent v1/v2 multipath interoperability has been exercised in both roles
 against pinned Picoquic, including selected loss cases; see [interop](interop/picoquic/README.md).
-Migrating an existing path across address families and comparative multipath
+`Conn.Migrate` can move the primary path to the other address family, through
+the server's preferred address in it (RFC 9000, section 9.6). Migrating an
+additional path across families and comparative multipath
 performance evaluation remain open.
 
 HTTP/3 now has an experimental [HTTP/3 server](http3/README.md),
@@ -98,8 +100,9 @@ available peer CIDs. Port zero selects a free port. Cancellation cancels an
 uncommitted attempt; a committed migration wins the cancellation race. An unused
 previous socket is closed. The original dial must use a concrete `LocalAddr`,
 nonzero CIDs and a peer permitting active migration. `Path.Migrate(ctx, local)` migrates an established additional path while retaining
-its path ID; `Path.Close` releases its latest socket. Cross-family migration
-remains unfinished.
+its path ID; `Path.Close` releases its latest socket. Given a local address in
+the other family, `Conn.Migrate` moves to the server's preferred address in that
+family, and fails without one; `Path.Migrate` keeps its path's family.
 
 Implemented and tested:
 
