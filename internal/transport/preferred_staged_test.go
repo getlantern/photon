@@ -88,7 +88,18 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 				t.Fatal("Switch during a preferred migration", err)
 			}
 
-			respond(probe(pending, pathTuple{local, preferred}), local, preferred)
+			token := probe(pending, pathTuple{local, preferred})
+			// The server challenges the staged tuple; the response owed there
+			// must not follow the candidate to the preferred address.
+			pn++
+			challenge := makePeerPacket(t, server, applicationSpace, pn, wire.PathChallengeFrame{Data: [8]byte{7, 7, 7}})
+			if err := client.handleBoundMultipathPacket(challenge, stagedLocal, original, now); err != nil {
+				t.Fatal(err)
+			}
+			if staged.responsePending == nil && staged.responseTail.count == 0 {
+				t.Fatal("no response owed on the staged tuple")
+			}
+			respond(token, local, preferred)
 			failed.validation.state = PathValidationFailed
 			spent := staged.peerSequence
 			if !app.ownsLocalMigration(failed) {
@@ -100,6 +111,9 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 			if *app.network != (pathTuple{local, preferred}) {
 				t.Fatal("preferred commit", *app.network)
 			}
+			if staged.responsePending != nil || staged.responseTail.count != 0 {
+				t.Fatal("response owed on the old tuple followed the candidate")
+			}
 			if !app.ownsLocalMigration(staged) || staged.tuple != (pathTuple{stagedLocal, preferred}) || staged.validation.state != PathValidating || len(staged.validation.probes) != 0 {
 				t.Fatal("staged candidate not moved to the preferred address", staged.tuple, staged.validation.state)
 			}
@@ -110,6 +124,11 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 			}
 			if _, retired := peers.retired[spent]; !retired {
 				t.Fatal("spent CID not retired", spent)
+			}
+			// Waiting for a fresh CID isn't revocation, for the probe loop or
+			// the handle; losing a held reservation is.
+			if peers.migrationRevoked(staged) {
+				t.Fatal("moved candidate counted as revoked")
 			}
 			if failed.validation.state != PathValidationFailed || failed.tuple.remote != original {
 				t.Fatal("re-point revived a failed candidate", failed.validation.state, failed.tuple)
@@ -192,5 +211,25 @@ func supplyPeerIDs(t *testing.T, c *Conn) {
 		if _, err := c.multipath.receiveNew(pathNew(0, seq, 0, fmt.Sprintf("peer%04d", seq))); err != nil {
 			t.Fatal("supply peer CID", seq, err)
 		}
+	}
+}
+
+func TestMigrationRevoked(t *testing.T) {
+	peers := migrationPeerIDs(t)
+	candidate := &migrationCandidate{}
+	if peers.migrationRevoked(candidate) {
+		t.Fatal("candidate without a reservation counted as revoked")
+	}
+	var ok bool
+	candidate.peerSequence, ok = peers.reserveMigrationID(candidate)
+	candidate.hasPeerSequence = ok
+	if !ok || peers.migrationRevoked(candidate) {
+		t.Fatal("reserved candidate counted as revoked", ok)
+	}
+	id := peers.active[candidate.peerSequence]
+	id.reservation = nil
+	peers.setActive(candidate.peerSequence, id)
+	if !peers.migrationRevoked(candidate) {
+		t.Fatal("lost reservation not counted as revoked")
 	}
 }

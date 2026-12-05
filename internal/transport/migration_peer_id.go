@@ -43,6 +43,16 @@ func (p *peerIDs) migrationID(candidate *migrationCandidate, seq uint64) (peerID
 	return id, ok && candidate != nil && id.reservation == candidate
 }
 
+// migrationRevoked reports whether a candidate lost the reservation it held. A
+// candidate moved to a new peer address holds none until it next probes.
+func (p *peerIDs) migrationRevoked(candidate *migrationCandidate) bool {
+	if !candidate.hasPeerSequence {
+		return false
+	}
+	_, ok := p.migrationID(candidate, candidate.peerSequence)
+	return !ok
+}
+
 // sentMigrationID is called only after packet construction commits. The used
 // bit is also needed to recognize stateless reset tokens on the candidate.
 func (p *peerIDs) sentMigrationID(candidate *migrationCandidate, seq uint64) bool {

@@ -125,7 +125,7 @@ func (p *MigrationPath) available(e *ServerEndpoint) error {
 		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || !state.application.ownsLocalMigration(candidate) {
 			return errMigrationState
 		}
-		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); !owned {
+		if state.peer.migrationRevoked(candidate) {
 			return errMigrationState
 		}
 	}
