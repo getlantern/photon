@@ -44,6 +44,13 @@ func (c *Conn) decodeMultipathPacket(raw []byte, now time.Time) (*pathPacket, er
 	return c.decodeMultipathPacketECN(raw, now, ECNUnknown)
 }
 func (c *Conn) decodeMultipathPacketECN(raw []byte, now time.Time, marking ECN) (*pathPacket, error) {
+	return c.decodeMultipathPacketFrom(raw, nil, 0, now, marking)
+}
+
+// decodeMultipathPacketFrom is decodeMultipathPacketECN for a caller that
+// has already parsed raw's header into h and found its path id, and checked
+// what authenticateMultipathPacketInto checks before parsing; a nil h parses.
+func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN) (*pathPacket, error) {
 	// Nothing on this path keeps the packet, its plaintext, its frames or its
 	// CID past the caller's dispatch, which copies any data it keeps as the
 	// base path's does (decodeScratch), so they live in the connection's
@@ -56,7 +63,13 @@ func (c *Conn) decodeMultipathPacketECN(raw []byte, now time.Time, marking ECN) 
 	if cap(c.received.plain) < len(raw) {
 		c.received.plain = make([]byte, len(raw))
 	}
-	ok, err := c.authenticateMultipathPacketInto(raw, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
+	var ok bool
+	var err error
+	if h == nil {
+		ok, err = c.authenticateMultipathPacketInto(raw, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
+	} else {
+		ok, err = c.authenticateParsedPathPacketInto(raw, h, id, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
+	}
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -104,6 +117,13 @@ func (c *Conn) authenticateMultipathPacketInto(raw []byte, now time.Time, markin
 	if !ok {
 		return false, nil
 	}
+	return c.authenticateParsedPathPacketInto(raw, &h, id, now, marking, out, plain, frames, cid)
+}
+
+// authenticateParsedPathPacketInto is authenticateMultipathPacketInto after
+// its checks, its header parse and its path lookup: h is raw's 1-RTT header,
+// whose destination CID names path id.
+func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN, out *authenticatedPathPacket, plain []byte, frames []wire.Frame, cid []byte) (bool, error) {
 	state := c.multipath.path(id)
 	if state.application == nil {
 		return false, nil

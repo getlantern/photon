@@ -89,7 +89,7 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		return nil
 	}
 	if raw[0]&0x80 == 0 {
-		return c.handleBoundMultipathData(raw, local, remote, now, len(raw), marking)
+		return c.handleBoundMultipathData(raw, local, remote, tuple, tupleErr, now, len(raw), marking)
 	}
 	first, err := c.parseHeader(raw)
 	if err != nil {
@@ -111,12 +111,14 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		if header.Long {
 			continue
 		}
-		return c.handleBoundMultipathData(packet, local, remote, now, len(raw), marking)
+		return c.handleBoundMultipathData(packet, local, remote, tuple, tupleErr, now, len(raw), marking)
 	}
 	return nil
 }
 
-func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort, now time.Time, datagramBytes int, marking ECN) error {
+// handleBoundMultipathData takes the datagram's tuple as
+// handleBoundMultipathPacketECN computed it, with its error.
+func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort, tuple pathTuple, tupleErr error, now time.Time, datagramBytes int, marking ECN) error {
 	if c.Closing() {
 		return c.receiveClosingMultipath(raw, local, remote, now)
 	}
@@ -126,8 +128,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if c.multipath == nil || !c.confirmed {
 		return ErrHandshakeUnconfirmed
 	}
-	tuple, err := canonicalPathTuple(local, remote)
-	if err != nil {
+	if tupleErr != nil {
 		return nil
 	}
 	h, err := c.parseHeader(raw)
@@ -157,7 +158,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		}
 		return nil
 	}
-	decoded, err := c.decodeMultipathPacketECN(raw, now, marking)
+	decoded, err := c.decodeMultipathPacketFrom(raw, &h, id, now, marking)
 	if err != nil || decoded == nil {
 		if accepting {
 			state.application = nil
