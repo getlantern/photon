@@ -81,7 +81,13 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 	binding.route.target.unsubscribe(binding.route)
 }
 func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
-	for local, binding := range e.foreignWriters[c] {
+	writers := e.foreignWriters[c]
+	// Most connections have none; ranging over an empty map still costs
+	// the iterator's setup, before every packet sent.
+	if len(writers) == 0 {
+		return
+	}
+	for local, binding := range writers {
 		if !foreignWriterLive(binding.writer, binding.route) {
 			e.removeForeignWriter(c, local)
 		}

@@ -158,9 +158,12 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 	if e.closed {
 		return nil, nil, ErrEndpointClosed
 	}
-	c, known := e.router.Route(data, peer)
+	var c *Conn
+	var known bool
 	if e.networks != nil {
 		c, known = e.router.RouteNetwork(data, local, peer)
+	} else {
+		c, known = e.router.Route(data, peer)
 	}
 	if known {
 		if c == nil {

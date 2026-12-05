@@ -18,9 +18,13 @@ type routeCIDState struct {
 	activeCount int
 }
 type connectionRoute struct {
-	revision    uint64
-	multipath   *pathCIDs
-	paths       map[uint64]routeCIDState
+	revision  uint64
+	multipath *pathCIDs
+	paths     map[uint64]routeCIDState
+	// zeroPath is paths[0], when present, cached: Sync checks path zero
+	// alone before every packet a one-path connection sends.
+	zeroPath    routeCIDState
+	hasZeroPath bool
 	peer        netip.AddrPort
 	ids         []string
 	zero        bool
@@ -140,8 +144,8 @@ func (r *Router) Sync(c *Conn) (result error) {
 	// and replacement even when the number of paths does not change.
 	if c.multipath != nil && route.synced && route.multipath == c.multipath && len(route.paths) == len(c.multipath.paths) {
 		if state, ok := c.multipath.only(); ok {
-			saved, ok := route.paths[0]
-			if ok && saved.local == state.local && saved.highest == state.local.highest && saved.activeCount == len(state.local.active) {
+			saved := route.zeroPath
+			if route.hasZeroPath && saved.local == state.local && saved.highest == state.local.highest && saved.activeCount == len(state.local.active) {
 				return nil
 			}
 		}
@@ -216,11 +220,13 @@ func (r *Router) Sync(c *Conn) (result error) {
 	// Publish snapshots only after collision preflight and route commit.
 	route.multipath = c.multipath
 	route.paths = nil
+	route.zeroPath, route.hasZeroPath = routeCIDState{}, false
 	if c.multipath != nil {
 		route.paths = make(map[uint64]routeCIDState, len(c.multipath.paths))
 		for id, state := range c.multipath.all() {
 			route.paths[id] = routeCIDState{local: state.local, highest: state.local.highest, activeCount: len(state.local.active)}
 		}
+		route.zeroPath, route.hasZeroPath = route.paths[0]
 	}
 	r.entries[c] = route
 	return nil
