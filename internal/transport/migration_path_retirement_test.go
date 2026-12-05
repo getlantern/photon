@@ -72,7 +72,7 @@ func TestMigrationHandleRejectsRetiredProof(t *testing.T) {
 					return
 				}
 				if mode == "service" {
-					if err := e.serviceLocalMigrations(c); err != nil {
+					if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 						t.Fatal(err)
 					}
 				} else {
@@ -87,11 +87,11 @@ func TestMigrationHandleRejectsRetiredProof(t *testing.T) {
 				if err := handle.available(e); !errors.Is(err, errMigrationState) {
 					t.Fatal("failed handle available", err)
 				}
-				if err := c.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
+				if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); !errors.Is(err, errMigrationState) {
 					t.Fatal("stale switch", err)
 				}
 				c.queuedBytes = savedBytes
-				if err := e.serviceLocalMigrations(c); err != nil {
+				if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				if len(state.application.localMigrations) != 0 || state.application.network.local != local || c.closed {

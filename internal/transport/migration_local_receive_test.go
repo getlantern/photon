@@ -131,7 +131,7 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 				client.queuedBytes = maxSendBytes
 				app.sent.BytesInFlight = app.congestion.Window()
 				app.sent.RTT.Update(25*time.Millisecond, 0, 0, true)
-				if err := client.commitLocalMigration(0, candidate); err != nil {
+				if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				if app.controlResponses.count != 2 || app.controlResponses.frames[0].Data != ([8]byte{2}) || app.controlResponses.frames[1].Data != ([8]byte{3}) || candidate.responseTail.count != 0 {
@@ -175,7 +175,7 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 				if _, err := client.AcceptStream(false); err != nil {
 					t.Fatal("committed tuple did not deliver stream", err)
 				}
-				if err := client.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
+				if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); !errors.Is(err, errMigrationState) {
 					t.Fatal("stale commit accepted", err)
 				}
 				_, outputTuple, output, err := client.nextBoundMultipathPacket(now)

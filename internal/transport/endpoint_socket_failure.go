@@ -2,6 +2,7 @@ package transport
 
 import (
 	"net/netip"
+	"time"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -43,7 +44,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 		if c.Draining() {
 			continue
 		}
-		if err := e.serviceLocalMigrations(c); err != nil {
+		if err := e.serviceLocalMigrations(c, time.Now()); err != nil {
 			c.fail(err)
 			e.Remove(c)
 			continue

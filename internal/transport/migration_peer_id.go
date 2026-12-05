@@ -8,13 +8,22 @@ func (p *peerIDs) reserveMigrationID(candidate *migrationCandidate) (uint64, boo
 	if candidate == nil {
 		return 0, false
 	}
+	// The preferred_address connection ID has sequence 1 (RFC 9000, section
+	// 5.1.1), so the lowest free one is it until a candidate takes it. One that
+	// leaves it for a preferred migration still to come takes it last.
+	rank := func(seq uint64) uint64 {
+		if candidate.sparePreferredID && seq == 1 {
+			return seq + 1<<62
+		}
+		return seq
+	}
 	var selected uint64
 	found := false
 	for seq, id := range p.active {
 		if id.reservation == candidate {
 			return seq, true
 		}
-		if seq != p.current && !id.used && id.reservation == nil && len(id.cid) != 0 && (!found || seq < selected) {
+		if seq != p.current && !id.used && id.reservation == nil && len(id.cid) != 0 && (!found || rank(seq) < rank(selected)) {
 			selected, found = seq, true
 		}
 	}

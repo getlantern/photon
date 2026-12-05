@@ -2,16 +2,20 @@ package transport
 
 import (
 	"errors"
+	"time"
 
 	"github.com/getlantern/photon/internal/wire"
 )
 
-var errSwitchDuringMigrate = errors.New("quic: a Migrate is in progress on this path; Switch after it completes")
+var errSwitchDuringMigrate = errors.New("quic: a migration is in progress on this path; Switch after it completes")
 
 // commitLocalMigration runs on the socket owner after reachability validation.
 // The owner must retain the registered candidate socket through this transition.
 // The bounded candidate response queue transfers without application queue space.
-func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) error {
+// A preferred-address commit moves staged candidates to the new peer address,
+// to validate again from now (RFC 9000, section 9.6.1: the client stops using
+// the old server address).
+func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, now time.Time) error {
 	if err := c.check(); err != nil {
 		return err
 	}
@@ -66,6 +70,14 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
 	app.removeLocalMigration(candidate)
+	if candidate.preferred {
+		pto := c.migrationPTO(app)
+		for _, staged := range app.localMigrations {
+			if staged.validation.state != PathValidationFailed {
+				staged.repoint(next.remote, now, pto)
+			}
+		}
+	}
 	app.migration = nil
 	app.migrationResponse = candidate.responsePending
 	candidate.responsePending = nil

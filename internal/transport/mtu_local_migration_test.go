@@ -62,7 +62,7 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 					t.Fatal(err)
 				}
 				searchBefore := *app.mtu
-				if err := client.commitLocalMigration(0, candidate); err == nil {
+				if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err == nil {
 					t.Fatal("unvalidated migration committed")
 				}
 				if *app.mtu != searchBefore {
@@ -93,7 +93,7 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 					t.Fatal("local migration not validated")
 				}
 				beforePN := app.space.nextPN
-				if err := client.commitLocalMigration(0, candidate); err != nil {
+				if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				if app.mtu.confirmed != 1200 || app.mtu.pending || app.mtu.lastNumber != oldPN || app.space.nextPN != beforePN || app.sent.BytesInFlight != 0 {

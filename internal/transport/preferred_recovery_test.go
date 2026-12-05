@@ -76,7 +76,7 @@ func TestPreferredValidationRecovery(t *testing.T) {
 				if candidate.validation.state != PathValidated {
 					t.Fatal("retained probe response failed validation")
 				}
-				if err := client.commitLocalMigration(0, candidate); err != nil {
+				if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				if app.network.remote != preferred {

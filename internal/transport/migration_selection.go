@@ -134,7 +134,11 @@ func (m *migrationSelection) observeProbingAuthenticated(tuple pathTuple, pn uin
 		// An unselected probe can outlive the peer's interest in that tuple.
 		// Prefer a newer ordinary probe rather than pinning this bounded slot
 		// forever. Do not displace preferred-address or nominated migration.
-		if preferred || candidate.preferred || !candidate.requiresNomination || m.candidateNominated || !m.haveProbePacket || pn <= m.highestProbePacket {
+		// A preferred-address probe displaces an unnominated ordinary one: a
+		// client can probe a spare path while it moves to the preferred
+		// address, and that probe can't commit on its own.
+		displace := preferred && !candidate.preferred && candidate.requiresNomination && !m.candidateNominated
+		if !displace && (preferred || candidate.preferred || !candidate.requiresNomination || m.candidateNominated || !m.haveProbePacket || pn <= m.highestProbePacket) {
 			return nil, nil
 		}
 		candidate = nil

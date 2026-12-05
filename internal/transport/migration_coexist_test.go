@@ -74,19 +74,19 @@ func TestAutomaticMigrationBesideStaged(t *testing.T) {
 					}
 					candidate.validation.state = PathValidated
 				}
-				if err := c.commitLocalMigration(0, staged); !errors.Is(err, errSwitchDuringMigrate) {
+				if err := c.commitLocalMigration(0, staged, time.Unix(101, 0)); !errors.Is(err, errSwitchDuringMigrate) {
 					t.Fatal("Switch during a Migrate", err)
 				}
 				if app.network.local != old || !app.ownsLocalMigration(staged) {
 					t.Fatal("refused Switch changed the path")
 				}
-				if err := c.commitLocalMigration(0, automatic); err != nil {
+				if err := c.commitLocalMigration(0, automatic, time.Unix(101, 0)); err != nil {
 					t.Fatal("Migrate commit beside staged candidates", err)
 				}
 				if app.network.local != local(1) || app.heldMigration() != nil || !app.ownsLocalMigration(staged) || !app.ownsLocalMigration(later) {
 					t.Fatal("Migrate commit disturbed staged candidates", app.network.local, len(app.localMigrations))
 				}
-				if err := c.commitLocalMigration(0, staged); err != nil || app.network.local != local(0) {
+				if err := c.commitLocalMigration(0, staged, time.Unix(101, 0)); err != nil || app.network.local != local(0) {
 					t.Fatal("Switch after the Migrate", app.network.local, err)
 				}
 			})

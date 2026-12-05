@@ -20,9 +20,10 @@ import (
 // then won't start or move the path back; a failed one leaves it as it was.
 // Another pending Migrate on this path, or automatic preferred-address
 // validation, makes this call return an error without replacing that attempt.
-// Staged AddPath candidates can keep probing beside a same-family Migrate, and
-// Switch on one of them returns an error until the Migrate commits or fails; a
-// cross-family Migrate requires the path to have no candidates.
+// Staged AddPath candidates can keep probing beside a same-family Migrate or
+// the automatic preferred-address migration, and Switch on one of them returns
+// an error until that commits or fails. A cross-family Migrate requires the
+// path to have no candidates, since its sockets can't reach the new address.
 // Cancellation cancels an uncommitted attempt and closes its socket. If commit
 // wins the race, Migrate returns success. An unused previous socket is closed;
 // sockets still backing other paths remain open.

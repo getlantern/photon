@@ -94,8 +94,14 @@ func (s *UDPServer) AddMigrationPath(ctx context.Context, c *Conn, source *UDPSe
 	return p, nil
 }
 
+// Addresses reports the handle's socket and the server address it probes,
+// which is the connection's current one: a preferred-address migration moves
+// staged handles with it.
 func (p *MigrationPath) Addresses() (netip.AddrPort, netip.AddrPort) {
 	tuple := p.addresses.Load()
+	if remote := p.conn.CurrentRemoteAddr(); remote.IsValid() {
+		return tuple.local, remote
+	}
 	return tuple.local, tuple.remote
 }
 func (p *MigrationPath) available(e *ServerEndpoint) error {
@@ -267,7 +273,7 @@ func (p *MigrationPath) Switch() error {
 			}
 			return true, ErrPathClosed
 		}
-		err := p.conn.commitLocalMigration(0, candidate)
+		err := p.conn.commitLocalMigration(0, candidate, time.Now())
 		if errors.Is(err, errOperationWouldBlock) {
 			return false, nil
 		}

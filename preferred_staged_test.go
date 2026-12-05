@@ -1,0 +1,95 @@
+package quic
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+// TestPublicAddPathFollowsPreferredAddress: an AddPath handle taken right
+// after Dial, as the automatic preferred-address migration runs, ends up
+// probing and switching to the preferred address, and reports it. Probing it
+// at once doesn't hold the migration back: the staged candidate moves with it.
+func TestPublicAddPathFollowsPreferredAddress(t *testing.T) {
+	for _, version := range []Version{Version1, Version2} {
+		for _, probeFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%x/probe-first=%v", version, probeFirst), func(t *testing.T) {
+				clientTLS, serverTLS := dialTLS(t)
+				clientTLS.ServerName = "127.0.0.1"
+				requested := netip.MustParseAddrPort("127.0.0.1:0")
+				cfg := &Config{Versions: []Version{version}, PreferredAddresses: []netip.AddrPort{requested}}
+				listener, err := ListenAddr(requested.String(), serverTLS, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				preferred := listener.PreferredAddresses()[0]
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				primary, alternative := migrationTransport(t), migrationTransport(t)
+				client, err := primary.Dial(ctx, listener.Addr(), clientTLS, &Config{Versions: []Version{version}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.CloseWithError(0, "")
+				path, err := client.AddPath(alternative)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if probeFirst {
+					if err := path.Probe(ctx); err != nil {
+						t.Fatal("probe before the move", err)
+					}
+				}
+				server, err := listener.Accept(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticker := time.NewTicker(time.Millisecond)
+				defer ticker.Stop()
+				for client.RemoteAddr().String() != preferred.String() {
+					select {
+					case <-ctx.Done():
+						t.Fatal("client did not migrate to the preferred address", ctx.Err())
+					case <-ticker.C:
+					}
+				}
+				if path.RemoteAddr().String() != preferred.String() {
+					t.Fatal("handle reports", path.RemoteAddr(), "after the move to", preferred)
+				}
+				if err := path.Probe(ctx); err != nil {
+					t.Fatal("probe", err)
+				}
+				if err := path.Switch(); err != nil {
+					t.Fatal("switch", err)
+				}
+				if client.LocalAddr().String() != alternative.Conn.LocalAddr().String() || client.RemoteAddr().String() != preferred.String() {
+					t.Fatal("switched to", client.LocalAddr(), client.RemoteAddr())
+				}
+				stream, err := client.OpenStreamSync(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Write([]byte("after switch")); err != nil {
+					t.Fatal(err)
+				}
+				stream.Close()
+				received, err := server.AcceptStream(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				received.SetReadDeadline(time.Now().Add(2 * time.Second))
+				data, err := io.ReadAll(received)
+				if err != nil || string(data) != "after switch" {
+					t.Fatal("payload", string(data), err)
+				}
+				if server.RemoteAddr().String() != alternative.Conn.LocalAddr().String() {
+					t.Fatal("server sees", server.RemoteAddr())
+				}
+			})
+		}
+	}
+}

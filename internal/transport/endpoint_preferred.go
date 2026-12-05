@@ -19,7 +19,9 @@ func (e *ServerEndpoint) startPreferredMigration(c *Conn, now time.Time) error {
 		return nil
 	}
 	app := state.application
-	if app.network == nil || len(app.localMigrations) != 0 || (app.migration != nil && app.migration.candidate != nil) {
+	// Staged AddPath candidates don't hold the attempt back: they move to the
+	// preferred address when it commits.
+	if app.network == nil || app.pendingMigrate() != nil || len(app.localMigrations) >= maxLocalMigrations || (app.migration != nil && app.migration.candidate != nil) {
 		return nil
 	}
 	p := c.peerParams.PreferredAddress
@@ -28,7 +30,7 @@ func (e *ServerEndpoint) startPreferredMigration(c *Conn, now time.Time) error {
 		destinations[0], destinations[1] = destinations[1], destinations[0]
 	}
 	for _, remote := range destinations {
-		if !c.preferredDestination(remote) || remote == app.network.remote {
+		if !c.preferredDestination(remote) || remote == app.network.remote || !app.stagedReach(remote) {
 			continue
 		}
 		var local netip.AddrPort

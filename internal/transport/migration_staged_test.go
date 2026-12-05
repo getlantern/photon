@@ -106,7 +106,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 						t.Fatal("proof failed")
 					}
 					for range 3 {
-						if err := e.serviceLocalMigrations(c); err != nil {
+						if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -120,10 +120,10 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 							err = c.cancelLocalMigration(0, candidate)
 						case "socket":
 							delete(e.locals, next)
-							err = e.serviceLocalMigrations(c)
+							err = e.serviceLocalMigrations(c, time.Unix(101, 0))
 						case "revoked":
 							c.multipath.paths[0].peer.deleteActive(candidate.peerSequence)
-							err = e.serviceLocalMigrations(c)
+							err = e.serviceLocalMigrations(c, time.Unix(101, 0))
 						}
 						if err != nil {
 							t.Fatal(err)
@@ -131,12 +131,12 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 						if candidate.committed || len(app.localMigrations) != 0 || app.network.local != old {
 							t.Fatal("cancellation switched or retained candidate")
 						}
-						if err := c.commitLocalMigration(0, candidate); err == nil {
+						if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); err == nil {
 							t.Fatal("stale candidate switched")
 						}
 						return
 					}
-					if err := c.commitLocalMigration(0, candidate); err != nil {
+					if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 						t.Fatal(err)
 					}
 					if !candidate.committed || app.network.local != next || len(app.localMigrations) != 0 {
@@ -262,7 +262,7 @@ func TestServiceLocalMigrationsAllocationFree(t *testing.T) {
 	}
 	candidate.validation.state = PathValidated
 	if allocs := testing.AllocsPerRun(100, func() {
-		if err := e.serviceLocalMigrations(c); err != nil {
+		if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}); allocs != 0 {

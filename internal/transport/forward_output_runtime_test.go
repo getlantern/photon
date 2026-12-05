@@ -120,7 +120,7 @@ func TestForwardOutputRuntimeProbeAndSwitch(t *testing.T) {
 				if candidate.committed || c.multipath.paths[0].application.network.local != old {
 					return fmt.Errorf("probe switched automatically")
 				}
-				if err := c.commitLocalMigration(0, candidate); err != nil {
+				if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 					return err
 				}
 				id, err := c.OpenStream(false)

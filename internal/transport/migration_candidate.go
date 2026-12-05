@@ -3,6 +3,7 @@ package transport
 import (
 	"crypto/rand"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -19,6 +20,7 @@ type migrationCandidate struct {
 	requiresNomination bool  // Peer probing alone does not authorize rebinding.
 	explicitSwitch     bool  // Probe without nominating or automatically switching the binding.
 	preferred          bool  // Authenticated preferred-address destination authorization.
+	sparePreferredID   bool  // Leave the preferred_address CID for a migration still to come.
 	committed          bool
 	freshCID           bool
 	peerSequence       uint64
@@ -30,6 +32,19 @@ type migrationCandidate struct {
 	pending            wire.PathChallengeFrame
 	responsePending    *wire.PathResponseFrame
 	responseTail       pathResponseQueue
+}
+
+// repoint moves a staged candidate to a new peer address on the same local
+// socket. Proof of the old tuple doesn't carry over: outstanding challenges
+// and owed responses are dropped, and validation starts again. The reserved
+// peer CID stays, since the local address is unchanged (RFC 9000, section 9.5).
+func (c *migrationCandidate) repoint(remote netip.AddrPort, now time.Time, pto time.Duration) {
+	c.tuple.remote = remote
+	c.validation = pathValidation{state: PathValidating, interval: pto, expires: now.Add(3 * pto)}
+	c.pending = wire.PathChallengeFrame{}
+	c.responsePending = nil
+	c.responseTail = pathResponseQueue{}
+	c.pacingAt = time.Time{}
 }
 
 func newMigrationCandidate(tuple pathTuple, authenticatedBytes int, now time.Time, pto time.Duration) (*migrationCandidate, error) {

@@ -58,14 +58,14 @@ func TestMigrationResponsePathIDIsolation(t *testing.T) {
 				if candidate.validation.state != PathValidating || candidate.committed {
 					t.Fatal("other path ID validated migration")
 				}
-				if err := client.commitLocalMigration(id, candidate); err == nil {
+				if err := client.commitLocalMigration(id, candidate, time.Unix(101, 0)); err == nil {
 					t.Fatal("cross-ID response authorized commit")
 				}
 				receive(id)
 				if candidate.validation.state != PathValidated {
 					t.Fatal("same path ID rejected proof on old tuple")
 				}
-				if err := client.commitLocalMigration(id, candidate); err != nil {
+				if err := client.commitLocalMigration(id, candidate, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				if client.multipath.paths[id].application.network.local != next {

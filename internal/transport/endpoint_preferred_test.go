@@ -104,8 +104,7 @@ func TestPreferredSocketSelection(t *testing.T) {
 	}
 }
 
-// soleLocalMigration returns a path's only local candidate, or nil. A preferred
-// migration is always alone.
+// soleLocalMigration returns a path's only local candidate, or nil.
 func soleLocalMigration(app *pathApplication) *migrationCandidate {
 	if len(app.localMigrations) != 1 {
 		return nil

@@ -32,16 +32,16 @@ func TestLocalMigrationAdmissionAndCancellation(t *testing.T) {
 		if _, err := c.prepareLocalMigration(0, next, now); err == nil {
 			t.Fatal("parallel local migration admitted")
 		}
-		if err := c.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
+		if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); !errors.Is(err, errMigrationState) {
 			t.Fatal("unvalidated commit accepted", err)
 		}
 		candidate.validation.state = PathValidated
-		if err := c.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
+		if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); !errors.Is(err, errMigrationState) {
 			t.Fatal("unsent CID commit accepted", err)
 		}
 		reserved := peers.active[candidate.peerSequence]
 		peers.deleteActive(candidate.peerSequence)
-		if err := c.commitLocalMigration(0, candidate); !errors.Is(err, errMigrationState) {
+		if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); !errors.Is(err, errMigrationState) {
 			t.Fatal("revoked CID commit accepted", err)
 		}
 		peers.setActive(candidate.peerSequence, reserved)
