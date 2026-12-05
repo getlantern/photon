@@ -2,16 +2,19 @@ package transport
 
 import (
 	"slices"
-	"sort"
 	"time"
+
+	"github.com/getlantern/photon/internal/wire"
 )
 
 // nextMultipathPacket services pending path responses before ordinary ACK/data
 // selection. It prefers ACKs on their source path, but can send them on any
-// surviving path with credit. Other
-// output uses round robin within available/backup preference groups. This is
-// an initial scheduling policy, not a throughput optimality claim. Idle validated
-// paths can carry queued application frames from another path.
+// surviving path with credit. Then every path's own probes, validation and
+// control frames (urgentOutputFirst). Data goes to the fastest path with room, by
+// smoothed RTT, within available/backup preference groups. A slower path
+// carries data only while the faster ones are held by their congestion
+// window or pacing, borrowing it from their queues (nextSharedPathData), so
+// a slow or lossy path adds capacity without holding up the transfer.
 func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	if c.pendingWrite != nil && !c.Closing() && !c.Draining() && !c.closed {
 		return 0, nil, nil
@@ -91,13 +94,35 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 			}
 		}
 	}
-	start := 0
-	if p.haveScheduled {
-		start = sort.Search(len(ids), func(i int) bool { return ids[i] > p.lastScheduled })
+	var orderStorage [64]uint64
+	order := append(orderStorage[:0], ids...)
+	slices.SortStableFunc(order, func(a, b uint64) int {
+		return fasterRTT(&p.path(a).application.sent.RTT, &p.path(b).application.sent.RTT)
+	})
+	// Every path's own work, its recovery probes, path validation and control
+	// frames, goes before any path's data, so that a slower or backup path's
+	// doesn't wait while the others stay busy. STREAM and DATAGRAM data waits
+	// its turn below.
+	// The fastest path, unless it's a backup, needs no pass: the data pass
+	// serves it first, and scanning its queue would cost every packet.
+	for i, id := range order {
+		if i == 0 && !p.path(id).backup {
+			continue
+		}
+		if !usable(id) || !c.urgentOutputFirst(p.path(id).application) {
+			continue
+		}
+		b, err := c.nextPacketOnPathMode(id, id, now, false)
+		if err != nil {
+			return 0, nil, err
+		}
+		if b != nil {
+			return id, b, nil
+		}
 	}
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
-			id := ids[(start+offset)%len(ids)]
+			id := order[offset]
 			if !usable(id) || p.path(id).backup != backup {
 				continue
 			}
@@ -109,8 +134,6 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 				return 0, nil, err
 			}
 			if b != nil {
-				p.lastScheduled = id
-				p.haveScheduled = true
 				return id, b, nil
 			}
 		}
@@ -119,7 +142,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	// on backup paths) everywhere before committing any larger padded probe.
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
-			id := ids[(start+offset)%len(ids)]
+			id := order[offset]
 			if !usable(id) || p.path(id).backup != backup || p.path(id).application.mtu == nil {
 				continue
 			}
@@ -128,10 +151,39 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 				return 0, nil, err
 			}
 			if b != nil {
-				p.lastScheduled, p.haveScheduled = id, true
 				return id, b, nil
 			}
 		}
 	}
 	return 0, nil, nil
+}
+
+// urgentOutputFirst reports whether app has a recovery probe or path
+// validation due, or a sendable queued frame other than STREAM and DATAGRAM
+// data. A queued frame behind data is moved to the queue's head, keeping the
+// order of the frames it passes, so that the next packet starts with it.
+func (c *Conn) urgentOutputFirst(app *pathApplication) bool {
+	if app.probePending || app.mtuChallenge != nil {
+		return true // the packet builder selects these before queued data
+	}
+	if app.mtuNeedsValidation && app.validation.state != PathValidating && app.validation.state != PathValidationFailed {
+		return true // the packet builder starts this validation
+	}
+	s := app.space
+	for i, item := range s.queue {
+		if item.acked || c.blocksCIDAdvertisement(item.frame) {
+			continue
+		}
+		switch item.frame.(type) {
+		case wire.StreamFrame, wire.DatagramFrame:
+			continue
+		}
+		if i > 0 {
+			copy(s.queue[1:i+1], s.queue[:i])
+			s.queue[0] = item
+			s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
+		}
+		return true
+	}
+	return false
 }

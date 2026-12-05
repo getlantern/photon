@@ -25,7 +25,7 @@ validated but not surfaced to applications.
 | 2.5–2.6: key updates and closure | `path_keyphase_test.go`, `path_pto_test.go`, `path_close_receive_test.go`; shared keys, per-path numbers, largest retained PTO for key/closing retention | Independent adverse-reordering/key-update matrix remains incomplete |
 | 3.1: initiation and validation | `path_initiate.go`, `path_validation_multi_test.go`; role restrictions, response affinity, minimum 1200-byte validation, bounded retry | A path can use the other address family when the server has an address there (`TestCrossFamilyPath`: v1/v2, IPv4 handshake to IPv6 path and back, first path abandoned); wildcard sockets learn each datagram's destination from packet info and reply from it (`TestPublicWildcardMultipath`, `TestWildcardRepliesFromReachedAddress`); migrating an existing path across families remains open |
 | 3.2–3.4 and 4: CID, status, abandonment, frames | `path_cids.go`, `path_ids_test.go`, `path_status_send_test.go`, `path_close_test.go`, wire codecs | Public configuration is intentionally bounded; no exhaustive section-by-section conformance claim |
-| 5.3–5.7: congestion, RTT, scheduling, recovery | `path_recovery.go`, `path_scheduler.go`, `path_pto_test.go`; per-path recovery and congestion control (BBR by default, or NewReno) and available/backup scheduling. ECN is per path: each path marks, validates and counts in its own packet number space (`TestMultipathECNAdmission`), and CE feedback in a PATH_ACK reduces only that path's window (`TestMultipathECNCongestion`) | Comparative multipath performance and independent-peer multipath ECN remain open; scheduling is an implementation policy |
+| 5.3–5.7: congestion, RTT, scheduling, recovery | `path_recovery.go`, `path_scheduler.go`, `path_pto_test.go`; per-path recovery and congestion control (BBR by default, or NewReno) and available/backup scheduling; data goes to the fastest path with room (see [scheduling over unequal paths](#scheduling-over-unequal-paths)). ECN is per path: each path marks, validates and counts in its own packet number space (`TestMultipathECNAdmission`), and CE feedback in a PATH_ACK reduces only that path's window (`TestMultipathECNCongestion`) | Independent-peer multipath performance and ECN remain open; scheduling is an implementation policy |
 | 5.8: per-path MTU | Initial minimum-size validation exists | Linux/macOS nonfragmentation socket setup exists; [full DPLPMTUD](MTU.md) and unequal-PMTU retransmission gates are incomplete |
 | 5.9: connection idle behavior | `idle.go`, `path_packet.go`, `path_idle_test.go`, `TestMultipathIdlePTOFloor`; authenticated activity is connection-wide, PTO floor uses retained application paths | Per-path keepalive policy is not supplied by this draft; broader middlebox tests remain open |
 
@@ -46,6 +46,52 @@ The older `PLAN.md` milestone prose is historical. Use this inventory, the
 endpoint guides and `PROGRESS.md` for newer implementation evidence, and inspect
 the code/tests before relying on any status statement.
 
+
+## Scheduling over unequal paths
+
+`BenchmarkMultipathAggregate` (interop) downloads 16 MiB between two photon
+endpoints over one or two emulated links (`wanLink`: rate, one-way delay,
+drop-tail queue, random loss), once with 32 MiB connection and 16 MiB stream
+receive windows and once with the defaults. The links: fast 5 MB/s, 20 ms RTT; slow 2.5 MB/s, 80 ms; bad
+0.5 MB/s, 300 ms; lossy as slow with 1% loss.
+
+Data is bound to a path only when a packet is built:
+- **Enqueue:** new STREAM and DATAGRAM frames queue on the validated path
+  with the lowest smoothed RTT, available paths before backups
+  (`applicationEnqueuePath`).
+- **Scheduling:** paths are offered output fastest first within each
+  preference group. Once faster ones produce no packet, held by their
+  congestion window or pacing, an idle validated slower path borrows from
+  their queues (`nextSharedPathData`).
+- **Loss:** a path's lost STREAM data is queued again on the path new data
+  goes to (`requeuePathLoss`), so a slow or lossy path's repairs don't wait
+  for it.
+- **Receive windows** grow against the largest sampled path RTT
+  (`growReceiveWindows`): the window must cover what is in flight there.
+
+Until 2026-12-05 writes were assigned to paths round robin, and windows grew
+against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
+
+| Case | Default windows: before | after | 32/16 MiB windows: before | after |
+|---|---:|---:|---:|---:|
+| fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
+| fast+slow | 6.04 | 6.69 | 6.84 | 6.70 |
+| slow+fast (handshake on slow) | 4.91 | 6.15 | 6.77 | 6.64 |
+| fast+bad | 2.07 | 4.41 | 3.49 | 4.73 |
+| fast+lossy | 3.82 | 6.38 | 6.78 | 6.60 |
+| twin+twin (2 × 2.5 MB/s, 20 ms) | 4.81 | 4.79 | 4.81 | 4.78 |
+
+A bad path no longer halves the transfer. With default windows, fast+slow
+reaches 95% of the two links' single-path rates summed (4.78 + 2.28 MB/s),
+and slow+fast 87%. With windows large
+enough to hide reordering, round robin aggregated about 2% better; a slower
+path now waits until a faster one is limited. fast+bad stays 1–8% below the
+fast path alone: data the bad path takes near the end still arrives last.
+Both endpoints are this implementation, on loopback with emulated links.
+
+```sh
+cd interop && go test -run '^$' -bench '^BenchmarkMultipathAggregate$' -benchtime=1x
+```
 
 ## Connection keepalive after path-zero abandonment
 

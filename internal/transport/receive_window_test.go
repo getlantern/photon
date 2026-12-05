@@ -77,3 +77,34 @@ func FuzzReceiveWindowConsumption(f *testing.F) {
 		}
 	})
 }
+
+// On a multipath connection the receive windows grow against the slowest
+// path's RTT, which they must cover: half the window consumed in 150 ms is
+// fast for a 100 ms path though slow for a 10 ms one.
+func TestMultipathReceiveWindowsCoverSlowestPath(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	for id, rtt := range []time.Duration{10 * time.Millisecond, 100 * time.Millisecond} {
+		r := &c.multipath.paths[uint64(id)].application.sent.RTT
+		r.Sampled, r.Smoothed = true, rtt
+	}
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := c.getStream(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, connection := state.window, c.streams.window
+	c.config.MaxStreamReceiveWindow, c.config.MaxConnectionReceiveWindow = 4*stream, 4*connection
+	at := time.Unix(100, 0)
+	if err := c.growReceiveWindows(state, 1, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.growReceiveWindows(state, int(max(stream, connection)), at.Add(150*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if state.window != 2*stream || c.streams.window != 2*connection {
+		t.Fatal("windows did not grow", state.window, stream, c.streams.window, connection)
+	}
+}

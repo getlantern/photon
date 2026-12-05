@@ -188,7 +188,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			c.noteKeyPhaseWriteACK(f, now)
 			if state != nil && state.application != nil {
 				app := state.application
-				notePathLoss(app, events.Lost)
+				c.notePathLoss(acknowledgedPath, app, events.Lost)
 				c.armPathRecovery(acknowledgedPath, now)
 			}
 		case wire.NewTokenFrame:
@@ -211,15 +211,30 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	return nil
 }
 
-// notePathLoss retains lost data in its path queue for the outgoing
-// scheduler. Shared items already delivered or queued elsewhere are not
-// queued again. Loss on an evacuated path says nothing about the surviving
-// copies, but its entries stay for late ACKs, which the evacuated map
-// serves.
-func notePathLoss(app *pathApplication, lost []recovery.Packet) {
+// notePathLoss queues path id's lost data again for the outgoing scheduler
+// (requeuePathLoss). Shared items already delivered or queued elsewhere are
+// not queued again. Loss on an evacuated path says nothing about the
+// surviving copies, but its entries stay for late ACKs, which the evacuated
+// map serves.
+func (c *Conn) notePathLoss(id uint64, app *pathApplication, lost []recovery.Packet) {
 	if !app.evacuated {
-		queueLostItems(app.space, app.space, lost)
+		c.requeuePathLoss(id, app, lost)
 		return
 	}
 	noteUntracked(app.space, lost)
+}
+
+// requeuePathLoss queues path id's lost data again: STREAM data on the path
+// new data goes to (applicationEnqueuePath), so that a slow or lossy path's
+// losses are repaired at the fastest path's pace rather than its own; other
+// frames on path id.
+func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.Packet) {
+	if len(lost) == 0 {
+		return // nearly every ACK: skip choosing a path
+	}
+	streams := app.space
+	if home, ok := c.applicationEnqueuePath(); ok {
+		streams = c.multipath.path(home).application.space
+	}
+	queueLostItemsSplit(app.space, app.space, streams, lost)
 }

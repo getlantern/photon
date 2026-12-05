@@ -94,7 +94,7 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 			if n, err := client.WriteStream(second, fresh, true); err != nil || n != len(fresh) {
 				t.Fatal(n, err)
 			}
-			freshPath := client.multipath.lastEnqueued
+			freshPath, _ := client.applicationEnqueuePath()
 			freshSpace := client.multipath.paths[freshPath].application.space
 			next := freshSpace.queue[len(freshSpace.queue)-1]
 			nextFrame := next.frame.(wire.StreamFrame)

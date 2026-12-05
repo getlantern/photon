@@ -137,3 +137,107 @@ func TestAbandonedPathLateACKAndRecovery(t *testing.T) {
 	_, err = p.receiveACK(f, now, 3, 0, false)
 	requirePathError(t, err, 0xa, f.Type())
 }
+
+// A slower path's lost STREAM data is queued again on the fastest path, its
+// other frames on their own path.
+func TestLostStreamDataMovesToFastestPath(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	slow, fast := c.multipath.paths[0].application, c.multipath.paths[1].application
+	fast.validation.state = PathValidated
+	fast.budget.Validate()
+	slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+	slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
+	for _, f := range []wire.Frame{wire.StreamFrame{StreamID: 0, Data: []byte("lost")}, wire.MaxDataFrame{Maximum: 1 << 20}} {
+		if err := c.queueFrameOnPath(0, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Unix(101, 0)
+	var lost []recovery.Packet
+	for len(slow.space.queue) != 0 {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("send", err, len(slow.space.queue))
+		}
+		lost = append(lost, recovery.Packet{Number: slow.space.nextPN - 1})
+	}
+	c.requeuePathLoss(0, slow, lost)
+	if len(fast.space.queue) != 1 || len(slow.space.queue) != 1 {
+		t.Fatal("requeued", len(fast.space.queue), len(slow.space.queue))
+	}
+	if _, ok := fast.space.queue[0].frame.(wire.StreamFrame); !ok {
+		t.Fatalf("fast path got %T", fast.space.queue[0].frame)
+	}
+	if _, ok := slow.space.queue[0].frame.(wire.MaxDataFrame); !ok {
+		t.Fatalf("slow path kept %T", slow.space.queue[0].frame)
+	}
+}
+
+// Lost STREAM data moves to the fastest path through both live loss
+// entry points: an ACK that declares loss, and the loss timer.
+func TestDeclaredLossMovesStreamDataToFastestPath(t *testing.T) {
+	for _, mode := range []string{"ack", "timer"} {
+		t.Run(mode, func(t *testing.T) {
+			c, peer := sendingPathPair(t, wire.Version1)
+			slow, fast := c.multipath.paths[1].application, c.multipath.paths[0].application
+			for _, conn := range []*Conn{c, peer} {
+				app := conn.multipath.paths[1].application
+				app.validation.state = PathValidated
+				app.budget.Validate()
+			}
+			slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+			// Sampled, so that the ACK's sample is averaged in rather than
+			// replacing the slow path's RTT.
+			slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
+			now := time.Unix(101, 0)
+			packets := 2
+			if mode == "ack" {
+				packets = 4 // the first is lost by packet threshold
+			}
+			var raw [][]byte
+			for i := 0; i < packets; i++ {
+				if err := c.queueFrameOnPath(1, wire.StreamFrame{StreamID: 0, Offset: uint64(4 * i), Data: []byte("lost")}); err != nil {
+					t.Fatal(err)
+				}
+				b, err := c.nextPacketOnPath(1, now)
+				if err != nil || b == nil {
+					t.Fatal("send", err)
+				}
+				raw = append(raw, b)
+			}
+			if mode == "ack" {
+				for _, b := range raw[1:] {
+					if err := peer.handleMultipathPacket(b, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ackNow(peer)
+				ack, err := peer.nextPacketOnPath(1, now.Add(time.Millisecond))
+				if err != nil || ack == nil {
+					t.Fatal("ACK", err)
+				}
+				if err := c.handleMultipathPacket(ack, now.Add(2*time.Millisecond)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
+				if _, err := c.multipath.receiveACK(wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 1, Largest: 1}}}}, now.Add(time.Millisecond), 0, maxDelay, true); err != nil {
+					t.Fatal(err)
+				}
+				c.armPathRecovery(1, now.Add(time.Millisecond))
+				deadline := slow.timer.Deadline()
+				if deadline.IsZero() {
+					t.Fatal("missing loss timer")
+				}
+				if err := c.expireMultipathRecovery(deadline); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(slow.space.queue) != 0 || len(fast.space.queue) != 1 {
+				t.Fatal("requeued", len(slow.space.queue), len(fast.space.queue))
+			}
+			if f, ok := fast.space.queue[0].frame.(wire.StreamFrame); !ok || f.Offset != 0 {
+				t.Fatalf("fast path got %#v", fast.space.queue[0].frame)
+			}
+		})
+	}
+}

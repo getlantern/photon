@@ -766,7 +766,6 @@ func (c *Conn) writeKeys(space int) *packet.Keys {
 
 func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	destination := &c.spaces[space]
-	var selectedPath uint64
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
 		id, ok := c.survivingPath(^uint64(0))
 		switch f.(type) {
@@ -779,7 +778,6 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 			return c.fail(&TransportError{Code: 0x10, Reason: "no viable path for application output"})
 		}
 		destination = c.multipath.path(id).application.space
-		selectedPath = id
 	}
 	if destination.discarded {
 		return nil
@@ -803,12 +801,6 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	}
 	destination.push(item)
 	c.countRetire(item)
-	if space == applicationSpace && c.multipath != nil && c.confirmed {
-		switch f.(type) {
-		case wire.StreamFrame, wire.DatagramFrame:
-			c.multipath.lastEnqueued, c.multipath.haveEnqueued = selectedPath, true
-		}
-	}
 	return nil
 }
 func (c *Conn) syncTLS() error {
