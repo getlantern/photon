@@ -114,6 +114,10 @@ func multipathDownload(tb testing.TB, links []wanLink, n, window uint64) time.Du
 		tb.Fatal(err)
 	}
 	s.Close()
+	// Stream reads don't watch ctx: a stalled download fails at its deadline.
+	if err := s.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		tb.Fatal(err)
+	}
 	got, err := io.Copy(io.Discard, s)
 	if err != nil || uint64(got) != n {
 		tb.Fatal("download", got, "of", n, err)

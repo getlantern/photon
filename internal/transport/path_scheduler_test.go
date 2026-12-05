@@ -67,38 +67,36 @@ func TestMultipathACKFallbackPreservesPending(t *testing.T) {
 }
 
 func TestMultipathSchedulerPreferences(t *testing.T) {
-	client, _ := sendingPathPair(t, wire.Version1)
-	now := time.Unix(101, 0)
-	secondary := client.multipath.paths[1].application
-	secondary.budget.Validate()
-	// The faster path goes first; the slower sends once it has nothing.
-	client.multipath.paths[0].application.sent.RTT.Smoothed = 100 * time.Millisecond
-	secondary.sent.RTT.Smoothed = 10 * time.Millisecond
-	for _, id := range []uint64{0, 1, 0, 1} {
-		if err := client.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
+	// first is the path that sends the first of the queued STREAM data, with
+	// path 0's RTT at rtt0 and path 1's at 50 ms.
+	first := func(rtt0 time.Duration, backup0 bool) uint64 {
+		t.Helper()
+		client, _ := sendingPathPair(t, wire.Version1)
+		secondary := client.multipath.paths[1].application
+		secondary.validation.state = PathValidated
+		secondary.budget.Validate()
+		client.multipath.paths[0].application.sent.RTT.Smoothed = rtt0
+		secondary.sent.RTT.Smoothed = 50 * time.Millisecond
+		client.multipath.paths[0].backup = backup0
+		for i, id := range []uint64{0, 1} {
+			if err := client.queueFrameOnPath(id, wire.StreamFrame{StreamID: 0, Offset: uint64(4 * i), Data: []byte("data")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, b, err := client.nextMultipathPacket(time.Unix(101, 0))
+		if err != nil || b == nil {
 			t.Fatal(err)
 		}
+		return id
 	}
-	for i, want := range []uint64{1, 1, 0, 0} {
-		id, b, err := client.nextMultipathPacket(now.Add(time.Duration(i) * time.Millisecond))
-		if err != nil || b == nil || id != want {
-			t.Fatal("fastest first", id, want, err)
-		}
+	if id := first(100*time.Millisecond, false); id != 1 {
+		t.Fatal("slower path sent first", id)
 	}
-	client.multipath.paths[0].backup = true
-	for _, id := range []uint64{0, 1} {
-		if err := client.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
-			t.Fatal(err)
-		}
+	if id := first(10*time.Millisecond, false); id != 0 {
+		t.Fatal("slower path sent first", id)
 	}
-	id, b, err := client.nextMultipathPacket(now.Add(time.Second))
-	if err != nil || b == nil || id != 1 {
-		t.Fatal("backup preferred over available", id, err)
-	}
-	// Once the available path has no queued traffic, a backup queue can progress.
-	id, b, err = client.nextMultipathPacket(now.Add(time.Second))
-	if err != nil || b == nil || id != 0 {
-		t.Fatal("backup queue starved", id, err)
+	if id := first(10*time.Millisecond, true); id != 1 {
+		t.Fatal("faster backup preferred over available", id)
 	}
 }
 
@@ -161,5 +159,47 @@ func TestMultipathDelayedACKOnSurvivingPath(t *testing.T) {
 		if server.multipath.paths[1].application.sent.BytesInFlight != 0 {
 			t.Fatal("delayed cross-path ACK did not acknowledge the original packet")
 		}
+	}
+}
+
+// A slower path's control frames and recovery probes go out before a faster
+// path's data, which would otherwise keep them waiting while it stays busy.
+func TestSlowerPathUrgentOutputNotStarved(t *testing.T) {
+	for _, urgent := range []string{"control", "probe"} {
+		t.Run(urgent, func(t *testing.T) {
+			client, _ := sendingPathPair(t, wire.Version1)
+			now := time.Unix(101, 0)
+			slow, fast := client.multipath.paths[0].application, client.multipath.paths[1].application
+			fast.validation.state = PathValidated
+			fast.budget.Validate()
+			slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+			for i := 0; i < 4; i++ {
+				if err := client.queueFrameOnPath(1, wire.StreamFrame{StreamID: 0, Offset: uint64(8 * i), Data: []byte("fastdata")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if urgent == "control" {
+				if err := client.queueFrameOnPath(0, wire.MaxDataFrame{Maximum: 1 << 20}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// A PTO probe that resends STREAM data, as the loss timer
+				// queues and marks it.
+				if err := client.queueFrameOnPath(0, wire.StreamFrame{StreamID: 4, Data: []byte("probe")}); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.queuePathProbe(0); err != nil {
+					t.Fatal("probe", err)
+				}
+				slow.probePending = true
+			}
+			id, b, err := client.nextMultipathPacket(now)
+			if err != nil || b == nil || id != 0 {
+				t.Fatal("slow path's urgent output waited", id, err)
+			}
+			if id, b, err = client.nextMultipathPacket(now); err != nil || b == nil || id != 1 {
+				t.Fatal("fast path data", id, err)
+			}
+		})
 	}
 }
