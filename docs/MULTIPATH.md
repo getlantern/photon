@@ -51,25 +51,28 @@ the code/tests before relying on any status statement.
 
 `BenchmarkMultipathAggregate` (interop) downloads 16 MiB between two photon
 endpoints over one or two emulated links (`wanLink`: rate, one-way delay,
-drop-tail queue, random loss), once with 32 MiB receive windows and once with
-the defaults. The links: fast 5 MB/s, 20 ms RTT; slow 2.5 MB/s, 80 ms; bad
+drop-tail queue, random loss), once with 32 MiB connection and 16 MiB stream
+receive windows and once with the defaults. The links: fast 5 MB/s, 20 ms RTT; slow 2.5 MB/s, 80 ms; bad
 0.5 MB/s, 300 ms; lossy as slow with 1% loss.
 
 Data is bound to a path only when a packet is built:
 - **Enqueue:** new STREAM and DATAGRAM frames queue on the validated path
-  with the lowest smoothed RTT (`applicationEnqueuePath`).
-- **Scheduling:** paths are offered output fastest first. A slower path
-  carries data only while faster ones are held by their congestion window or
-  pacing, borrowing from their queues (`nextSharedPathData`).
-- **Loss:** a path's lost STREAM data is queued again on the fastest path
-  (`requeuePathLoss`), so a slow or lossy path's repairs don't wait for it.
-- **Receive windows** grow against the slowest path's RTT
+  with the lowest smoothed RTT, available paths before backups
+  (`applicationEnqueuePath`).
+- **Scheduling:** paths are offered output fastest first within each
+  preference group. Once faster ones produce no packet, held by their
+  congestion window or pacing, an idle validated slower path borrows from
+  their queues (`nextSharedPathData`).
+- **Loss:** a path's lost STREAM data is queued again on the path new data
+  goes to (`requeuePathLoss`), so a slow or lossy path's repairs don't wait
+  for it.
+- **Receive windows** grow against the largest sampled path RTT
   (`growReceiveWindows`): the window must cover what is in flight there.
 
 Until 2026-12-05 writes were assigned to paths round robin, and windows grew
 against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
 
-| Case | Default windows: before | after | 32 MiB windows: before | after |
+| Case | Default windows: before | after | 32/16 MiB windows: before | after |
 |---|---:|---:|---:|---:|
 | fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
 | fast+slow | 6.04 | 6.69 | 6.84 | 6.70 |
