@@ -20,7 +20,9 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		return errPathBinding
 	}
 	var old, preferredRemote netip.AddrPort
-	claimed := false // this call holds the automatic preferred-address attempt
+	// reserved: this call holds the cross-family reservation; claimed: it
+	// also took the automatic preferred-address attempt.
+	reserved, claimed := false, false
 	if err := s.Do(ctx, func(e *ServerEndpoint) error {
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
@@ -40,7 +42,10 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			return err
 		}
 		if cross {
-			if app.migration != nil && app.migration.candidate != nil {
+			// One cross-family call at a time: two could both pass these checks
+			// before either installs a candidate, and one's release could then
+			// free the automatic attempt while the other still needs it held.
+			if c.familyMigrating || (app.migration != nil && app.migration.candidate != nil) {
 				return errPathInitiation
 			}
 			// This migration is the preferred-address one: the automatic
@@ -48,6 +53,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			// A failed call releases it (release below).
 			preferredRemote = remote
 			claimed, c.preferredAttempted = !c.preferredAttempted, true
+			reserved, c.familyMigrating = true, true
 		}
 		return nil
 	}); err != nil {
@@ -57,22 +63,27 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if local.Addr().Unmap().Is4() {
 		network = "udp4"
 	}
-	// release returns the automatic preferred-address attempt this call
-	// claimed, so that a failure leaves the connection as it found it.
-	release := func(e *ServerEndpoint) {
-		if _, ok := e.router.entries[c]; ok && claimed {
+	// finish ends this call's reservation. A failed call also returns the
+	// automatic preferred-address attempt it claimed, leaving the connection
+	// as it found it.
+	finish := func(e *ServerEndpoint, committed bool) {
+		if _, ok := e.router.entries[c]; !ok || !reserved {
+			return
+		}
+		c.familyMigrating = false
+		if claimed && !committed {
 			c.preferredAttempted = false
 		}
 	}
 	socket, err := net.ListenUDP(network, net.UDPAddrFromAddrPort(local))
 	if err != nil {
-		s.Do(context.Background(), func(e *ServerEndpoint) error { release(e); return nil })
+		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
 	}
 	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
 	if err = s.addSocket(ctx, socket); err != nil {
 		socket.Close()
-		s.Do(context.Background(), func(e *ServerEndpoint) error { release(e); return nil })
+		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
 	}
 	var candidate *migrationCandidate
@@ -121,11 +132,11 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	committed := false
 	cleanupErr := s.Do(context.Background(), func(e *ServerEndpoint) error {
 		committed = candidate != nil && candidate.committed
+		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
 			s.removeUnusedMigrationSocket(e, old)
 			return nil
 		}
-		release(e) // in the transaction that removes the socket it would use
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
 			app := c.multipath.path(id).application
 			if app != nil && app.ownsLocalMigration(candidate) {

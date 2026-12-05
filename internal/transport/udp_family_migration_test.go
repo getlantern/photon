@@ -16,9 +16,11 @@ import (
 // migration claims the automatic preferred-address attempt while it runs. One
 // that fails, to bind its socket or by cancellation during validation, leaves
 // the connection as it found it: same addresses, no new socket, and the
-// automatic attempt free to run when a socket in that family appears.
+// automatic attempt free to run when a socket in that family appears. A call
+// that overlaps another cross-family call is refused before it touches
+// either the attempt or the reservation the other holds.
 func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
-	for _, failure := range []string{"bind", "cancel"} {
+	for _, failure := range []string{"bind", "cancel", "overlap"} {
 		t.Run(failure, func(t *testing.T) {
 			open := func(network string, ip net.IP) *net.UDPConn {
 				t.Helper()
@@ -61,6 +63,30 @@ func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
 			snapshot()
 			target := netip.MustParseAddrPort("[::1]:0")
 			callCtx := ctx
+			if failure == "overlap" {
+				// Another cross-family call holds the reservation and the claim.
+				if err := runtime.Do(ctx, func(*ServerEndpoint) error {
+					client.familyMigrating, client.preferredAttempted = true, true
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// An unbindable target: a call let through fails at bind and
+				// would release state it doesn't own.
+				err := runtime.MigratePath(ctx, client, 0, netip.MustParseAddrPort("[2001:db8::7]:0"))
+				if !errors.Is(err, errPathInitiation) {
+					t.Fatal("overlapping cross-family call", err)
+				}
+				if err := runtime.Do(ctx, func(*ServerEndpoint) error {
+					if !client.familyMigrating || !client.preferredAttempted {
+						t.Error("overlapping call released another call's reservation or claim")
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if failure == "bind" {
 				target = netip.MustParseAddrPort("[2001:db8::7]:0") // not assigned to this host
 			} else {
@@ -83,8 +109,8 @@ func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
 				if !maps.Equal(e.locals, locals) {
 					t.Error("failed migration left a socket registered", e.locals, locals)
 				}
-				if client.preferredAttempted {
-					t.Error("failed migration kept the automatic preferred attempt claimed")
+				if client.preferredAttempted || client.familyMigrating {
+					t.Error("failed migration kept the automatic preferred attempt or its reservation", client.preferredAttempted, client.familyMigrating)
 				}
 				return nil
 			}); err != nil {
