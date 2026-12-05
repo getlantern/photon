@@ -197,6 +197,11 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	if tuple == *app.network || (!preferred && tuple.local == app.network.local) || tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || app.localMigrationOn(tuple.local) != nil {
 		return nil, errPathBinding
 	}
+	// A staged candidate moves with a pending preferred migration, so it must
+	// be able to reach that address too.
+	if pending := app.pendingMigrate(); explicit && pending != nil && pending.preferred && !reachable(tuple.local, pending.tuple.remote) {
+		return nil, errPathInitiation
+	}
 	// disable_active_migration bars a new local address toward the handshake
 	// address, unless the client has acted on preferred_address (RFC 9000,
 	// section 9). A path on another server address has: that address can

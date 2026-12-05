@@ -36,8 +36,8 @@ type migrationCandidate struct {
 
 // repoint moves a staged candidate to a new peer address on the same local
 // socket. Proof of the old tuple doesn't carry over: outstanding challenges
-// and owed responses are dropped, and validation starts again. The reserved
-// peer CID stays, since the local address is unchanged (RFC 9000, section 9.5).
+// and owed responses are dropped, and validation starts again. The caller
+// replaces a reserved peer CID that already went to the old address.
 func (c *migrationCandidate) repoint(remote netip.AddrPort, now time.Time, pto time.Duration) {
 	c.tuple.remote = remote
 	c.validation = pathValidation{state: PathValidating, interval: pto, expires: now.Add(3 * pto)}

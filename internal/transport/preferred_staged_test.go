@@ -90,6 +90,7 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 
 			respond(probe(pending, pathTuple{local, preferred}), local, preferred)
 			failed.validation.state = PathValidationFailed
+			spent := staged.peerSequence
 			if !app.ownsLocalMigration(failed) {
 				t.Fatal("failed candidate already released")
 			}
@@ -101,6 +102,14 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 			}
 			if !app.ownsLocalMigration(staged) || staged.tuple != (pathTuple{stagedLocal, preferred}) || staged.validation.state != PathValidating || len(staged.validation.probes) != 0 {
 				t.Fatal("staged candidate not moved to the preferred address", staged.tuple, staged.validation.state)
+			}
+			// The CID that went to the original address is retired, not reused.
+			peers := client.multipath.path(0).peer
+			if _, active := peers.active[spent]; active || staged.hasPeerSequence {
+				t.Fatal("moved candidate kept the CID it sent to the old address", spent)
+			}
+			if _, retired := peers.retired[spent]; !retired {
+				t.Fatal("spent CID not retired", spent)
 			}
 			if failed.validation.state != PathValidationFailed || failed.tuple.remote != original {
 				t.Fatal("re-point revived a failed candidate", failed.validation.state, failed.tuple)
@@ -116,6 +125,9 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 			}
 
 			respond(probe(staged, pathTuple{stagedLocal, preferred}), stagedLocal, preferred)
+			if !staged.hasPeerSequence || staged.peerSequence == spent {
+				t.Fatal("moved candidate probed without a fresh CID", staged.peerSequence)
+			}
 			if staged.validation.state != PathValidated {
 				t.Fatal("moved candidate not validated", staged.validation.state)
 			}
@@ -128,7 +140,7 @@ func TestPreferredMigrationBesideStaged(t *testing.T) {
 
 // TestPreferredMigrationWaitsForUnreachableStaged: a staged candidate can't
 // move to a preferred address in the other family, so the automatic attempt
-// waits until it's gone.
+// waits until it's gone, and none can join once it's pending.
 func TestPreferredMigrationWaitsForUnreachableStaged(t *testing.T) {
 	local := netip.MustParseAddrPort("192.0.2.1:4000")
 	local6 := netip.MustParseAddrPort("[2001:db8::1]:4000")
@@ -165,6 +177,10 @@ func TestPreferredMigrationWaitsForUnreachableStaged(t *testing.T) {
 	}
 	if pending := app.pendingMigrate(); pending == nil || pending.tuple != (pathTuple{local6, preferred}) {
 		t.Fatal("attempt after the staged candidate left", pending)
+	}
+	// Nor can a staged candidate join that couldn't follow it.
+	if _, err := client.prepareLocalPathProbe(0, netip.MustParseAddrPort("192.0.2.1:5002"), now); err == nil {
+		t.Fatal("staged candidate admitted beside an unreachable preferred migration")
 	}
 }
 

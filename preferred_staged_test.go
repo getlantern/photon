@@ -29,25 +29,46 @@ func TestPublicAddPathFollowsPreferredAddress(t *testing.T) {
 				preferred := listener.PreferredAddresses()[0]
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				primary, alternative := migrationTransport(t), migrationTransport(t)
-				client, err := primary.Dial(ctx, listener.Addr(), clientTLS, &Config{Versions: []Version{version}})
-				if err != nil {
-					t.Fatal(err)
+				// The automatic migration races the handle. Redial until the
+				// handle, and the probe if any, start before it commits.
+				handshake := listener.Addr().String()
+				var (
+					alternative *Transport
+					client      *Conn
+					path        *Path
+					server      *Conn
+				)
+				for attempt := 0; ; attempt++ {
+					if attempt == 10 {
+						t.Fatal("the preferred migration always finished before AddPath")
+					}
+					var primary *Transport
+					primary, alternative = migrationTransport(t), migrationTransport(t)
+					client, err = primary.Dial(ctx, listener.Addr(), clientTLS, &Config{Versions: []Version{version}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					path, err = client.AddPath(alternative)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ordered := path.RemoteAddr().String() == handshake
+					if probeFirst && ordered {
+						ordered = client.RemoteAddr().String() == handshake
+						if err := path.Probe(ctx); err != nil {
+							t.Fatal("probe before the move", err)
+						}
+					}
+					server, err = listener.Accept(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ordered {
+						break
+					}
+					client.CloseWithError(0, "")
 				}
 				defer client.CloseWithError(0, "")
-				path, err := client.AddPath(alternative)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if probeFirst {
-					if err := path.Probe(ctx); err != nil {
-						t.Fatal("probe before the move", err)
-					}
-				}
-				server, err := listener.Accept(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
 				ticker := time.NewTicker(time.Millisecond)
 				defer ticker.Stop()
 				for client.RemoteAddr().String() != preferred.String() {
