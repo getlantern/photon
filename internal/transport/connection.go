@@ -329,7 +329,10 @@ type Conn struct {
 	remoteSnapshot     atomic.Pointer[netip.AddrPort]
 	handshakeRemote    netip.AddrPort
 	preferredAttempted bool
-	pathSnapshots      atomic.Pointer[pathAddressSnapshot]
+	// familyMigrating reserves the connection for one cross-family
+	// migration (UDPServer.MigratePath) from its checks to its end.
+	familyMigrating bool
+	pathSnapshots   atomic.Pointer[pathAddressSnapshot]
 	// multipath is populated by an address-aware owner after mutual negotiation.
 	multipath             *pathCIDs
 	pendingMultipath      []pendingMultipathPacket

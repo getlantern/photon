@@ -47,8 +47,10 @@ roles. Several AddPath handles can now probe at once (up to four per path,
 bounded in practice by spare peer CIDs), and Switch can pick any validated one;
 own-peer and upstream-server v1/v2 tests probe two concurrently and switch to
 each. Automatic (Migrate) and preferred-address migrations still run alone.
-Broader failure/cancellation coverage, migrating an existing path across
-address families and full behavior parity remain open; see [migration API work](MIGRATION_API_PLAN.md).
+`Conn.Migrate` moves the primary path across address families through the
+server's preferred address (`TestCrossFamilyMigrate`). Broader
+failure/cancellation coverage, migrating an additional path across families and
+full behavior parity remain open; see [migration API work](MIGRATION_API_PLAN.md).
 
 Migration proof now rejects peer-retired CID reservations even while reliable
 retirement queue pressure retains the candidate for cleanup. Owner-level v1/v2

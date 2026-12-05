@@ -63,7 +63,9 @@ func (c *Conn) PathAddresses(id uint64) (local, remote net.Addr, ok bool) {
 }
 
 // Migrate moves this path to a new concrete local socket, retaining its path ID.
-// Port zero chooses a free port. The address family must remain unchanged.
+// Port zero chooses a free port. The address family must remain unchanged:
+// only the primary path can move to the other family (Conn.Migrate), because
+// that moves to the server's preferred address, which servers accept only there.
 // Completion and cancellation follow Conn.Migrate; LocalAddr reports the result.
 func (p *Path) Migrate(ctx context.Context, local *net.UDPAddr) error {
 	if p.migration != nil {
@@ -91,10 +93,11 @@ func (p *Path) Close() error {
 // The context bounds CID exchange and validation. Cancellation closes the new
 // socket; an ID whose probe was queued remains consumed. The peer can use its
 // existing listener address. Servers can validate client NAT address rebinding;
-// local socket migration is available through Conn.Migrate and Path.Migrate,
-// which keep the path's address family. To move to the other family, open a
-// path there (local and remote must share a family, so the server needs an
-// address in it, such as a preferred address) and abandon the old one.
+// local socket migration is available through Conn.Migrate and Path.Migrate.
+// Conn.Migrate can move the primary path to the other family through the
+// server's preferred address there. To move another path to the other family,
+// open a path there (local and remote must share a family, so the server needs
+// an address in it, such as a preferred address) and abandon the old one.
 func (c *Conn) OpenPath(ctx context.Context, id uint64, local, remote *net.UDPAddr) (*Path, error) {
 	if local == nil || remote == nil || local.Port < 0 || local.Port > 65535 || remote.Port < 1 || remote.Port > 65535 {
 		return nil, errors.New("quic: explicit path addresses required")

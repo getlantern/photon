@@ -16,11 +16,12 @@ sending only when its own timer is due. A PATH_RESPONSE arriving on any tuple
 can validate whichever candidate sent the challenge (RFC 9000 section 8.2.2).
 Switch commits one; the others stay validated and can be switched to later.
 Two kinds of candidate still require the path to have no other candidate:
-- **Automatic migration (Migrate):** it pauses ordinary output on the path
-  until it commits.
-- **Preferred-address migration:** it leaves ordinary output on the
-  established path, but committing it changes the peer address, which would
-  leave staged candidates probing the old one.
+- **Automatic migration (Migrate within the address family):** it pauses
+  ordinary output on the path until it commits.
+- **Preferred-address migration**, automatic or through a cross-family
+  Migrate: it leaves ordinary output on the established path, but committing
+  it changes the peer address, which would leave staged candidates probing the
+  old one.
 
 Own-peer public tests cover v1/v2 with and without multipath, six successive
 switches, stream exchanges on both sides of switching, canceled-probe retry,
@@ -120,8 +121,11 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 [index measurements](benchmarks/foreign-reset-index.md) and the historical
 [publication measurements](benchmarks/foreign-reset-publication.md).
 
-Remaining restrictions: one uncommitted candidate per QUIC path, concrete source
-addresses of the current peer's address family, no cross-family migration,
+Remaining restrictions: automatic and preferred-address migrations run alone,
+while staged AddPath candidates can coexist (up to four per path, as peer CIDs
+allow), concrete source
+addresses of the current peer's address family for AddPath (Conn.Migrate alone
+crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established
 foreign binding or eligible local probe now have token-hint forwarding; broader
 probe/reset combinations and ambiguous CID/token dispatch remain incomplete.

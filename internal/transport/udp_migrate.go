@@ -19,7 +19,10 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if !local.IsValid() || local.Addr().IsUnspecified() || local.Addr().IsMulticast() {
 		return errPathBinding
 	}
-	var old netip.AddrPort
+	var old, preferredRemote netip.AddrPort
+	// reserved: this call holds the cross-family reservation; claimed: it
+	// also took the automatic preferred-address attempt.
+	reserved, claimed := false, false
 	if err := s.Do(ctx, func(e *ServerEndpoint) error {
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
@@ -34,6 +37,24 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		if app == nil || app.network == nil || len(app.localMigrations) != 0 {
 			return errPathInitiation
 		}
+		remote, cross, err := c.crossFamilyRemote(id, local)
+		if err != nil {
+			return err
+		}
+		if cross {
+			// One cross-family call at a time: two could both pass these checks
+			// before either installs a candidate, and one's release could then
+			// free the automatic attempt while the other still needs it held.
+			if c.familyMigrating || (app.migration != nil && app.migration.candidate != nil) {
+				return errPathInitiation
+			}
+			// This migration is the preferred-address one: the automatic
+			// attempt must neither start on the new socket nor move back.
+			// A failed call releases it (release below).
+			preferredRemote = remote
+			claimed, c.preferredAttempted = !c.preferredAttempted, true
+			reserved, c.familyMigrating = true, true
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -42,13 +63,27 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if local.Addr().Unmap().Is4() {
 		network = "udp4"
 	}
+	// finish ends this call's reservation. A failed call also returns the
+	// automatic preferred-address attempt it claimed, leaving the connection
+	// as it found it.
+	finish := func(e *ServerEndpoint, committed bool) {
+		if _, ok := e.router.entries[c]; !ok || !reserved {
+			return
+		}
+		c.familyMigrating = false
+		if claimed && !committed {
+			c.preferredAttempted = false
+		}
+	}
 	socket, err := net.ListenUDP(network, net.UDPAddrFromAddrPort(local))
 	if err != nil {
+		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
 	}
 	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
 	if err = s.addSocket(ctx, socket); err != nil {
 		socket.Close()
+		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
 	}
 	var candidate *migrationCandidate
@@ -60,7 +95,11 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			return true, errPathBinding
 		}
 		var prepareErr error
-		candidate, prepareErr = c.prepareLocalMigration(id, address, time.Now())
+		if preferredRemote.IsValid() {
+			candidate, prepareErr = c.preparePreferredMigration(address, preferredRemote, time.Now())
+		} else {
+			candidate, prepareErr = c.prepareLocalMigration(id, address, time.Now())
+		}
 		if prepareErr == nil {
 			// Socket opening may overlap a completed migration. Capture the
 			// predecessor in the same transaction that reserves this candidate.
@@ -93,6 +132,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	committed := false
 	cleanupErr := s.Do(context.Background(), func(e *ServerEndpoint) error {
 		committed = candidate != nil && candidate.committed
+		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
 			s.removeUnusedMigrationSocket(e, old)
 			return nil

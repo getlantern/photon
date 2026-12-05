@@ -7,10 +7,17 @@ import (
 )
 
 // Migrate moves the primary path of a dialed connection to a new local UDP
-// socket, waiting for peer connection IDs and validation. The IP must be concrete and use the existing
-// address family; port zero selects a free port. The original connection must
+// socket, waiting for peer connection IDs and validation. The IP must be
+// concrete; port zero selects a free port. The original connection must
 // have a concrete LocalAddr and nonzero connection IDs, and the peer must allow
-// active migration. Multipath negotiation is not required.
+// active migration, unless the migration goes to its preferred address (as a
+// cross-family one does, below). Multipath negotiation is not required.
+// A local address in the other address family moves the server address too,
+// to the server's preferred address in that family, the only other server
+// address a client may migrate to (RFC 9000, section 9.6). Without one,
+// Migrate returns an error and the path stays where it is. A successful
+// cross-family call also ends the automatic preferred-address attempt, which
+// then won't start or move the path back; a failed one leaves it as it was.
 // A pending migration on this path, including automatic preferred-address
 // validation, makes this call return an error without replacing that attempt.
 // Cancellation cancels an uncommitted attempt and closes its socket. If commit
