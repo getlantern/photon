@@ -120,7 +120,8 @@ Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
 have matching declarations. Handles bind a separate Transport, validate without
 switching ordinary traffic, and commit on explicit Switch. Cancellation, closure,
 repeated own-peer switching and bounded upstream sequences have race coverage.
-One uncommitted candidate per QUIC path, concrete same-family addresses and
+Automatic and preferred-address migrations running alone (staged candidates
+coexist, up to four per path), concrete same-family addresses and
 upstream repeated-probe CID exhaustion remain limitations; see
 [MIGRATION_API_PLAN.md](MIGRATION_API_PLAN.md). This is not full behavior parity.
 

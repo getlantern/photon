@@ -10,7 +10,8 @@ import (
 // socket, waiting for peer connection IDs and validation. The IP must be
 // concrete; port zero selects a free port. The original connection must
 // have a concrete LocalAddr and nonzero connection IDs, and the peer must allow
-// active migration. Multipath negotiation is not required.
+// active migration, unless the migration goes to its preferred address (as a
+// cross-family one does, below). Multipath negotiation is not required.
 // A local address in the other address family moves the server address too,
 // to the server's preferred address in that family, the only other server
 // address a client may migrate to (RFC 9000, section 9.6). Without one,

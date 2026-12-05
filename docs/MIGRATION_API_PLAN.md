@@ -120,7 +120,9 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 [index measurements](benchmarks/foreign-reset-index.md) and the historical
 [publication measurements](benchmarks/foreign-reset-publication.md).
 
-Remaining restrictions: one uncommitted candidate per QUIC path, concrete source
+Remaining restrictions: automatic and preferred-address migrations run alone,
+while staged AddPath candidates can coexist (up to four per path, as peer CIDs
+allow), concrete source
 addresses of the current peer's address family for AddPath (Conn.Migrate alone
 crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established

@@ -99,7 +99,8 @@ concrete client socket and validates/commits primary-path migration, waiting for
 available peer CIDs. Port zero selects a free port. Cancellation cancels an
 uncommitted attempt; a committed migration wins the cancellation race. An unused
 previous socket is closed. The original dial must use a concrete `LocalAddr`,
-nonzero CIDs and a peer permitting active migration. `Path.Migrate(ctx, local)` migrates an established additional path while retaining
+nonzero CIDs and a peer permitting active migration (not needed when the
+migration goes to the server's preferred address). `Path.Migrate(ctx, local)` migrates an established additional path while retaining
 its path ID; `Path.Close` releases its latest socket. Given a local address in
 the other family, `Conn.Migrate` moves to the server's preferred address in that
 family, and fails without one; `Path.Migrate` keeps its path's family.
