@@ -20,6 +20,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		return errPathBinding
 	}
 	var old, preferredRemote netip.AddrPort
+	claimed := false // this call holds the automatic preferred-address attempt
 	if err := s.Do(ctx, func(e *ServerEndpoint) error {
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
 			return errConnectionOwner
@@ -44,7 +45,9 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			}
 			// This migration is the preferred-address one: the automatic
 			// attempt must neither start on the new socket nor move back.
-			preferredRemote, c.preferredAttempted = remote, true
+			// A failed call releases it (release below).
+			preferredRemote = remote
+			claimed, c.preferredAttempted = !c.preferredAttempted, true
 		}
 		return nil
 	}); err != nil {
@@ -54,13 +57,22 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if local.Addr().Unmap().Is4() {
 		network = "udp4"
 	}
+	// release returns the automatic preferred-address attempt this call
+	// claimed, so that a failure leaves the connection as it found it.
+	release := func(e *ServerEndpoint) {
+		if _, ok := e.router.entries[c]; ok && claimed {
+			c.preferredAttempted = false
+		}
+	}
 	socket, err := net.ListenUDP(network, net.UDPAddrFromAddrPort(local))
 	if err != nil {
+		s.Do(context.Background(), func(e *ServerEndpoint) error { release(e); return nil })
 		return err
 	}
 	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
 	if err = s.addSocket(ctx, socket); err != nil {
 		socket.Close()
+		s.Do(context.Background(), func(e *ServerEndpoint) error { release(e); return nil })
 		return err
 	}
 	var candidate *migrationCandidate
@@ -113,6 +125,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			s.removeUnusedMigrationSocket(e, old)
 			return nil
 		}
+		release(e) // in the transaction that removes the socket it would use
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
 			app := c.multipath.path(id).application
 			if app != nil && app.ownsLocalMigration(candidate) {

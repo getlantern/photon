@@ -168,7 +168,13 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	if tuple == *app.network || (!preferred && tuple.local == app.network.local) || tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || app.localMigrationOn(tuple.local) != nil {
 		return nil, errPathBinding
 	}
-	if tuple.local != app.network.local && c.peerParams.DisableActiveMigration && (!c.handshakeRemote.IsValid() || tuple.remote == c.handshakeRemote) {
+	// disable_active_migration bars a new local address toward the handshake
+	// address, unless the client has acted on preferred_address (RFC 9000,
+	// section 9). A path on another server address has: that address can
+	// only be a preferred one. A server may advertise its handshake address
+	// as the preferred address in that family, to return to after the move.
+	acted := preferred && c.handshakeRemote.IsValid() && app.network.remote != c.handshakeRemote
+	if !acted && tuple.local != app.network.local && c.peerParams.DisableActiveMigration && (!c.handshakeRemote.IsValid() || tuple.remote == c.handshakeRemote) {
 		return nil, errPathInitiation
 	}
 	candidate, err := newUncreditedMigrationCandidate(tuple, now, c.migrationPTO(app))

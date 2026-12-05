@@ -15,9 +15,9 @@ import (
 // A local address in the other address family moves the server address too,
 // to the server's preferred address in that family, the only other server
 // address a client may migrate to (RFC 9000, section 9.6). Without one,
-// Migrate returns an error and the path stays where it is. A cross-family call
-// also ends the automatic preferred-address attempt, which then won't start or
-// move the path back.
+// Migrate returns an error and the path stays where it is. A successful
+// cross-family call also ends the automatic preferred-address attempt, which
+// then won't start or move the path back; a failed one leaves it as it was.
 // A pending migration on this path, including automatic preferred-address
 // validation, makes this call return an error without replacing that attempt.
 // Cancellation cancels an uncommitted attempt and closes its socket. If commit
