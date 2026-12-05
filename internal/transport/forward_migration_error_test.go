@@ -79,7 +79,7 @@ func TestForeignMigrationFailureQueuePressure(t *testing.T) {
 		t.Fatal("queue pressure lost cancellation ownership", err)
 	}
 	c.queuedBytes = before
-	if err := e.serviceLocalMigrations(c); err != nil {
+	if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.multipath.paths[1].application.localMigrations) != 0 {
@@ -90,14 +90,14 @@ func TestForeignMigrationFailureQueuePressure(t *testing.T) {
 func TestForeignMigrationSwitchWaitsForWrite(t *testing.T) {
 	e, c, _, _, candidate, request := queuedForeignMigration(t, wire.Version1)
 	candidate.validation.state = PathValidated
-	if err := c.commitLocalMigration(1, candidate); !errors.Is(err, errOperationWouldBlock) || candidate.committed {
+	if err := c.commitLocalMigration(1, candidate, time.Unix(101, 0)); !errors.Is(err, errOperationWouldBlock) || candidate.committed {
 		t.Fatal("switch overtook write completion", err)
 	}
 	request.complete(len(request.data), nil)
 	if _, err := e.NextDatagram(time.Unix(101, 0).Add(time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.commitLocalMigration(1, candidate); err != nil || !candidate.committed {
+	if err := c.commitLocalMigration(1, candidate, time.Unix(101, 0)); err != nil || !candidate.committed {
 		t.Fatal("completed write still blocked switch", err)
 	}
 }
@@ -160,7 +160,7 @@ func TestForeignMigrationAutomaticCommitWaitIsRetryable(t *testing.T) {
 	e, c, _, _, candidate, request := queuedForeignMigration(t, wire.Version1)
 	candidate.explicitSwitch = false
 	candidate.validation.state = PathValidated
-	if err := e.serviceLocalMigrations(c); err != nil || candidate.committed {
+	if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil || candidate.committed {
 		t.Fatal("pending write wait became a migration failure", err)
 	}
 	request.complete(len(request.data), nil)

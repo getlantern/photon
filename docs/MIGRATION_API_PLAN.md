@@ -21,9 +21,20 @@ until it commits, while staged probes keep sending probing-only packets on
 their own sockets. At most one automatic candidate is pending per path, and
 Switch returns an error until it commits or fails, since committing it would
 move the path again right after the switch.
-A **preferred-address migration**, automatic or through a cross-family Migrate,
-still requires the path to have no other candidate: committing it changes the
-peer address, which would leave staged candidates probing the old one.
+The automatic **preferred-address migration** can also run beside staged
+candidates (as of 2026-12-05). Committing it changes the peer address, so the
+staged candidates move to the preferred address on the same sockets and
+validate again: old challenges and owed responses are dropped, a peer CID
+already sent to the old address is retired and replaced (RFC 9000 section 9.5),
+and until the new validation completes Switch returns ErrPathNotValidated and
+Probe waits for it. A staged probe can't join while a
+pending preferred migration targets the other family. RFC 9000 section 9.6.1 has the
+client stop using the old server address. The attempt waits while a staged
+candidate's socket is in the other family, which couldn't reach the new
+address, and a cross-family Migrate still requires no other candidate. Staged
+candidates leave the preferred_address CID (sequence 1) for the migration while
+another is free. On a photon server, a preferred-address probe now takes the
+single peer-probe slot from an ordinary probe that wasn't nominated.
 
 Own-peer public tests cover v1/v2 with and without multipath, six successive
 switches, stream exchanges on both sides of switching, canceled-probe retry,
@@ -123,9 +134,11 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 [index measurements](benchmarks/foreign-reset-index.md) and the historical
 [publication measurements](benchmarks/foreign-reset-publication.md).
 
-Remaining restrictions: preferred-address migrations run alone, while staged
-AddPath candidates and at most one same-family Migrate can coexist (up to four
-candidates per path, as peer CIDs allow), concrete source
+Remaining restrictions: staged AddPath candidates coexist with at most one
+same-family Migrate or preferred-address migration (up to four candidates per
+path, as peer CIDs allow), but a cross-family one runs alone; a photon server
+still tracks one peer probe per path, and drops challenges on another tuple
+until it resolves, which can cost a probe a one-second retry; concrete source
 addresses of the current peer's address family for AddPath (Conn.Migrate alone
 crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established

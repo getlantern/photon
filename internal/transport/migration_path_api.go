@@ -94,8 +94,14 @@ func (s *UDPServer) AddMigrationPath(ctx context.Context, c *Conn, source *UDPSe
 	return p, nil
 }
 
+// Addresses reports the handle's socket and the server address it probes,
+// which is the connection's current one: a preferred-address migration moves
+// staged handles with it.
 func (p *MigrationPath) Addresses() (netip.AddrPort, netip.AddrPort) {
 	tuple := p.addresses.Load()
+	if remote := p.conn.CurrentRemoteAddr(); remote.IsValid() {
+		return tuple.local, remote
+	}
 	return tuple.local, tuple.remote
 }
 func (p *MigrationPath) available(e *ServerEndpoint) error {
@@ -119,7 +125,7 @@ func (p *MigrationPath) available(e *ServerEndpoint) error {
 		if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil || !state.application.ownsLocalMigration(candidate) {
 			return errMigrationState
 		}
-		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); !owned {
+		if state.peer.migrationRevoked(candidate) {
 			return errMigrationState
 		}
 	}
@@ -197,6 +203,10 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		}
 		return true, err
 	})
+	// Success is decided on the owner, in the same step that observes it. A
+	// preferred-address commit can move the candidate and reset its validation
+	// at any later step; that must not turn into cancelling it here.
+	proved := false
 	if err == nil {
 		err = p.owner.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
 			if err := p.available(e); err != nil {
@@ -208,6 +218,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			}
 			if candidate.committed {
 				if p.active() {
+					proved = true
 					return true, nil
 				}
 				return true, ErrPathClosed
@@ -215,8 +226,12 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			if candidate.validation.state == PathValidationFailed {
 				return true, errMigrationState
 			}
-			return candidate.validation.state == PathValidated, nil
+			proved = candidate.validation.state == PathValidated
+			return proved, nil
 		})
+	}
+	if err == nil && proved {
+		return nil
 	}
 	// Resolve cancellation versus successful proof on the owner. A validated path
 	// survives caller cancellation; otherwise release the candidate for later use.
@@ -267,7 +282,7 @@ func (p *MigrationPath) Switch() error {
 			}
 			return true, ErrPathClosed
 		}
-		err := p.conn.commitLocalMigration(0, candidate)
+		err := p.conn.commitLocalMigration(0, candidate, time.Now())
 		if errors.Is(err, errOperationWouldBlock) {
 			return false, nil
 		}

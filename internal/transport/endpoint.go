@@ -422,7 +422,7 @@ func (e *ServerEndpoint) nextConnectionPacket(c *Conn, now time.Time, storage []
 			return 0, pathTuple{}, nil, nil, err
 		}
 		e.pruneForeignWriters(c)
-		if err := e.serviceLocalMigrations(c); err != nil {
+		if err := e.serviceLocalMigrations(c, now); err != nil {
 			return 0, pathTuple{}, nil, nil, err
 		}
 		if len(e.foreignWriters[c]) > 0 {

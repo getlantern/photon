@@ -142,7 +142,7 @@ func TestLocalMigrationValidationPacketLoss(t *testing.T) {
 									t.Fatal(err)
 								}
 								if !candidate.committed && candidate.validation.state == PathValidated {
-									if err := client.commitLocalMigration(0, candidate); err != nil {
+									if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 										t.Fatal(err)
 									}
 								}

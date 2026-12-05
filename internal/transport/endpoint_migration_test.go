@@ -62,7 +62,7 @@ func TestLocalMigrationSocketFailure(t *testing.T) {
 					t.Fatal("dead candidate generated output", err)
 				}
 				c.queuedBytes = before
-				if err := e.serviceLocalMigrations(c); err != nil {
+				if err := e.serviceLocalMigrations(c, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 			}

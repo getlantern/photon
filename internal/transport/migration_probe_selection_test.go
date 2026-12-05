@@ -106,3 +106,51 @@ func TestProbingCandidateReplacement(t *testing.T) {
 		})
 	}
 }
+
+// TestPreferredProbeDisplacesUnnominatedProbe: a client can probe a spare path
+// while it moves to the preferred address. The preferred probe takes the slot
+// from an ordinary probe that wasn't nominated, which can't commit on its own,
+// but not from a nominated migration, and not with a stale packet.
+func TestPreferredProbeDisplacesUnnominatedProbe(t *testing.T) {
+	old := pathTuple{netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")}
+	spare := pathTuple{old.local, netip.MustParseAddrPort("192.0.2.2:445")}
+	preferred := pathTuple{netip.MustParseAddrPort("192.0.2.3:8443"), old.remote}
+	now := time.Unix(101, 0)
+	for _, mode := range []string{"pending", "validated", "nominated"} {
+		t.Run(mode, func(t *testing.T) {
+			m, err := newMigrationSelection(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := m.observeProbingAuthenticated(spare, 10, false, 1200, now, time.Second, false)
+			if err != nil || a == nil {
+				t.Fatal(err)
+			}
+			if mode != "pending" {
+				a.validation.state = PathValidated
+			}
+			if mode == "nominated" {
+				m.candidateNominated = true
+			}
+			if got, err := m.observePreferredAuthenticated(preferred, 10, false, 1200, now, time.Second); err != nil || got != nil || m.candidate != a {
+				t.Fatal("stale preferred probe displaced the spare probe", err)
+			}
+			b, err := m.observePreferredAuthenticated(preferred, 11, false, 1200, now, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "nominated" {
+				if b != nil || m.candidate != a {
+					t.Fatal("preferred probe displaced a nominated migration")
+				}
+				return
+			}
+			if b == nil || m.candidate != b || !b.preferred || b.tuple != preferred {
+				t.Fatal("preferred probe did not take the slot", b)
+			}
+			if got, err := m.observeProbingAuthenticated(spare, 12, false, 1200, now, time.Second, false); err != nil || got != nil || m.candidate != b {
+				t.Fatal("spare probe displaced the preferred one", err)
+			}
+		})
+	}
+}

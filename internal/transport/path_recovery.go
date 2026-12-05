@@ -30,9 +30,8 @@ type pathApplication struct {
 	// Fixed per-path response slot transferred from a committed migration.
 	migrationResponse *wire.PathResponseFrame
 	migration         *migrationSelection
-	// Locally initiated candidates. A preferred-address migration is always
-	// the only one; staged (AddPath) candidates share with each other and with
-	// at most one automatic migration.
+	// Locally initiated candidates: staged (AddPath) ones share with each
+	// other and with at most one automatic or preferred-address migration.
 	localMigrations []*migrationCandidate
 	network         *pathTuple
 	probePending    bool

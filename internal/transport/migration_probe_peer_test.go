@@ -111,7 +111,7 @@ func TestStagedProbeRealPeerExchange(t *testing.T) {
 				if selection.candidate == nil || serverApp.network.remote != old {
 					t.Fatal("old traffic discarded proof or migrated")
 				}
-				if err := c.commitLocalMigration(0, candidate); err != nil {
+				if err := c.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 					t.Fatal(err)
 				}
 				send(next)

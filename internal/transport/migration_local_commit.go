@@ -2,16 +2,24 @@ package transport
 
 import (
 	"errors"
+	"time"
 
 	"github.com/getlantern/photon/internal/wire"
 )
 
-var errSwitchDuringMigrate = errors.New("quic: a Migrate is in progress on this path; Switch after it completes")
+// spentMigrationID owns sent CIDs taken from candidates that moved to another
+// peer address. It's on no path's candidate list, so the sweep retires them.
+var spentMigrationID = new(migrationCandidate)
+
+var errSwitchDuringMigrate = errors.New("quic: a migration is in progress on this path; Switch after it completes")
 
 // commitLocalMigration runs on the socket owner after reachability validation.
 // The owner must retain the registered candidate socket through this transition.
 // The bounded candidate response queue transfers without application queue space.
-func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) error {
+// A preferred-address commit moves staged candidates to the new peer address,
+// to validate again from now (RFC 9000, section 9.6.1: the client stops using
+// the old server address).
+func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, now time.Time) error {
 	if err := c.check(); err != nil {
 		return err
 	}
@@ -66,6 +74,30 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
 	app.removeLocalMigration(candidate)
+	if candidate.preferred {
+		pto := c.migrationPTO(app)
+		spent := false
+		for _, staged := range app.localMigrations {
+			if staged.validation.state == PathValidationFailed {
+				continue
+			}
+			staged.repoint(next.remote, now, pto)
+			// A CID already sent to the old address can't go to the new one
+			// (RFC 9000, section 9.5). Hand it to the retirement sweep; the
+			// candidate reserves a fresh one before its next probe.
+			if peer, ok := state.peer.migrationID(staged, staged.peerSequence); ok && peer.used {
+				peer.reservation = spentMigrationID
+				state.peer.setActive(staged.peerSequence, peer)
+				staged.hasPeerSequence = false
+				spent = true
+			}
+		}
+		if spent {
+			// The commit stands either way; on queue pressure, or any other
+			// failure, the output pass's sweep retries the retirement.
+			_ = c.retireMigrationReservations(id, nil)
+		}
+	}
 	app.migration = nil
 	app.migrationResponse = candidate.responsePending
 	candidate.responsePending = nil

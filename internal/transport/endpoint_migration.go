@@ -1,11 +1,14 @@
 package transport
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // serviceLocalMigrations runs before output on the serialized socket owner.
 // A dead candidate socket cancels the attempt; a validated live socket can
 // become the established binding. Queue pressure leaves retryable ownership.
-func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
+func (e *ServerEndpoint) serviceLocalMigrations(c *Conn, now time.Time) error {
 	if c.config.Server || c.multipath == nil || c.Closing() || c.Draining() {
 		return nil
 	}
@@ -18,8 +21,8 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 		}
 		// Cancellation edits the list, so walk a copy. It lives on the stack:
 		// this runs before every output pass while any candidate is pending.
-		// Commits here only take the automatic candidate; staged ones wait
-		// for Switch.
+		// Commits here only take the automatic or preferred candidate;
+		// staged ones wait for Switch.
 		var snapshot [maxLocalMigrations]*migrationCandidate
 		n := copy(snapshot[:], state.application.localMigrations)
 		for _, candidate := range snapshot[:n] {
@@ -39,7 +42,7 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 					candidate.responseTail = pathResponseQueue{}
 					err = c.cancelLocalMigration(id, candidate)
 				} else if !candidate.explicitSwitch {
-					err = c.commitLocalMigration(id, candidate)
+					err = c.commitLocalMigration(id, candidate, now)
 				}
 			}
 			if err != nil && !errors.Is(err, ErrSendBuffer) && !errors.Is(err, errOperationWouldBlock) {

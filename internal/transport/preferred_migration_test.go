@@ -39,7 +39,7 @@ func TestPreferredMigrationValidationAndCommit(t *testing.T) {
 						t.Fatal(err)
 					}
 					old := *app.network
-					if err := client.commitLocalMigration(0, candidate); err == nil {
+					if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err == nil {
 						t.Fatal("unvalidated switch")
 					}
 					raw, tuple, err := client.nextLocalMigrationProbe(0, now)
@@ -76,11 +76,11 @@ func TestPreferredMigrationValidationAndCommit(t *testing.T) {
 						t.Fatal("proof not staged for owner commit")
 					}
 					candidate.tuple.remote = wrong
-					if err := client.commitLocalMigration(0, candidate); err == nil || *app.network != old {
+					if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err == nil || *app.network != old {
 						t.Fatal("commit did not recheck destination authorization")
 					}
 					candidate.tuple.remote = preferred
-					if err := client.commitLocalMigration(0, candidate); err != nil {
+					if err := client.commitLocalMigration(0, candidate, time.Unix(101, 0)); err != nil {
 						t.Fatal(err)
 					}
 					if app.network.remote != preferred || app.network.local != local || !candidate.committed || client.peerIDs.current != candidate.peerSequence {

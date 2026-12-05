@@ -50,6 +50,21 @@ func (a *pathApplication) migratingTo(remote netip.AddrPort) bool {
 	return false
 }
 
+// reachable reports whether a staged candidate's socket can probe remote.
+func reachable(local, remote netip.AddrPort) bool {
+	return local.Addr().Is4() == canonicalPeer(remote).Addr().Is4()
+}
+
+// stagedReach reports whether every staged candidate could move to remote.
+func (a *pathApplication) stagedReach(remote netip.AddrPort) bool {
+	for _, c := range a.localMigrations {
+		if c.explicitSwitch && !reachable(c.tuple.local, remote) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *pathApplication) localMigrationOn(local netip.AddrPort) *migrationCandidate {
 	for _, c := range a.localMigrations {
 		if c.tuple.local == local {
@@ -138,11 +153,11 @@ func matchesPreferredAddress(p *wire.PreferredAddress, remote netip.AddrPort) bo
 }
 
 // Candidates share a path on distinct local sockets, up to maxLocalMigrations.
-// Staged (explicit) candidates and at most one automatic one can coexist: the
-// automatic one holds the path's ordinary output, which staged probes don't
-// use, and its commit leaves their peer address in place. A preferred one
-// changes the peer address on commit, which would strand the others, so it
-// requires that none is pending.
+// Staged (explicit) candidates and at most one automatic or preferred one can
+// coexist. An automatic one holds the path's ordinary output, which staged
+// probes don't use, and its commit leaves their peer address in place. A
+// preferred one changes the peer address on commit, and the staged candidates
+// move with it and validate again, so each must be in the new address's family.
 func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, preferred, explicit bool, now time.Time) (*migrationCandidate, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -158,14 +173,14 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	if app.network == nil || (app.migration != nil && app.migration.candidate != nil) || (id != 0 && app.validation.state != PathValidated) {
 		return nil, errPathInitiation
 	}
-	if len(app.localMigrations) != 0 {
-		if preferred || len(app.localMigrations) >= maxLocalMigrations {
+	if len(app.localMigrations) >= maxLocalMigrations {
+		return nil, errPathInitiation
+	}
+	for _, other := range app.localMigrations {
+		// At most one automatic or preferred candidate; staged ones on a
+		// preferred commit move to its address, so they must reach it.
+		if (!explicit && !other.explicitSwitch) || (preferred && !reachable(other.tuple.local, remote)) {
 			return nil, errPathInitiation
-		}
-		for _, other := range app.localMigrations {
-			if other.preferred || (!explicit && !other.explicitSwitch) {
-				return nil, errPathInitiation
-			}
 		}
 	}
 	if preferred {
@@ -181,6 +196,11 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	}
 	if tuple == *app.network || (!preferred && tuple.local == app.network.local) || tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || app.localMigrationOn(tuple.local) != nil {
 		return nil, errPathBinding
+	}
+	// A staged candidate moves with a pending preferred migration, so it must
+	// be able to reach that address too.
+	if pending := app.pendingMigrate(); explicit && pending != nil && pending.preferred && !reachable(tuple.local, pending.tuple.remote) {
+		return nil, errPathInitiation
 	}
 	// disable_active_migration bars a new local address toward the handshake
 	// address, unless the client has acted on preferred_address (RFC 9000,
@@ -198,6 +218,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 	candidate.freshCID = true
 	candidate.preferred = preferred
 	candidate.explicitSwitch = explicit
+	candidate.sparePreferredID = !preferred && id == 0 && c.peerParams.PreferredAddress != nil && !c.preferredAttempted
 	candidate.peerSequence, candidate.hasPeerSequence = state.peer.reserveMigrationID(candidate)
 	if !candidate.hasPeerSequence {
 		return nil, errPathCIDCapacity

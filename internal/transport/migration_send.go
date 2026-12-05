@@ -39,7 +39,7 @@ func (c *Conn) nextLocalMigrationProbe(id uint64, now time.Time) ([]byte, pathTu
 	app := c.multipath.path(id).application
 	for i := 0; i < len(app.localMigrations); {
 		candidate := app.localMigrations[i]
-		_, owned := c.multipath.path(id).peer.migrationID(candidate, candidate.peerSequence)
+		owned := !c.multipath.path(id).peer.migrationRevoked(candidate)
 		if candidate.expire(now) || !owned {
 			if !owned {
 				candidate.validation.state = PathValidationFailed
