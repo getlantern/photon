@@ -165,8 +165,43 @@ func TestMultipathDelayedACKOnSurvivingPath(t *testing.T) {
 // A slower path's control frames and recovery probes go out before a faster
 // path's data, which would otherwise keep them waiting while it stays busy.
 func TestSlowerPathUrgentOutputNotStarved(t *testing.T) {
-	for _, urgent := range []string{"control", "probe"} {
-		t.Run(urgent, func(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, c *Conn, slow, fast *pathApplication)
+		first uint64 // the path that must send first
+	}{
+		{"control", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			queueOn(t, c, 0, wire.MaxDataFrame{Maximum: 1 << 20})
+		}, 0},
+		{"probe", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			// A PTO probe that resends STREAM data, as the loss timer
+			// queues and marks it.
+			queueOn(t, c, 0, wire.StreamFrame{StreamID: 4, Data: []byte("probe")})
+			if err := c.queuePathProbe(0); err != nil {
+				t.Fatal("probe", err)
+			}
+			slow.probePending = true
+		}, 0},
+		{"control-behind-data", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			queueOn(t, c, 0, wire.StreamFrame{StreamID: 4, Data: make([]byte, 3000)})
+			queueOn(t, c, 0, wire.MaxDataFrame{Maximum: 1 << 20})
+		}, 0},
+		{"mtu-validation", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			slow.mtuChallenge = &wire.PathChallengeFrame{Data: [8]byte{1}}
+		}, 0},
+		{"blocked-advertisement", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			c.forwardingBlocked = true
+			queueOn(t, c, 0, wire.StreamFrame{StreamID: 4, Data: []byte("slowdata")})
+			queueOn(t, c, 0, wire.PathNewConnectionIDFrame{PathID: 0, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: 9, ConnectionID: []byte{9, 9, 9, 9}}})
+		}, 1},
+		{"fastest-is-backup", func(t *testing.T, c *Conn, slow, fast *pathApplication) {
+			c.multipath.paths[1].backup = true
+			queueOn(t, c, 0, wire.StreamFrame{StreamID: 4, Data: []byte("slowdata")})
+			queueOn(t, c, 1, wire.MaxDataFrame{Maximum: 1 << 20})
+		}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			client, _ := sendingPathPair(t, wire.Version1)
 			now := time.Unix(101, 0)
 			slow, fast := client.multipath.paths[0].application, client.multipath.paths[1].application
@@ -174,32 +209,35 @@ func TestSlowerPathUrgentOutputNotStarved(t *testing.T) {
 			fast.budget.Validate()
 			slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
 			for i := 0; i < 4; i++ {
-				if err := client.queueFrameOnPath(1, wire.StreamFrame{StreamID: 0, Offset: uint64(8 * i), Data: []byte("fastdata")}); err != nil {
-					t.Fatal(err)
-				}
+				queueOn(t, client, 1, wire.StreamFrame{StreamID: 0, Offset: uint64(8 * i), Data: []byte("fastdata")})
 			}
-			if urgent == "control" {
-				if err := client.queueFrameOnPath(0, wire.MaxDataFrame{Maximum: 1 << 20}); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				// A PTO probe that resends STREAM data, as the loss timer
-				// queues and marks it.
-				if err := client.queueFrameOnPath(0, wire.StreamFrame{StreamID: 4, Data: []byte("probe")}); err != nil {
-					t.Fatal(err)
-				}
-				if err := client.queuePathProbe(0); err != nil {
-					t.Fatal("probe", err)
-				}
-				slow.probePending = true
-			}
+			tc.setup(t, client, slow, fast)
 			id, b, err := client.nextMultipathPacket(now)
-			if err != nil || b == nil || id != 0 {
-				t.Fatal("slow path's urgent output waited", id, err)
+			if err != nil || b == nil || id != tc.first {
+				t.Fatal("urgent output waited: first packet on", id, err)
 			}
-			if id, b, err = client.nextMultipathPacket(now); err != nil || b == nil || id != 1 {
-				t.Fatal("fast path data", id, err)
+			for _, app := range []*pathApplication{slow, fast} {
+				for _, item := range app.space.queue {
+					switch item.frame.(type) {
+					case wire.MaxDataFrame:
+						if !item.acked && !item.transmitted {
+							t.Fatal("MAX_DATA still queued after the first packet")
+						}
+					}
+				}
+			}
+			if tc.first == 0 {
+				if id, b, err = client.nextMultipathPacket(now); err != nil || b == nil || id != 1 {
+					t.Fatal("fast path data", id, err)
+				}
 			}
 		})
+	}
+}
+
+func queueOn(t *testing.T, c *Conn, id uint64, f wire.Frame) {
+	t.Helper()
+	if err := c.queueFrameOnPath(id, f); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -10,8 +10,8 @@ import (
 
 // nextMultipathPacket services pending path responses before ordinary ACK/data
 // selection. It prefers ACKs on their source path, but can send them on any
-// surviving path with credit. Then a slower path's own probes and control
-// frames (ownsUrgentOutput). Data goes to the fastest path with room, by
+// surviving path with credit. Then every path's own probes, validation and
+// control frames (urgentOutputFirst). Data goes to the fastest path with room, by
 // smoothed RTT, within available/backup preference groups. A slower path
 // carries data only while the faster ones are held by their congestion
 // window or pacing, borrowing it from their queues (nextSharedPathData), so
@@ -100,11 +100,17 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	slices.SortStableFunc(order, func(a, b uint64) int {
 		return cmp.Compare(p.path(a).application.sent.RTT.Smoothed, p.path(b).application.sent.RTT.Smoothed)
 	})
-	// A slower path's own work, its recovery probes and control frames, goes
-	// before faster paths' data, so that it doesn't wait while they stay
-	// busy. Its STREAM and DATAGRAM data waits its turn below.
-	for _, id := range order[1:] {
-		if !usable(id) || !p.path(id).application.ownsUrgentOutput() {
+	// Every path's own work, its recovery probes, path validation and control
+	// frames, goes before any path's data, so that a slower or backup path's
+	// doesn't wait while the others stay busy. STREAM and DATAGRAM data waits
+	// its turn below.
+	// The fastest path, unless it's a backup, needs no pass: the data pass
+	// serves it first, and scanning its queue would cost every packet.
+	for i, id := range order {
+		if i == 0 && !p.path(id).backup {
+			continue
+		}
+		if !usable(id) || !c.urgentOutputFirst(p.path(id).application) {
 			continue
 		}
 		b, err := c.nextPacketOnPathMode(id, id, now, false)
@@ -153,20 +159,32 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	return 0, nil, nil
 }
 
-// ownsUrgentOutput reports whether the path has a recovery probe due or
-// queued frames other than STREAM and DATAGRAM data.
-func (a *pathApplication) ownsUrgentOutput() bool {
-	if a.probePending {
-		return true
+// urgentOutputFirst reports whether app has a recovery probe or path
+// validation due, or a sendable queued frame other than STREAM and DATAGRAM
+// data. A queued frame behind data is moved to the queue's head, keeping the
+// order of the frames it passes, so that the next packet starts with it.
+func (c *Conn) urgentOutputFirst(app *pathApplication) bool {
+	if app.probePending || app.mtuChallenge != nil {
+		return true // the packet builder selects these before queued data
 	}
-	for _, item := range a.space.queue {
+	if app.mtuNeedsValidation && app.validation.state != PathValidating && app.validation.state != PathValidationFailed {
+		return true // the packet builder starts this validation
+	}
+	s := app.space
+	for i, item := range s.queue {
+		if item.acked || c.blocksCIDAdvertisement(item.frame) {
+			continue
+		}
 		switch item.frame.(type) {
 		case wire.StreamFrame, wire.DatagramFrame:
-		default:
-			if !item.acked {
-				return true
-			}
+			continue
 		}
+		if i > 0 {
+			copy(s.queue[1:i+1], s.queue[:i])
+			s.queue[0] = item
+			s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
+		}
+		return true
 	}
 	return false
 }
