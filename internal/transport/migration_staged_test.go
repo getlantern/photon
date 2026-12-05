@@ -150,8 +150,8 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 }
 
 // Staged candidates share a path, one per local socket and at most
-// maxLocalMigrations; an automatic migration needs the path to itself. Every
-// pending candidate gets probe output, and cancelling one keeps the others.
+// maxLocalMigrations, beside at most one automatic migration. Every pending
+// candidate gets probe output, and cancelling one keeps the others.
 func TestStagedLocalProbeAdmission(t *testing.T) {
 	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
 		for _, base := range []bool{false, true} {
