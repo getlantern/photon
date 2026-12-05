@@ -44,11 +44,14 @@ planned handoff without closing a shared listener socket.
 `Conn.SetPathBackup(ctx, id, backup)` advertises a receive preference to the
 peer. Updates are reliably queued with per-path ordering; the call does not
 wait for acknowledgment or force the peer's scheduling policy.
-New stream/datagram frames are distributed round robin across validated
-available paths, with backup paths used when no available path qualifies.
-Idle validated paths can carry queued stream/datagram frames from another
-path. Blocked attempts leave queue ownership unchanged. This initial scheduling
-policy is not RTT-aware and has no measured throughput advantage yet.
+New stream/datagram frames queue on the validated available path with the
+lowest smoothed RTT, with backup paths used when no available path qualifies.
+Output goes to the fastest path with room; a slower validated path carries
+queued stream/datagram frames only while faster ones are held by their
+congestion window or pacing. Blocked attempts leave queue ownership unchanged.
+Lost stream data is queued again on the fastest path. See
+[scheduling over unequal paths](docs/MULTIPATH.md#scheduling-over-unequal-paths)
+for measurements over emulated links.
 Cancellation closes an attempted socket; IDs used for probes cannot be reused.
 The connection owns these sockets. Closing the last viable path or last registered socket through
 a path handle is rejected; close the connection instead. Servers support client
