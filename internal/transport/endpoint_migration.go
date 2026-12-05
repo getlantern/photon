@@ -18,7 +18,8 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn) error {
 		}
 		// Cancellation edits the list, so walk a copy. It lives on the stack:
 		// this runs before every output pass while any candidate is pending.
-		// A commit only ever takes an automatic candidate, the path's only one.
+		// Commits here only take the automatic candidate; staged ones wait
+		// for Switch.
 		var snapshot [maxLocalMigrations]*migrationCandidate
 		n := copy(snapshot[:], state.application.localMigrations)
 		for _, candidate := range snapshot[:n] {

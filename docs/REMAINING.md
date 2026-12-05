@@ -46,7 +46,9 @@ upstream sequences exhaust peer probe CIDs, also reproduced with upstream in bot
 roles. Several AddPath handles can now probe at once (up to four per path,
 bounded in practice by spare peer CIDs), and Switch can pick any validated one;
 own-peer and upstream-server v1/v2 tests probe two concurrently and switch to
-each. Automatic (Migrate) and preferred-address migrations still run alone.
+each. A same-family Migrate can run beside staged
+handles; Switch returns an error until it settles (`TestPublicMigrateBesideStagedPath`);
+preferred-address migrations still run alone.
 `Conn.Migrate` moves the primary path across address families through the
 server's preferred address (`TestCrossFamilyMigrate`). Broader
 failure/cancellation coverage, migrating an additional path across families and
