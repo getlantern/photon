@@ -229,6 +229,9 @@ func (c *Conn) notePathLoss(id uint64, app *pathApplication, lost []recovery.Pac
 // losses are repaired at the fastest path's pace rather than its own; other
 // frames on path id.
 func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.Packet) {
+	if len(lost) == 0 {
+		return // nearly every ACK: skip choosing a path
+	}
 	streams := app.space
 	if home, ok := c.applicationEnqueuePath(); ok {
 		streams = c.multipath.path(home).application.space
