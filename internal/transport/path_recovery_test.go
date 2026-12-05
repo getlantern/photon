@@ -146,6 +146,7 @@ func TestLostStreamDataMovesToFastestPath(t *testing.T) {
 	fast.validation.state = PathValidated
 	fast.budget.Validate()
 	slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+	slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
 	for _, f := range []wire.Frame{wire.StreamFrame{StreamID: 0, Data: []byte("lost")}, wire.MaxDataFrame{Maximum: 1 << 20}} {
 		if err := c.queueFrameOnPath(0, f); err != nil {
 			t.Fatal(err)

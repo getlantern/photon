@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"cmp"
 	"slices"
 	"time"
 
@@ -98,7 +97,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	var orderStorage [64]uint64
 	order := append(orderStorage[:0], ids...)
 	slices.SortStableFunc(order, func(a, b uint64) int {
-		return cmp.Compare(p.path(a).application.sent.RTT.Smoothed, p.path(b).application.sent.RTT.Smoothed)
+		return fasterRTT(&p.path(a).application.sent.RTT, &p.path(b).application.sent.RTT)
 	})
 	// Every path's own work, its recovery probes, path validation and control
 	// frames, goes before any path's data, so that a slower or backup path's

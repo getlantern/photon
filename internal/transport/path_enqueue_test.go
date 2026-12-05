@@ -33,7 +33,9 @@ func TestMultipathStreamDistribution(t *testing.T) {
 		}
 		fast := c.multipath.paths[1].application
 		c.multipath.paths[0].application.sent.RTT.Smoothed = 100 * time.Millisecond
+		c.multipath.paths[0].application.sent.RTT.Sampled = true
 		fast.sent.RTT.Smoothed = 10 * time.Millisecond
+		fast.sent.RTT.Sampled = true
 		closed := false
 		fast.congestion = closedController{fast.congestion, &closed}
 		id, err := c.OpenStream(false)
@@ -101,6 +103,7 @@ func TestMultipathEnqueueEligibility(t *testing.T) {
 	p.paths[1].application.validation.state = PathValidated
 	p.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
 	p.paths[1].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	p.paths[0].application.sent.RTT.Sampled, p.paths[1].application.sent.RTT.Sampled = true, true
 	// Equal RTTs: the first path.
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal(id, ok)
@@ -110,6 +113,15 @@ func TestMultipathEnqueueEligibility(t *testing.T) {
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal(id, ok)
 	}
+	// A path without a sample holds only the initial RTT (333 ms), which
+	// must not beat a sampled path even when that path is slower.
+	p.paths[0].application.sent.RTT.Smoothed = 400 * time.Millisecond
+	p.paths[1].application.sent.RTT = recovery.NewRTT()
+	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
+		t.Fatal("unsampled path chosen over a sampled one", id, ok)
+	}
+	p.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	p.paths[1].application.sent.RTT.Smoothed, p.paths[1].application.sent.RTT.Sampled = 20*time.Millisecond, true
 	p.paths[1].backup = true
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal("backup chosen over available", id, ok)

@@ -186,6 +186,7 @@ func TestUnequalMTUConcurrentScheduling(t *testing.T) {
 				// Alternate the faster path, so that both carry the stream.
 				c.multipath.paths[uint64(i%2)].application.sent.RTT.Smoothed = time.Millisecond
 				c.multipath.paths[uint64(1-i%2)].application.sent.RTT.Smoothed = 2 * time.Millisecond
+				c.multipath.paths[0].application.sent.RTT.Sampled, c.multipath.paths[1].application.sent.RTT.Sampled = true, true
 				path, b, err := c.nextMultipathPacket(now)
 				if err != nil {
 					t.Fatal(err)
