@@ -74,7 +74,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 				app.congestion.OnPersistentCongestion()
 				app.sent.RTT.OnPersistentCongestion()
 			}
-			queueLostItems(app.space, app.space, event.Lost)
+			c.requeuePathLoss(id, app, event.Lost)
 			c.armPathRecovery(id, now)
 			continue
 		}

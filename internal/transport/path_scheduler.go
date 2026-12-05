@@ -1,17 +1,18 @@
 package transport
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"time"
 )
 
 // nextMultipathPacket services pending path responses before ordinary ACK/data
 // selection. It prefers ACKs on their source path, but can send them on any
-// surviving path with credit. Other
-// output uses round robin within available/backup preference groups. This is
-// an initial scheduling policy, not a throughput optimality claim. Idle validated
-// paths can carry queued application frames from another path.
+// surviving path with credit. Other output goes to the fastest path with room,
+// by smoothed RTT, within available/backup preference groups. A slower path
+// carries data only while the faster ones are held by their congestion
+// window or pacing, borrowing it from their queues (nextSharedPathData), so
+// a slow or lossy path adds capacity without holding up the transfer.
 func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	if c.pendingWrite != nil && !c.Closing() && !c.Draining() && !c.closed {
 		return 0, nil, nil
@@ -91,13 +92,14 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 			}
 		}
 	}
-	start := 0
-	if p.haveScheduled {
-		start = sort.Search(len(ids), func(i int) bool { return ids[i] > p.lastScheduled })
-	}
+	var orderStorage [64]uint64
+	order := append(orderStorage[:0], ids...)
+	slices.SortStableFunc(order, func(a, b uint64) int {
+		return cmp.Compare(p.path(a).application.sent.RTT.Smoothed, p.path(b).application.sent.RTT.Smoothed)
+	})
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
-			id := ids[(start+offset)%len(ids)]
+			id := order[offset]
 			if !usable(id) || p.path(id).backup != backup {
 				continue
 			}
@@ -109,8 +111,6 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 				return 0, nil, err
 			}
 			if b != nil {
-				p.lastScheduled = id
-				p.haveScheduled = true
 				return id, b, nil
 			}
 		}
@@ -119,7 +119,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	// on backup paths) everywhere before committing any larger padded probe.
 	for _, backup := range []bool{false, true} {
 		for offset := 0; offset < len(ids); offset++ {
-			id := ids[(start+offset)%len(ids)]
+			id := order[offset]
 			if !usable(id) || p.path(id).backup != backup || p.path(id).application.mtu == nil {
 				continue
 			}
@@ -128,7 +128,6 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 				return 0, nil, err
 			}
 			if b != nil {
-				p.lastScheduled, p.haveScheduled = id, true
 				return id, b, nil
 			}
 		}

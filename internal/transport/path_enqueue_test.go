@@ -6,9 +6,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
+// closedController is a congestion controller whose window is closed while
+// closed is set.
+type closedController struct {
+	recovery.Controller
+	closed *bool
+}
+
+func (c closedController) CanSend(flight uint64, size int, inFlight, probe bool) bool {
+	return !*c.closed && c.Controller.CanSend(flight, size, inFlight, probe)
+}
+
+// Stream writes queue on the faster path. While its window is closed, the
+// slower path borrows the queued data, and the stream reassembles.
 func TestMultipathStreamDistribution(t *testing.T) {
 	for _, version := range []wire.Version{wire.Version1, wire.Version2} {
 		c, peer := sendingPathPair(t, version)
@@ -17,6 +31,11 @@ func TestMultipathStreamDistribution(t *testing.T) {
 			app.validation.state = PathValidated
 			app.budget.Validate()
 		}
+		fast := c.multipath.paths[1].application
+		c.multipath.paths[0].application.sent.RTT.Smoothed = 100 * time.Millisecond
+		fast.sent.RTT.Smoothed = 10 * time.Millisecond
+		closed := false
+		fast.congestion = closedController{fast.congestion, &closed}
 		id, err := c.OpenStream(false)
 		if err != nil {
 			t.Fatal(err)
@@ -30,20 +49,21 @@ func TestMultipathStreamDistribution(t *testing.T) {
 			}
 			want = append(want, data...)
 		}
-		for _, path := range []uint64{0, 1} {
+		for path, want := range []int{0, 4} {
 			count := 0
-			for _, item := range c.multipath.paths[path].application.space.queue {
+			for _, item := range c.multipath.paths[uint64(path)].application.space.queue {
 				if _, ok := item.frame.(wire.StreamFrame); ok {
 					count++
 				}
 			}
-			if count != 2 {
-				t.Fatalf("path %d has %d stream frames", path, count)
+			if count != want {
+				t.Fatalf("path %d has %d stream frames, want %d", path, count, want)
 			}
 		}
 		now := time.Unix(101, 0)
 		sent := map[uint64]int{}
 		for i := 0; i < 20; i++ {
+			closed = i%2 == 0
 			path, packet, err := c.nextMultipathPacket(now.Add(time.Duration(i) * time.Millisecond))
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +99,14 @@ func TestMultipathEnqueueEligibility(t *testing.T) {
 		t.Fatal(id, ok)
 	}
 	p.paths[1].application.validation.state = PathValidated
-	p.lastEnqueued, p.haveEnqueued = 0, true
+	p.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	p.paths[1].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	// Equal RTTs: the first path.
+	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
+		t.Fatal(id, ok)
+	}
+	// The faster path, once its RTT is lower.
+	p.paths[1].application.sent.RTT.Smoothed = 20 * time.Millisecond
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal(id, ok)
 	}

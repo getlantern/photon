@@ -137,3 +137,36 @@ func TestAbandonedPathLateACKAndRecovery(t *testing.T) {
 	_, err = p.receiveACK(f, now, 3, 0, false)
 	requirePathError(t, err, 0xa, f.Type())
 }
+
+// A slower path's lost STREAM data is queued again on the fastest path, its
+// other frames on their own path.
+func TestLostStreamDataMovesToFastestPath(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	slow, fast := c.multipath.paths[0].application, c.multipath.paths[1].application
+	fast.validation.state = PathValidated
+	fast.budget.Validate()
+	slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+	for _, f := range []wire.Frame{wire.StreamFrame{StreamID: 0, Data: []byte("lost")}, wire.MaxDataFrame{Maximum: 1 << 20}} {
+		if err := c.queueFrameOnPath(0, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Unix(101, 0)
+	var lost []recovery.Packet
+	for len(slow.space.queue) != 0 {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("send", err, len(slow.space.queue))
+		}
+		lost = append(lost, recovery.Packet{Number: slow.space.nextPN - 1})
+	}
+	c.requeuePathLoss(0, slow, lost)
+	if len(fast.space.queue) != 1 || len(slow.space.queue) != 1 {
+		t.Fatal("requeued", len(fast.space.queue), len(slow.space.queue))
+	}
+	if _, ok := fast.space.queue[0].frame.(wire.StreamFrame); !ok {
+		t.Fatalf("fast path got %T", fast.space.queue[0].frame)
+	}
+	if _, ok := slow.space.queue[0].frame.(wire.MaxDataFrame); !ok {
+		t.Fatalf("slow path kept %T", slow.space.queue[0].frame)
+	}
+}

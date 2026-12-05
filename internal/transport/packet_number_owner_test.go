@@ -58,9 +58,9 @@ func TestPacketNumberExhaustionOwners(t *testing.T) {
 				if err := c.queueFrameOnPath(0, wire.StreamFrame{StreamID: 0, Data: []byte("borrowed payload")}); err != nil {
 					t.Fatal(err)
 				}
-				// The scheduler starts on idle path 1, which borrows data from path 0.
-				c.multipath.haveScheduled = true
-				c.multipath.lastScheduled = 0
+				// The scheduler starts on idle path 1, the faster, which
+				// borrows data from path 0.
+				source.sent.RTT.Smoothed, dest.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
 				var data []byte
 				var err error
 				switch mode {

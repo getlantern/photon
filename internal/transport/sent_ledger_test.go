@@ -171,7 +171,7 @@ func TestEvacuatedPathLateACKCompletes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		notePathLoss(b, events.Lost)
+		(&Conn{multipath: p}).notePathLoss(1, b, events.Lost)
 	}
 	// Packets 1-3 acknowledged: packet 0 is lost by packet threshold.
 	ack(1, 3, now.Add(10*time.Millisecond))

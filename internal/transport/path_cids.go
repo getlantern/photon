@@ -44,10 +44,6 @@ type pathCIDs struct {
 	congestionControl recovery.Algorithm
 	// highestInitiated is client-local; receive order may differ across paths.
 	highestInitiated uint64
-	lastScheduled    uint64
-	lastEnqueued     uint64
-	haveEnqueued     bool
-	haveScheduled    bool
 	paths            map[uint64]*pathCIDState
 	// order lists paths as setPath added them, for loops that visit every
 	// path: ranging over a map costs far more than over a slice, and the

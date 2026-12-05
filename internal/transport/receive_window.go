@@ -47,13 +47,15 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 		rtt = c.recovery.RTT.Smoothed
 	}
 	if c.multipath != nil && c.confirmed {
+		// The window must cover what is in flight on the slowest path that
+		// carries data: tuned to the fastest, it holds the slower paths'
+		// data back behind in-order delivery.
 		rtt = 0
 		for id, path := range c.multipath.all() {
 			if c.multipath.abandonment(id) != nil || path.application == nil {
 				continue
 			}
-			sample := path.application.sent.RTT
-			if sample.Sampled && sample.Smoothed > 0 && (rtt == 0 || sample.Smoothed < rtt) {
+			if sample := path.application.sent.RTT; sample.Sampled && sample.Smoothed > rtt {
 				rtt = sample.Smoothed
 			}
 		}

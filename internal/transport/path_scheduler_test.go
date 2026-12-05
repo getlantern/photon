@@ -71,15 +71,18 @@ func TestMultipathSchedulerPreferences(t *testing.T) {
 	now := time.Unix(101, 0)
 	secondary := client.multipath.paths[1].application
 	secondary.budget.Validate()
+	// The faster path goes first; the slower sends once it has nothing.
+	client.multipath.paths[0].application.sent.RTT.Smoothed = 100 * time.Millisecond
+	secondary.sent.RTT.Smoothed = 10 * time.Millisecond
 	for _, id := range []uint64{0, 1, 0, 1} {
 		if err := client.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, want := range []uint64{0, 1, 0, 1} {
+	for i, want := range []uint64{1, 1, 0, 0} {
 		id, b, err := client.nextMultipathPacket(now.Add(time.Duration(i) * time.Millisecond))
 		if err != nil || b == nil || id != want {
-			t.Fatal("round robin", id, want, err)
+			t.Fatal("fastest first", id, want, err)
 		}
 	}
 	client.multipath.paths[0].backup = true
