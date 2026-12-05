@@ -1,6 +1,12 @@
 package transport
 
-import "github.com/getlantern/photon/internal/wire"
+import (
+	"errors"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
+var errSwitchDuringMigrate = errors.New("quic: a Migrate is in progress on this path; Switch after it completes")
 
 // commitLocalMigration runs on the socket owner after reachability validation.
 // The owner must retain the registered candidate socket through this transition.
@@ -22,6 +28,11 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate) er
 	}
 	if c.pendingWrite != nil {
 		return errOperationWouldBlock
+	}
+	// A pending Migrate commits on its own once validated; switching to a
+	// staged candidate first would leave it to move the path again.
+	if candidate.explicitSwitch && app.pendingMigrate() != nil {
+		return errSwitchDuringMigrate
 	}
 	next := candidate.tuple
 	if candidate.preferred {

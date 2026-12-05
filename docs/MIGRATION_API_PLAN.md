@@ -15,13 +15,15 @@ reserved peer CID. Probe output takes turns in creation order, each candidate
 sending only when its own timer is due. A PATH_RESPONSE arriving on any tuple
 can validate whichever candidate sent the challenge (RFC 9000 section 8.2.2).
 Switch commits one; the others stay validated and can be switched to later.
-Two kinds of candidate still require the path to have no other candidate:
-- **Automatic migration (Migrate within the address family):** it pauses
-  ordinary output on the path until it commits.
-- **Preferred-address migration**, automatic or through a cross-family
-  Migrate: it leaves ordinary output on the established path, but committing
-  it changes the peer address, which would leave staged candidates probing the
-  old one.
+An automatic migration (Migrate within the address family) can run beside
+staged candidates (as of 2026-12-05). It pauses ordinary output on the path
+until it commits, while staged probes keep sending probing-only packets on
+their own sockets. At most one automatic candidate is pending per path, and
+Switch returns an error until it commits or fails, since committing it would
+move the path again right after the switch.
+A **preferred-address migration**, automatic or through a cross-family Migrate,
+still requires the path to have no other candidate: committing it changes the
+peer address, which would leave staged candidates probing the old one.
 
 Own-peer public tests cover v1/v2 with and without multipath, six successive
 switches, stream exchanges on both sides of switching, canceled-probe retry,
@@ -121,9 +123,9 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 [index measurements](benchmarks/foreign-reset-index.md) and the historical
 [publication measurements](benchmarks/foreign-reset-publication.md).
 
-Remaining restrictions: automatic and preferred-address migrations run alone,
-while staged AddPath candidates can coexist (up to four per path, as peer CIDs
-allow), concrete source
+Remaining restrictions: preferred-address migrations run alone, while staged
+AddPath candidates and at most one same-family Migrate can coexist (up to four
+candidates per path, as peer CIDs allow), concrete source
 addresses of the current peer's address family for AddPath (Conn.Migrate alone
 crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established

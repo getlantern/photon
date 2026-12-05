@@ -189,8 +189,17 @@ func TestStagedLocalProbeAdmission(t *testing.T) {
 						if _, err := c.prepareLocalPathProbe(0, local(0), now); !errors.Is(err, errPathBinding) {
 							t.Fatal("second candidate on one socket", err)
 						}
-						if _, err := c.prepareLocalMigration(0, local(9), now); !errors.Is(err, errPathInitiation) {
+						// One automatic migration can join staged candidates;
+						// a second can't.
+						automatic, err := c.prepareLocalMigration(0, local(9), now)
+						if err != nil {
 							t.Fatal("automatic migration beside a staged one", err)
+						}
+						if _, err := c.prepareLocalMigration(0, local(8), now); !errors.Is(err, errPathInitiation) {
+							t.Fatal("second automatic migration", err)
+						}
+						if err := c.cancelLocalMigration(0, automatic); err != nil {
+							t.Fatal(err)
 						}
 					}
 				}

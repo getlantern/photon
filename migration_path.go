@@ -49,7 +49,8 @@ func (p *Path) Probe(ctx context.Context) error {
 }
 
 // Switch selects a successfully probed AddPath handle for primary-path traffic.
-// It waits for an outstanding write to finish before committing the new binding.
+// It waits for an outstanding write to finish before committing the new binding,
+// and returns an error while a Conn.Migrate on the path is still pending.
 func (p *Path) Switch() error {
 	if p.migration == nil {
 		return errors.New("quic: Switch requires an AddPath migration handle")

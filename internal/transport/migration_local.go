@@ -21,8 +21,19 @@ func (a *pathApplication) ownsLocalMigration(candidate *migrationCandidate) bool
 // heldMigration returns the automatic migration that holds this path's ordinary
 // output. Staged and preferred-address candidates leave it sendable.
 func (a *pathApplication) heldMigration() *migrationCandidate {
-	if len(a.localMigrations) == 1 {
-		if c := a.localMigrations[0]; !c.preferred && !c.explicitSwitch {
+	for _, c := range a.localMigrations {
+		if !c.preferred && !c.explicitSwitch {
+			return c
+		}
+	}
+	return nil
+}
+
+// pendingMigrate returns the path's automatic or preferred-address candidate:
+// the one that commits on its own once validated. A path has at most one.
+func (a *pathApplication) pendingMigrate() *migrationCandidate {
+	for _, c := range a.localMigrations {
+		if !c.explicitSwitch {
 			return c
 		}
 	}
@@ -126,9 +137,12 @@ func matchesPreferredAddress(p *wire.PreferredAddress, remote netip.AddrPort) bo
 		(p.IPv6Port != 0 && !v6.IsUnspecified() && remote == netip.AddrPortFrom(v6, p.IPv6Port))
 }
 
-// A staged (explicit) candidate can join other staged ones on distinct local
-// sockets. An automatic candidate pauses the path's output, and a preferred one
-// changes its peer address on commit, so either requires that none is pending.
+// Candidates share a path on distinct local sockets, up to maxLocalMigrations.
+// Staged (explicit) candidates and at most one automatic one can coexist: the
+// automatic one holds the path's ordinary output, which staged probes don't
+// use, and its commit leaves their peer address in place. A preferred one
+// changes the peer address on commit, which would strand the others, so it
+// requires that none is pending.
 func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, preferred, explicit bool, now time.Time) (*migrationCandidate, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -145,11 +159,11 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 		return nil, errPathInitiation
 	}
 	if len(app.localMigrations) != 0 {
-		if !explicit || len(app.localMigrations) >= maxLocalMigrations {
+		if preferred || len(app.localMigrations) >= maxLocalMigrations {
 			return nil, errPathInitiation
 		}
 		for _, other := range app.localMigrations {
-			if !other.explicitSwitch {
+			if other.preferred || (!explicit && !other.explicitSwitch) {
 				return nil, errPathInitiation
 			}
 		}

@@ -34,7 +34,9 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			return errPathInitiation
 		}
 		app := c.multipath.path(id).application
-		if app == nil || app.network == nil || len(app.localMigrations) != 0 {
+		// Staged AddPath candidates can be probing; another Migrate or a
+		// preferred-address migration can't be pending.
+		if app == nil || app.network == nil || app.pendingMigrate() != nil {
 			return errPathInitiation
 		}
 		remote, cross, err := c.crossFamilyRemote(id, local)
@@ -45,7 +47,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			// One cross-family call at a time: two could both pass these checks
 			// before either installs a candidate, and one's release could then
 			// free the automatic attempt while the other still needs it held.
-			if c.familyMigrating || (app.migration != nil && app.migration.candidate != nil) {
+			if c.familyMigrating || len(app.localMigrations) != 0 || (app.migration != nil && app.migration.candidate != nil) {
 				return errPathInitiation
 			}
 			// This migration is the preferred-address one: the automatic
