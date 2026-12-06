@@ -1,0 +1,145 @@
+package transport
+
+import (
+	"slices"
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// maxProbeResponders bounds the tuples a path answers beside its migration
+// slot: as many as a client probes from at once.
+const maxProbeResponders = maxLocalMigrations
+
+// A server must answer every PATH_CHALLENGE (RFC 9000, section 8.2.2), but
+// its migration slot tracks one tuple. A responder is a candidate that only
+// answers: it sends PATH_RESPONSE on its tuple within that tuple's
+// anti-amplification credit, on a peer CID of its own when the peer probed
+// with a fresh one, and never challenges, nominates or commits the tuple.
+
+// responding reports whether m has a responder with a response to send.
+func (m *migrationSelection) responding() bool {
+	for _, r := range m.responders {
+		if r.responsePending != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// responder returns tuple's responder, credited with bytes, or a new one if
+// there's room. Nil means the bound is reached and the challenge goes
+// unanswered, as before responders existed.
+func (m *migrationSelection) responder(tuple pathTuple, freshCID bool, bytes int, now time.Time, pto time.Duration) (*migrationCandidate, error) {
+	tuple, err := canonicalPathTuple(tuple.local, tuple.remote)
+	if err != nil {
+		return nil, err
+	}
+	m.expire(now)
+	for _, r := range m.responders {
+		if r.tuple == tuple {
+			return r, r.credit(tuple, bytes, now)
+		}
+	}
+	if tuple == m.validated || len(m.responders) >= maxProbeResponders {
+		return nil, nil
+	}
+	r, err := newMigrationCandidate(tuple, bytes, now, pto)
+	if err != nil {
+		return nil, err
+	}
+	r.respondOnly, r.freshCID = true, freshCID
+	m.responders = append(m.responders, r)
+	return r, nil
+}
+
+// adoptResponder keeps a candidate displaced from the slot answering on its
+// tuple, with the peer CID it holds, when the peer probed that tuple or it
+// owes responses. Retiring at once a CID that just carried a response would
+// race the response itself: the peer can process the RETIRE, sent on another
+// path, first and then drop the response for its unknown CID. A displaced
+// nomination that owes nothing, such as a NAT binding the peer left, is
+// dropped and its CID retired.
+func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time, pto time.Duration) {
+	if c == nil || c == m.candidate || c.committed || c.expire(now) || (!c.requiresNomination && c.responsePending == nil) || len(m.responders) >= maxProbeResponders || (m.candidate != nil && m.candidate.tuple == c.tuple) {
+		return
+	}
+	c.respondOnly = true
+	c.validation = pathValidation{state: PathValidating, interval: pto, expires: now.Add(3 * pto)}
+	c.pending = wire.PathChallengeFrame{}
+	c.pacingAt = time.Time{}
+	m.responders = append(m.responders, c)
+}
+
+// evictIdleResponder gives up the oldest responder that owes nothing but holds
+// a peer CID, for a candidate that needs one. The next reservation sweep
+// retires its CID and the peer issues a replacement. Holding CIDs past their
+// responses guards those responses against their RETIRE overtaking them, but
+// must not starve a probe: a peer may supply few.
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate) {
+	for _, r := range m.responders {
+		if r != needs && r.responsePending == nil && r.hasPeerSequence {
+			r.validation.state = PathValidationFailed
+			return
+		}
+	}
+}
+
+func (m *migrationSelection) expireResponders(now time.Time) {
+	m.responders = slices.DeleteFunc(m.responders, func(r *migrationCandidate) bool { return r.expire(now) })
+}
+
+func (a *pathApplication) ownsProbeResponder(c *migrationCandidate) bool {
+	return c != nil && a.migration != nil && slices.Contains(a.migration.responders, c)
+}
+
+// answerProbe queues PATH_RESPONSEs for an authenticated packet's fresh
+// challenges on a tuple the migration slot didn't take.
+func (c *Conn) answerProbe(app *pathApplication, packet *pathPacket, tuple pathTuple, freshCID bool, bytes int, now time.Time) error {
+	fresh, err := app.recordCandidateChallenges(packet.number, packet.frames, now)
+	if err != nil || !fresh {
+		return err
+	}
+	pto := c.migrationPTO(app)
+	r, err := app.migration.responder(tuple, freshCID, bytes, now, pto)
+	if err != nil || r == nil {
+		return err
+	}
+	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
+		return err
+	}
+	for _, frame := range packet.frames {
+		if f, ok := frame.(wire.PathChallengeFrame); ok {
+			if r.queueResponse(wire.PathResponseFrame{Data: f.Data}) != nil {
+				break // bounded: the peer retransmits
+			}
+		}
+	}
+	// Fresh challenges keep it while the peer probes this tuple.
+	r.validation.expires = now.Add(3 * pto)
+	return nil
+}
+
+// promoteResponder hands a new slot candidate the responses and peer CID its
+// tuple's responder holds: the CID already went to that address.
+func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migrationCandidate) {
+	m := app.migration
+	i := slices.IndexFunc(m.responders, func(r *migrationCandidate) bool { return r.tuple == candidate.tuple })
+	if i < 0 {
+		return
+	}
+	r := m.responders[i]
+	m.responders = slices.Delete(m.responders, i, i+1)
+	if candidate.responsePending == nil {
+		candidate.responsePending, candidate.responseTail = r.responsePending, r.responseTail
+	}
+	if !r.hasPeerSequence || !candidate.freshCID || candidate.hasPeerSequence {
+		return
+	}
+	peers := c.multipath.path(id).peer
+	if peer, ok := peers.migrationID(r, r.peerSequence); ok {
+		peer.reservation = candidate
+		peers.setActive(r.peerSequence, peer)
+		candidate.peerSequence, candidate.hasPeerSequence = r.peerSequence, true
+	}
+}

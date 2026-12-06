@@ -103,11 +103,18 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	} else {
 		candidate, err = app.migration.observeAuthenticated(tuple, packet.number, nonProbing, datagramBytes, now, c.migrationPTO(app))
 	}
-	if err != nil || candidate == nil {
+	if err != nil {
 		return err
+	}
+	if previous != nil && app.migration.candidate != previous {
+		app.migration.adoptResponder(previous, now, c.migrationPTO(app))
+	}
+	if candidate == nil {
+		return c.answerProbe(app, packet, tuple, freshCID, datagramBytes, now)
 	}
 	if candidate != previous {
 		candidate.freshCID = freshCID
+		c.promoteResponder(packet.pathID, app, candidate)
 	}
 	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
 		return err

@@ -156,8 +156,27 @@ expiry, replay and reordered nomination. Concurrent candidate tuples remain
 limited to one per path. Newer ordinary probes can replace unselected ordinary
 candidates, preventing abandoned proof from blocking future probes. Reordered
 probes cannot replace newer state; nominated/preferred candidates are retained.
-Independent repeated-switch and abandoned-probe cases pass in v1/v2. This is not
-full multi-candidate response conformance.
+Independent repeated-switch and abandoned-probe cases pass in v1/v2.
+
+Update (2026-12-06): challenges on other tuples are answered too. The slot
+still validates one tuple, but up to four respond-only candidates per path
+(`internal/transport/migration_responder.go`) send PATH_RESPONSE on the tuple
+each challenge arrived on, within that tuple's anti-amplification credit and
+on a peer CID of their own when the peer probed with a fresh one. A candidate
+displaced from the slot carries on as one, and keeps the CID that carried its
+responses until it expires: retiring that CID at once let the RETIRE overtake
+the response on another socket, and the peer then dropped the response. A
+fresh challenge keeps a responder three more PTOs; a later switch to its tuple
+hands its CID to the new candidate. Held CIDs yield under pressure: a
+candidate that can't reserve one evicts the oldest responder that owes
+nothing, so a peer supplying few CIDs (quic-go, in
+`TestUpstreamAbandonedProbeIndependentServer`) isn't starved, at the cost of
+that race. Evidence: `TestIdleResponderYieldsCID`, `TestServerAnswersEveryProbedTuple`
+(displacing probes and a nominated migration holding the slot),
+`TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,
+`TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public
+`TestPublicConcurrentProbes` (three handles, which on main stalled a second in
+about one run in five). A fifth concurrent tuple is still dropped.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 

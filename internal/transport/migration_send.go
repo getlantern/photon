@@ -24,10 +24,25 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	if err := c.retireMigrationReservations(id, candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
 		return nil, pathTuple{}, err
 	}
-	if candidate == nil {
+	if candidate != nil {
+		raw, tuple, err := c.sealMigrationProbe(id, candidate, now, false)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
+	if app.migration == nil {
 		return nil, pathTuple{}, nil
 	}
-	return c.sealMigrationProbe(id, candidate, now, false)
+	for _, r := range app.migration.responders {
+		if r.responsePending == nil {
+			continue
+		}
+		raw, tuple, err := c.sealMigrationProbe(id, r, now, false)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
+	return nil, pathTuple{}, nil
 }
 
 // Immediate migration probes include PING to nominate the new source address;
@@ -91,6 +106,9 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
 			if !ok {
+				if app.migration != nil {
+					app.migration.evictIdleResponder(candidate)
+				}
 				return nil, pathTuple{}, nil
 			}
 			candidate.hasPeerSequence = true
@@ -98,6 +116,12 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
 			if app.migration != nil && app.migration.candidate == candidate {
 				app.migration.candidate = nil
+			}
+			if candidate.respondOnly {
+				// Dropped at the next expiry sweep.
+				candidate.validation.state = PathValidationFailed
+				candidate.responsePending = nil
+				candidate.responseTail = pathResponseQueue{}
 			}
 			// Local ownership is checked by nextLocalMigrationProbe before this call.
 			return nil, pathTuple{}, nil

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -58,6 +59,9 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			// probe scheduler retires any used reservation, retrying on pressure.
 			if app != nil && app.migration != nil && app.migration.candidate != nil && e.socketCovers(local, app.migration.candidate.tuple.local) {
 				app.migration.candidate = nil
+			}
+			if app != nil && app.migration != nil {
+				app.migration.responders = slices.DeleteFunc(app.migration.responders, func(r *migrationCandidate) bool { return e.socketCovers(local, r.tuple.local) })
 			}
 			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && e.socketCovers(local, app.network.local) {
 				affected = append(affected, id)

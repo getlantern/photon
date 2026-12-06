@@ -17,7 +17,7 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 	}
 	var sequences []uint64
 	for seq, peer := range state.peer.active {
-		if peer.reservation != nil && peer.reservation != keep && (state.application == nil || !state.application.ownsLocalMigration(peer.reservation)) {
+		if peer.reservation != nil && peer.reservation != keep && (state.application == nil || (!state.application.ownsLocalMigration(peer.reservation) && !state.application.ownsProbeResponder(peer.reservation))) {
 			sequences = append(sequences, seq)
 		}
 	}
