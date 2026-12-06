@@ -538,6 +538,59 @@ func TestRevokedResponderAnswersOnReplacement(t *testing.T) {
 	}
 }
 
+// TestEvictionSkipsRevokedResponder: an idle responder whose CID the peer
+// revoked holds none, so eviction passes it over for one that does.
+func TestEvictionSkipsRevokedResponder(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	m := app.migration
+	peers := s.multipath.path(0).peer
+	var held [2]*migrationCandidate
+	for i := range held {
+		r, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i))}, true, true, 1200, now, time.Second)
+		if err != nil || r == nil {
+			t.Fatal(err)
+		}
+		seq, ok := peers.reserveMigrationID(r)
+		if !ok {
+			t.Fatal("no CID")
+		}
+		r.peerSequence, r.hasPeerSequence = seq, true
+		held[i] = r
+	}
+	stale, holder := held[0], held[1]
+	peers.deleteActive(stale.peerSequence) // revoked, as a RetirePriorTo does
+	for other, id := range peers.active {
+		if other != peers.current && other != holder.peerSequence {
+			id.used = true
+			peers.setActive(other, id)
+		}
+	}
+	owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 502)}, true, true, 1200, now, time.Second)
+	if err != nil || owing == nil {
+		t.Fatal(err)
+	}
+	if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{3}}); err != nil {
+		t.Fatal(err)
+	}
+	want := holder.peerSequence
+	raw, _, err := s.nextMigrationProbe(0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.ownsProbeResponder(stale) || app.ownsProbeResponder(holder) {
+		t.Fatal("evicted the responder holding no CID", app.ownsProbeResponder(stale), app.ownsProbeResponder(holder))
+	}
+	if raw == nil || owing.peerSequence != want {
+		t.Fatal("waiting response not sent on the freed CID", raw != nil, owing.peerSequence, want)
+	}
+}
+
 // TestEvictionFreesUnsentCIDAtOnce: evicting an idle responder whose
 // reservation was never sent frees that CID without a RETIRE, so the
 // candidate that needed it reserves it in the same pass.

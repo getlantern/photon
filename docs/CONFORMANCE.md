@@ -174,6 +174,7 @@ nothing, so a peer supplying few CIDs (quic-go, in
 that race, and takes an evicted CID that was never sent in the same pass. A
 responder whose CID the peer revokes answers on a replacement. Evidence:
 `TestIdleResponderYieldsCID`, `TestEvictionFreesUnsentCIDAtOnce`,
+`TestEvictionSkipsRevokedResponder`,
 `TestRevokedResponderAnswersOnReplacement`, `TestServerAnswersEveryProbedTuple`
 (displacing probes and a nominated migration holding the slot),
 `TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,

@@ -76,9 +76,10 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 // caller retires its CID at once, for the peer to issue a replacement. Holding CIDs past their
 // responses guards those responses against their RETIRE overtaking them, but
 // must not starve a probe: a peer may supply few.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate) bool {
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs) bool {
 	for i, r := range m.responders {
-		if r != needs && r.responsePending == nil && r.hasPeerSequence {
+		// One whose CID was revoked holds none, and evicting it frees nothing.
+		if r != needs && r.responsePending == nil && r.hasPeerSequence && !peers.migrationRevoked(r) {
 			r.validation.state = PathValidationFailed
 			m.responders = slices.Delete(m.responders, i, i+1)
 			return true
