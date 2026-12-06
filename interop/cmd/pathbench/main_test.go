@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	upstream "github.com/quic-go/quic-go"
 	"io"
 	"net"
 	"os"
@@ -275,5 +277,40 @@ func TestServerKeepsRunningServersCert(t *testing.T) {
 	}
 	if got, err := os.ReadFile(certFile); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("certificate file replaced: %q, %v", got, err)
+	}
+}
+
+// dial reaches a loopback server of either family on a socket of that
+// family bound to the server's own IP, never a wildcard.
+func TestDialBindsLoopbackFamily(t *testing.T) {
+	cert, err := selfSigned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(parsed)
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			l, err := upstream.ListenAddr(net.JoinHostPort(host, "0"), &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{alpn}}, nil)
+			if err != nil {
+				t.Skip("no listener on", host, err)
+			}
+			defer l.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c, socket, err := dial(ctx, l.Addr().String(), &tls.Config{ServerName: "pathbench", RootCAs: roots, NextProtos: []string{alpn}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer socket.Close()
+			defer c.CloseWithError(0, "")
+			if local := socket.LocalAddr().(*net.UDPAddr); !local.IP.Equal(net.ParseIP(host)) {
+				t.Fatalf("dialed %s from %s, want a socket on %s", l.Addr(), local, host)
+			}
+		})
 	}
 }

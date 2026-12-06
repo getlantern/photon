@@ -439,11 +439,12 @@ func senderPort(name string) int {
 }
 
 // dial is upstream's DialAddr on a socket of the destination's own address
-// family. DialAddr's socket, on IPv4zero, is an IPv6 wildcard on Darwin,
-// which can share its port with another process's IPv4 socket; that socket
-// then receives the replies, and the handshake stalls (see
-// docs/diagnostics). The caller closes the socket once the connection is
-// done.
+// family, bound to the destination's IP when that is a loopback one.
+// DialAddr's socket, on IPv4zero, is an IPv6 wildcard on Darwin, which can
+// share its port with another process's IPv4 socket, and a wildcard can
+// share one with a socket on a specific address; that socket then receives
+// the replies, and the handshake stalls (see docs/diagnostics). The caller
+// closes the socket once the connection is done.
 func dial(ctx context.Context, addr string, tlsConfig *tls.Config, config *upstream.Config) (*upstream.Conn, *net.UDPConn, error) {
 	remote, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
@@ -453,7 +454,11 @@ func dial(ctx context.Context, addr string, tlsConfig *tls.Config, config *upstr
 	if remote.IP.To4() != nil {
 		network = "udp4"
 	}
-	socket, err := net.ListenUDP(network, nil)
+	var local *net.UDPAddr
+	if remote.IP.IsLoopback() {
+		local = &net.UDPAddr{IP: remote.IP}
+	}
+	socket, err := net.ListenUDP(network, local)
 	if err != nil {
 		return nil, nil, err
 	}
