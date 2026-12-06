@@ -128,6 +128,9 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 	if err != nil {
 		return recovery.Events{}, pathCIDViolation(frame.Type(), err.Error())
 	}
+	if a.migration != nil {
+		a.migration.acknowledged(ack)
+	}
 	if a.mtu != nil {
 		// Recovery can have discarded a previously lost probe's packet metadata;
 		// the bounded search ledger still permits its authenticated late ACK.

@@ -52,6 +52,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			}
 			for _, response := range retire {
 				if err := c.queuePathControl(decoded.pathID, response); err != nil {
+					if errors.Is(err, errNoPathForControl) {
+						err = noCIDLeftError(f.Type())
+					}
 					return c.fail(err)
 				}
 			}

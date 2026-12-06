@@ -118,10 +118,25 @@ func (p *peerIDs) addWithType(f wire.NewConnectionIDFrame, frameType uint64) ([]
 	}
 	current := p.current
 	if id, ok := next[current]; !ok || id.reservation != nil {
-		current = wire.MaxVarint + 1 // No ordinary CID if every remaining ID is reserved.
+		current = wire.MaxVarint + 1
 		for seq, id := range next {
 			if id.reservation == nil {
 				current = min(current, seq)
+			}
+		}
+		if current > wire.MaxVarint {
+			// Every remaining ID is reserved. One never sent can serve the
+			// established tuple without linking it to another address; its
+			// holder loses it, as on a revocation. If every one was sent,
+			// none is left for the established tuple.
+			for seq, id := range next {
+				if !id.used {
+					current = min(current, seq)
+				}
+			}
+			if id, ok := next[current]; ok {
+				id.reservation = nil
+				next[current] = id
 			}
 		}
 	}

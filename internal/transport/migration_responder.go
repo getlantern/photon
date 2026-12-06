@@ -73,19 +73,45 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 
 // evictIdleResponder gives up the oldest responder that owes nothing but holds
 // a peer CID, for a candidate that needs one, and reports whether it did. The
-// caller retires its CID at once, for the peer to issue a replacement. Holding CIDs past their
-// responses guards those responses against their RETIRE overtaking them, but
-// must not starve a probe: a peer may supply few.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs) bool {
+// caller retires its CID at once, for the peer to issue a replacement. Holding
+// CIDs past their responses guards those responses against their RETIRE
+// overtaking them, but must not starve a probe: a peer may supply few. So a
+// responder is given up only once the packet carrying its last response was
+// acknowledged, or wait has passed since it was sent: the response crossed a
+// tuple with no RTT estimate. A loss verdict doesn't count, since packets on a
+// faster tuple share its number space and can reorder past it. Until then,
+// retry is set to when the first one may be given up.
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, now time.Time, wait time.Duration, retry *time.Time) bool {
 	for i, r := range m.responders {
 		// One whose CID was revoked holds none, and evicting it frees nothing.
-		if r != needs && r.responsePending == nil && r.hasPeerSequence && !peers.migrationRevoked(r) {
-			r.validation.state = PathValidationFailed
-			m.responders = slices.Delete(m.responders, i, i+1)
-			return true
+		if r == needs || r.responsePending != nil || !r.hasPeerSequence || peers.migrationRevoked(r) {
+			continue
 		}
+		if landed := r.respondedAt.Add(wait); !r.respondedAt.IsZero() && !r.responseLanded && now.Before(landed) {
+			if retry.IsZero() || landed.Before(*retry) {
+				*retry = landed
+			}
+			continue
+		}
+		r.validation.state = PathValidationFailed
+		m.responders = slices.Delete(m.responders, i, i+1)
+		return true
 	}
 	return false
+}
+
+// acknowledged marks the candidates whose last PATH_RESPONSE ack covers. It
+// reads the frame, so a late ACK counts after recovery gave the packet up.
+func (m *migrationSelection) acknowledged(ack wire.AckFrame) {
+	mark := func(c *migrationCandidate) {
+		if c != nil && !c.respondedAt.IsZero() && !c.responseLanded && ack.Acknowledges(c.respondedPN) {
+			c.responseLanded = true
+		}
+	}
+	mark(m.candidate)
+	for _, r := range m.responders {
+		mark(r)
+	}
 }
 
 func (m *migrationSelection) expireResponders(now time.Time) {
@@ -145,6 +171,11 @@ func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migr
 	candidate.budget.absorb(r.budget)
 	if candidate.responsePending == nil {
 		candidate.responsePending, candidate.responseTail = r.responsePending, r.responseTail
+	}
+	// The last response may still be in flight on the CID handed over below:
+	// eviction must keep waiting for it.
+	if r.respondedAt.After(candidate.respondedAt) {
+		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = r.respondedAt, r.respondedPN, r.responseLanded
 	}
 	// Transfer even when the nominating packet reused a DCID the established
 	// tuple saw: dropping the reservation would retire the CID at once, racing
