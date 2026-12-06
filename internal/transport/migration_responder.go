@@ -142,7 +142,10 @@ func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migr
 	if candidate.responsePending == nil {
 		candidate.responsePending, candidate.responseTail = r.responsePending, r.responseTail
 	}
-	if !r.hasPeerSequence || !candidate.freshCID || candidate.hasPeerSequence {
+	// Transfer even when the nominating packet reused a DCID the established
+	// tuple saw: dropping the reservation would retire the CID at once, racing
+	// the responses it carried. The candidate then uses it, as a fresh one.
+	if !r.hasPeerSequence || candidate.hasPeerSequence {
 		return
 	}
 	peers := c.multipath.path(id).peer
@@ -150,5 +153,6 @@ func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migr
 		peer.reservation = candidate
 		peers.setActive(r.peerSequence, peer)
 		candidate.peerSequence, candidate.hasPeerSequence = r.peerSequence, true
+		candidate.freshCID = true
 	}
 }

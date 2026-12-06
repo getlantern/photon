@@ -626,3 +626,51 @@ func TestResponderTupleProcessesCIDFrames(t *testing.T) {
 		t.Fatal("packet on a responder's tuple earned no credit")
 	}
 }
+
+// TestNominationOnOldDCIDKeepsResponderCID: a tuple probed on a fresh DCID and
+// then nominated on one the established tuple already saw still hands the
+// responder's CID to the new candidate, instead of retiring it under the
+// response it carried.
+func TestNominationOnOldDCIDKeepsResponderCID(t *testing.T) {
+	c, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	var candidates []*migrationCandidate
+	for i := range 2 {
+		candidate, err := c.prepareLocalPathProbe(0, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i)), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidates = append(candidates, candidate)
+	}
+	now = exchangeProbes(t, c, s, now, 500*time.Millisecond, allValidated(candidates))
+	app := s.multipath.paths[0].application
+	target := candidates[0].tuple.local
+	var answered *migrationCandidate
+	for _, r := range app.migration.responders {
+		if r.tuple.remote == target {
+			answered = r
+		}
+	}
+	if answered == nil || !answered.hasPeerSequence {
+		t.Fatal("no responder holding a CID for the first probe")
+	}
+	spent := answered.peerSequence
+	// PING on the established DCID nominates the answered tuple.
+	raw := makePeerPacket(t, c, applicationSpace, 1<<20, wire.PingFrame{})
+	if err := s.handleBoundMultipathPacket(raw, probeServer, target, now); err != nil {
+		t.Fatal(err)
+	}
+	candidate := app.migration.candidate
+	if candidate == nil || candidate.tuple.remote != target {
+		t.Fatal("nomination took no candidate")
+	}
+	if !candidate.hasPeerSequence || candidate.peerSequence != spent || !candidate.freshCID {
+		t.Fatal("responder's CID not handed over", candidate.hasPeerSequence, candidate.peerSequence, spent)
+	}
+	if _, _, err := s.nextMigrationProbe(0, now); err != nil {
+		t.Fatal(err)
+	}
+	if peer, ok := s.multipath.path(0).peer.active[spent]; !ok || peer.reservation != candidate {
+		t.Fatal("responder's CID retired under its response")
+	}
+}
