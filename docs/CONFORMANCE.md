@@ -177,9 +177,10 @@ that race. Evidence: `TestIdleResponderYieldsCID`, `TestServerAnswersEveryProbed
 `TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public
 `TestPublicConcurrentProbes` (three handles, which on main stalled a second in
 about one run in five). At capacity, with the slot and four responders in
-use, a newer probe still takes the slot and the candidate it displaces is
-dropped with what it owes, unless the newer probe came from a responder's
-tuple.
+use, one tuple goes unanswered: the candidate a newer ordinary probe displaces
+from the slot (unless that probe came from a responder's tuple, whose
+promotion frees a place), or the new probe itself when a nominated or
+preferred-address migration holds the slot.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 
