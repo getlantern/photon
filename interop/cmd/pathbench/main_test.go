@@ -94,7 +94,7 @@ func TestPathbenchLocalhost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := runClient(context.Background(), clientConfig{server: "127.0.0.1", port: port, mix: mix, duration: 3 * time.Second, from: time.Second, stagger: 200 * time.Millisecond, handshakeTimeout: 5 * time.Second, roots: roots})
+	res, err := runClient(context.Background(), clientConfig{server: "127.0.0.1", port: port, mix: mix, duration: 5 * time.Second, from: 3 * time.Second, stagger: 200 * time.Millisecond, handshakeTimeout: 5 * time.Second, roots: roots})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +103,10 @@ func TestPathbenchLocalhost(t *testing.T) {
 			t.Fatalf("flow %d (%s): %.1f Mbit/s, error %q", f.Flow, f.Sender, f.Mbps, f.Error)
 		}
 	}
-	// Each connection logs its statistics once it closes.
-	deadline := time.Now().Add(5 * time.Second)
+	// Each connection logs its statistics once it closes: at the client's
+	// CONNECTION_CLOSE, or, if a loaded machine's socket buffer drops it,
+	// at the server's 30-second idle timeout.
+	deadline := time.Now().Add(35 * time.Second)
 	for strings.Count(out.String(), "\n") < len(mix) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -198,7 +200,7 @@ func TestPathbenchUnreachableFlowFails(t *testing.T) {
 		t.Fatal("no server started", err)
 	}
 	t.Cleanup(stop)
-	res, err := runClient(context.Background(), clientConfig{server: "127.0.0.1", port: port + 1, mix: []string{"photon-bbr", "hysteria-bbr"}, duration: 3 * time.Second, from: time.Second, stagger: 200 * time.Millisecond, handshakeTimeout: 5 * time.Second, roots: roots})
+	res, err := runClient(context.Background(), clientConfig{server: "127.0.0.1", port: port + 1, mix: []string{"photon-bbr", "hysteria-bbr"}, duration: 5 * time.Second, from: 3 * time.Second, stagger: 200 * time.Millisecond, handshakeTimeout: 5 * time.Second, roots: roots})
 	if err != nil {
 		t.Fatal(err)
 	}
