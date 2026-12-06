@@ -22,6 +22,7 @@ type migrationSelection struct {
 	candidateNominated bool
 	highestProbePacket uint64
 	haveProbePacket    bool
+	responders         []*migrationCandidate // Answer other probed tuples; see migration_responder.go.
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {
@@ -86,6 +87,7 @@ func (m *migrationSelection) expire(now time.Time) {
 	if m.candidate != nil && m.candidate.expire(now) {
 		m.candidate = nil
 	}
+	m.expireResponders(now)
 	// Keep the ordering watermark: an expired nomination cannot be replayed to
 	// allocate a fresh candidate or restart its amplification/validation state.
 }

@@ -137,8 +137,9 @@ cold bootstrap, memory at scale and end-to-end costs remain work. See
 Remaining restrictions: staged AddPath candidates coexist with at most one
 same-family Migrate or preferred-address migration (up to four candidates per
 path, as peer CIDs allow), but a cross-family one runs alone; a photon server
-still tracks one peer probe per path, and drops challenges on another tuple
-until it resolves, which can cost a probe a one-second retry; concrete source
+validates one peer probe per path, answering challenges on up to four other
+tuples without validating them; past that bound one tuple's challenge goes
+unanswered, which costs that probe a one-second retry; concrete source
 addresses of the current peer's address family for AddPath (Conn.Migrate alone
 crosses families, through the server's preferred address),
 and no established foreign-write failover. Stateless resets on an established

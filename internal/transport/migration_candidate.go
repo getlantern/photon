@@ -21,10 +21,13 @@ type migrationCandidate struct {
 	explicitSwitch     bool  // Probe without nominating or automatically switching the binding.
 	preferred          bool  // Authenticated preferred-address destination authorization.
 	sparePreferredID   bool  // Leave the preferred_address CID for a migration still to come.
+	respondOnly        bool  // Answer PATH_CHALLENGEs on the tuple; never probe or commit it.
 	committed          bool
 	freshCID           bool
 	peerSequence       uint64
 	hasPeerSequence    bool
+	reuseSequence      uint64 // The established peer CID a reused DCID authorized on the tuple.
+	hasReuseSequence   bool
 	pacingAt           time.Time
 	tuple              pathTuple
 	budget             Amplification

@@ -156,8 +156,39 @@ expiry, replay and reordered nomination. Concurrent candidate tuples remain
 limited to one per path. Newer ordinary probes can replace unselected ordinary
 candidates, preventing abandoned proof from blocking future probes. Reordered
 probes cannot replace newer state; nominated/preferred candidates are retained.
-Independent repeated-switch and abandoned-probe cases pass in v1/v2. This is not
-full multi-candidate response conformance.
+Independent repeated-switch and abandoned-probe cases pass in v1/v2.
+
+Update (2026-12-06): challenges on other tuples are answered too. The slot
+still validates one tuple, but up to four respond-only candidates per path
+(`internal/transport/migration_responder.go`) send PATH_RESPONSE on the tuple
+each challenge arrived on, within that tuple's anti-amplification credit and
+on a peer CID of their own when the peer probed with a fresh one. A candidate
+displaced from the slot carries on as one, and keeps the CID that carried its
+responses until it expires: retiring that CID at once let the RETIRE overtake
+the response on another socket, and the peer then dropped the response. A
+fresh challenge keeps a responder three more PTOs; a later switch to its tuple
+hands its CID to the new candidate. Held CIDs yield under pressure: a
+candidate that can't reserve one evicts the oldest responder that owes
+nothing and still holds one, so a peer supplying few CIDs (quic-go, in
+`TestUpstreamAbandonedProbeIndependentServer`) isn't starved, at the cost of
+that race, and takes an evicted CID that was never sent in the same pass. A
+responder whose CID the peer revokes answers on a replacement. One admitted on a
+reused DCID answers on the established peer CID that was current then; once a
+commit moves that CID to another address, it answers on a CID of its own
+(section 9.5). Evidence: `TestReusedDCIDResponderLeavesNewCurrentCID`,
+`TestReusedDCIDResponderAuthorizedAtAdmission`,
+`TestIdleResponderYieldsCID`, `TestEvictionFreesUnsentCIDAtOnce`,
+`TestEvictionSkipsRevokedResponder`,
+`TestRevokedResponderAnswersOnReplacement`, `TestServerAnswersEveryProbedTuple`
+(displacing probes and a nominated migration holding the slot),
+`TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,
+`TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public
+`TestPublicConcurrentProbes` (three handles, which on main stalled a second in
+about one run in five). At capacity, with the slot and four responders in
+use, one tuple goes unanswered: the candidate a newer ordinary probe displaces
+from the slot (unless that probe came from a responder's tuple, whose
+promotion frees a place), or the new probe itself when a nominated or
+preferred-address migration holds the slot.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 

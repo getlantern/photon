@@ -50,7 +50,8 @@ each. A same-family Migrate can run beside staged
 handles; Switch returns an error until it settles (`TestPublicMigrateBesideStagedPath`).
 The automatic preferred-address migration also runs beside them and moves them
 to the preferred address, to probe again (`TestPublicAddPathFollowsPreferredAddress`).
-A photon server still answers probes on one new tuple at a time per path.
+A photon server validates one new tuple at a time per path, but answers
+challenges on up to four others (`TestPublicConcurrentProbes`).
 `Conn.Migrate` moves the primary path across address families through the
 server's preferred address (`TestCrossFamilyMigrate`). Broader
 failure/cancellation coverage, migrating an additional path across families and

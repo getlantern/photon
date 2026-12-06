@@ -24,10 +24,27 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	if err := c.retireMigrationReservations(id, candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
 		return nil, pathTuple{}, err
 	}
-	if candidate == nil {
+	if candidate != nil {
+		raw, tuple, err := c.sealMigrationProbe(id, candidate, now, false)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
+	if app.migration == nil {
 		return nil, pathTuple{}, nil
 	}
-	return c.sealMigrationProbe(id, candidate, now, false)
+	// Sealing can evict a responder from the list; walk a copy.
+	var responders [maxProbeResponders]*migrationCandidate
+	for _, r := range responders[:copy(responders[:], app.migration.responders)] {
+		if r.responsePending == nil {
+			continue
+		}
+		raw, tuple, err := c.sealMigrationProbe(id, r, now, false)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
+	return nil, pathTuple{}, nil
 }
 
 // Immediate migration probes include PING to nominate the new source address;
@@ -86,21 +103,47 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		frame = *candidate.responsePending
 	}
 	peerSequence := state.peer.current
+	if !candidate.freshCID {
+		if !candidate.hasReuseSequence {
+			candidate.reuseSequence, candidate.hasReuseSequence = peerSequence, true
+		} else if candidate.respondOnly && candidate.reuseSequence != peerSequence {
+			// The established CID changed since the peer reused a DCID on
+			// this tuple, and the new one went to another address (RFC 9000,
+			// section 9.5): answer on a CID of the tuple's own.
+			candidate.freshCID = true
+		}
+	}
 	if candidate.freshCID {
+		if candidate.hasPeerSequence {
+			if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
+				if !candidate.respondOnly {
+					if app.migration != nil && app.migration.candidate == candidate {
+						app.migration.candidate = nil
+					}
+					// Local ownership is checked by nextLocalMigrationProbe before this call.
+					return nil, pathTuple{}, nil
+				}
+				// A responder only answers, so a replacement CID, never sent
+				// to another address, can carry what it owes.
+				candidate.hasPeerSequence = false
+			}
+		}
 		if !candidate.hasPeerSequence {
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
+			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate, state.peer) {
+				// On queue pressure, a later pass's sweep retries.
+				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+					return nil, pathTuple{}, err
+				}
+				// A reservation never sent is released without a RETIRE, so
+				// its ID is free at once.
+				candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
+			}
 			if !ok {
 				return nil, pathTuple{}, nil
 			}
 			candidate.hasPeerSequence = true
-		}
-		if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
-			if app.migration != nil && app.migration.candidate == candidate {
-				app.migration.candidate = nil
-			}
-			// Local ownership is checked by nextLocalMigrationProbe before this call.
-			return nil, pathTuple{}, nil
 		}
 		peerSequence = candidate.peerSequence
 	}
