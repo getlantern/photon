@@ -31,6 +31,16 @@ func (a *Amplification) Received(bytes int) error {
 	}
 	return nil
 }
+// absorb adds credit another account earned on the same tuple.
+func (a *Amplification) absorb(other Amplification) {
+	a.validated = a.validated || other.validated
+	if other.credit > ^uint64(0)-a.credit {
+		a.credit = ^uint64(0)
+	} else {
+		a.credit += other.credit
+	}
+}
+
 func (a *Amplification) CanSend(bytes int) bool {
 	return bytes >= 0 && (a.validated || uint64(bytes) <= a.credit)
 }

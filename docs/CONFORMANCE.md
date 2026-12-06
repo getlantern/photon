@@ -176,7 +176,8 @@ that race. Evidence: `TestIdleResponderYieldsCID`, `TestServerAnswersEveryProbed
 `TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,
 `TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public
 `TestPublicConcurrentProbes` (three handles, which on main stalled a second in
-about one run in five). A fifth concurrent tuple is still dropped.
+about one run in five). A sixth concurrent tuple, past the slot and four
+responders, is still dropped.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 

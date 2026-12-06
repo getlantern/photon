@@ -469,15 +469,75 @@ func TestIdleResponderYieldsCID(t *testing.T) {
 	if evicted.validation.state != PathValidationFailed {
 		t.Fatal("idle responder not evicted")
 	}
-	for range 4 {
-		if _, _, err := s.nextMigrationProbe(0, now); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// Retired in the same pass, not left for unrelated output to sweep.
 	if app.ownsProbeResponder(evicted) {
 		t.Fatal("evicted responder kept")
 	}
 	if peer, ok := peers.active[evicted.peerSequence]; ok && peer.reservation == evicted {
 		t.Fatal("evicted responder's CID not released")
+	}
+}
+
+// TestRevokedResponderDropsResponses: a responder whose peer CID the peer
+// revoked can't answer, so it drops what it owes instead of holding batched
+// output and retrying until it expires.
+func TestRevokedResponderDropsResponses(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, 1200, now, time.Second)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	peers := s.multipath.path(0).peer
+	seq, ok := peers.reserveMigrationID(r)
+	if !ok {
+		t.Fatal("no CID")
+	}
+	r.peerSequence, r.hasPeerSequence = seq, true
+	id := peers.active[seq]
+	id.reservation = nil
+	peers.setActive(seq, id)
+	if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw != nil {
+		t.Fatal("revoked responder sent", err)
+	}
+	if r.responsePending != nil || app.migrating() {
+		t.Fatal("revoked responder kept its responses")
+	}
+	if _, _, err := s.nextMigrationProbe(0, now); err != nil || app.ownsProbeResponder(r) {
+		t.Fatal("revoked responder kept", err)
+	}
+}
+
+// TestPromotedResponderKeepsCredit: a slot candidate taking over a responder
+// also takes the anti-amplification credit earned on that tuple, so the
+// responses it inherits aren't stranded behind a small nominating packet.
+func TestPromotedResponderKeepsCredit(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	tuple := pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}
+	r, err := app.migration.responder(tuple, false, 1200, now, time.Second)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	candidate, err := app.migration.observeAuthenticated(tuple, 20, true, 40, now, time.Second)
+	if err != nil || candidate == nil {
+		t.Fatal(err)
+	}
+	s.promoteResponder(0, app, candidate)
+	if !candidate.budget.CanSend(3 * 1200) {
+		t.Fatal("promotion dropped the responder's credit")
 	}
 }

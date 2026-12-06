@@ -72,17 +72,19 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 }
 
 // evictIdleResponder gives up the oldest responder that owes nothing but holds
-// a peer CID, for a candidate that needs one. The next reservation sweep
-// retires its CID and the peer issues a replacement. Holding CIDs past their
+// a peer CID, for a candidate that needs one, and reports whether it did. The
+// caller retires its CID at once, for the peer to issue a replacement. Holding CIDs past their
 // responses guards those responses against their RETIRE overtaking them, but
 // must not starve a probe: a peer may supply few.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate) {
-	for _, r := range m.responders {
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate) bool {
+	for i, r := range m.responders {
 		if r != needs && r.responsePending == nil && r.hasPeerSequence {
 			r.validation.state = PathValidationFailed
-			return
+			m.responders = slices.Delete(m.responders, i, i+1)
+			return true
 		}
 	}
+	return false
 }
 
 func (m *migrationSelection) expireResponders(now time.Time) {
@@ -120,8 +122,9 @@ func (c *Conn) answerProbe(app *pathApplication, packet *pathPacket, tuple pathT
 	return nil
 }
 
-// promoteResponder hands a new slot candidate the responses and peer CID its
-// tuple's responder holds: the CID already went to that address.
+// promoteResponder hands a new slot candidate the responses, unspent
+// amplification credit and peer CID its tuple's responder holds: the credit
+// was earned on that tuple and the CID already went to that address.
 func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migrationCandidate) {
 	m := app.migration
 	i := slices.IndexFunc(m.responders, func(r *migrationCandidate) bool { return r.tuple == candidate.tuple })
@@ -130,6 +133,7 @@ func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migr
 	}
 	r := m.responders[i]
 	m.responders = slices.Delete(m.responders, i, i+1)
+	candidate.budget.absorb(r.budget)
 	if candidate.responsePending == nil {
 		candidate.responsePending, candidate.responseTail = r.responsePending, r.responseTail
 	}

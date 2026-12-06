@@ -33,7 +33,9 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	if app.migration == nil {
 		return nil, pathTuple{}, nil
 	}
-	for _, r := range app.migration.responders {
+	// Sealing can evict a responder from the list; walk a copy.
+	var responders [maxProbeResponders]*migrationCandidate
+	for _, r := range responders[:copy(responders[:], app.migration.responders)] {
 		if r.responsePending == nil {
 			continue
 		}
@@ -106,8 +108,11 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
 			if !ok {
-				if app.migration != nil {
-					app.migration.evictIdleResponder(candidate)
+				if app.migration != nil && app.migration.evictIdleResponder(candidate) {
+					// On queue pressure, a later pass's sweep retries.
+					if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+						return nil, pathTuple{}, err
+					}
 				}
 				return nil, pathTuple{}, nil
 			}
