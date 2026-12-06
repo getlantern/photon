@@ -176,8 +176,10 @@ that race. Evidence: `TestIdleResponderYieldsCID`, `TestServerAnswersEveryProbed
 `TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,
 `TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public
 `TestPublicConcurrentProbes` (three handles, which on main stalled a second in
-about one run in five). A sixth concurrent tuple, past the slot and four
-responders, is still dropped.
+about one run in five). At capacity, with the slot and four responders in
+use, a newer probe still takes the slot and the candidate it displaces is
+dropped with what it owes, unless the newer probe came from a responder's
+tuple.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 
