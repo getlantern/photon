@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -80,12 +81,13 @@ func TestRetirePriorToLeavingOnlyReservedIDs(t *testing.T) {
 // TestEvictionWaitsForLastResponse: under CID pressure, a responder that just
 // answered keeps its CID until the packet carrying that response is
 // acknowledged, or a migration PTO has passed (the response crossed a tuple
-// with no RTT estimate), so the RETIRE freeing the CID doesn't overtake a
-// response slower than that wait on another socket. The waiting candidate is
-// woken at that PTO.
+// with no RTT estimate). That keeps the RETIRE freeing the CID behind any
+// response faster than the wait; a slower one can still be overtaken. A loss
+// verdict from later packets on the established tuple doesn't count, but a
+// late ACK of the response does. The waiting candidate is woken at that PTO.
 func TestEvictionWaitsForLastResponse(t *testing.T) {
-	for _, acked := range []bool{false, true} {
-		t.Run(map[bool]string{false: "timeout", true: "acked"}[acked], func(t *testing.T) {
+	for _, mode := range []string{"timeout", "acked", "lost-then-acked"} {
+		t.Run(mode, func(t *testing.T) {
 			c, s := probePair(t, wire.Version1)
 			now := time.Unix(101, 0)
 			app := s.multipath.paths[0].application
@@ -143,12 +145,38 @@ func TestEvictionWaitsForLastResponse(t *testing.T) {
 				t.Fatal("connection timer misses the eviction", deadline)
 			}
 			at := now.Add(pto)
-			if acked {
-				pn := holder.respondedPN
-				raw := makePeerPacket(t, c, applicationSpace, 7100, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}})
+			pn := holder.respondedPN
+			peerPN := uint64(7100)
+			ack := func(ranges ...wire.AckRange) {
+				t.Helper()
+				peerPN++
+				raw := makePeerPacket(t, c, applicationSpace, peerPN, wire.AckFrame{Ranges: ranges})
 				if err := s.handleBoundMultipathPacket(raw, probeServer, probeClient, soon); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if mode == "lost-then-acked" {
+				// Three later packets on the established tuple, acknowledged
+				// first, get the response declared lost while it may still be
+				// in flight on its slower tuple.
+				for range 3 {
+					if err := app.recordSent(recovery.Packet{Number: app.space.nextPN, SentAt: now, Bytes: 100, AckEliciting: true, InFlight: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ack(wire.AckRange{Smallest: pn + 1, Largest: pn + 3})
+				if n := app.sent.Outstanding(recovery.Application); n != 0 {
+					t.Fatal("setup: response not declared lost", n)
+				}
+				if _, _, err := s.nextMigrationProbe(0, soon); err != nil {
+					t.Fatal(err)
+				}
+				if !app.ownsProbeResponder(holder) || holder.responseLanded {
+					t.Fatal("a loss verdict from the established tuple evicted the responder")
+				}
+			}
+			if mode != "timeout" {
+				ack(wire.AckRange{Smallest: pn, Largest: pn})
 				if !holder.responseLanded {
 					t.Fatal("ACK of the response's packet not noted")
 				}
