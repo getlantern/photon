@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -78,16 +77,17 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 // CIDs past their responses guards those responses against their RETIRE
 // overtaking them, but must not starve a probe: a peer may supply few. So a
 // responder is given up only once the packet carrying its last response was
-// acknowledged or declared lost, or wait has passed since it was sent: the
-// response crossed a tuple with no RTT estimate. Until then, retry is set to
-// when the first one may be given up.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, sent *recovery.Sent, now time.Time, wait time.Duration, retry *time.Time) bool {
+// acknowledged, or wait has passed since it was sent: the response crossed a
+// tuple with no RTT estimate. A loss verdict doesn't count, since packets on a
+// faster tuple share its number space and can reorder past it. Until then,
+// retry is set to when the first one may be given up.
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, now time.Time, wait time.Duration, retry *time.Time) bool {
 	for i, r := range m.responders {
 		// One whose CID was revoked holds none, and evicting it frees nothing.
 		if r == needs || r.responsePending != nil || !r.hasPeerSequence || peers.migrationRevoked(r) {
 			continue
 		}
-		if landed := r.respondedAt.Add(wait); !r.respondedAt.IsZero() && sent.Tracked(recovery.Application, r.respondedPN) && now.Before(landed) {
+		if landed := r.respondedAt.Add(wait); !r.respondedAt.IsZero() && !r.responseLanded && now.Before(landed) {
 			if retry.IsZero() || landed.Before(*retry) {
 				*retry = landed
 			}
@@ -98,6 +98,20 @@ func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers
 		return true
 	}
 	return false
+}
+
+// acknowledged marks the candidates whose last PATH_RESPONSE ack covers. It
+// reads the frame, so a late ACK counts after recovery gave the packet up.
+func (m *migrationSelection) acknowledged(ack wire.AckFrame) {
+	mark := func(c *migrationCandidate) {
+		if c != nil && !c.respondedAt.IsZero() && !c.responseLanded && ack.Acknowledges(c.respondedPN) {
+			c.responseLanded = true
+		}
+	}
+	mark(m.candidate)
+	for _, r := range m.responders {
+		mark(r)
+	}
 }
 
 func (m *migrationSelection) expireResponders(now time.Time) {

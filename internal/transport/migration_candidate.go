@@ -30,7 +30,8 @@ type migrationCandidate struct {
 	hasReuseSequence   bool
 	pacingAt           time.Time
 	respondedAt        time.Time // When a PATH_RESPONSE last went out on the tuple,
-	respondedPN        uint64    // and the packet carrying it.
+	respondedPN        uint64    // the packet carrying it,
+	responseLanded     bool      // and whether the peer acknowledged that packet.
 	tuple              pathTuple
 	budget             Amplification
 	validation         pathValidation

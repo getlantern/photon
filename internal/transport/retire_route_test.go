@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -81,12 +80,13 @@ func TestRetirePriorToLeavingOnlyReservedIDs(t *testing.T) {
 // TestEvictionWaitsForLastResponse: under CID pressure, a responder that just
 // answered keeps its CID until the packet carrying that response is
 // acknowledged, or a migration PTO has passed (the response crossed a tuple
-// with no RTT estimate), so the RETIRE freeing the CID can't overtake the
-// response on another socket. The waiting candidate is woken at that PTO.
+// with no RTT estimate), so the RETIRE freeing the CID doesn't overtake a
+// response slower than that wait on another socket. The waiting candidate is
+// woken at that PTO.
 func TestEvictionWaitsForLastResponse(t *testing.T) {
 	for _, acked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "timeout", true: "acked"}[acked], func(t *testing.T) {
-			_, s := probePair(t, wire.Version1)
+			c, s := probePair(t, wire.Version1)
 			now := time.Unix(101, 0)
 			app := s.multipath.paths[0].application
 			var err error
@@ -99,8 +99,11 @@ func TestEvictionWaitsForLastResponse(t *testing.T) {
 			if err != nil || holder == nil {
 				t.Fatal(err)
 			}
-			if err := holder.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
-				t.Fatal(err)
+			// Two responses, so the last one's packet number isn't zero.
+			for _, b := range []byte{1, 3} {
+				if err := holder.queueResponse(wire.PathResponseFrame{Data: [8]byte{b}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for other, id := range peers.active {
 				if other != peers.current && other != 1 {
@@ -108,8 +111,13 @@ func TestEvictionWaitsForLastResponse(t *testing.T) {
 					peers.setActive(other, id)
 				}
 			}
-			if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil || holder.responsePending != nil || holder.respondedAt != now {
-				t.Fatal("setup: holder didn't answer", raw != nil, err)
+			for range 2 {
+				if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil {
+					t.Fatal("setup: holder didn't answer", raw != nil, err)
+				}
+			}
+			if holder.responsePending != nil || holder.respondedAt != now || holder.respondedPN != app.space.nextPN-1 || holder.respondedPN == 0 {
+				t.Fatal("setup: last response not stamped", holder.respondedPN, app.space.nextPN)
 			}
 			owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 501)}, true, true, 3600, now, time.Second)
 			if err != nil || owing == nil {
@@ -137,8 +145,12 @@ func TestEvictionWaitsForLastResponse(t *testing.T) {
 			at := now.Add(pto)
 			if acked {
 				pn := holder.respondedPN
-				if _, err := app.sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, soon, 0, 0, true); err != nil {
+				raw := makePeerPacket(t, c, applicationSpace, 7100, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}})
+				if err := s.handleBoundMultipathPacket(raw, probeServer, probeClient, soon); err != nil {
 					t.Fatal(err)
+				}
+				if !holder.responseLanded {
+					t.Fatal("ACK of the response's packet not noted")
 				}
 				at = soon
 			}
