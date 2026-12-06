@@ -31,6 +31,7 @@ func (a *Amplification) Received(bytes int) error {
 	}
 	return nil
 }
+
 // absorb adds credit another account earned on the same tuple.
 func (a *Amplification) absorb(other Amplification) {
 	a.validated = a.validated || other.validated

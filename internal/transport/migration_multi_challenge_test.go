@@ -613,8 +613,16 @@ func TestResponderTupleProcessesCIDFrames(t *testing.T) {
 		seq = max(seq, active)
 	}
 	seq++
+	var r *migrationCandidate
+	for _, candidate := range app.migration.responders {
+		r = candidate
+	}
+	r.budget.credit = 0
 	send(answered, wire.NewConnectionIDFrame{Sequence: seq, ConnectionID: []byte("fresh-cid"), StatelessResetToken: [16]byte{7}})
 	if _, ok := peers.active[seq]; !ok {
 		t.Fatal("NEW_CONNECTION_ID on a responder's tuple ignored")
+	}
+	if !r.budget.CanSend(1) {
+		t.Fatal("packet on a responder's tuple earned no credit")
 	}
 }
