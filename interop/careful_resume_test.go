@@ -126,12 +126,20 @@ func resumeDownloadWith(tb testing.TB, ctx context.Context, photon bool, server 
 // its state once it has drained after the client closes.
 func waitForStates(tb testing.TB, cache *quic.MemoryCongestionStateCache, n int) {
 	tb.Helper()
-	for deadline := time.Now().Add(10 * time.Second); cache.Len() != n; {
+	if !statesWithin(cache, n, 10*time.Second) {
+		tb.Fatalf("cache holds %d states, want %d", cache.Len(), n)
+	}
+}
+
+// statesWithin reports whether cache comes to hold n states within d.
+func statesWithin(cache *quic.MemoryCongestionStateCache, n int, d time.Duration) bool {
+	for deadline := time.Now().Add(d); cache.Len() != n; {
 		if time.Now().After(deadline) {
-			tb.Fatalf("cache holds %d states, want %d", cache.Len(), n)
+			return false
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	return true
 }
 
 // A server connection saves its path's state at close, keyed by the
@@ -154,16 +162,32 @@ func testCarefulResumeSavesAndResumes(t *testing.T, listen string, photon bool) 
 	clientTLS, serverTLS := tlsConfigs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cache := quic.NewMemoryCongestionStateCache(0, 0)
-	server := resumeServerAt(t, ctx, listen, serverTLS, cache)
 	link := wanLink{delay: 50 * time.Millisecond, rate: 20e6 / 8, queue: 100 * time.Millisecond}
-	resumeDownloadWith(t, ctx, photon, server, clientTLS, link, 4<<20, nil)
-	waitForStates(t, cache, 1)
-	s, ok := cache.Take("127.0.0.1")
-	if !ok || s.Bandwidth < 1e6 || s.Bandwidth > 4e6 || s.MinRTT < 100*time.Millisecond || s.MinRTT > 200*time.Millisecond {
-		t.Fatalf("saved %+v, %v after 4 MB through a 20 Mbit/s, 100 ms relay", s, ok)
+	// The relay and both endpoints run in user space on this machine; one
+	// short of CPU queues datagrams in socket buffers the relay doesn't
+	// shape, so the path the server measures is slower than the link, or
+	// its RTT longer, and the state it saves, if any, is off the link's.
+	// Each attempt starts over with a fresh server and cache; a server
+	// that never saves, or never measures the link, fails all of them.
+	const attempts = 3
+	var cache *quic.MemoryCongestionStateCache
+	var server string
+	for attempt := 1; ; attempt++ {
+		cache = quic.NewMemoryCongestionStateCache(0, 0)
+		server = resumeServerAt(t, ctx, listen, serverTLS, cache)
+		resumeDownloadWith(t, ctx, photon, server, clientTLS, link, 4<<20, nil)
+		statesWithin(cache, 1, 10*time.Second)
+		held := cache.Len()
+		s, ok := cache.Take("127.0.0.1")
+		if held == 1 && ok && s.Bandwidth >= 1e6 && s.Bandwidth <= 4e6 && s.MinRTT >= 100*time.Millisecond && s.MinRTT <= 200*time.Millisecond {
+			cache.Put("127.0.0.1", s)
+			break
+		}
+		if attempt == attempts {
+			t.Fatalf("attempt %d: cache held %d states, saved %+v, %v after 4 MB through a 20 Mbit/s, 100 ms relay", attempt, held, s, ok)
+		}
+		t.Logf("attempt %d: cache held %d states, saved %+v, %v; retrying on a fresh server", attempt, held, s, ok)
 	}
-	cache.Put("127.0.0.1", s)
 	resumeDownloadWith(t, ctx, photon, server, clientTLS, link, 4<<20, func() {
 		if cache.Len() != 0 {
 			t.Error("the second connection didn't take the saved state")

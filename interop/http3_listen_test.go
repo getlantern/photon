@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,38 +31,6 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 					defer cancel()
 					ct, st := tlsConfigs(t)
 					ct.NextProtos = []string{peerh3.NextProtoH3}
-					// The convenience API binds its own socket. Reserve an ephemeral address
-					// briefly; any competing bind is reported by the serve result below.
-					reservation, err := net.ListenPacket("udp4", "127.0.0.1:0")
-					if err != nil {
-						t.Fatal(err)
-					}
-					address := reservation.LocalAddr().String()
-					reservation.Close()
-					cfg := &quic.Config{Versions: []quic.Version{version}}
-					release := make(chan struct{})
-					var server *ownh3.Server
-					server = &ownh3.Server{Addr: address, TLSConfig: st, QUICConfig: cfg, EnableDatagrams: true,
-						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							if r.ProtoMajor != 3 || r.TLS == nil || r.TLS.NegotiatedProtocol != ownh3.NextProtoH3 {
-								http.Error(w, "protocol mismatch", 500)
-								return
-							}
-							if err := server.SetQUICHeaders(w.Header()); err != nil {
-								http.Error(w, err.Error(), 500)
-								return
-							}
-							io.WriteString(w, "independent ")
-							if graceful {
-								w.(http.Flusher).Flush()
-								select {
-								case <-release:
-								case <-r.Context().Done():
-									return
-								}
-							}
-							io.WriteString(w, "startup")
-						})}
 					certFile, keyFile := filepath.Join(t.TempDir(), "cert.pem"), filepath.Join(t.TempDir(), "key.pem")
 					if files {
 						certificate := st.Certificates[0]
@@ -75,16 +45,67 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					done := make(chan struct{})
+					cfg := &quic.Config{Versions: []quic.Version{version}}
+					release := make(chan struct{})
+					// The convenience API binds its own socket, on an address reserved
+					// briefly here; another socket can take it before the server
+					// binds, so a bind that fails starts over on a fresh one. The
+					// server advertises Alt-Svc once its listener serves.
+					var server *ownh3.Server
+					var address string
+					var done chan struct{}
 					var serveErr error
-					go func() {
-						defer close(done)
-						if files {
-							serveErr = server.ListenAndServeTLS(certFile, keyFile)
-						} else {
-							serveErr = server.ListenAndServe()
+					for attempt := 1; ; attempt++ {
+						reservation, err := net.ListenPacket("udp4", "127.0.0.1:0")
+						if err != nil {
+							t.Fatal(err)
 						}
-					}()
+						address = reservation.LocalAddr().String()
+						reservation.Close()
+						server = &ownh3.Server{Addr: address, TLSConfig: st, QUICConfig: cfg, EnableDatagrams: true,
+							Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								if r.ProtoMajor != 3 || r.TLS == nil || r.TLS.NegotiatedProtocol != ownh3.NextProtoH3 {
+									http.Error(w, "protocol mismatch", 500)
+									return
+								}
+								if err := server.SetQUICHeaders(w.Header()); err != nil {
+									http.Error(w, err.Error(), 500)
+									return
+								}
+								io.WriteString(w, "independent ")
+								if graceful {
+									w.(http.Flusher).Flush()
+									select {
+									case <-release:
+									case <-r.Context().Done():
+										return
+									}
+								}
+								io.WriteString(w, "startup")
+							})}
+						done = make(chan struct{})
+						go func(server *ownh3.Server, done chan struct{}) {
+							defer close(done)
+							if files {
+								serveErr = server.ListenAndServeTLS(certFile, keyFile)
+							} else {
+								serveErr = server.ListenAndServe()
+							}
+						}(server, done)
+						if serving(ctx, server, done) {
+							break
+						}
+						select {
+						case <-done:
+						default:
+							server.Close()
+							<-done
+							t.Fatal("server never served:", ctx.Err(), serveErr)
+						}
+						if attempt == 5 || !bindFailed(serveErr) {
+							t.Fatalf("serve on %s: %v", address, serveErr)
+						}
+					}
 					defer func() {
 						server.Close()
 						select {
@@ -166,5 +187,68 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// bindFailed reports whether err is a listener's failure to bind its
+// address, such as one another socket holds.
+func bindFailed(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "listen"
+}
+
+// serving waits until server, whose ListenAndServe closes done when it
+// returns, serves its listener, and reports whether it does before ctx
+// expires.
+func serving(ctx context.Context, server *ownh3.Server, done <-chan struct{}) bool {
+	for server.SetQUICHeaders(http.Header{}) != nil {
+		select {
+		case <-done:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return true
+}
+
+// A server whose address another socket took fails its bind, which
+// serving reports, with an error that bindFailed recognises; one
+// on a free address serves.
+func TestServingReportsTakenAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, st := tlsConfigs(t)
+	taken, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	server := &ownh3.Server{Addr: taken.LocalAddr().String(), TLSConfig: st}
+	done := make(chan struct{})
+	var serveErr error
+	go func() { defer close(done); serveErr = server.ListenAndServe() }()
+	if serving(ctx, server, done) {
+		server.Close()
+		<-done
+		t.Fatal("serving on a taken address")
+	}
+	select {
+	case <-done:
+	default:
+		server.Close()
+		<-done
+		t.Fatal("never failed on a taken address:", ctx.Err())
+	}
+	if !bindFailed(serveErr) || !errors.Is(serveErr, syscall.EADDRINUSE) && runtime.GOOS != "windows" {
+		t.Fatal("serving on a taken address:", serveErr)
+	}
+	free := &ownh3.Server{Addr: "127.0.0.1:0", TLSConfig: st}
+	done = make(chan struct{})
+	go func() { defer close(done); free.ListenAndServe() }()
+	defer func() { free.Close(); <-done }()
+	if !serving(ctx, free, done) {
+		t.Fatal("not serving on a free address")
 	}
 }
