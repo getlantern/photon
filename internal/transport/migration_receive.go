@@ -106,15 +106,16 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if err != nil {
 		return err
 	}
+	// Promote first: it can free a responder for the displaced candidate.
+	if candidate != nil && candidate != previous {
+		candidate.freshCID = freshCID
+		c.promoteResponder(packet.pathID, app, candidate)
+	}
 	if previous != nil && app.migration.candidate != previous {
 		app.migration.adoptResponder(previous, now, c.migrationPTO(app))
 	}
 	if candidate == nil {
 		return c.answerProbe(app, packet, tuple, freshCID, datagramBytes, now)
-	}
-	if candidate != previous {
-		candidate.freshCID = freshCID
-		c.promoteResponder(packet.pathID, app, candidate)
 	}
 	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
 		return err

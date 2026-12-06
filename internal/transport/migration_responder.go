@@ -27,10 +27,10 @@ func (m *migrationSelection) responding() bool {
 	return false
 }
 
-// responder returns tuple's responder, credited with bytes, or a new one if
-// there's room. Nil means the bound is reached and the challenge goes
-// unanswered, as before responders existed.
-func (m *migrationSelection) responder(tuple pathTuple, freshCID bool, bytes int, now time.Time, pto time.Duration) (*migrationCandidate, error) {
+// responder returns tuple's responder, credited with bytes, or with create a
+// new one if there's room. Nil means there is none, or the bound is reached
+// and the challenge goes unanswered, as before responders existed.
+func (m *migrationSelection) responder(tuple pathTuple, create, freshCID bool, bytes int, now time.Time, pto time.Duration) (*migrationCandidate, error) {
 	tuple, err := canonicalPathTuple(tuple.local, tuple.remote)
 	if err != nil {
 		return nil, err
@@ -41,7 +41,7 @@ func (m *migrationSelection) responder(tuple pathTuple, freshCID bool, bytes int
 			return r, r.credit(tuple, bytes, now)
 		}
 	}
-	if tuple == m.validated || len(m.responders) >= maxProbeResponders {
+	if !create || tuple == m.validated || len(m.responders) >= maxProbeResponders {
 		return nil, nil
 	}
 	r, err := newMigrationCandidate(tuple, bytes, now, pto)
@@ -95,20 +95,25 @@ func (a *pathApplication) ownsProbeResponder(c *migrationCandidate) bool {
 	return c != nil && a.migration != nil && slices.Contains(a.migration.responders, c)
 }
 
-// answerProbe queues PATH_RESPONSEs for an authenticated packet's fresh
-// challenges on a tuple the migration slot didn't take.
+// answerProbe handles an authenticated packet on a tuple the migration slot
+// didn't take. Fresh challenges get a responder and PATH_RESPONSEs; any packet
+// on an existing responder's tuple credits it and has its CID frames
+// processed, as the slot candidate's do.
 func (c *Conn) answerProbe(app *pathApplication, packet *pathPacket, tuple pathTuple, freshCID bool, bytes int, now time.Time) error {
 	fresh, err := app.recordCandidateChallenges(packet.number, packet.frames, now)
-	if err != nil || !fresh {
+	if err != nil {
 		return err
 	}
 	pto := c.migrationPTO(app)
-	r, err := app.migration.responder(tuple, freshCID, bytes, now, pto)
+	r, err := app.migration.responder(tuple, fresh, freshCID, bytes, now, pto)
 	if err != nil || r == nil {
 		return err
 	}
 	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
 		return err
+	}
+	if !fresh {
+		return nil
 	}
 	for _, frame := range packet.frames {
 		if f, ok := frame.(wire.PathChallengeFrame); ok {

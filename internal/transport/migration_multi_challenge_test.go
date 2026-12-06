@@ -297,7 +297,7 @@ func TestProbeResponderHooks(t *testing.T) {
 	var first *migrationCandidate
 	for i := range maxProbeResponders + 1 {
 		tuple := pathTuple{other, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i))}
-		r, err := m.responder(tuple, true, 1200, now, time.Second)
+		r, err := m.responder(tuple, true, true, 1200, now, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +435,7 @@ func TestIdleResponderYieldsCID(t *testing.T) {
 	peers := s.multipath.path(0).peer
 	var held []*migrationCandidate
 	for i := 0; ; i++ {
-		r, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i))}, true, 1200, now, time.Second)
+		r, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i))}, true, true, 1200, now, time.Second)
 		if err != nil || r == nil {
 			t.Fatal("responder", i, err)
 		}
@@ -489,7 +489,7 @@ func TestRevokedResponderDropsResponses(t *testing.T) {
 	if app.migration, err = newMigrationSelection(*app.network); err != nil {
 		t.Fatal(err)
 	}
-	r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, 1200, now, time.Second)
+	r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 1200, now, time.Second)
 	if err != nil || r == nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestPromotedResponderKeepsCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 	tuple := pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}
-	r, err := app.migration.responder(tuple, false, 1200, now, time.Second)
+	r, err := app.migration.responder(tuple, true, false, 1200, now, time.Second)
 	if err != nil || r == nil {
 		t.Fatal(err)
 	}
@@ -536,8 +536,85 @@ func TestPromotedResponderKeepsCredit(t *testing.T) {
 	if err != nil || candidate == nil {
 		t.Fatal(err)
 	}
+	if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{9}}); err != nil {
+		t.Fatal(err)
+	}
 	s.promoteResponder(0, app, candidate)
 	if !candidate.budget.CanSend(3 * 1200) {
 		t.Fatal("promotion dropped the responder's credit")
+	}
+	if candidate.responsePending == nil || candidate.responsePending.Data != [8]byte{9} {
+		t.Fatal("promotion dropped the responses the responder owed")
+	}
+}
+
+// TestFullRespondersAdoptAfterPromotion: with every responder in use, a newer
+// probe from a responder's tuple takes the slot. Promoting that responder
+// frees a place, so the displaced candidate keeps answering what it owes.
+func TestFullRespondersAdoptAfterPromotion(t *testing.T) {
+	c, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	pn := uint64(5000)
+	challenge := func(port uint16) {
+		t.Helper()
+		pn++
+		raw := makePeerPacket(t, c, applicationSpace, pn, wire.PathChallengeFrame{Data: [8]byte{byte(port), byte(pn)}})
+		if err := s.handleBoundMultipathPacket(raw, probeServer, netip.AddrPortFrom(probeClient.Addr(), port), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each newer probe displaces the last into a responder, until all are in use.
+	for port := uint16(500); port <= 500+maxProbeResponders; port++ {
+		challenge(port)
+	}
+	if len(app.migration.responders) != maxProbeResponders {
+		t.Fatal("responders", len(app.migration.responders))
+	}
+	displaced := app.migration.candidate
+	if displaced == nil || displaced.responsePending == nil {
+		t.Fatal("slot candidate owes nothing")
+	}
+	challenge(500)
+	if app.migration.candidate == displaced || app.migration.candidate.tuple.remote.Port() != 500 {
+		t.Fatal("newer probe didn't take the slot")
+	}
+	if !app.ownsProbeResponder(displaced) || displaced.responsePending == nil {
+		t.Fatal("displaced candidate dropped with responses owed")
+	}
+}
+
+// TestResponderTupleProcessesCIDFrames: a packet with no fresh challenge on a
+// responder's tuple still has its CID frames processed, as on the slot
+// candidate's, so a replacement CID sent there isn't lost.
+func TestResponderTupleProcessesCIDFrames(t *testing.T) {
+	c, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	slotTuple := netip.AddrPortFrom(probeClient.Addr(), 600)
+	answered := netip.AddrPortFrom(probeClient.Addr(), 500)
+	pn := uint64(5000)
+	send := func(from netip.AddrPort, frames ...wire.Frame) {
+		t.Helper()
+		pn++
+		raw := makePeerPacket(t, c, applicationSpace, pn, frames...)
+		if err := s.handleBoundMultipathPacket(raw, probeServer, from, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(answered, wire.PathChallengeFrame{Data: [8]byte{1}})
+	send(slotTuple, wire.PathChallengeFrame{Data: [8]byte{2}})
+	if app.migration.candidate == nil || app.migration.candidate.tuple.remote != slotTuple || len(app.migration.responders) != 1 {
+		t.Fatal("setup: no responder beside the slot")
+	}
+	peers := s.multipath.path(0).peer
+	seq := uint64(0)
+	for active := range peers.active {
+		seq = max(seq, active)
+	}
+	seq++
+	send(answered, wire.NewConnectionIDFrame{Sequence: seq, ConnectionID: []byte("fresh-cid"), StatelessResetToken: [16]byte{7}})
+	if _, ok := peers.active[seq]; !ok {
+		t.Fatal("NEW_CONNECTION_ID on a responder's tuple ignored")
 	}
 }
