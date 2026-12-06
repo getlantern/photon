@@ -172,9 +172,10 @@ candidate that can't reserve one evicts the oldest responder that owes
 nothing and still holds one, so a peer supplying few CIDs (quic-go, in
 `TestUpstreamAbandonedProbeIndependentServer`) isn't starved, and takes an
 evicted CID that was never sent in the same pass. A responder is evicted only
-once its last response has had a smoothed RTT to land, so the RETIRE can't
-overtake it; until then the candidate waits, woken when one may be evicted
-(`TestEvictionWaitsForLastResponse`). A
+once the packet carrying its last response is acknowledged or declared lost,
+or a migration PTO has passed (that response crossed a tuple with no RTT
+estimate), so the RETIRE can't overtake it; until then the candidate waits,
+woken when one may be evicted (`TestEvictionWaitsForLastResponse`). A
 responder whose CID the peer revokes answers on a replacement. One admitted on a
 reused DCID answers on the established peer CID that was current then; once a
 commit moves that CID to another address, it answers on a CID of its own

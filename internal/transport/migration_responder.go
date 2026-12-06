@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -76,15 +77,17 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 // caller retires its CID at once, for the peer to issue a replacement. Holding
 // CIDs past their responses guards those responses against their RETIRE
 // overtaking them, but must not starve a probe: a peer may supply few. So a
-// responder is given up only once its last response has had a round trip to
-// land; until then, retry is set to when the first one has.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, now time.Time, rtt time.Duration, retry *time.Time) bool {
+// responder is given up only once the packet carrying its last response was
+// acknowledged or declared lost, or wait has passed since it was sent: the
+// response crossed a tuple with no RTT estimate. Until then, retry is set to
+// when the first one may be given up.
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, sent *recovery.Sent, now time.Time, wait time.Duration, retry *time.Time) bool {
 	for i, r := range m.responders {
 		// One whose CID was revoked holds none, and evicting it frees nothing.
 		if r == needs || r.responsePending != nil || !r.hasPeerSequence || peers.migrationRevoked(r) {
 			continue
 		}
-		if landed := r.respondedAt.Add(rtt); !r.respondedAt.IsZero() && now.Before(landed) {
+		if landed := r.respondedAt.Add(wait); !r.respondedAt.IsZero() && sent.Tracked(recovery.Application, r.respondedPN) && now.Before(landed) {
 			if retry.IsZero() || landed.Before(*retry) {
 				*retry = landed
 			}

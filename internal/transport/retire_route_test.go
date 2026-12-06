@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -78,64 +79,76 @@ func TestRetirePriorToLeavingOnlyReservedIDs(t *testing.T) {
 }
 
 // TestEvictionWaitsForLastResponse: under CID pressure, a responder that just
-// answered keeps its CID for a round trip, so the RETIRE freeing it can't
-// overtake that response on another socket; the waiting candidate is woken
-// when it may evict.
+// answered keeps its CID until the packet carrying that response is
+// acknowledged, or a migration PTO has passed (the response crossed a tuple
+// with no RTT estimate), so the RETIRE freeing the CID can't overtake the
+// response on another socket. The waiting candidate is woken at that PTO.
 func TestEvictionWaitsForLastResponse(t *testing.T) {
-	_, s := probePair(t, wire.Version1)
-	now := time.Unix(101, 0)
-	app := s.multipath.paths[0].application
-	var err error
-	if app.migration, err = newMigrationSelection(*app.network); err != nil {
-		t.Fatal(err)
-	}
-	m := app.migration
-	peers := s.multipath.path(0).peer
-	holder, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 3600, now, time.Second)
-	if err != nil || holder == nil {
-		t.Fatal(err)
-	}
-	if err := holder.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
-		t.Fatal(err)
-	}
-	for other, id := range peers.active {
-		if other != peers.current && other != 1 {
-			id.used = true
-			peers.setActive(other, id)
-		}
-	}
-	if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil || holder.responsePending != nil || holder.respondedAt != now {
-		t.Fatal("setup: holder didn't answer", raw != nil, err)
-	}
-	owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 501)}, true, true, 3600, now, time.Second)
-	if err != nil || owing == nil {
-		t.Fatal(err)
-	}
-	if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{2}}); err != nil {
-		t.Fatal(err)
-	}
-	rtt := app.sent.RTT.Smoothed
-	if rtt <= 0 {
-		t.Fatal("setup: no smoothed RTT")
-	}
-	soon := now.Add(rtt / 2)
-	if raw, _, err := s.nextMigrationProbe(0, soon); err != nil || raw != nil {
-		t.Fatal("sent without a free CID", raw != nil, err)
-	}
-	if !app.ownsProbeResponder(holder) {
-		t.Fatal("evicted a responder whose response may still be in flight")
-	}
-	if want := now.Add(rtt); !owing.pacingAt.Equal(want) {
-		t.Fatal("waiting candidate not woken when it may evict", owing.pacingAt, want)
-	}
-	if deadline := s.multipathPathsDeadline(); deadline.IsZero() || deadline.After(now.Add(rtt)) {
-		t.Fatal("connection timer misses the eviction", deadline)
-	}
-	if _, _, err := s.nextMigrationProbe(0, now.Add(rtt)); err != nil {
-		t.Fatal(err)
-	}
-	if app.ownsProbeResponder(holder) {
-		t.Fatal("responder kept past a round trip under CID pressure")
+	for _, acked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timeout", true: "acked"}[acked], func(t *testing.T) {
+			_, s := probePair(t, wire.Version1)
+			now := time.Unix(101, 0)
+			app := s.multipath.paths[0].application
+			var err error
+			if app.migration, err = newMigrationSelection(*app.network); err != nil {
+				t.Fatal(err)
+			}
+			m := app.migration
+			peers := s.multipath.path(0).peer
+			holder, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 3600, now, time.Second)
+			if err != nil || holder == nil {
+				t.Fatal(err)
+			}
+			if err := holder.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+				t.Fatal(err)
+			}
+			for other, id := range peers.active {
+				if other != peers.current && other != 1 {
+					id.used = true
+					peers.setActive(other, id)
+				}
+			}
+			if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil || holder.responsePending != nil || holder.respondedAt != now {
+				t.Fatal("setup: holder didn't answer", raw != nil, err)
+			}
+			owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 501)}, true, true, 3600, now, time.Second)
+			if err != nil || owing == nil {
+				t.Fatal(err)
+			}
+			if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{2}}); err != nil {
+				t.Fatal(err)
+			}
+			pto := s.migrationPTO(app)
+			// Longer than the established path's RTT, but the response's tuple
+			// is unmeasured.
+			soon := now.Add(max(app.sent.RTT.Smoothed, 50*time.Millisecond))
+			if raw, _, err := s.nextMigrationProbe(0, soon); err != nil || raw != nil {
+				t.Fatal("sent without a free CID", raw != nil, err)
+			}
+			if !app.ownsProbeResponder(holder) {
+				t.Fatal("evicted a responder whose response may still be in flight")
+			}
+			if want := now.Add(pto); !owing.pacingAt.Equal(want) {
+				t.Fatal("waiting candidate not woken when it may evict", owing.pacingAt, want)
+			}
+			if deadline := s.multipathPathsDeadline(); deadline.IsZero() || deadline.After(now.Add(pto)) {
+				t.Fatal("connection timer misses the eviction", deadline)
+			}
+			at := now.Add(pto)
+			if acked {
+				pn := holder.respondedPN
+				if _, err := app.sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, soon, 0, 0, true); err != nil {
+					t.Fatal(err)
+				}
+				at = soon
+			}
+			if _, _, err := s.nextMigrationProbe(0, at); err != nil {
+				t.Fatal(err)
+			}
+			if app.ownsProbeResponder(holder) {
+				t.Fatal("responder kept after its response landed or a PTO passed")
+			}
+		})
 	}
 }
 

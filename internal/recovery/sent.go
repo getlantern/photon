@@ -124,6 +124,12 @@ func (r *Sent) Outstanding(space Space) int {
 	return s.ledger.len() - s.ackOnly.Len()
 }
 
+// Tracked reports whether number is still awaiting acknowledgement or a loss
+// verdict in space.
+func (r *Sent) Tracked(space Space, number uint64) bool {
+	return space <= Application && r.spaces[space].ledger.get(number) != nil
+}
+
 // CanRecord reserves full metadata for in-flight packets. Pure ACK history is
 // expendable: forgetting a timestamp may omit an RTT sample, but never changes
 // flight accounting or validation against the monotonically increasing next PN.

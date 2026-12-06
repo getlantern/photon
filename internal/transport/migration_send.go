@@ -131,7 +131,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if !candidate.hasPeerSequence {
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
-			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate, state.peer, now, app.sent.RTT.Smoothed, &candidate.pacingAt) {
+			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate, state.peer, app.sent, now, c.migrationPTO(app), &candidate.pacingAt) {
 				// On queue pressure, a later pass's sweep retries.
 				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
 					return nil, pathTuple{}, err
@@ -214,7 +214,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			return nil, pathTuple{}, c.fail(err)
 		}
 		candidate.popResponse()
-		candidate.respondedAt = now
+		candidate.respondedAt, candidate.respondedPN = now, pn
 	}
 	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
 		return nil, pathTuple{}, c.fail(err)
