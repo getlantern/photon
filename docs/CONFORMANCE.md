@@ -171,7 +171,10 @@ hands its CID to the new candidate. Held CIDs yield under pressure: a
 candidate that can't reserve one evicts the oldest responder that owes
 nothing, so a peer supplying few CIDs (quic-go, in
 `TestUpstreamAbandonedProbeIndependentServer`) isn't starved, at the cost of
-that race. Evidence: `TestIdleResponderYieldsCID`, `TestServerAnswersEveryProbedTuple`
+that race, and takes an evicted CID that was never sent in the same pass. A
+responder whose CID the peer revokes answers on a replacement. Evidence:
+`TestIdleResponderYieldsCID`, `TestEvictionFreesUnsentCIDAtOnce`,
+`TestRevokedResponderAnswersOnReplacement`, `TestServerAnswersEveryProbedTuple`
 (displacing probes and a nominated migration holding the slot),
 `TestDisplacedProbeKeepsCIDUntilExpiry`, `TestResponderLastsWhilePeerProbes`,
 `TestSwitchToAnsweredTupleKeepsCID`, `TestProbeResponderHooks`, and the public

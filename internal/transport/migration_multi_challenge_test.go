@@ -459,8 +459,8 @@ func TestIdleResponderYieldsCID(t *testing.T) {
 		t.Fatal("slot candidate", err)
 	}
 	slot.freshCID = true
-	if raw, _, err := s.nextMigrationProbe(0, now); err != nil || slot.hasPeerSequence {
-		t.Fatal("slot reserved a CID none was free for", raw != nil, err)
+	if _, _, err := s.nextMigrationProbe(0, now); err != nil {
+		t.Fatal(err)
 	}
 	if !app.ownsProbeResponder(held[0]) {
 		t.Fatal("responder owing a response evicted")
@@ -476,12 +476,72 @@ func TestIdleResponderYieldsCID(t *testing.T) {
 	if peer, ok := peers.active[evicted.peerSequence]; ok && peer.reservation == evicted {
 		t.Fatal("evicted responder's CID not released")
 	}
+	// Never sent, so released without a RETIRE and reserved at once.
+	if !slot.hasPeerSequence || slot.peerSequence != evicted.peerSequence {
+		t.Fatal("slot didn't take the freed CID", slot.hasPeerSequence, slot.peerSequence, evicted.peerSequence)
+	}
 }
 
-// TestRevokedResponderDropsResponses: a responder whose peer CID the peer
-// revoked can't answer, so it drops what it owes instead of holding batched
-// output and retrying until it expires.
-func TestRevokedResponderDropsResponses(t *testing.T) {
+// TestRevokedResponderAnswersOnReplacement: a responder whose peer CID the
+// peer revoked answers on a replacement, and without one holds what it owes
+// until a CID is free or it expires, instead of dropping a fresh challenge's
+// response for the peer to retransmit.
+func TestRevokedResponderAnswersOnReplacement(t *testing.T) {
+	for _, spare := range []bool{true, false} {
+		t.Run(map[bool]string{true: "replacement", false: "none"}[spare], func(t *testing.T) {
+			_, s := probePair(t, wire.Version1)
+			now := time.Unix(101, 0)
+			app := s.multipath.paths[0].application
+			var err error
+			if app.migration, err = newMigrationSelection(*app.network); err != nil {
+				t.Fatal(err)
+			}
+			r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 1200, now, time.Second)
+			if err != nil || r == nil {
+				t.Fatal(err)
+			}
+			peers := s.multipath.path(0).peer
+			seq, ok := peers.reserveMigrationID(r)
+			if !ok {
+				t.Fatal("no CID")
+			}
+			r.peerSequence, r.hasPeerSequence = seq, true
+			peers.deleteActive(seq) // as a RetirePriorTo does
+			if !spare {
+				for other, id := range peers.active {
+					if other != peers.current {
+						id.used = true
+						peers.setActive(other, id)
+					}
+				}
+			}
+			if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+				t.Fatal(err)
+			}
+			raw, _, err := s.nextMigrationProbe(0, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !spare {
+				if raw != nil || r.responsePending == nil || !app.migrating() || !app.ownsProbeResponder(r) {
+					t.Fatal("responder without a free CID sent or dropped what it owes", raw != nil)
+				}
+				return
+			}
+			if raw == nil || r.responsePending != nil {
+				t.Fatal("revoked responder didn't answer on a replacement CID")
+			}
+			if !r.hasPeerSequence || r.peerSequence == seq {
+				t.Fatal("answered without a new reservation", r.peerSequence, seq)
+			}
+		})
+	}
+}
+
+// TestEvictionFreesUnsentCIDAtOnce: evicting an idle responder whose
+// reservation was never sent frees that CID without a RETIRE, so the
+// candidate that needed it reserves it in the same pass.
+func TestEvictionFreesUnsentCIDAtOnce(t *testing.T) {
 	_, s := probePair(t, wire.Version1)
 	now := time.Unix(101, 0)
 	app := s.multipath.paths[0].application
@@ -489,30 +549,39 @@ func TestRevokedResponderDropsResponses(t *testing.T) {
 	if app.migration, err = newMigrationSelection(*app.network); err != nil {
 		t.Fatal(err)
 	}
-	r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 1200, now, time.Second)
-	if err != nil || r == nil {
+	m := app.migration
+	peers := s.multipath.path(0).peer
+	idle, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 1200, now, time.Second)
+	if err != nil || idle == nil {
 		t.Fatal(err)
 	}
-	peers := s.multipath.path(0).peer
-	seq, ok := peers.reserveMigrationID(r)
+	seq, ok := peers.reserveMigrationID(idle)
 	if !ok {
 		t.Fatal("no CID")
 	}
-	r.peerSequence, r.hasPeerSequence = seq, true
-	id := peers.active[seq]
-	id.reservation = nil
-	peers.setActive(seq, id)
-	if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+	idle.peerSequence, idle.hasPeerSequence = seq, true
+	for other, id := range peers.active {
+		if other != peers.current && other != seq {
+			id.used = true
+			peers.setActive(other, id)
+		}
+	}
+	owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 501)}, true, true, 1200, now, time.Second)
+	if err != nil || owing == nil {
 		t.Fatal(err)
 	}
-	if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw != nil {
-		t.Fatal("revoked responder sent", err)
+	if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{2}}); err != nil {
+		t.Fatal(err)
 	}
-	if r.responsePending != nil || app.migrating() {
-		t.Fatal("revoked responder kept its responses")
+	raw, _, err := s.nextMigrationProbe(0, now)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := s.nextMigrationProbe(0, now); err != nil || app.ownsProbeResponder(r) {
-		t.Fatal("revoked responder kept", err)
+	if app.ownsProbeResponder(idle) {
+		t.Fatal("idle responder not evicted")
+	}
+	if raw == nil || owing.responsePending != nil || owing.peerSequence != seq {
+		t.Fatal("freed CID not reserved in the same pass", raw != nil, owing.peerSequence, seq)
 	}
 }
 

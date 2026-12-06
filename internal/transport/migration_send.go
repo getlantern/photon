@@ -104,32 +104,36 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	}
 	peerSequence := state.peer.current
 	if candidate.freshCID {
+		if candidate.hasPeerSequence {
+			if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
+				if !candidate.respondOnly {
+					if app.migration != nil && app.migration.candidate == candidate {
+						app.migration.candidate = nil
+					}
+					// Local ownership is checked by nextLocalMigrationProbe before this call.
+					return nil, pathTuple{}, nil
+				}
+				// A responder only answers, so a replacement CID, never sent
+				// to another address, can carry what it owes.
+				candidate.hasPeerSequence = false
+			}
+		}
 		if !candidate.hasPeerSequence {
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
-			if !ok {
-				if app.migration != nil && app.migration.evictIdleResponder(candidate) {
-					// On queue pressure, a later pass's sweep retries.
-					if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
-						return nil, pathTuple{}, err
-					}
+			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate) {
+				// On queue pressure, a later pass's sweep retries.
+				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+					return nil, pathTuple{}, err
 				}
+				// A reservation never sent is released without a RETIRE, so
+				// its ID is free at once.
+				candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
+			}
+			if !ok {
 				return nil, pathTuple{}, nil
 			}
 			candidate.hasPeerSequence = true
-		}
-		if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
-			if app.migration != nil && app.migration.candidate == candidate {
-				app.migration.candidate = nil
-			}
-			if candidate.respondOnly {
-				// Dropped at the next expiry sweep.
-				candidate.validation.state = PathValidationFailed
-				candidate.responsePending = nil
-				candidate.responseTail = pathResponseQueue{}
-			}
-			// Local ownership is checked by nextLocalMigrationProbe before this call.
-			return nil, pathTuple{}, nil
 		}
 		peerSequence = candidate.peerSequence
 	}
