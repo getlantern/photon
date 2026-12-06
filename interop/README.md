@@ -45,8 +45,9 @@ graceful/immediate shutdown. It verifies negotiated transport datagrams, respons
 bytes, unchanged caller configuration and UDP address reuse after shutdown. The
 graceful cases hold a response open through a shutdown deadline and require it
 to finish before the owned listener returns. The convenience API requires reserving
-and releasing an ephemeral address before startup; a competing bind is reported
-as a test failure. This fixture does not test cached early-data acceptance.
+and releasing an ephemeral address before startup; a competing bind that takes
+it first starts the server over on a fresh address, up to five times, and any
+other startup failure fails the test. This fixture does not test cached early-data acceptance.
 
 `TestStatelessResetIndependentRestart` exchanges stream bytes with the pinned
 server, suppresses orderly close output, then replaces its transport using the

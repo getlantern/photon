@@ -91,8 +91,12 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 								serveErr = server.ListenAndServe()
 							}
 						}(server, done)
-						if serving(server, done) {
+						if serving(ctx, server, done) {
 							break
+						}
+						if ctx.Err() != nil {
+							server.Close()
+							t.Fatal("server never served", ctx.Err())
 						}
 						if attempt == 5 || !errors.Is(serveErr, syscall.EADDRINUSE) {
 							t.Fatalf("serve on %s: %v", address, serveErr)
@@ -183,14 +187,45 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 }
 
 // serving waits until server, whose ListenAndServe closes done when it
-// returns, serves its listener, and reports whether it does.
-func serving(server *ownh3.Server, done <-chan struct{}) bool {
+// returns, serves its listener, and reports whether it does before ctx
+// expires.
+func serving(ctx context.Context, server *ownh3.Server, done <-chan struct{}) bool {
 	for server.SetQUICHeaders(http.Header{}) != nil {
 		select {
 		case <-done:
+			return false
+		case <-ctx.Done():
 			return false
 		case <-time.After(time.Millisecond):
 		}
 	}
 	return true
+}
+
+// A server whose address another socket took fails its bind, which
+// serving reports, with an error that the startup retry recognises; one
+// on a free address serves.
+func TestServingReportsTakenAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, st := tlsConfigs(t)
+	taken, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	server := &ownh3.Server{Addr: taken.LocalAddr().String(), TLSConfig: st}
+	done := make(chan struct{})
+	var serveErr error
+	go func() { defer close(done); serveErr = server.ListenAndServe() }()
+	if serving(ctx, server, done) || !errors.Is(serveErr, syscall.EADDRINUSE) {
+		t.Fatal("serving on a taken address", serveErr)
+	}
+	free := &ownh3.Server{Addr: "127.0.0.1:0", TLSConfig: st}
+	done = make(chan struct{})
+	go func() { defer close(done); free.ListenAndServe() }()
+	defer func() { free.Close(); <-done }()
+	if !serving(ctx, free, done) {
+		t.Fatal("not serving on a free address")
+	}
 }
