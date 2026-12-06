@@ -192,6 +192,83 @@ func TestEvictionWaitsForLastResponse(t *testing.T) {
 	}
 }
 
+// TestPromotionKeepsLastResponse: a responder promoted into the slot hands
+// over its last response's send time and packet with its CID, so when a newer
+// probe displaces the candidate back into a responder, CID pressure still
+// waits for that response instead of evicting it at once.
+func TestPromotionKeepsLastResponse(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	m := app.migration
+	peers := s.multipath.path(0).peer
+	tuple := pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}
+	r, err := m.responder(tuple, true, true, 3600, now, time.Second)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	for _, b := range []byte{1, 3} {
+		if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{b}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil {
+			t.Fatal("setup: responder didn't answer", err)
+		}
+	}
+	if r.respondedPN == 0 || !r.hasPeerSequence {
+		t.Fatal("setup: no stamped response on a reserved CID")
+	}
+	held := r.peerSequence
+	for other, id := range peers.active {
+		if other != peers.current && other != held {
+			id.used = true
+			peers.setActive(other, id)
+		}
+	}
+	// A probe from the responder's tuple takes the slot.
+	candidate, err := m.observeProbingAuthenticated(tuple, 20, false, 1200, now, time.Second, false)
+	if err != nil || candidate == nil || m.candidate != candidate {
+		t.Fatal("setup: promotion candidate", err)
+	}
+	candidate.freshCID = true
+	s.promoteResponder(0, app, candidate)
+	if candidate.respondedAt != r.respondedAt || candidate.respondedPN != r.respondedPN || candidate.responseLanded {
+		t.Fatal("promotion dropped the last response", candidate.respondedAt, candidate.respondedPN)
+	}
+	if candidate.peerSequence != held {
+		t.Fatal("setup: CID not handed over")
+	}
+	// A newer probe displaces it back into a responder.
+	other, err := m.observeProbingAuthenticated(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 600)}, 21, false, 1200, now, time.Second, false)
+	if err != nil || other == nil || m.candidate == candidate {
+		t.Fatal("setup: displacing probe", err)
+	}
+	m.adoptResponder(candidate, now, time.Second)
+	if !app.ownsProbeResponder(candidate) {
+		t.Fatal("setup: displaced candidate not adopted")
+	}
+	owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 700)}, true, true, 3600, now, time.Second)
+	if err != nil || owing == nil {
+		t.Fatal(err)
+	}
+	if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{4}}); err != nil {
+		t.Fatal(err)
+	}
+	soon := now.Add(max(app.sent.RTT.Smoothed, 50*time.Millisecond))
+	if _, _, err := s.nextMigrationProbe(0, soon); err != nil {
+		t.Fatal(err)
+	}
+	if !app.ownsProbeResponder(candidate) {
+		t.Fatal("evicted a responder whose last response may still be in flight")
+	}
+}
+
 // TestRetirePriorToLeavingOnlySentIDsBaseConn: the same on a connection that
 // never activated the path layer.
 func TestRetirePriorToLeavingOnlySentIDsBaseConn(t *testing.T) {

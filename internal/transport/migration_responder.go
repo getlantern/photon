@@ -172,6 +172,11 @@ func (c *Conn) promoteResponder(id uint64, app *pathApplication, candidate *migr
 	if candidate.responsePending == nil {
 		candidate.responsePending, candidate.responseTail = r.responsePending, r.responseTail
 	}
+	// The last response may still be in flight on the CID handed over below:
+	// eviction must keep waiting for it.
+	if r.respondedAt.After(candidate.respondedAt) {
+		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = r.respondedAt, r.respondedPN, r.responseLanded
+	}
 	// Transfer even when the nominating packet reused a DCID the established
 	// tuple saw: dropping the reservation would retire the CID at once, racing
 	// the responses it carried. The candidate then uses it, as a fresh one.
