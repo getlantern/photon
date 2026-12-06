@@ -80,32 +80,49 @@ func TestMigrationCIDReservationSurvivesDuplicateAndRetirement(t *testing.T) {
 	}
 }
 
-func TestMigrationReservedCIDNeverBecomesAutomaticCurrent(t *testing.T) {
-	p := newPeerIDs([]byte("initial"), 2)
-	// MaxVarint is a valid sequence and cannot serve as the no-current sentinel.
-	frame := wire.NewConnectionIDFrame{Sequence: wire.MaxVarint, ConnectionID: []byte("last")}
-	if _, err := p.add(frame); err != nil {
-		t.Fatal(err)
-	}
-	candidate := &migrationCandidate{}
-	seq, ok := p.reserveMigrationID(candidate)
-	if !ok || seq != wire.MaxVarint {
-		t.Fatal("missing reservation")
-	}
-	frame.RetirePriorTo = wire.MaxVarint
-	if _, err := p.add(frame); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := p.active[p.current]; ok {
-		t.Fatal("reserved CID selected for established address")
-	}
-	if _, ok := p.migrationID(candidate, seq); !ok {
-		t.Fatal("reservation lost")
-	}
-	if _, ok := p.reserveMigrationID(&migrationCandidate{}); ok {
-		t.Fatal("CID has two owners")
-	}
-	if p.cancelMigrationID(candidate, seq) || p.current != seq {
-		t.Fatal("unsent cancellation failed to restore ordinary CID")
+// TestMigrationReservedCIDBecomesCurrentOnlyUnsent: when a RetirePriorTo
+// leaves only a reserved CID, one never sent becomes the established CID and
+// its holder loses it, since nothing links it to another address yet. One
+// already sent elsewhere never does: the established tuple is left without a
+// CID, and the caller closes the connection.
+func TestMigrationReservedCIDBecomesCurrentOnlyUnsent(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		p := newPeerIDs([]byte("initial"), 2)
+		// MaxVarint is a valid sequence and cannot serve as the no-current sentinel.
+		frame := wire.NewConnectionIDFrame{Sequence: wire.MaxVarint, ConnectionID: []byte("last")}
+		if _, err := p.add(frame); err != nil {
+			t.Fatal(err)
+		}
+		candidate := &migrationCandidate{}
+		seq, ok := p.reserveMigrationID(candidate)
+		if !ok || seq != wire.MaxVarint {
+			t.Fatal("missing reservation")
+		}
+		if sent && !p.sentMigrationID(candidate, seq) {
+			t.Fatal("setup: mark sent")
+		}
+		frame.RetirePriorTo = wire.MaxVarint
+		if _, err := p.add(frame); err != nil {
+			t.Fatal(err)
+		}
+		if sent {
+			if _, ok := p.active[p.current]; ok {
+				t.Fatal("CID sent to another address selected for established address")
+			}
+			if _, ok := p.migrationID(candidate, seq); !ok {
+				t.Fatal("sent reservation lost")
+			}
+			continue
+		}
+		if p.current != seq || p.active[seq].reservation != nil {
+			t.Fatal("unsent reservation not taken for the established address", p.current)
+		}
+		candidate.peerSequence, candidate.hasPeerSequence = seq, true
+		if !p.migrationRevoked(candidate) || p.cancelMigrationID(candidate, seq) {
+			t.Fatal("holder kept the reservation")
+		}
+		if _, ok := p.reserveMigrationID(&migrationCandidate{}); ok {
+			t.Fatal("established CID reserved")
+		}
 	}
 }

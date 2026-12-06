@@ -73,17 +73,26 @@ func (m *migrationSelection) adoptResponder(c *migrationCandidate, now time.Time
 
 // evictIdleResponder gives up the oldest responder that owes nothing but holds
 // a peer CID, for a candidate that needs one, and reports whether it did. The
-// caller retires its CID at once, for the peer to issue a replacement. Holding CIDs past their
-// responses guards those responses against their RETIRE overtaking them, but
-// must not starve a probe: a peer may supply few.
-func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs) bool {
+// caller retires its CID at once, for the peer to issue a replacement. Holding
+// CIDs past their responses guards those responses against their RETIRE
+// overtaking them, but must not starve a probe: a peer may supply few. So a
+// responder is given up only once its last response has had a round trip to
+// land; until then, retry is set to when the first one has.
+func (m *migrationSelection) evictIdleResponder(needs *migrationCandidate, peers *peerIDs, now time.Time, rtt time.Duration, retry *time.Time) bool {
 	for i, r := range m.responders {
 		// One whose CID was revoked holds none, and evicting it frees nothing.
-		if r != needs && r.responsePending == nil && r.hasPeerSequence && !peers.migrationRevoked(r) {
-			r.validation.state = PathValidationFailed
-			m.responders = slices.Delete(m.responders, i, i+1)
-			return true
+		if r == needs || r.responsePending != nil || !r.hasPeerSequence || peers.migrationRevoked(r) {
+			continue
 		}
+		if landed := r.respondedAt.Add(rtt); !r.respondedAt.IsZero() && now.Before(landed) {
+			if retry.IsZero() || landed.Before(*retry) {
+				*retry = landed
+			}
+			continue
+		}
+		r.validation.state = PathValidationFailed
+		m.responders = slices.Delete(m.responders, i, i+1)
+		return true
 	}
 	return false
 }

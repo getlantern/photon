@@ -170,8 +170,11 @@ fresh challenge keeps a responder three more PTOs; a later switch to its tuple
 hands its CID to the new candidate. Held CIDs yield under pressure: a
 candidate that can't reserve one evicts the oldest responder that owes
 nothing and still holds one, so a peer supplying few CIDs (quic-go, in
-`TestUpstreamAbandonedProbeIndependentServer`) isn't starved, at the cost of
-that race, and takes an evicted CID that was never sent in the same pass. A
+`TestUpstreamAbandonedProbeIndependentServer`) isn't starved, and takes an
+evicted CID that was never sent in the same pass. A responder is evicted only
+once its last response has had a smoothed RTT to land, so the RETIRE can't
+overtake it; until then the candidate waits, woken when one may be evicted
+(`TestEvictionWaitsForLastResponse`). A
 responder whose CID the peer revokes answers on a replacement. One admitted on a
 reused DCID answers on the established peer CID that was current then; once a
 commit moves that CID to another address, it answers on a CID of its own
@@ -189,6 +192,19 @@ use, one tuple goes unanswered: the candidate a newer ordinary probe displaces
 from the slot (unless that probe came from a responder's tuple, whose
 promotion frees a place), or the new probe itself when a nominated or
 preferred-address migration holds the slot.
+
+Update (2026-12-06): a NEW_CONNECTION_ID whose RetirePriorTo leaves only
+reserved peer CIDs (legal, though it takes a peer repeating a known sequence
+with a raised RetirePriorTo) no longer fails to route the RETIREs it requires.
+A reserved CID never sent becomes the established CID, its holder losing it as
+on a revocation: nothing links it to another address yet. If every remaining
+one was already sent to another address, using one would link that address to
+the established tuple (section 9.5), so the connection closes with
+NO_VIABLE_PATH and a reason naming the cause. Sending the RETIREs on a
+holder's own tuple instead would keep it open; no known peer triggers this, so
+that is left undone. Evidence: `TestRetirePriorToLeavingOnlyReservedIDs`,
+`TestRetirePriorToLeavingOnlySentIDsBaseConn`,
+`TestMigrationReservedCIDBecomesCurrentOnlyUnsent`.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 

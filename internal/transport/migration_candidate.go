@@ -29,6 +29,7 @@ type migrationCandidate struct {
 	reuseSequence      uint64 // The established peer CID a reused DCID authorized on the tuple.
 	hasReuseSequence   bool
 	pacingAt           time.Time
+	respondedAt        time.Time // When a PATH_RESPONSE last went out on the tuple.
 	tuple              pathTuple
 	budget             Amplification
 	validation         pathValidation

@@ -1,0 +1,175 @@
+package transport
+
+import (
+	"errors"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// TestRetirePriorToLeavingOnlyReservedIDs: a NEW_CONNECTION_ID repeating a
+// reserved sequence with a raised RetirePriorTo leaves only reserved IDs. One
+// never sent takes over the established tuple; if every one was sent to
+// another address, the connection closes as having no viable path instead of
+// failing to route the RETIREs.
+func TestRetirePriorToLeavingOnlyReservedIDs(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unsent", true: "sent"}[sent], func(t *testing.T) {
+			c, s := probePair(t, wire.Version1)
+			now := time.Unix(101, 0)
+			app := s.multipath.paths[0].application
+			var err error
+			if app.migration, err = newMigrationSelection(*app.network); err != nil {
+				t.Fatal(err)
+			}
+			peers := s.multipath.path(0).peer
+			var top uint64
+			for seq := range peers.active {
+				top = max(top, seq)
+			}
+			var holder *migrationCandidate
+			for i := 0; ; i++ {
+				r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), uint16(500+i))}, true, true, 1200, now, time.Second)
+				if err != nil || r == nil {
+					t.Fatal("responder", err)
+				}
+				seq, ok := peers.reserveMigrationID(r)
+				if !ok {
+					app.migration.responders = app.migration.responders[:len(app.migration.responders)-1]
+					break
+				}
+				r.peerSequence, r.hasPeerSequence = seq, true
+				if sent && !peers.sentMigrationID(r, seq) {
+					t.Fatal("setup: mark sent")
+				}
+				if seq == top {
+					holder = r
+				}
+			}
+			if holder == nil {
+				t.Fatal("setup: top sequence not reserved", top)
+			}
+			id := peers.active[top]
+			raw := makePeerPacket(t, c, applicationSpace, 7000, wire.NewConnectionIDFrame{Sequence: top, RetirePriorTo: top, ConnectionID: id.cid, StatelessResetToken: id.token})
+			err = s.handleBoundMultipathPacket(raw, probeServer, probeClient, now)
+			if sent {
+				var te *TransportError
+				if !errors.As(err, &te) || te.Code != 0x10 || te.Reason != "no connection ID left for the established path" {
+					t.Fatal("want NO_VIABLE_PATH for no CID left, got", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("closed with an unsent reservation left", err)
+			}
+			if peers.current != top || peers.active[top].reservation != nil {
+				t.Fatal("unsent reservation not taken for the established tuple", peers.current, top)
+			}
+			if !peers.migrationRevoked(holder) {
+				t.Fatal("holder kept a reservation it lost")
+			}
+			if string(s.peerCID) != string(id.cid) {
+				t.Fatal("established tuple not sending on the reclaimed CID")
+			}
+		})
+	}
+}
+
+// TestEvictionWaitsForLastResponse: under CID pressure, a responder that just
+// answered keeps its CID for a round trip, so the RETIRE freeing it can't
+// overtake that response on another socket; the waiting candidate is woken
+// when it may evict.
+func TestEvictionWaitsForLastResponse(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	m := app.migration
+	peers := s.multipath.path(0).peer
+	holder, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, true, 3600, now, time.Second)
+	if err != nil || holder == nil {
+		t.Fatal(err)
+	}
+	if err := holder.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	for other, id := range peers.active {
+		if other != peers.current && other != 1 {
+			id.used = true
+			peers.setActive(other, id)
+		}
+	}
+	if raw, _, err := s.nextMigrationProbe(0, now); err != nil || raw == nil || holder.responsePending != nil || holder.respondedAt != now {
+		t.Fatal("setup: holder didn't answer", raw != nil, err)
+	}
+	owing, err := m.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 501)}, true, true, 3600, now, time.Second)
+	if err != nil || owing == nil {
+		t.Fatal(err)
+	}
+	if err := owing.queueResponse(wire.PathResponseFrame{Data: [8]byte{2}}); err != nil {
+		t.Fatal(err)
+	}
+	rtt := app.sent.RTT.Smoothed
+	if rtt <= 0 {
+		t.Fatal("setup: no smoothed RTT")
+	}
+	soon := now.Add(rtt / 2)
+	if raw, _, err := s.nextMigrationProbe(0, soon); err != nil || raw != nil {
+		t.Fatal("sent without a free CID", raw != nil, err)
+	}
+	if !app.ownsProbeResponder(holder) {
+		t.Fatal("evicted a responder whose response may still be in flight")
+	}
+	if want := now.Add(rtt); !owing.pacingAt.Equal(want) {
+		t.Fatal("waiting candidate not woken when it may evict", owing.pacingAt, want)
+	}
+	if deadline := s.multipathPathsDeadline(); deadline.IsZero() || deadline.After(now.Add(rtt)) {
+		t.Fatal("connection timer misses the eviction", deadline)
+	}
+	if _, _, err := s.nextMigrationProbe(0, now.Add(rtt)); err != nil {
+		t.Fatal(err)
+	}
+	if app.ownsProbeResponder(holder) {
+		t.Fatal("responder kept past a round trip under CID pressure")
+	}
+}
+
+// TestRetirePriorToLeavingOnlySentIDsBaseConn: the same on a connection that
+// never activated the path layer.
+func TestRetirePriorToLeavingOnlySentIDsBaseConn(t *testing.T) {
+	params := streamParameters()
+	params.ActiveConnectionIDLimit = 8
+	c, s := testPair(t, wire.Version1, params)
+	drivePair(t, c, s, false, false)
+	if s.multipath != nil {
+		t.Skip("path layer active by default")
+	}
+	var top uint64
+	for seq := range s.peerIDs.active {
+		top = max(top, seq)
+	}
+	if top == 0 {
+		t.Fatal("setup: no spare peer CIDs")
+	}
+	for seq := range s.peerIDs.active {
+		if seq == s.peerIDs.current {
+			continue
+		}
+		holder := &migrationCandidate{}
+		id := s.peerIDs.active[seq]
+		id.reservation, id.used = holder, true
+		s.peerIDs.setActive(seq, id)
+	}
+	id := s.peerIDs.active[top]
+	raw := makePeerPacket(t, c, applicationSpace, 7000, wire.NewConnectionIDFrame{Sequence: top, RetirePriorTo: top, ConnectionID: id.cid, StatelessResetToken: id.token})
+	err := s.HandleDatagram(raw, time.Unix(101, 0))
+	var te *TransportError
+	if !errors.As(err, &te) || te.Code != 0x10 {
+		t.Fatal("want NO_VIABLE_PATH for no CID left, got", err)
+	}
+}

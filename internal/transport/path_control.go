@@ -8,6 +8,13 @@ import (
 
 var errNoPathForControl = errors.New("quic: no path for control response")
 
+// noCIDLeftError closes a connection whose peer retired every connection ID
+// usable on the established tuple: the rest were sent to other addresses, and
+// reusing one there would link them (RFC 9000, section 9.5).
+func noCIDLeftError(frameType uint64) error {
+	return &TransportError{Code: 0x10, FrameType: frameType, Reason: "no connection ID left for the established path"}
+}
+
 // queuePathControl selects a prepared sending context. Final path validation,
 // amplification, congestion and pacing checks belong to the outgoing scheduler.
 func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
