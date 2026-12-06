@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -94,11 +95,14 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 						if serving(ctx, server, done) {
 							break
 						}
-						if ctx.Err() != nil {
+						select {
+						case <-done:
+						default:
 							server.Close()
-							t.Fatal("server never served", ctx.Err())
+							<-done
+							t.Fatal("server never served:", ctx.Err(), serveErr)
 						}
-						if attempt == 5 || !errors.Is(serveErr, syscall.EADDRINUSE) {
+						if attempt == 5 || !bindFailed(serveErr) {
 							t.Fatalf("serve on %s: %v", address, serveErr)
 						}
 					}
@@ -186,6 +190,13 @@ func TestHTTP3ListenAndServeIndependent(t *testing.T) {
 	}
 }
 
+// bindFailed reports whether err is a listener's failure to bind its
+// address, such as one another socket holds.
+func bindFailed(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "listen"
+}
+
 // serving waits until server, whose ListenAndServe closes done when it
 // returns, serves its listener, and reports whether it does before ctx
 // expires.
@@ -203,7 +214,7 @@ func serving(ctx context.Context, server *ownh3.Server, done <-chan struct{}) bo
 }
 
 // A server whose address another socket took fails its bind, which
-// serving reports, with an error that the startup retry recognises; one
+// serving reports, with an error that bindFailed recognises; one
 // on a free address serves.
 func TestServingReportsTakenAddress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -218,8 +229,20 @@ func TestServingReportsTakenAddress(t *testing.T) {
 	done := make(chan struct{})
 	var serveErr error
 	go func() { defer close(done); serveErr = server.ListenAndServe() }()
-	if serving(ctx, server, done) || !errors.Is(serveErr, syscall.EADDRINUSE) {
-		t.Fatal("serving on a taken address", serveErr)
+	if serving(ctx, server, done) {
+		server.Close()
+		<-done
+		t.Fatal("serving on a taken address")
+	}
+	select {
+	case <-done:
+	default:
+		server.Close()
+		<-done
+		t.Fatal("never failed on a taken address:", ctx.Err())
+	}
+	if !bindFailed(serveErr) || !errors.Is(serveErr, syscall.EADDRINUSE) && runtime.GOOS != "windows" {
+		t.Fatal("serving on a taken address:", serveErr)
 	}
 	free := &ownh3.Server{Addr: "127.0.0.1:0", TLSConfig: st}
 	done = make(chan struct{})

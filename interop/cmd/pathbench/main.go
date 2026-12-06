@@ -55,6 +55,9 @@ import (
 
 const alpn = "pathbench"
 
+// idleTimeout is every endpoint's MaxIdleTimeout.
+const idleTimeout = 30 * time.Second
+
 // senders are the server's senders, in port order from the base port.
 var senders = []string{"photon-bbr", "photon-newreno", "quic-go", "hysteria-bbr"}
 
@@ -138,7 +141,7 @@ func serve(ctx context.Context, addr string, port int, cert tls.Certificate, out
 	for i, name := range senders {
 		listenAddr := net.JoinHostPort(addr, strconv.Itoa(port+i))
 		if name == "hysteria-bbr" {
-			l, err := hquic.ListenAddr(listenAddr, tlsConfig, &hquic.Config{MaxIdleTimeout: 30 * time.Second})
+			l, err := hquic.ListenAddr(listenAddr, tlsConfig, &hquic.Config{MaxIdleTimeout: idleTimeout})
 			if err != nil {
 				stop()
 				return nil, nil, err
@@ -149,7 +152,7 @@ func serve(ctx context.Context, addr string, port int, cert tls.Certificate, out
 			continue
 		}
 		if name == "quic-go" {
-			l, err := upstream.ListenAddr(listenAddr, tlsConfig, &upstream.Config{MaxIdleTimeout: 30 * time.Second})
+			l, err := upstream.ListenAddr(listenAddr, tlsConfig, &upstream.Config{MaxIdleTimeout: idleTimeout})
 			if err != nil {
 				stop()
 				return nil, nil, err
@@ -163,7 +166,7 @@ func serve(ctx context.Context, addr string, port int, cert tls.Certificate, out
 		if name == "photon-newreno" {
 			congestion = quic.CongestionControlNewReno
 		}
-		l, err := quic.ListenAddr(listenAddr, tlsConfig, &quic.Config{MaxIdleTimeout: 30 * time.Second, CongestionControl: congestion})
+		l, err := quic.ListenAddr(listenAddr, tlsConfig, &quic.Config{MaxIdleTimeout: idleTimeout, CongestionControl: congestion})
 		if err != nil {
 			stop()
 			return nil, nil, err
@@ -446,7 +449,7 @@ func runClient(ctx context.Context, cfg clientConfig) (runResult, error) {
 		return runResult{}, fmt.Errorf("the last flow starts at %v, not before the measurement window at %v", last, cfg.from)
 	}
 	tlsConfig := &tls.Config{ServerName: "pathbench", RootCAs: cfg.roots, NextProtos: []string{alpn}}
-	quicConfig := &upstream.Config{MaxIdleTimeout: 30 * time.Second, HandshakeIdleTimeout: cfg.handshakeTimeout, InitialStreamReceiveWindow: streamWindow, MaxStreamReceiveWindow: streamWindow, InitialConnectionReceiveWindow: connectionWindow, MaxConnectionReceiveWindow: connectionWindow}
+	quicConfig := &upstream.Config{MaxIdleTimeout: idleTimeout, HandshakeIdleTimeout: cfg.handshakeTimeout, InitialStreamReceiveWindow: streamWindow, MaxStreamReceiveWindow: streamWindow, InitialConnectionReceiveWindow: connectionWindow, MaxConnectionReceiveWindow: connectionWindow}
 	ctx, cancel := context.WithCancel(ctx)
 	type flow struct {
 		received atomic.Uint64

@@ -105,8 +105,8 @@ func TestPathbenchLocalhost(t *testing.T) {
 	}
 	// Each connection logs its statistics once it closes: at the client's
 	// CONNECTION_CLOSE, or, if a loaded machine's socket buffer drops it,
-	// at the server's 30-second idle timeout.
-	deadline := time.Now().Add(35 * time.Second)
+	// at the server's idle timeout.
+	deadline := time.Now().Add(idleTimeout + 5*time.Second)
 	for strings.Count(out.String(), "\n") < len(mix) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
