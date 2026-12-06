@@ -43,6 +43,14 @@ All direct reference DialAddr calls now use a shared fixture helper that chooses
 udp4/udp6 from the resolved destination, preserves ServerName inference and
 uses the unchanged upstream Dial protocol implementation. This also changes the
 stream-echo benchmark's client socket setup; historical measurements predate it.
+The pathbench command's client, outside the fixtures, kept calling DialAddr
+until 2026-12-07. Under six parallel interop suites its localhost flows
+sometimes received nothing for seconds (TestPathbenchLocalhost, "no data
+received before the measurement window opened"); this collision was inferred
+as the cause, not traced. It now dials on a udp4/udp6 socket chosen from the
+destination, bound to the destination's IP when that is loopback. Afterwards
+the same load failed that test in 2 of 78 runs, against 3 of 30 and 3 of 36
+before.
 A passing suite cannot classify every historical timeout or rule out unrelated
 future failures.
 
