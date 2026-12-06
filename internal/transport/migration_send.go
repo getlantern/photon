@@ -103,6 +103,16 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		frame = *candidate.responsePending
 	}
 	peerSequence := state.peer.current
+	if !candidate.freshCID {
+		if !candidate.hasReuseSequence {
+			candidate.reuseSequence, candidate.hasReuseSequence = peerSequence, true
+		} else if candidate.respondOnly && candidate.reuseSequence != peerSequence {
+			// The established CID changed since the peer reused a DCID on
+			// this tuple, and the new one went to another address (RFC 9000,
+			// section 9.5): answer on a CID of the tuple's own.
+			candidate.freshCID = true
+		}
+	}
 	if candidate.freshCID {
 		if candidate.hasPeerSequence {
 			if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {

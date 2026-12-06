@@ -169,10 +169,14 @@ the response on another socket, and the peer then dropped the response. A
 fresh challenge keeps a responder three more PTOs; a later switch to its tuple
 hands its CID to the new candidate. Held CIDs yield under pressure: a
 candidate that can't reserve one evicts the oldest responder that owes
-nothing, so a peer supplying few CIDs (quic-go, in
+nothing and still holds one, so a peer supplying few CIDs (quic-go, in
 `TestUpstreamAbandonedProbeIndependentServer`) isn't starved, at the cost of
 that race, and takes an evicted CID that was never sent in the same pass. A
-responder whose CID the peer revokes answers on a replacement. Evidence:
+responder whose CID the peer revokes answers on a replacement. One admitted on a
+reused DCID answers on the established peer CID that was current then; once a
+commit moves that CID to another address, it answers on a CID of its own
+(section 9.5). Evidence: `TestReusedDCIDResponderLeavesNewCurrentCID`,
+`TestReusedDCIDResponderAuthorizedAtAdmission`,
 `TestIdleResponderYieldsCID`, `TestEvictionFreesUnsentCIDAtOnce`,
 `TestEvictionSkipsRevokedResponder`,
 `TestRevokedResponderAnswersOnReplacement`, `TestServerAnswersEveryProbedTuple`

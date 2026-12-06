@@ -538,6 +538,133 @@ func TestRevokedResponderAnswersOnReplacement(t *testing.T) {
 	}
 }
 
+// TestReusedDCIDResponderLeavesNewCurrentCID: a responder admitted on a
+// reused DCID answers on the established peer CID, but once a commit moves
+// that CID to another address it answers on one of the tuple's own instead
+// (RFC 9000, section 9.5).
+func TestReusedDCIDResponderLeavesNewCurrentCID(t *testing.T) {
+	_, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	var err error
+	if app.migration, err = newMigrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	peers := s.multipath.path(0).peer
+	r, err := app.migration.responder(pathTuple{probeServer, netip.AddrPortFrom(probeClient.Addr(), 500)}, true, false, 3600, now, time.Second)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	old := peers.current
+	r.reuseSequence, r.hasReuseSequence = old, true
+	queue := func(b byte) {
+		if err := r.queueResponse(wire.PathResponseFrame{Data: [8]byte{b}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dcid := func(raw []byte, seq uint64) bool {
+		cid := peers.active[seq].cid
+		return len(raw) > len(cid) && string(raw[1:1+len(cid)]) == string(cid)
+	}
+	queue(1)
+	raw, _, err := s.nextMigrationProbe(0, now)
+	if err != nil || raw == nil || !dcid(raw, old) || r.freshCID {
+		t.Fatal("reused-DCID responder didn't answer on the established CID", raw != nil, err)
+	}
+	// A commit elsewhere moves the established CID to another address.
+	moved := false
+	for seq, id := range peers.active {
+		if seq != old && id.reservation == nil && len(id.cid) != 0 {
+			id.used = true
+			peers.setActive(seq, id)
+			peers.current, moved = seq, true
+			break
+		}
+	}
+	if !moved {
+		t.Fatal("no CID to commit")
+	}
+	queue(2)
+	now = now.Add(time.Millisecond)
+	raw, _, err = s.nextMigrationProbe(0, now)
+	if err != nil || raw == nil {
+		t.Fatal("responder didn't answer", err)
+	}
+	if dcid(raw, peers.current) || !r.freshCID || !r.hasPeerSequence || r.peerSequence == peers.current || r.peerSequence == old {
+		t.Fatal("responder sent the newly committed CID to its own address", r.freshCID, r.peerSequence, peers.current)
+	}
+}
+
+// TestReusedDCIDResponderAuthorizedAtAdmission: the established CID a reused
+// DCID authorizes is the one current when the challenge arrived, so a commit
+// before the responder's first send still moves it to a CID of its own.
+func TestReusedDCIDResponderAuthorizedAtAdmission(t *testing.T) {
+	for _, nominated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "displaced", true: "beside-nomination"}[nominated], func(t *testing.T) {
+			testReusedDCIDResponderAuthorizedAtAdmission(t, nominated)
+		})
+	}
+}
+
+func testReusedDCIDResponderAuthorizedAtAdmission(t *testing.T, nominated bool) {
+	c, s := probePair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	app := s.multipath.paths[0].application
+	answered := netip.AddrPortFrom(probeClient.Addr(), 500)
+	slot := netip.AddrPortFrom(probeClient.Addr(), 600)
+	pn := uint64(5000)
+	send := func(from netip.AddrPort, frames ...wire.Frame) {
+		t.Helper()
+		pn++
+		raw := makePeerPacket(t, c, applicationSpace, pn, frames...)
+		if err := s.handleBoundMultipathPacket(raw, probeServer, from, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if nominated {
+		// The slot is held by a nomination, so the probe gets a new responder.
+		send(slot, wire.PathChallengeFrame{Data: [8]byte{2}}, wire.PingFrame{})
+		send(answered, wire.PathChallengeFrame{Data: [8]byte{1}})
+	} else {
+		// The probe takes the slot and is displaced into a responder.
+		send(answered, wire.PathChallengeFrame{Data: [8]byte{1}})
+		send(slot, wire.PathChallengeFrame{Data: [8]byte{2}})
+	}
+	if len(app.migration.responders) != 1 {
+		t.Fatal("setup: no responder beside the slot")
+	}
+	r := app.migration.responders[0]
+	if r.freshCID || r.responsePending == nil {
+		t.Fatal("setup: responder not on a reused DCID or owing nothing")
+	}
+	peers := s.multipath.path(0).peer
+	moved := false
+	for seq, id := range peers.active {
+		if seq != peers.current && id.reservation == nil && len(id.cid) != 0 {
+			id.used = true
+			peers.setActive(seq, id)
+			peers.current, moved = seq, true
+			break
+		}
+	}
+	if !moved {
+		t.Fatal("no CID to commit")
+	}
+	current := peers.active[peers.current].cid
+	for i := 0; i < 4 && r.responsePending != nil; i++ {
+		raw, tuple, err := s.nextMigrationProbe(0, now)
+		if err != nil || raw == nil {
+			t.Fatal("no probe sent", err)
+		}
+		if tuple.remote == answered && string(raw[1:1+len(current)]) == string(current) {
+			t.Fatal("responder sent the newly committed CID to its own address")
+		}
+	}
+	if r.responsePending != nil || !r.freshCID {
+		t.Fatal("responder didn't answer on a CID of its own", r.responsePending != nil, r.freshCID)
+	}
+}
+
 // TestEvictionSkipsRevokedResponder: an idle responder whose CID the peer
 // revoked holds none, so eviction passes it over for one that does.
 func TestEvictionSkipsRevokedResponder(t *testing.T) {

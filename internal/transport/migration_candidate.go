@@ -26,6 +26,8 @@ type migrationCandidate struct {
 	freshCID           bool
 	peerSequence       uint64
 	hasPeerSequence    bool
+	reuseSequence      uint64 // The established peer CID a reused DCID authorized on the tuple.
+	hasReuseSequence   bool
 	pacingAt           time.Time
 	tuple              pathTuple
 	budget             Amplification

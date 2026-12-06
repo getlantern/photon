@@ -109,6 +109,9 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	// Promote first: it can free a responder for the displaced candidate.
 	if candidate != nil && candidate != previous {
 		candidate.freshCID = freshCID
+		if !freshCID {
+			candidate.reuseSequence, candidate.hasReuseSequence = c.multipath.path(packet.pathID).peer.current, true
+		}
 		c.promoteResponder(packet.pathID, app, candidate)
 	}
 	if previous != nil && app.migration.candidate != previous {
