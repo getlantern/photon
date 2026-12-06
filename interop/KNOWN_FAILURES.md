@@ -618,3 +618,29 @@ policy repetitions and three full selected-group repetitions subsequently passed
 Stage and remaining-deadline logs now accompany failures; timeouts and assertions
 are unchanged. The case remains enabled. Further diagnosis requires reproducing
 with packet/handshake evidence, not treating these reruns as a proven fix.
+
+## Intermittent INVALID_TOKEN from our own listener (2026-12-06)
+
+Under six parallel copies of the interop suite (without `-race`, 14-core M4,
+load average about 10), `TestCarefulResumeSavesAndResumes/concrete/photon`
+failed after 0.33 s with `INVALID_TOKEN (remote)`: the photon client's dial
+through the WAN relay, in `resumeDownloadWith` (careful_resume_test.go:80), was
+closed by the photon listener it dialed. Both endpoints are ours.
+
+The only producer of that close is admission's stateless rejection of an
+authenticated Retry token (`internal/transport/admission.go:78`). A token
+authenticates only under the listener's random per-listener key
+(`listener.go:299`) and for the same address, version and Retry CID. Once
+authenticated, it is rejected only if its issue time is later than now, it
+is at least the one-minute lifetime old, or its original CID equals the Retry
+CID (`internal/token/retry.go:107`). `Issue` refuses the last. Issue and
+validation both take `time.Now()` in the socket loop
+(`internal/transport/udp_server.go:970`), and the system log showed no clock
+step around the failure. No explanation has been established; a photon
+admission or client Retry fault is not ruled out.
+
+It occurred once in about 125 loaded runs. A further 48 loaded runs with a
+log line in the rejection branch of `RetryTokens.Validate` (recording which
+condition failed, the issue time, the current time, both CIDs and the
+address) did not reproduce it. That instrumentation is the next step if it
+recurs; the test is unchanged and stays enabled.
