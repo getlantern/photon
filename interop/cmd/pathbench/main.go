@@ -438,6 +438,33 @@ func senderPort(name string) int {
 	return -1
 }
 
+// dial is upstream's DialAddr on a socket of the destination's own address
+// family. DialAddr's socket, on IPv4zero, is an IPv6 wildcard on Darwin,
+// which can share its port with another process's IPv4 socket; that socket
+// then receives the replies, and the handshake stalls (see
+// docs/diagnostics). The caller closes the socket once the connection is
+// done.
+func dial(ctx context.Context, addr string, tlsConfig *tls.Config, config *upstream.Config) (*upstream.Conn, *net.UDPConn, error) {
+	remote, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	network := "udp6"
+	if remote.IP.To4() != nil {
+		network = "udp4"
+	}
+	socket, err := net.ListenUDP(network, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := upstream.Dial(ctx, socket, remote, tlsConfig, config)
+	if err != nil {
+		socket.Close()
+		return nil, nil, err
+	}
+	return c, socket, nil
+}
+
 func runClient(ctx context.Context, cfg clientConfig) (runResult, error) {
 	if cfg.stagger < 0 || cfg.from < 0 {
 		return runResult{}, errors.New("stagger and measurement start must not be negative")
@@ -489,12 +516,13 @@ func runClient(ctx context.Context, cfg clientConfig) (runResult, error) {
 			}
 			addr := net.JoinHostPort(cfg.server, strconv.Itoa(cfg.port+senderPort(sender)))
 			dialCtx, stop := context.WithTimeout(ctx, cfg.handshakeTimeout)
-			c, err := upstream.DialAddr(dialCtx, addr, tlsConfig, quicConfig)
+			c, socket, err := dial(dialCtx, addr, tlsConfig, quicConfig)
 			stop()
 			if err != nil {
 				fail(fmt.Errorf("dial %s: %w", addr, err))
 				return
 			}
+			defer socket.Close()
 			f.conn.Store(c)
 			defer c.CloseWithError(0, "")
 			s, err := c.OpenStreamSync(ctx)
