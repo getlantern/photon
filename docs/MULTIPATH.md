@@ -70,15 +70,18 @@ Data is bound to a path only when a packet is built:
   (`growReceiveWindows`): the window must cover what is in flight there.
 - **Tail reinjection:** once no path has anything else to send, a faster
   path with room resends STREAM data a slower one still has in flight
-  (`nextReinjectedData`), oldest first, each packet once, skipping data
+  (`nextReinjectedData`), oldest first, each packet once per faster path,
+  skipping data
   declared lost (already queued again) and data whose original would
   arrive before the copy (sent time plus half the slower path's smoothed
   RTT, against now plus half the faster one's). Whichever copy is
   acknowledged first completes the data; the first loss of either queues
   nothing, the other being in flight, and the second queues it again. A
   path abandoned with a copy loses it: what it moves to a survivor is
-  queued afresh. Limits: data is reinjected at most once, from a path with
-  an RTT sample; a packet larger than the faster path's payload limit (a
+  queued afresh. Limits: data has at most two copies in flight (one already
+  reinjected isn't reinjected again while both are; once one is lost, an
+  even faster path may reinject the survivor), from a path with an RTT
+  sample; a packet larger than the faster path's payload limit (a
   larger confirmed MTU on the slower path) isn't split, so isn't
   reinjected; a packet judged about to arrive isn't reconsidered if the
   slower path's RTT later rises. "Nothing else to send" is also the end of
