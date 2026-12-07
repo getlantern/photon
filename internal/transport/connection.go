@@ -215,7 +215,7 @@ type sendItem struct {
 	// in flight on a slower one (nextReinjectedData): the first loss of
 	// either copy queues nothing, the other being still in flight.
 	reinjected bool
-	bytes         int
+	bytes      int
 }
 type numberSpace struct {
 	authenticatedExpected uint64 // decoding reference, separate from ACK admission
