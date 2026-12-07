@@ -104,12 +104,14 @@ the first probe. The [multipath draft §5.8](https://datatracker.ietf.org/doc/dr
 notes that paths on the same addresses can differ, so nothing larger is sent
 until the probe is acknowledged on this path, and three losses narrow the
 search below it as for any size. A black-hole fallback or a write the kernel
-rejects with EMSGSIZE drops the pair's size. Tests:
+rejects with EMSGSIZE drops the pair's size; a rejected search probe drops it
+only if it is at least the probe's size. Tests:
 `TestPathMTURebindingReusesAddressPairSize` (v1/v2: a port-only rebinding is
 back at 1425 after one probe; a new remote address climbs from 1200),
 `TestPathMTUNewPathReusesAddressPairSize`, `TestMTULocalMigrationExchange`,
 and the black-hole (by ACK and by the loss timer,
-`TestPathMTUTimerBlackholeForgetsAddressPair`), EMSGSIZE and batch-rejection
+`TestPathMTUTimerBlackholeForgetsAddressPair`), EMSGSIZE (including
+`TestMTUProbeWriteRejectionForgetsAddressPair`) and batch-rejection
 tests, which check the size is dropped. A hint is tried once: when its
 attempts end, however they end, it is cleared, so a later upward recheck
 bisects instead of retrying it.

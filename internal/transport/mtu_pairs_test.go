@@ -1,7 +1,9 @@
 package transport
 
 import (
+	"fmt"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 
@@ -255,5 +257,36 @@ func TestPathMTUTimerBlackholeForgetsAddressPair(t *testing.T) {
 	}
 	if len(c.multipath.mtuPairs) != 0 {
 		t.Fatal("the black-holed size stayed recorded for the address pair")
+	}
+}
+
+// A search probe the kernel rejects proves that size doesn't fit on these
+// addresses, so a remembered size at least as large is dropped; a smaller one
+// says nothing about it and stays.
+func TestMTUProbeWriteRejectionForgetsAddressPair(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded int
+		kept     bool
+	}{{"equal", 1350, false}, {"above", 1425, false}, {"below", 1300, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, c := mtuWriteEndpoint(t, wire.Version1)
+			defer e.Close()
+			app := c.multipath.paths[1].application
+			pair, _ := mtuPairOf(app)
+			c.multipath.mtuPairs = []mtuPairSize{{pair, tc.recorded}}
+			now := time.Unix(101, 0)
+			out, err := e.NextDatagram(now)
+			if err != nil || out == nil || out.mtu == nil || len(out.Data) != 1350 {
+				t.Fatalf("probe output: %+v %v", out, err)
+			}
+			e.HandleWriteError(out, fmt.Errorf("write: %w", syscall.EMSGSIZE), now)
+			if app.mtu.upper != 1349 {
+				t.Fatal("EMSGSIZE did not narrow the search")
+			}
+			if kept := len(c.multipath.mtuPairs) == 1; kept != tc.kept {
+				t.Fatalf("pair kept = %v, want %v", kept, tc.kept)
+			}
+		})
 	}
 }

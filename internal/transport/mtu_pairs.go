@@ -57,6 +57,23 @@ func (p *pathCIDs) forgetMTU(app *pathApplication) {
 	}
 }
 
+// forgetMTUFrom drops the size recorded for app's addresses if it is size or
+// more, after the kernel rejected a search probe of that size.
+func (p *pathCIDs) forgetMTUFrom(app *pathApplication, size int) {
+	pair, ok := mtuPairOf(app)
+	if p == nil || !ok {
+		return
+	}
+	for i := range p.mtuPairs {
+		if p.mtuPairs[i].pair == pair {
+			if p.mtuPairs[i].size >= size {
+				p.mtuPairs = append(p.mtuPairs[:i], p.mtuPairs[i+1:]...)
+			}
+			return
+		}
+	}
+}
+
 // seedMTU makes the size recorded for app's addresses its search's first
 // probe. It is only a probe: a path on the same addresses can take another
 // route, so nothing is sent at that size until it is acknowledged here.
