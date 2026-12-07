@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -938,12 +937,15 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 // is the peer's, which no route maps, so each destination gets the message
 // and validates and rate-limits it as its own reader's.
 func (s *UDPServer) forwardPacketTooBig(p receivedUDP) {
-	var sent []*packetHandoff
+	var sent map[*packetHandoff]bool
 	for route := range s.endpoint.router.forwardRegistrations {
-		if route.revoked.Load() || route.local != p.local || slices.Contains(sent, route.target) {
+		if route.revoked.Load() || route.local != p.local || sent[route.target] {
 			continue
 		}
-		sent = append(sent, route.target)
+		if sent == nil {
+			sent = make(map[*packetHandoff]bool)
+		}
+		sent[route.target] = true
 		notice := *p.tooBig
 		route.target.offer(receivedUDP{local: p.local, tooBig: &notice, forwarded: true})
 	}

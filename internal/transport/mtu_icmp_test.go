@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 
@@ -238,5 +240,43 @@ func TestPacketTooBigReachesHandoffDestinations(t *testing.T) {
 	s.handleReceivedTouching(context.Background(), p, func(*Conn) {}, &wakeAll)
 	if len(destination.packets) != 0 {
 		t.Fatal("a forwarded message was forwarded again")
+	}
+}
+
+// A probe written through another owner's socket completes later. A Packet
+// Too Big that withdraws its attempt in between leaves the write's EMSGSIZE
+// withdrawing the probe, not removing the connection.
+func TestPacketTooBigBeforeForeignProbeCompletes(t *testing.T) {
+	for _, v := range []wire.Version{wire.Version1, wire.Version2} {
+		e, c, _, out := ownedOutboundFixture(t, v, "probe")
+		if out.mtu == nil || out.mtu.confirm || len(out.Data) != 1350 {
+			t.Fatalf("not a discovery probe: %+v", out.mtu)
+		}
+		r, _ := NewRouter(8, 4)
+		w := newPacketWriter(r)
+		defer w.close()
+		ticket, err := w.reserve(&handoffRoute{router: r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := beginForeignWrite(ticket, out, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*out = Outbound{}
+		now := time.Unix(102, 0)
+		if e.handlePacketTooBig(tooBigLocal, tooBigNotice(tooBigPeer, 1300, tooBigQuote(t, c, 1)), now) != c {
+			t.Fatal("message not applied")
+		}
+		(<-w.writes).complete(0, syscall.EMSGSIZE)
+		retained, result, ok := p.poll()
+		if !ok || !errors.Is(result.err, syscall.EMSGSIZE) {
+			t.Fatal(result, ok)
+		}
+		e.HandleWriteError(retained, result.err, now)
+		a := c.multipath.paths[1].application
+		if c.closed || a.sent.BytesInFlight != 0 || a.mtu.upper != 1300 {
+			t.Fatalf("closed %v, in flight %d, upper %d", c.closed, a.sent.BytesInFlight, a.mtu.upper)
+		}
 	}
 }
