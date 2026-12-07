@@ -71,8 +71,7 @@ Data is bound to a path only when a packet is built:
 - **Tail reinjection:** once no path has anything else to send, a faster
   path with room resends STREAM data a slower one still has in flight
   (`nextReinjectedData`), oldest first, each packet once per faster path,
-  skipping data
-  declared lost (already queued again) and data whose original would
+  skipping data declared lost (already queued again) and data whose original would
   arrive before the copy (sent time plus half the slower path's smoothed
   RTT, against now plus half the faster one's). Whichever copy is
   acknowledged first completes the data; the first loss of either queues
@@ -94,6 +93,18 @@ against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
 
 | Case | Default windows: before | after | 32/16 MiB windows: before | after |
 |---|---:|---:|---:|---:|
+| fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
+| fast+slow | 6.04 | 6.69 | 6.84 | 6.70 |
+| slow+fast (handshake on slow) | 4.91 | 6.15 | 6.77 | 6.64 |
+| fast+bad | 2.07 | 4.41 | 3.49 | 4.73 |
+| fast+lossy | 3.82 | 6.38 | 6.78 | 6.60 |
+| twin+twin (2 × 2.5 MB/s, 20 ms) | 4.81 | 4.79 | 4.81 | 4.78 |
+
+Tail reinjection, 2026-12-07, against `main` 96876d5 (medians of 3
+interleaved runs, MB/s):
+
+| Case | Default windows: before | after | 32/16 MiB windows: before | after |
+|---|---:|---:|---:|---:|
 | fast alone | 4.78 | 4.78 | 4.78 | 4.78 |
 | fast+slow | 6.60 | 6.70 | 6.70 | 6.73 |
 | slow+fast | 6.20 | 6.38 | 6.67 | 6.73 |
@@ -102,8 +113,8 @@ against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
 | twin+twin | 4.79 | 4.80 | 4.80 | 4.80 |
 
 fast+bad gains 7% and 4%, and default-window fast+lossy and slow+fast about
-3%; the rest is within run-to-run noise. With large windows fast+bad now finishes ahead of the fast path alone; with
-the default ones it stays 2% behind, probably because the bad path's late
+3%; the rest is within run-to-run noise. With large windows fast+bad now
+finishes ahead of the fast path alone; with the default ones it stays 2% behind, probably because the bad path's late
 data holds the receive window shut while new data waits (not traced). A first version without the
 arrival test and the first-loss rule cost fast+slow 2% with default windows,
 resending data that would have arrived anyway.
