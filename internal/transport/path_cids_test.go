@@ -225,6 +225,33 @@ func TestPathCIDRotationOutlivesHistory(t *testing.T) {
 	if len(p.peerHistory) > maxPeerCIDHistory || len(p.peerByCID) != len(p.peerHistory) {
 		t.Fatal("history bound", len(p.peerHistory))
 	}
+	// A late copy of an evicted binding's frame is answered with a
+	// retirement and never brings its CID back.
+	replays := []struct {
+		frame  wire.Frame
+		path   uint64
+		evicts pathCIDBinding
+	}{
+		{wire.NewConnectionIDFrame{Sequence: 1, RetirePriorTo: 1, ConnectionID: []byte("zero1"), StatelessResetToken: [16]byte{1}}, 0, pathCIDBinding{0, 1}},
+		{pathNew(1, 0, 0, "one1"), 1, pathCIDBinding{1, 0}},
+	}
+	for _, r := range replays {
+		if _, ok := p.peerHistory[r.evicts]; ok {
+			t.Fatal("binding not evicted", r.evicts)
+		}
+		s := p.paths[r.path]
+		current, active := s.peer.current, len(s.peer.active)
+		retired, err := p.receiveNew(r.frame)
+		if err != nil {
+			t.Fatal("replay rejected", r.evicts, err)
+		}
+		if len(retired) != 1 || retired[0] != (wire.PathRetireConnectionIDFrame{PathID: r.path, Sequence: r.evicts.sequence}) {
+			t.Fatal("replay not retired", r.evicts, retired)
+		}
+		if _, ok := s.peer.active[r.evicts.sequence]; ok || s.peer.current != current || len(s.peer.active) != active {
+			t.Fatal("replay reactivated its CID", r.evicts)
+		}
+	}
 }
 
 func TestPathCIDMaximumUpdate(t *testing.T) {
