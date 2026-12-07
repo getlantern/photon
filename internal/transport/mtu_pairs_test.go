@@ -28,6 +28,12 @@ func TestMTUSearchHint(t *testing.T) {
 	if size, ok := m.next(); !ok || size != 1200+(1424-1200+1)/2 {
 		t.Fatal("search below a lost hint", size, ok)
 	}
+	// An upward recheck reopens the interval: it bisects, not retrying the
+	// hint that failed here.
+	m.upper = m.ceiling
+	if size, _ := m.next(); size == 1425 {
+		t.Fatal("recheck retried a failed hint")
+	}
 	m.reset()
 	if m.hint != 0 {
 		t.Fatal("reset kept the hint")
@@ -182,5 +188,72 @@ func TestPathMTUNewPathReusesAddressPairSize(t *testing.T) {
 	}
 	if size, ok := c.multipath.paths[2].application.mtu.next(); !ok || size != 1425 {
 		t.Fatal("second path's first probe", size, ok)
+	}
+}
+
+// A black hole the loss timer, not an ACK, confirms also drops the pair's
+// size.
+func TestPathMTUTimerBlackholeForgetsAddressPair(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	if err := c.bindPreparedPath(1, netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")); err != nil {
+		t.Fatal(err)
+	}
+	a := c.multipath.paths[1].application
+	a.validation.state = PathValidated
+	a.budget.Validate()
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(101, 0)
+	ack := func(pn uint64) {
+		t.Helper()
+		f := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}}
+		if _, err := c.multipath.receiveACK(f, now, 0, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, size := range []int{1350, 1425} {
+		pn := a.space.nextPN
+		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != size {
+			t.Fatal("probe", len(b), size, err)
+		}
+		now = now.Add(50 * time.Millisecond) // an RTT, so the timer has a threshold
+		ack(pn)
+		now = now.Add(time.Second)
+	}
+	if len(c.multipath.mtuPairs) != 1 {
+		t.Fatal("size not recorded")
+	}
+	// Two confirmation probes are already lost; the third is sent, then a
+	// small packet that is acknowledged, so only the timer declares it lost.
+	a.mtuBlackhole.confirming, a.mtuBlackhole.confirmLost = true, mtuProbeAttempts-1
+	probe := a.space.nextPN
+	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1425 || !a.mtuBlackhole.probing {
+		t.Fatal("confirmation probe", len(b), err)
+	}
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	small := a.space.nextPN
+	if b, err := c.nextPacketOnPath(1, now.Add(time.Millisecond)); err != nil || b == nil || len(b) >= 1425 {
+		t.Fatal("small packet", len(b), err)
+	}
+	now = now.Add(2 * time.Millisecond)
+	ack(small)
+	if a.mtu.confirmed != 1425 || probe >= small {
+		t.Fatal("fell back before the timer", a.mtu.confirmed)
+	}
+	deadline := a.timer.Deadline()
+	if deadline.IsZero() {
+		t.Fatal("no loss timer for the probe")
+	}
+	if err := c.expireMultipathRecovery(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if a.mtu.confirmed != minimumQUICMTU {
+		t.Fatal("timer loss didn't confirm the black hole", a.mtu.confirmed)
+	}
+	if len(c.multipath.mtuPairs) != 0 {
+		t.Fatal("the black-holed size stayed recorded for the address pair")
 	}
 }

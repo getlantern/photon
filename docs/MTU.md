@@ -71,8 +71,10 @@ remote migration commits reset size evidence.
 Tests cover encrypted v1/v2 probe/ACK convergence, validation and peer ceilings,
 blocked-send atomicity, packet-threshold loss, and late ACK confirmation.
 Dedicated probe commits now also impose a minimum send spacing of five smoothed
-RTTs, capped at one second (`mtuProbeGap`, as quic-go's five RTTs). Rapid ACKs and
-local EMSGSIZE feedback do not bypass it. Ordinary output is unaffected. When
+RTTs, capped at one second (`mtuProbeGap`, as quic-go's five RTTs). Rapid ACKs
+do not bypass it; a probe the kernel rejects with EMSGSIZE does, since the
+rejection is certain and immediate, and the next, smaller probe may go at
+once. Ordinary output is unaffected. When
 discovery is otherwise ready, the sender exposes the remaining delay through the
 existing path pacing deadline, allowing the owner to wake without new traffic.
 The spacing survives migration to avoid a burst across tuple changes. This is
@@ -106,8 +108,11 @@ rejects with EMSGSIZE drops the pair's size. Tests:
 `TestPathMTURebindingReusesAddressPairSize` (v1/v2: a port-only rebinding is
 back at 1425 after one probe; a new remote address climbs from 1200),
 `TestPathMTUNewPathReusesAddressPairSize`, `TestMTULocalMigrationExchange`,
-and the black-hole, EMSGSIZE and batch-rejection tests, which check the size
-is dropped.
+and the black-hole (by ACK and by the loss timer,
+`TestPathMTUTimerBlackholeForgetsAddressPair`), EMSGSIZE and batch-rejection
+tests, which check the size is dropped. A hint is tried once: when its
+attempts end, however they end, it is cleared, so a later upward recheck
+bisects instead of retrying it.
 
 When search settles below the configured ceiling, a ten-minute upward-recheck
 deadline is armed once. Duplicate feedback cannot postpone it. Expiry reopens
