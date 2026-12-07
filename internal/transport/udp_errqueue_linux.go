@@ -48,10 +48,9 @@ func rememberUDPErrorQueue(socket *net.UDPConn, prior errorQueueOptions) {
 	udpErrorQueuePrior.LoadOrStore(socket, prior)
 }
 
-// disableUDPErrorQueue puts IP_RECVERR back as it was and clears what ICMP
-// left on the socket, for a socket the application keeps after photon is
-// done with it: turning the option off empties the queue, but the error
-// pending on the socket stays until read (SO_ERROR).
+// disableUDPErrorQueue clears what ICMP left on the socket and puts
+// IP_RECVERR back as it was, for a socket the application keeps after
+// photon is done with it.
 func disableUDPErrorQueue(socket *net.UDPConn) {
 	var prior errorQueueOptions
 	if v, ok := udpErrorQueuePrior.LoadAndDelete(socket); ok {
@@ -61,22 +60,31 @@ func disableUDPErrorQueue(socket *net.UDPConn) {
 	if err != nil {
 		return
 	}
-	if raw.Control(func(fd uintptr) {
-		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVERR, prior.v6)
-		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, prior.v4)
-	}) != nil {
-		return
-	}
-	drainUDPErrorQueue(socket)
-	_ = raw.Control(func(fd uintptr) { _, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR) })
+	// Turning the options off purges the whole queue, which a bounded
+	// drain might not; the error left on the socket goes with SO_ERROR.
+	// Then the application's own values go back.
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 0)
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, 0)
+		_, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR)
+		if prior.v6 != 0 {
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVERR, prior.v6)
+		}
+		if prior.v4 != 0 {
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, prior.v4)
+		}
+	})
 }
 
 // deferredSocketError reports an errno the kernel converts an ICMP error to
 // (icmp_err_convert, icmpv6_err_convert). With IP_RECVERR any of them can
 // come from a message about another datagram, so it isn't this call's own.
 func deferredSocketError(err error) bool {
+	if err == nil {
+		return false // before errno is declared: errors.As moves it to the heap
+	}
 	var errno syscall.Errno
-	if err == nil || !errors.As(err, &errno) {
+	if !errors.As(err, &errno) {
 		return false
 	}
 	switch errno {

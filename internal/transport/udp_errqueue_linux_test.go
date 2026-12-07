@@ -409,9 +409,27 @@ func TestDisableUDPErrorQueueHandsBackClean(t *testing.T) {
 	if err := configureUDPSocket(mine); err != nil {
 		t.Fatal(err)
 	}
+	closed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := closed.LocalAddr().(*net.UDPAddr).AddrPort()
+	closed.Close()
+	for range 3 {
+		mine.WriteToUDPAddrPort([]byte{0x3f}, gone)
+	}
+	for i := 0; socketError(t, mine) == 0; i++ {
+		if i == 100 {
+			t.Fatal("no ICMP error was queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	disableUDPErrorQueue(mine)
 	if option() != 1 {
 		t.Fatal("the application's own IP_RECVERR was turned off")
+	}
+	if socketError(t, mine) != 0 {
+		t.Fatal("photon's queued errors were handed back with the application's IP_RECVERR")
 	}
 }
 
@@ -475,5 +493,18 @@ func TestUDPErrorQueuePriorFirstWins(t *testing.T) {
 	}
 	if _, ok := udpErrorQueuePrior.Load(socket); ok {
 		t.Fatal("a failed start kept the socket's entry")
+	}
+}
+
+// The reader checks every receive's error, so a receive that succeeded
+// costs no allocation there.
+func TestICMPReadErrorFreeOnSuccess(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	if n := testing.AllocsPerRun(100, func() { icmpReadError(socket, nil) }); n != 0 {
+		t.Fatalf("%v allocations per successful receive", n)
 	}
 }

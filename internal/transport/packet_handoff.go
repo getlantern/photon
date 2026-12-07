@@ -23,9 +23,9 @@ func newPacketHandoff() *packetHandoff {
 }
 
 // offer transfers the buffer only on success. The caller must release or retain
-// it on failure. Local reader errors cannot be forwarded as remote socket errors.
+// it on failure. A Packet Too Big carries no buffer. Local reader errors cannot be forwarded as remote socket errors.
 func (h *packetHandoff) offer(p receivedUDP) bool {
-	if p.err != nil || !p.owned() {
+	if p.err != nil || !p.owned() && p.tooBig == nil {
 		return false
 	}
 	h.mu.Lock()

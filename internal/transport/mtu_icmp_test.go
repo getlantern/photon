@@ -207,3 +207,36 @@ func TestPacketTooBigFanOutRate(t *testing.T) {
 		t.Fatalf("queued %d, want %d", queue.len(), packetTooBigRate)
 	}
 }
+
+// A connection handed off to another owner still sends on this socket, so
+// a Packet Too Big about it goes to every handoff destination with a route
+// through this socket, once each, and a forwarded one isn't forwarded again.
+func TestPacketTooBigReachesHandoffDestinations(t *testing.T) {
+	e, c, _ := mtuWriteEndpointPair(t, wire.Version1, 1500)
+	defer e.Close()
+	destination, elsewhere, gone := newPacketHandoff(), newPacketHandoff(), newPacketHandoff()
+	revoked := &handoffRoute{target: gone, local: tooBigLocal}
+	revoked.revoked.Store(true)
+	e.router.forwardRegistrations = map[*handoffRoute]struct{}{
+		{target: destination, local: tooBigLocal}:                            {},
+		{target: destination, local: tooBigLocal}:                            {},
+		{target: elsewhere, local: netip.MustParseAddrPort("192.0.2.1:444")}: {},
+		revoked: {},
+	}
+	defer func() { e.router.forwardRegistrations = nil }()
+	s := &UDPServer{endpoint: e}
+	var wakeAll bool
+	notice := tooBigNotice(tooBigPeer, 1300, tooBigQuote(t, c, 1))
+	s.handleReceivedTouching(context.Background(), receivedUDP{local: tooBigLocal, tooBig: notice}, func(*Conn) {}, &wakeAll)
+	if len(destination.packets) != 1 || len(elsewhere.packets) != 0 || len(gone.packets) != 0 {
+		t.Fatalf("forwarded %d, %d to another socket's route, %d to a revoked one", len(destination.packets), len(elsewhere.packets), len(gone.packets))
+	}
+	p := <-destination.packets
+	if !p.forwarded || p.tooBig == nil || p.tooBig.limit != 1300 || p.local != tooBigLocal {
+		t.Fatalf("forwarded message %+v", p)
+	}
+	s.handleReceivedTouching(context.Background(), p, func(*Conn) {}, &wakeAll)
+	if len(destination.packets) != 0 {
+		t.Fatal("a forwarded message was forwarded again")
+	}
+}

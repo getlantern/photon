@@ -165,7 +165,9 @@ errors for UDP and find sizes by probing alone.
 A path whose size is fixed (discovery disabled) never probes, so a Packet Too
 Big below that size takes the reported limit at once. The reader passes on at
 most 64 messages a second before fanning them out to every shard, as each
-owner matches at most 64.
+owner matches at most 64. Each owner also hands a message on to every handoff
+destination with a route through the socket, since a connection moved there
+still sends on it; the destination validates and rate-limits it as its own.
 
 Tests: `TestPacketTooBigNarrowsSearch`, `TestPacketTooBigShrinksConfirmedSize`,
 `TestPacketTooBigValidation` (wrong addresses, ports, CIDs, CID length, short

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -931,6 +932,23 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 	return s.handleReceivedTouching(ctx, p, func(*Conn) {}, &wakeAll)
 }
 
+// forwardPacketTooBig hands a Packet Too Big about this socket to every
+// handoff destination with a route through it: a connection moved there
+// sends on this socket but is matched only by its new owner. The quoted CID
+// is the peer's, which no route maps, so each destination gets the message
+// and validates and rate-limits it as its own reader's.
+func (s *UDPServer) forwardPacketTooBig(p receivedUDP) {
+	var sent []*packetHandoff
+	for route := range s.endpoint.router.forwardRegistrations {
+		if route.revoked.Load() || route.local != p.local || slices.Contains(sent, route.target) {
+			continue
+		}
+		sent = append(sent, route.target)
+		notice := *p.tooBig
+		route.target.offer(receivedUDP{local: p.local, tooBig: &notice, forwarded: true})
+	}
+}
+
 // handleReceivedTouching is handleReceived reporting the connection whose state
 // the datagram changed through touch, or setting wakeAll when the change can't
 // be attributed to one connection.
@@ -941,6 +959,9 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	if p.tooBig != nil {
 		if c := s.endpoint.handlePacketTooBig(p.local, p.tooBig, time.Now()); c != nil {
 			touch(c)
+		}
+		if !p.forwarded {
+			s.forwardPacketTooBig(p)
 		}
 		return true
 	}
