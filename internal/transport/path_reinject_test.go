@@ -441,3 +441,25 @@ func TestTailReinjectionSurvivorReconsidered(t *testing.T) {
 		t.Fatal("the surviving original wasn't reinjected", err)
 	}
 }
+
+// So does a migration reset that declares the middle path's copy lost.
+func TestTailReinjectionSurvivorAfterMigrationReset(t *testing.T) {
+	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	addValidatedPath(t, c, peer, 2, 20*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	ids := []uint64{0, 1, 2}
+	if b, err := c.nextReinjectedData(2, ids, now); err != nil || b == nil {
+		t.Fatal("no reinjection on the middle path", err)
+	}
+	if b, err := c.nextReinjectedData(0, ids, now); err != nil || b != nil {
+		t.Fatal("reinjected data with two copies in flight", err)
+	}
+	survivor := c.multipath.paths[2].application.resetMigrationRecovery()
+	if !survivor {
+		t.Fatal("the reset didn't report the surviving copy")
+	}
+	c.noteReinjectSurvivor(survivor)
+	if b, err := c.nextReinjectedData(0, ids, now.Add(time.Millisecond)); err != nil || b == nil {
+		t.Fatal("the surviving original wasn't reinjected", err)
+	}
+}

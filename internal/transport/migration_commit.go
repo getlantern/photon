@@ -38,7 +38,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 		return false, err
 	}
 	if ipChanged || old.local != next.local {
-		app.resetMigrationRecovery()
+		c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	}
 	app.network = &next
 	c.publishPathAddress(id, next)

@@ -1366,7 +1366,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 }
 func (c *Conn) queueLost(space int, lost []recovery.Packet) {
 	s := &c.spaces[space]
-	queueLostItems(s, s, lost)
+	c.noteReinjectSurvivor(queueLostItems(s, s, lost))
 }
 
 // LossDeadline returns the earliest ACK-based time-threshold loss deadline.

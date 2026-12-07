@@ -60,8 +60,8 @@ func pruneAcknowledged(s *numberSpace) {
 
 // queueLostItems permits retransmission on a different path while preserving
 // the old packet mapping for late ACKs. A shared item is queued at most once.
-func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
-	queueLostItemsSplit(source, destination, destination, lost)
+func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) (survivor bool) {
+	return queueLostItemsSplit(source, destination, destination, lost)
 }
 
 // queueLostItemsSplit is queueLostItems with STREAM data queued on streams

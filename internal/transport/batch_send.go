@@ -335,7 +335,7 @@ func requeueRejected(c *Conn, s *numberSpace, packets []batchPacket) {
 			lost = append(lost, recovery.Packet{Number: p.number})
 		}
 	}
-	queueLostItems(s, s, lost)
+	c.noteReinjectSurvivor(queueLostItems(s, s, lost))
 	for _, p := range lost {
 		s.sent.remove(p.Number)
 		delete(s.untracked, p.Number)

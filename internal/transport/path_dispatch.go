@@ -239,9 +239,14 @@ func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.
 	if home, ok := c.applicationEnqueuePath(); ok {
 		streams = c.multipath.path(home).application.space
 	}
-	if queueLostItemsSplit(app.space, app.space, streams, lost) {
-		// The surviving copy can be reinjected again (nextReinjectedData),
-		// though cursors may have passed it while it was marked.
+	c.noteReinjectSurvivor(queueLostItemsSplit(app.space, app.space, streams, lost))
+}
+
+// noteReinjectSurvivor records a loss that left reinjected data with a single
+// copy in flight: that copy can be reinjected again (nextReinjectedData),
+// though cursors may have passed it while it was marked.
+func (c *Conn) noteReinjectSurvivor(survivor bool) {
+	if survivor && c.multipath != nil {
 		c.multipath.reinjectEpoch++
 	}
 }
