@@ -68,6 +68,22 @@ func TestParsePacketTooBig(t *testing.T) {
 	}
 }
 
+// The parser takes the address the quoted datagram left from out of the
+// entry's packet info, for a wildcard socket to tell its paths apart.
+func TestParsePacketTooBigSource(t *testing.T) {
+	info := make([]byte, unix.CmsgSpace(12))
+	h := (*unix.Cmsghdr)(unsafe.Pointer(&info[0]))
+	h.Level, h.Type = unix.IPPROTO_IP, unix.IP_PKTINFO
+	h.SetLen(unix.CmsgLen(12))
+	copy(info[unix.CmsgLen(0)+8:], []byte{192, 0, 2, 1})
+	oob := append(info, errQueueEntry(unix.IPPROTO_IP, unix.IP_RECVERR, unix.SO_EE_ORIGIN_ICMP, 3, 4, 1280)...)
+	from := &unix.SockaddrInet4{Port: 443, Addr: [4]byte{192, 0, 2, 2}}
+	notice, ok := parsePacketTooBig([]byte{0x40, 1}, oob, from)
+	if !ok || notice.source != netip.MustParseAddr("192.0.2.1") {
+		t.Fatalf("source %v, parsed %v", notice.source, ok)
+	}
+}
+
 // queuedICMPSocket is a configured loopback socket with an ICMP port
 // unreachable left on it: a send to a closed port draws one, and with
 // IP_RECVERR the kernel keeps it for the socket's next call.
@@ -371,18 +387,84 @@ func TestUnqueuedICMPErrorIsForeign(t *testing.T) {
 	}
 }
 
-// Only the last failure decides: an ICMP error the first drain found
-// doesn't hide a routing error the retries then meet with nothing queued.
+// Only the last failure decides, and only an ICMP error with the failure's
+// own errno makes it ICMP's: the kernel fails a call with the latest ICMP's
+// errno. A routing error with only other ICMP queued is the send's own.
 func TestDeferredSendLastFailureDecides(t *testing.T) {
-	socket := queuedICMPSocket(t)
+	socket := queuedICMPSocket(t) // a port unreachable: ECONNREFUSED
 	var d deferredSend
-	if !d.again(socket, unix.EHOSTUNREACH) || !d.icmp {
-		t.Fatal("the queued ICMP error was not found")
+	if !d.again(socket, unix.ENETUNREACH) || d.icmp {
+		t.Fatal("another errno's ICMP made a routing error ICMP's")
 	}
-	for d.again(socket, unix.ENETUNREACH) {
+	var unreachable errnoSet
+	unreachable.add(uint32(unix.EHOSTUNREACH))
+	d = deferredSend{}
+	if !d.after(drained{icmp: true, errnos: unreachable}, unix.EHOSTUNREACH) || !d.icmp {
+		t.Fatal("ICMP with the failure's errno was not taken as its cause")
+	}
+	for d.after(drained{}, unix.ENETUNREACH) {
 	}
 	if _, err := d.settle(0, 9, unix.ENETUNREACH); !errors.Is(err, unix.ENETUNREACH) {
 		t.Fatal("an earlier drain's ICMP hid the send's own routing error")
+	}
+	d = deferredSend{}
+	for d.after(drained{icmp: true, errnos: unreachable}, unix.EHOSTUNREACH) {
+	}
+	if n, err := d.settle(0, 9, unix.EHOSTUNREACH); n != 9 || err != nil {
+		t.Fatal("a flood of host unreachables failed the send:", n, err)
+	}
+}
+
+// Packet info on an error-queue entry names the address the quoted
+// datagram left from, which tells a wildcard socket's paths apart.
+func TestErrorQueuePacketInfoNamesSource(t *testing.T) {
+	for _, tc := range []struct{ network, wildcard, to string }{
+		{"udp4", "0.0.0.0", "127.0.0.1"},
+		{"udp6", "::", "::1"},
+		{"udp", "::", "127.0.0.1"},
+	} {
+		t.Run(tc.network+"/"+tc.to, func(t *testing.T) {
+			socket, err := net.ListenUDP(tc.network, &net.UDPAddr{IP: net.ParseIP(tc.wildcard)})
+			if err != nil {
+				t.Skip(err)
+			}
+			defer socket.Close()
+			if err := configureUDPSocket(socket); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := configureReceivePacketInfo(socket); err != nil {
+				t.Fatal(err)
+			}
+			to := netip.MustParseAddr(tc.to)
+			closed, err := net.ListenUDP("udp", &net.UDPAddr{IP: to.AsSlice()})
+			if err != nil {
+				t.Skip(err)
+			}
+			gone := netip.AddrPortFrom(to, uint16(closed.LocalAddr().(*net.UDPAddr).Port))
+			closed.Close()
+			if _, err := socket.WriteToUDPAddrPort([]byte{0x3f}, gone); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := socket.SyscallConn()
+			var src packetSource
+			var ok bool
+			for range 100 {
+				raw.Control(func(fd uintptr) {
+					var data [8]byte
+					var oob [256]byte
+					if _, oobn, _, _, err := unix.Recvmsg(int(fd), data[:], oob[:], unix.MSG_ERRQUEUE|unix.MSG_DONTWAIT); err == nil {
+						src, ok = receivedPacketSource(oob[:oobn])
+					}
+				})
+				if ok {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if !ok || src.addr != to {
+				t.Fatalf("source %v %v, want %v", src.addr, ok, to)
+			}
+		})
 	}
 }
 

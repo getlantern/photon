@@ -124,7 +124,9 @@ error with the reported MTU and the start of the datagram it answers
 (`udp_errqueue_linux.go`). A message is applied only to a path whose remote
 address and local port match the datagram's, and whose quoted destination
 connection ID is one the peer issued for that path, which only those who see the
-path's packets know (`mtu_icmp.go`). Limits below 1200 are ignored, as §14.2.1
+path's packets know (`mtu_icmp.go`). On a wildcard socket the local address is
+the one the error's packet info names, the address the quoted datagram left
+from, so a message matches only that path's tuple. Limits below 1200 are ignored, as §14.2.1
 requires, and an endpoint matches at most 64 messages a second. A limit above
 the confirmed size lowers the search's bound and drops the attempt it answers,
 so the next, smaller probe goes at once instead of after three losses. A limit
@@ -138,18 +140,20 @@ the next send or receive fails with it once, whichever datagram it is for.
 Whoever sees one drains the queue, whose entries are charged to the receive
 buffer, and a send retries after the drain, at most twice. A local EMSGSIZE
 queues a local-origin entry, so it is the datagram's own and returns at once
-for the size fallbacks. ECONNREFUSED, EHOSTDOWN, ENONET and EPROTO only ever
+for the size fallbacks, unless another goroutine's drain takes that entry first:
+then the send retries, and returns EMSGSIZE when the retry fails the same way. ECONNREFUSED, EHOSTDOWN, ENONET and EPROTO only ever
 come from ICMP on an unconnected socket, and photon never connects its UDP
 sockets, so they are another datagram's even with nothing queued: the kernel
 leaves the error on the socket but can't queue the message when the receive
-buffer is full. If the last retry still fails with such an error, or with one
-the drain after it found ICMP errors for, the socket is being sent ICMP faster
+buffer is full. If the last retry still fails with such an error, or with the
+errno of an ICMP error the drain after it found (the kernel fails a call with
+the latest ICMP's errno), the socket is being sent ICMP faster
 than a send can get between them, and the datagram counts as sent for loss
 recovery to resend: anyone can send ICMP that names the socket, and it must not
 fail an unrelated connection. Under such a flood, probes and whole batches can
 count as sent and then be lost, which costs window and can lower the search as
 other loss does. A routing error (EHOSTUNREACH, ENETUNREACH, EACCES, EMSGSIZE)
-with nothing queued after it is the datagram's own and is returned as before,
+with no ICMP error of that errno queued after it is the datagram's own and is returned as before,
 since routing can raise it too; so a send can still fail on ICMP that maps to
 one, arriving around each retry while the receive buffer is full. A receive
 never fails with any of these errnos itself, so the reader reads on past
@@ -173,13 +177,18 @@ Tests: `TestPacketTooBigNarrowsSearch`, `TestPacketTooBigShrinksConfirmedSize`,
 `TestPacketTooBigValidation` (wrong addresses, ports, CIDs, CID length, short
 quotes, limits below 1200 or not below the bound), `TestPacketTooBigRateLimit`,
 `TestPacketTooBigFanOutRate`, `TestPacketTooBigFixedSize`,
-`TestPacketTooBigDelivery` and `TestSkipDeferredRead` run everywhere. On Linux,
+`TestPacketTooBigDelivery`, `TestPacketTooBigReachesHandoffDestinations`,
+`TestPacketTooBigBeforeForeignProbeCompletes` and
+`TestPacketTooBigWildcardUsesSource` run everywhere. On Linux,
 `TestParsePacketTooBig`, `TestUDPWritesRetryQueuedICMPError` (every send
 function, against a real port-unreachable on loopback),
 `TestUDPWritesSurviveICMPFlood`, `TestDeferredSendSettle`,
-`TestBorrowedSocketErrorQueueOff` and `TestUDPServerSurvivesQueuedICMPError`
-run unprivileged; `TestLocalEMSGSIZEWithErrorQueue` needs root. With root and
-`PHOTON_NETNS_TESTS=1`, `TestPacketTooBigFromRouter` routes through a network
+`TestUnqueuedICMPErrorIsForeign`, `TestDeferredSendLastFailureDecides`,
+`TestReaderSkipsEveryICMPError`, `TestErrorQueuePacketInfoNamesSource`,
+`TestBorrowedSocketErrorQueueOff`, `TestDisableUDPErrorQueueHandsBackClean`
+and `TestUDPServerSurvivesQueuedICMPError` run unprivileged. Two need root,
+`PHOTON_NETNS_TESTS=1` and iproute2, and skip otherwise:
+`TestLocalEMSGSIZEWithErrorQueue`, and `TestPacketTooBigFromRouter`, which routes through a network
 namespace whose next link is 1280 bytes, for IPv4 and IPv6. A path that starts
 behind it settled on the router's limit (1252 and 1232) 4–23 ms into a
 transfer, against 249–422 ms by probing alone. A link that shrinks under a

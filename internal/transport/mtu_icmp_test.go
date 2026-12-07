@@ -280,3 +280,36 @@ func TestPacketTooBigBeforeForeignProbeCompletes(t *testing.T) {
 		}
 	}
 }
+
+// On a wildcard socket the reader takes the local address from the
+// message's packet info, so it matches only the path whose datagram it
+// quotes: another local address on the same port is someone else's.
+func TestPacketTooBigWildcardUsesSource(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		source  netip.Addr
+		applied bool
+	}{
+		{"the path's address", tooBigLocal.Addr(), true},
+		{"another address on the port", netip.MustParseAddr("192.0.2.9"), false},
+		{"no packet info", netip.Addr{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, c, _ := mtuWriteEndpointPair(t, wire.Version1, 1500)
+			defer e.Close()
+			s := &UDPServer{endpoint: e, packets: newReceiveQueue(8)}
+			notice := tooBigNotice(tooBigPeer, 1300, tooBigQuote(t, c, 1))
+			notice.source = tc.source
+			s.deliverPacketTooBig(netip.AddrPortFrom(netip.IPv4Unspecified(), tooBigLocal.Port()), *notice)
+			p, ok := s.packets.pop()
+			if !ok {
+				t.Fatal("not queued")
+			}
+			var wakeAll bool
+			s.handleReceivedTouching(context.Background(), p, func(*Conn) {}, &wakeAll)
+			if applied := c.multipath.paths[1].application.mtu.upper == 1300; applied != tc.applied {
+				t.Fatalf("applied = %v, want %v", applied, tc.applied)
+			}
+		})
+	}
+}

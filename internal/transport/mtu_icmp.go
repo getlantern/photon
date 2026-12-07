@@ -12,6 +12,7 @@ import (
 // trusted until a path's owner matches the quote (packetTooBig on Conn).
 type packetTooBig struct {
 	peer   netip.AddrPort
+	source netip.Addr // the address the quoted datagram left from, where packet info names it
 	limit  int
 	quoted [packetTooBigQuote]byte
 	n      int
@@ -40,6 +41,12 @@ func (s *UDPServer) deliverPacketTooBig(local netip.AddrPort, notice packetTooBi
 	s.tooBigMu.Unlock()
 	if !allowed {
 		return
+	}
+	// A wildcard socket's paths each have a concrete local address. Packet
+	// info names the one the quoted datagram left from, so the message
+	// matches only that path's tuple, not another address's on the port.
+	if local.Addr().IsUnspecified() && notice.source.IsValid() {
+		local = netip.AddrPortFrom(notice.source, local.Port())
 	}
 	if s.shards == nil {
 		s.packets.push(receivedUDP{local: local, peer: notice.peer, tooBig: &notice})

@@ -130,7 +130,8 @@ const deferredWriteRetries = 2
 // socket. A local EMSGSIZE queues a local-origin entry, so it is the
 // datagram's own at once. Any other failure is retried after draining. If
 // the last retry still fails with an error that is ICMP's (icmpOnlyError, or
-// one the drain after it found ICMP errors for), the socket is being sent
+// one with the errno of an ICMP error the drain after it found: the kernel
+// fails the call with the latest ICMP's errno), the socket is being sent
 // ICMP faster than a send can get between them, and the datagram counts as
 // sent, for loss recovery to resend, rather than letting anyone's ICMP fail
 // it. A routing error (EHOSTUNREACH, ENETUNREACH, EACCES, EMSGSIZE) with
@@ -150,11 +151,15 @@ func (d *deferredSend) again(socket *net.UDPConn, err error) bool {
 	if !deferredSocketError(err) {
 		return false
 	}
-	found := drainUDPErrorQueue(socket)
+	return d.after(drainUDPErrorQueue(socket), err)
+}
+
+// after is again's decision, given what the drain found.
+func (d *deferredSend) after(found drained, err error) bool {
 	if found.localTooBig && errors.Is(err, unix.EMSGSIZE) {
 		return false
 	}
-	d.icmp = found.icmp || icmpOnlyError(err)
+	d.icmp = icmpOnlyError(err) || found.errnos.has(err)
 	d.retries++
 	return d.retries <= deferredWriteRetries
 }
@@ -174,8 +179,24 @@ func (d *deferredSend) settle(n, size int, err error) (int, error) {
 
 // drained is what a drain of the error queue found.
 type drained struct {
-	icmp        bool // errors ICMP reported, about any datagram
-	localTooBig bool // a local EMSGSIZE: a send larger than the interface allows
+	icmp        bool     // errors ICMP reported, about any datagram
+	localTooBig bool     // a local EMSGSIZE: a send larger than the interface allows
+	errnos      errnoSet // the errnos of the ICMP errors
+}
+
+// errnoSet is a set of errno values below 256, all ICMP converts to.
+type errnoSet [4]uint64
+
+func (s *errnoSet) add(errno uint32) {
+	if errno < 256 {
+		s[errno/64] |= 1 << (errno % 64)
+	}
+}
+
+// has reports whether err's errno is in the set.
+func (s *errnoSet) has(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && errno < 256 && s[errno/64]&(1<<(errno%64)) != 0
 }
 
 // errorQueueDrainLimit bounds one drain; the queue itself is bounded by the
@@ -211,9 +232,11 @@ func drainUDPErrorQueue(socket *net.UDPConn) (found drained) {
 			if err != nil {
 				return
 			}
-			switch errorOrigin(oob[:oobn]) {
+			origin, errno := errorOrigin(oob[:oobn])
+			switch origin {
 			case unix.SO_EE_ORIGIN_ICMP, unix.SO_EE_ORIGIN_ICMP6:
 				found.icmp = true
+				found.errnos.add(errno)
 			case unix.SO_EE_ORIGIN_LOCAL:
 				found.localTooBig = true
 			}
@@ -225,20 +248,22 @@ func drainUDPErrorQueue(socket *net.UDPConn) (found drained) {
 	return found
 }
 
-// errorOrigin is where an error-queue entry came from: SO_EE_ORIGIN_*.
-func errorOrigin(oob []byte) uint8 {
+// errorOrigin is where an error-queue entry came from, SO_EE_ORIGIN_*, and
+// the errno it carries.
+func errorOrigin(oob []byte) (origin uint8, errno uint32) {
 	messages, err := unix.ParseSocketControlMessage(oob)
 	if err != nil {
-		return unix.SO_EE_ORIGIN_NONE
+		return unix.SO_EE_ORIGIN_NONE, 0
 	}
 	for _, m := range messages {
 		if (m.Header.Level == unix.IPPROTO_IP && m.Header.Type == unix.IP_RECVERR ||
 			m.Header.Level == unix.IPPROTO_IPV6 && m.Header.Type == unix.IPV6_RECVERR) &&
 			len(m.Data) >= int(unsafe.Sizeof(unix.SockExtendedErr{})) {
-			return (*unix.SockExtendedErr)(unsafe.Pointer(&m.Data[0])).Origin
+			e := (*unix.SockExtendedErr)(unsafe.Pointer(&m.Data[0]))
+			return e.Origin, e.Errno
 		}
 	}
-	return unix.SO_EE_ORIGIN_NONE
+	return unix.SO_EE_ORIGIN_NONE, 0
 }
 
 // parsePacketTooBig reads one error-queue entry: an ICMP Fragmentation
@@ -272,6 +297,11 @@ func parsePacketTooBig(quoted, oob []byte, from unix.Sockaddr) (packetTooBig, bo
 			return packetTooBig{}, false
 		}
 		notice := packetTooBig{peer: peer, limit: int(e.Info) - header}
+		if src, ok := receivedPacketSource(oob); ok {
+			// Packet info on an error names the address the quoted
+			// datagram left from.
+			notice.source = src.addr
+		}
 		notice.n = copy(notice.quoted[:], quoted)
 		return notice, true
 	}
