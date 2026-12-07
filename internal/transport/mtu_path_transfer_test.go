@@ -181,7 +181,13 @@ func TestUnequalMTUConcurrentScheduling(t *testing.T) {
 			var counts [2]int
 			large := 0
 			var delayed []byte
-			for i := 0; i < 300 && c.StreamAcknowledged(id) != nil; i++ {
+			// Run until the stream completes and both paths have drained: a
+			// copy reinjected at the tail can still be in flight when the
+			// other completes the stream.
+			drained := func() bool {
+				return c.multipath.paths[0].application.sent.BytesInFlight == 0 && c.multipath.paths[1].application.sent.BytesInFlight == 0
+			}
+			for i := 0; i < 300 && (c.StreamAcknowledged(id) != nil || !drained()); i++ {
 				now = now.Add(time.Millisecond)
 				// Alternate the faster path, so that both carry the stream.
 				c.multipath.paths[uint64(i%2)].application.sent.RTT.Smoothed = time.Millisecond

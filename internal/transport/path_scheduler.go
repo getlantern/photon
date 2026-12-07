@@ -138,6 +138,20 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 			}
 		}
 	}
+	// Nothing left to send anywhere: a faster path with room resends what a
+	// slower one still has in flight.
+	for _, id := range order {
+		if !usable(id) || p.path(id).backup {
+			continue
+		}
+		b, err := c.nextReinjectedData(id, ids, now)
+		if err != nil {
+			return 0, nil, err
+		}
+		if b != nil {
+			return id, b, nil
+		}
+	}
 	// Discovery is background traffic. Try ordinary output (including borrowing
 	// on backup paths) everywhere before committing any larger padded probe.
 	for _, backup := range []bool{false, true} {

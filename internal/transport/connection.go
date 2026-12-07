@@ -211,6 +211,10 @@ type sendItem struct {
 	queued, acked bool
 	transmitted   bool
 	retireCounted bool // counted in retiresOutstanding until acknowledged
+	// reinjected marks STREAM data a faster path resent while it was still
+	// in flight on a slower one (nextReinjectedData): the first loss of
+	// either copy queues nothing, the other being still in flight.
+	reinjected bool
 	bytes         int
 }
 type numberSpace struct {

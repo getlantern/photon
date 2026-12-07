@@ -72,6 +72,10 @@ func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recov
 		visitSendLeaves(source.sent.get(packet.Number), func(item *sendItem) bool {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
+				if item.reinjected {
+					item.reinjected = false
+					return false
+				}
 				item.queued = true
 				if _, ok := item.frame.(wire.StreamFrame); ok {
 					streams.appendQueue(item)

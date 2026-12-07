@@ -68,6 +68,14 @@ Data is bound to a path only when a packet is built:
   for it.
 - **Receive windows** grow against the largest sampled path RTT
   (`growReceiveWindows`): the window must cover what is in flight there.
+- **Tail reinjection:** once no path has anything else to send, a faster
+  path with room resends STREAM data a slower one still has in flight
+  (`nextReinjectedData`), oldest first, each packet once, skipping data
+  declared lost (already queued again) and data whose original would
+  arrive before the copy (sent time plus half the slower path's smoothed
+  RTT, against now plus half the faster one's). Whichever copy is
+  acknowledged first completes the data; the first loss of either queues
+  nothing, the other being in flight, and the second queues it again.
 
 Until 2026-12-05 writes were assigned to paths round robin, and windows grew
 against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
@@ -81,12 +89,31 @@ against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
 | fast+lossy | 3.82 | 6.38 | 6.78 | 6.60 |
 | twin+twin (2 × 2.5 MB/s, 20 ms) | 4.81 | 4.79 | 4.81 | 4.78 |
 
-A bad path no longer halves the transfer. With default windows, fast+slow
+Tail reinjection, 2026-12-07, against `main` 1353640 (medians of 3
+interleaved runs, MB/s):
+
+| Case | Default windows: before | after | 32/16 MiB windows: before | after |
+|---|---:|---:|---:|---:|
+| fast alone | 4.80 | 4.78 | 4.78 | 4.79 |
+| fast+slow | 6.58 | 6.67 | 6.68 | 6.69 |
+| slow+fast | 6.16 | 6.20 | 6.63 | 6.66 |
+| fast+bad | 4.41 | 4.64 | 4.67 | 4.86 |
+| fast+lossy | 6.32 | 6.44 | 6.61 | 6.69 |
+| twin+twin | 4.79 | 4.79 | 4.78 | 4.79 |
+
+With large windows fast+bad now finishes ahead of the fast path alone; with
+the default ones it stays 3% behind, probably because the bad path's late
+data holds the receive window shut while new data waits (not traced). A first version without the
+arrival test and the first-loss rule cost fast+slow 2% with default windows,
+resending data that would have arrived anyway.
+
+Round robin to RTT order, 2026-12-05: a bad path no longer halves the transfer. With default windows, fast+slow
 reaches 95% of the two links' single-path rates summed (4.78 + 2.28 MB/s),
 and slow+fast 87%. With windows large
 enough to hide reordering, round robin aggregated about 2% better; a slower
-path now waits until a faster one is limited. fast+bad stays 1–8% below the
-fast path alone: data the bad path takes near the end still arrives last.
+path now waits until a faster one is limited. fast+bad stayed 1–8% below the
+fast path alone: data the bad path took near the end still arrived last,
+which tail reinjection, above, addresses.
 Both endpoints are this implementation, on loopback with emulated links.
 
 ```sh

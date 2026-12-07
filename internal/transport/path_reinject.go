@@ -1,0 +1,88 @@
+package transport
+
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// nextReinjectedData sends, on path dest, STREAM data still in flight on a
+// slower path, once no path has anything else to send: the tail of a
+// transfer, or the end of a burst. The copy on the faster path arrives
+// first; whichever is acknowledged first completes the data, as when a lost
+// packet's data is resent on another path, and the other copy is a
+// duplicate the peer discards. Without it, data a slow path took near the
+// end arrives last and holds up the transfer however fast the other path
+// is. Each source packet is considered once (reinjectFrom); packets declared
+// lost are skipped, their data having been queued again already, and so are
+// ones whose original would arrive before the copy.
+func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]byte, error) {
+	p := c.multipath
+	target := p.path(dest).application
+	if !c.mayBorrow(dest) || target.space.ackPending || len(target.space.queue) != 0 || !target.sent.RTT.Sampled {
+		return nil, nil
+	}
+	for _, source := range ids {
+		if !c.mayLend(source, dest) {
+			continue
+		}
+		app := p.path(source).application
+		// Only a faster path's copy can arrive first; this spares scanning
+		// the others, which the arrival test below would reject anyway.
+		if fasterRTT(&target.sent.RTT, &app.sent.RTT) >= 0 {
+			continue
+		}
+		// A copy sent now arrives about half the target's RTT from now; the
+		// original, half the source's after it was sent. Data sent before
+		// the copy would arrive first is left to the original, and since
+		// the copy only arrives later as time passes, that holds for good.
+		ahead := now.Add(target.sent.RTT.Smoothed/2 - app.sent.RTT.Smoothed/2)
+		s := app.space
+		number, ok := s.sent.first()
+		if ok && number < app.reinjectFrom {
+			number, ok = s.sent.after(app.reinjectFrom - 1)
+		}
+		for ; ok; number, ok = s.sent.after(number) {
+			if _, lost := s.untracked[number]; lost {
+				app.reinjectFrom = number + 1
+				continue
+			}
+			if sentAt, tracked := app.sent.SentAt(recovery.Application, number); !tracked || !sentAt.After(ahead) {
+				app.reinjectFrom = number + 1
+				continue
+			}
+			var candidate *sendItem
+			visitSendLeaves(s.sent.get(number), func(item *sendItem) bool {
+				if frame, ok := item.frame.(wire.StreamFrame); ok && !item.queued && len(frame.Data) <= target.streamPayloadLimit() {
+					candidate = item
+					return true
+				}
+				return false
+			})
+			if candidate == nil {
+				app.reinjectFrom = number + 1
+				continue
+			}
+			candidate.queued = true
+			target.space.appendQueue(candidate)
+			packet, err := c.nextPacketOnPath(dest, now)
+			if err != nil || packet == nil || (len(target.space.queue) != 0 && target.space.queue[0] == candidate) {
+				// Not sent: blocked, or a packet took something else ahead
+				// of it. The source packet stays to be considered again.
+				candidate.queued = false
+				clear(target.space.queue)
+				target.space.queue = target.space.queue[:0]
+				return packet, err
+			}
+			target.space.uniformTail = nil
+			candidate.reinjected = true
+			// A packet still tracked holds the item it was sent with: one
+			// split since would have been queued again after a loss, and
+			// declared lost. So one reinjection covers it.
+			app.reinjectFrom = number + 1
+			return packet, nil
+		}
+	}
+	return nil, nil
+}

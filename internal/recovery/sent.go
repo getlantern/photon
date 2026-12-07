@@ -110,6 +110,12 @@ func NewSent(capacity int) (*Sent, error) {
 	// connection never uses, or no longer does, holds none.
 	return &Sent{RTT: NewRTT(), capacity: capacity, history: congestionHistory{capacity: 6 * capacity}}, nil
 }
+// SentAt reports when packet number in space was sent, if it is tracked.
+func (r *Sent) SentAt(space Space, number uint64) (time.Time, bool) {
+	p, ok := r.spaces[space].ledger.packet(number)
+	return p.SentAt, ok
+}
+
 func (r *Sent) CanTrack(space Space) bool {
 	return space <= Application && r.spaces[space].ledger.len() < r.capacity
 }
