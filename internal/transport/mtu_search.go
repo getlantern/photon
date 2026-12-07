@@ -30,6 +30,9 @@ type mtuSearch struct {
 	pending                   bool
 	lastNumber                uint64
 	sentAny                   bool
+	// hint, if above confirmed and within upper, is the first size to try:
+	// one another path confirmed on the same addresses (seedMTU).
+	hint int
 }
 
 func newMTUSearch(ceiling int) (mtuSearch, error) {
@@ -47,6 +50,9 @@ func (m *mtuSearch) next() (int, bool) {
 	}
 	if m.candidate != 0 {
 		return m.candidate, true
+	}
+	if m.hint > m.confirmed && m.hint <= m.upper {
+		return m.hint, true
 	}
 	return m.confirmed + (m.upper-m.confirmed+1)/2, true
 }
@@ -107,7 +113,7 @@ func (m *mtuSearch) clearAttempts() {
 // the packet-number high-water mark so delayed feedback cannot validate a probe
 // on the new network tuple. It is also the primitive for a later upward recheck.
 func (m *mtuSearch) reset() {
-	m.confirmed, m.upper = minimumQUICMTU, m.ceiling
+	m.confirmed, m.upper, m.hint = minimumQUICMTU, m.ceiling, 0
 	m.clearAttempts()
 }
 

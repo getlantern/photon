@@ -26,6 +26,10 @@ func TestLargeDatagramWriteRejection(t *testing.T) {
 				c.config.DisablePathMTUDiscovery = !discovery
 				app := c.multipath.paths[1].application
 				c.seedInitialPathMTU(app)
+				c.multipath.noteMTUConfirmed(app)
+				if len(c.multipath.mtuPairs) != 1 {
+					t.Fatal("confirmed size not recorded", c.multipath.mtuPairs)
+				}
 				if err := c.SendDatagram(make([]byte, 1410)); err != nil {
 					t.Fatal(err)
 				}
@@ -48,6 +52,9 @@ func TestLargeDatagramWriteRejection(t *testing.T) {
 				}
 				if app.packetPayloadLimit() != 1200 || !app.mtuNeedsValidation || app.mtuRaiseDeadline().IsZero() == discovery {
 					t.Fatal("fallback/discovery state")
+				}
+				if len(c.multipath.mtuPairs) != 0 {
+					t.Fatal("the rejected size stayed recorded for the address pair")
 				}
 				if _, err := app.sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {
 					t.Fatal("ACK accepted for locally rejected packet", err)

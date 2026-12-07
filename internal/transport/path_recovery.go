@@ -147,13 +147,16 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 				// recovery had already declared it lost.
 				if a.mtu.acknowledged(n) {
 					a.mtuBlackhole = mtuBlackholeState{floor: max(a.mtuBlackhole.floor, n+1)}
+					p.noteMTUConfirmed(a)
 				}
 				break
 			}
 		}
 		a.blackholeProbeAcknowledged(ack.Acknowledges)
 		a.noteMTULoss(events.Lost)
-		a.observeMTUBlackhole(events.Acked, events.Lost, now)
+		if a.observeMTUBlackhole(events.Acked, events.Lost, now) {
+			p.forgetMTU(a)
+		}
 		a.updateMTURaise(now)
 	}
 	a.timer.Progress(events, true)

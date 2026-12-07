@@ -71,6 +71,7 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 	*app.budget = candidate.budget
 	*app.validation = pathValidation{state: PathValidated}
 	app.resetMTU()
+	c.multipath.seedMTU(app)
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
 	app.removeLocalMigration(candidate)

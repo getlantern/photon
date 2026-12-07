@@ -70,8 +70,8 @@ remote migration commits reset size evidence.
 
 Tests cover encrypted v1/v2 probe/ACK convergence, validation and peer ceilings,
 blocked-send atomicity, packet-threshold loss, and late ACK confirmation.
-Dedicated probe commits now also impose a minimum send spacing of one second
-or the path's then-current smoothed RTT, whichever is larger. Rapid ACKs and
+Dedicated probe commits now also impose a minimum send spacing of five smoothed
+RTTs, capped at one second (`mtuProbeGap`, as quic-go's five RTTs). Rapid ACKs and
 local EMSGSIZE feedback do not bypass it. Ordinary output is unaffected. When
 discovery is otherwise ready, the sender exposes the remaining delay through the
 existing path pacing deadline, allowing the owner to wake without new traffic.
@@ -90,6 +90,24 @@ deadlines. Late ACKs remain useful while the candidate is retained; three failed
 attempts narrow the search. Tests cover timer expiry, bounded retries, retained
 flight, late ACKs, slow RTTs and reset cancellation. This is still an incomplete
 DPLPMTUD state machine; real network validation remains incomplete.
+
+Confirmed sizes are remembered by address pair: the local and remote IP
+addresses, whatever the ports, as [RFC 9000 §14.3](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.3)
+keeps one estimate per pair (`mtu_pairs.go`, at most 8 pairs per connection).
+A search that starts on a pair already measured, on another path or after a
+migration that keeps the addresses (a NAT rebinding changes only the port),
+probes that size first rather than climbing from 1200: one acknowledged probe
+restores it, where the climb took several, each spaced as above. It is only
+the first probe. The [multipath draft §5.8](https://datatracker.ietf.org/doc/draft-ietf-quic-multipath/)
+notes that paths on the same addresses can differ, so nothing larger is sent
+until the probe is acknowledged on this path, and three losses narrow the
+search below it as for any size. A black-hole fallback or a write the kernel
+rejects with EMSGSIZE drops the pair's size. Tests:
+`TestPathMTURebindingReusesAddressPairSize` (v1/v2: a port-only rebinding is
+back at 1425 after one probe; a new remote address climbs from 1200),
+`TestPathMTUNewPathReusesAddressPairSize`, `TestMTULocalMigrationExchange`,
+and the black-hole, EMSGSIZE and batch-rejection tests, which check the size
+is dropped.
 
 When search settles below the configured ceiling, a ten-minute upward-recheck
 deadline is armed once. Duplicate feedback cannot postpone it. Expiry reopens

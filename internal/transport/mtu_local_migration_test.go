@@ -50,6 +50,12 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 				if app.mtu.confirmed != 1350 {
 					t.Fatal("initial size not confirmed", app.mtu.confirmed)
 				}
+				// As if another path on these addresses had confirmed 1425
+				// (mtu_pairs.go): the move keeps them, so it probes that first.
+				if len(client.multipath.mtuPairs) != 1 || client.multipath.mtuPairs[0].size != 1350 {
+					t.Fatal("confirmed size not recorded", client.multipath.mtuPairs)
+				}
+				client.multipath.mtuPairs[0].size = 1425
 				// Leave a larger encrypted probe outstanding across the address move.
 				_, _, probe, err := client.nextBoundMultipathPacket(now)
 				if err != nil || len(probe) != 1425 || !app.mtu.pending {
@@ -127,7 +133,7 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if app.mtu.pending && (len(b) != 1350 || app.mtu.lastNumber < beforePN) {
+					if app.mtu.pending && (len(b) != 1425 || app.mtu.lastNumber < beforePN) {
 						t.Fatal("wrong fresh probe")
 					}
 					now = now.Add(time.Second)
@@ -150,7 +156,7 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 					}
 					now = now.Add(time.Second)
 				}
-				if app.mtu.confirmed != 1350 || app.mtu.pending {
+				if app.mtu.confirmed != 1425 || app.mtu.pending {
 					t.Fatal("fresh encrypted ACK did not confirm new tuple")
 				}
 
