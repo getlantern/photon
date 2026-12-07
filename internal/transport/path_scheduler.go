@@ -144,12 +144,20 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 		if !usable(id) || p.path(id).backup {
 			continue
 		}
+		// An attempt starts by clearing the deadline; one the data pass set,
+		// for data borrowed and held by the pacer, stays unless the attempt
+		// sets an earlier one.
+		app := p.path(id).application
+		before := app.pacingAt
 		b, err := c.nextReinjectedData(id, ids, now)
 		if err != nil {
 			return 0, nil, err
 		}
 		if b != nil {
 			return id, b, nil
+		}
+		if !before.IsZero() && (app.pacingAt.IsZero() || before.Before(app.pacingAt)) {
+			app.pacingAt = before
 		}
 	}
 	// Data the pacer held on loan to a path, borrowed or reinjected, has

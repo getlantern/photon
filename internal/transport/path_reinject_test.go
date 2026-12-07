@@ -384,3 +384,38 @@ func TestTailReinjectionPacedBorrowKeepsDeadline(t *testing.T) {
 		t.Fatal("paced borrowing lost its deadline", fast.pacingAt)
 	}
 }
+
+// A reinjection the congestion window holds doesn't erase the deadline of
+// data the pacer held while borrowing it: the borrowed packet is small
+// enough for the window, the reinjected one isn't.
+func TestTailReinjectionBlockedKeepsBorrowDeadline(t *testing.T) {
+	const room = 60 // fits the borrowed packet (about 40 bytes), not the reinjected one
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	now = now.Add(time.Millisecond)
+	fast, slow := c.multipath.paths[0].application, c.multipath.paths[1].application
+	c.multipath.paths[0].backup = true
+	id2, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteStream(id2, []byte("x"), true); err != nil {
+		t.Fatal(err)
+	}
+	c.multipath.paths[0].backup = false
+	slow.sent.BytesInFlight = slow.congestion.Window()
+	search, err := newMTUSearch(1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search.fixed = true
+	fast.mtu = &search
+	fast.pacer.Delay(now, fast.congestion.Window(), fast.sent.RTT.Smoothed, 1200)
+	fast.pacer.Sent(int(fast.congestion.Window()) * 2)
+	fast.sent.BytesInFlight = fast.congestion.Window() - uint64(room)
+	if path, b, err := c.nextMultipathPacket(now); err != nil || b != nil {
+		t.Fatal("sent while paced or blocked", path, err)
+	}
+	if fast.pacingAt.IsZero() || !fast.pacingAt.After(now) {
+		t.Fatal("blocked reinjection erased the borrowed data's deadline", fast.pacingAt)
+	}
+}
