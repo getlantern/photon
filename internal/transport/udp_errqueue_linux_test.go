@@ -317,8 +317,7 @@ func TestUDPServerSurvivesQueuedICMPError(t *testing.T) {
 // A full receive buffer keeps the kernel from queueing an ICMP error
 // (sock_queue_err_skb) but not from leaving it on the socket: the next send
 // fails with it while the drain finds nothing. An ICMP-only errno is still
-// another datagram's, so the reader skips it however often it recurs and a
-// send whose retries all meet one counts as sent.
+// another datagram's, so a send whose retries all meet one counts as sent.
 func TestUnqueuedICMPErrorIsForeign(t *testing.T) {
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -362,12 +361,6 @@ func TestUnqueuedICMPErrorIsForeign(t *testing.T) {
 		t.Fatal("the ICMP error was queued; the receive buffer was not full")
 	}
 
-	unqueued := 0
-	for i := range 4 * maxUnqueuedReadErrors {
-		if !skipDeferredRead(drained{}, unix.ECONNREFUSED, &unqueued) {
-			t.Fatal("reader gave up on an ICMP-only errno after", i)
-		}
-	}
 	var d deferredSend
 	for d.again(socket, unix.ECONNREFUSED) {
 	}
@@ -417,5 +410,68 @@ func TestDisableUDPErrorQueueHandsBackClean(t *testing.T) {
 	disableUDPErrorQueue(mine)
 	if option() != 1 {
 		t.Fatal("the application's own IP_RECVERR was turned off")
+	}
+}
+
+// A receive never fails with an ICMP errno itself, so the reader reads on
+// past every one, however often it recurs with nothing queued: spoofed ICMP
+// against a full receive buffer must not end the socket.
+func TestReaderSkipsEveryICMPError(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	for _, errno := range []unix.Errno{unix.EHOSTUNREACH, unix.ENETUNREACH, unix.EACCES, unix.ECONNREFUSED, unix.EMSGSIZE} {
+		for range 100 {
+			if !icmpReadError(socket, errno) {
+				t.Fatal("reader stopped on", errno)
+			}
+		}
+	}
+	if icmpReadError(socket, unix.EBADF) || icmpReadError(socket, nil) {
+		t.Fatal("reader skipped an error that isn't ICMP's")
+	}
+}
+
+// A socket configured once per shard keeps the application's value from the
+// first configuration, not photon's own from the later ones, and a start
+// that fails hands the socket back.
+func TestUDPErrorQueuePriorFirstWins(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	raw, _ := socket.SyscallConn()
+	option := func() (v int) {
+		raw.Control(func(fd uintptr) { v, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR) })
+		return v
+	}
+	for range 3 {
+		if err := configureUDPSocket(socket); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disableUDPErrorQueue(socket)
+	if option() != 0 {
+		t.Fatal("photon's own IP_RECVERR was kept as the application's")
+	}
+
+	_, serverTLS := testTLS(t)
+	codec, _ := token.NewRetryTokens([32]byte{3}, nil, time.Minute)
+	endpoint, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: serverTLS}, codec, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.config.PreferredAddresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:443")} // fails after configuring the socket
+	if _, err := buildPacketServer([]net.PacketConn{socket}, endpoint, true); err == nil {
+		t.Fatal("started without the preferred address's socket")
+	}
+	if option() != 0 {
+		t.Fatal("a failed start left IP_RECVERR on")
+	}
+	if _, ok := udpErrorQueuePrior.Load(socket); ok {
+		t.Fatal("a failed start kept the socket's entry")
 	}
 }

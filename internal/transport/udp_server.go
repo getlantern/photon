@@ -193,7 +193,17 @@ func newPacketServerWithOwnership(sockets []net.PacketConn, endpoint *ServerEndp
 
 // buildPacketServer validates and prepares a runtime without starting its
 // goroutines, so sharded owners can be linked before any of them runs.
-func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (*UDPServer, error) {
+func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (_ *UDPServer, err error) {
+	// A start that fails after configuring sockets hands them back as they
+	// were: no reader will run to do it.
+	var configured []*net.UDPConn
+	defer func() {
+		if err != nil {
+			for _, udp := range configured {
+				disableUDPErrorQueue(udp)
+			}
+		}
+	}()
 	if len(sockets) == 0 || len(sockets) > 64 {
 		return nil, errors.New("quic: invalid socket count")
 	}
@@ -239,6 +249,9 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		if udp, ok := sock.(OOBCapablePacketConn); ok {
 			if err := configureUDPSocket(udp); err != nil {
 				return nil, err
+			}
+			if native, ok := udp.(*net.UDPConn); ok {
+				configured = append(configured, native)
 			}
 			configureReceiveECN(udp)
 			if addresses[i].Addr().IsUnspecified() {
@@ -377,7 +390,6 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		defer disableUDPErrorQueue(udp)
 		defer unregisterUDPErrorSink(udp)
 	}
-	unqueuedErrors := 0 // reads failing in a row with an ICMP errno and nothing queued
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
@@ -440,16 +452,9 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				}
 			}
 		}
-		// An error queued ICMP left on the socket is about some earlier
-		// datagram, not this read (udp_errqueue_linux.go): take the queue's
-		// messages and read on.
-		if err != nil && udp != nil && deferredSocketError(err) {
-			if skipDeferredRead(drainUDPErrorQueue(udp), err, &unqueuedErrors) {
-				releaseReadBuffer(pooled)
-				continue
-			}
-		} else if err == nil {
-			unqueuedErrors = 0
+		if udp != nil && icmpReadError(udp, err) {
+			releaseReadBuffer(pooled)
+			continue
 		}
 		// A datagram larger than the buffer is dropped, not a socket failure:
 		// an unauthenticated peer must not be able to end the reader.
@@ -507,27 +512,20 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	}
 }
 
-// skipDeferredRead reports whether a read that failed with err, an ICMP
-// errno, is skipped, given what draining the error queue found. A receive
-// never fails with icmpOnlyError's errnos itself, so those are skipped even
-// with nothing queued: a full receive buffer keeps the kernel from queueing
-// the message but not from leaving its error on the socket. Any other
-// failure that recurs with nothing queued is the socket's own: after
-// maxUnqueuedReadErrors in a row it fails the socket, as before, rather than
-// spin. unqueued counts them.
-func skipDeferredRead(found drained, err error, unqueued *int) bool {
-	if found.icmp || found.localTooBig || icmpOnlyError(err) {
-		*unqueued = 0
-		return true
+// icmpReadError reports whether a read failed with an error ICMP left on
+// the socket about some earlier datagram, after taking the queue's
+// messages: a receive never fails with an ICMP errno itself
+// (udp_errqueue_linux.go), so the reader reads on. The failed read cleared
+// the error, so only fresh ICMP fails the next one and this can't spin.
+// Whatever is queued, the error is ICMP's: with a full receive buffer the
+// kernel leaves it on the socket without queueing the message.
+func icmpReadError(udp *net.UDPConn, err error) bool {
+	if !deferredSocketError(err) {
+		return false
 	}
-	*unqueued++
-	return *unqueued <= maxUnqueuedReadErrors
+	drainUDPErrorQueue(udp)
+	return true
 }
-
-// maxUnqueuedReadErrors is how many reads in a row may fail with a routing
-// errno while the error queue is empty: another goroutine's drain can take
-// the entry a failed read was about, but not every time.
-const maxUnqueuedReadErrors = 8
 
 type deliverResult int
 

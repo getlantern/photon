@@ -37,14 +37,15 @@ func enableUDPErrorQueue(fd int, v4, v6 bool) (prior errorQueueOptions) {
 // errorQueueOptions are a socket's IP_RECVERR and IPV6_RECVERR values.
 type errorQueueOptions struct{ v4, v6 int }
 
-// udpErrorQueuePrior keeps the options of a socket the application had
-// already set, for disableUDPErrorQueue to put back.
+// udpErrorQueuePrior keeps a socket's options from before photon set them,
+// for disableUDPErrorQueue to put back.
 var udpErrorQueuePrior sync.Map // *net.UDPConn → errorQueueOptions
 
+// rememberUDPErrorQueue keeps the first configuration's prior, zero
+// included: a socket configured again, once per shard, already has photon's
+// own value. The reader's exit, or a failed start, takes the entry.
 func rememberUDPErrorQueue(socket *net.UDPConn, prior errorQueueOptions) {
-	if prior != (errorQueueOptions{}) {
-		udpErrorQueuePrior.Store(socket, prior)
-	}
+	udpErrorQueuePrior.LoadOrStore(socket, prior)
 }
 
 // disableUDPErrorQueue puts IP_RECVERR back as it was and clears what ICMP

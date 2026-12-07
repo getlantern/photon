@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"net/netip"
-	"syscall"
 	"testing"
 	"time"
 
@@ -206,27 +205,5 @@ func TestPacketTooBigFanOutRate(t *testing.T) {
 	}
 	if queue.len() != packetTooBigRate {
 		t.Fatalf("queued %d, want %d", queue.len(), packetTooBigRate)
-	}
-}
-
-// A read failing with a routing errno is skipped while the drain finds
-// ICMP's errors; one recurring with nothing queued fails the socket after
-// a few, rather than spinning.
-func TestSkipDeferredRead(t *testing.T) {
-	routing := syscall.EHOSTUNREACH
-	unqueued := 0
-	for i := range maxUnqueuedReadErrors {
-		if !skipDeferredRead(drained{}, routing, &unqueued) {
-			t.Fatal("gave up after", i)
-		}
-	}
-	if !skipDeferredRead(drained{icmp: true}, routing, &unqueued) || unqueued != 0 {
-		t.Fatal("a drain that found ICMP errors didn't reset the count")
-	}
-	for range maxUnqueuedReadErrors {
-		skipDeferredRead(drained{}, routing, &unqueued)
-	}
-	if skipDeferredRead(drained{}, routing, &unqueued) {
-		t.Fatal("a recurring failure with nothing queued kept the reader spinning")
 	}
 }

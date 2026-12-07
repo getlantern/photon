@@ -149,10 +149,12 @@ recovery to resend: anyone can send ICMP that names the socket, and it must not
 fail an unrelated connection. Under such a flood, probes and whole batches can
 count as sent and then be lost, which costs window and can lower the search as
 other loss does. A routing error (EHOSTUNREACH, ENETUNREACH, EACCES, EMSGSIZE)
-with nothing queued after it is the datagram's own and is returned as before.
-The reader reads on past an ICMP error. A routing errno that keeps failing
-reads with nothing queued, eight in a row, fails the socket as it did before
-rather than spin. Linux also reports a send dropped on a full local
+with nothing queued after it is the datagram's own and is returned as before,
+since routing can raise it too; so a send can still fail on ICMP that maps to
+one, arriving around each retry while the receive buffer is full. A receive
+never fails with any of these errnos itself, so the reader reads on past
+every one. The failed read clears the error, so only fresh ICMP fails the
+next read and the reader can't spin. Linux also reports a send dropped on a full local
 queue as ENOBUFS only with IP_RECVERR (`udp_send_skb`); such a send still
 counts as made, as it did before. A socket the application passes in gets the
 option only while photon reads it: when the reader stops it puts the option
