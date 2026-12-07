@@ -64,7 +64,7 @@ func TestMultipathServerZeroLengthClientCID(t *testing.T) {
 		p := wire.DefaultTransportParameters()
 		maximum := uint64(3)
 		p.InitialMaxPathID = &maximum
-		config := Config{Server: true, EnableMigration: true, Version: wire.Version1, TLS: serverTLS, LocalCID: []byte("server00"), OriginalDCID: []byte("original"), Parameters: p}
+		config := Config{Server: true, Version: wire.Version1, TLS: serverTLS, LocalCID: []byte("server00"), OriginalDCID: []byte("original"), Parameters: p}
 		// The UDP runtime's policy, or an owner that sets the capacity itself.
 		if policy {
 			config.EnableMultipath = true
@@ -89,8 +89,12 @@ func TestMultipathServerZeroLengthClientCID(t *testing.T) {
 		if client.peerParams == nil || client.peerParams.InitialMaxPathID != nil {
 			t.Fatal("server advertised multipath to a zero-length client CID", policy)
 		}
-		if server.config.EnableMultipath || server.config.multipathCapacity != 0 {
+		if server.config.EnableMultipath || server.config.multipathCapacity != 0 || server.config.Parameters.InitialMaxPathID != nil {
 			t.Fatal("kept multipath for a zero-length client CID", policy)
+		}
+		// EnableMultipath's peer-address rebinding stays, without EnableMigration.
+		if rebinding := server.config.allowCandidateMigration && server.config.allowFreshCIDMigration && server.config.allowIPMigration; rebinding != policy {
+			t.Fatal("rebinding changed by the fallback", policy, rebinding)
 		}
 		if *p.InitialMaxPathID != 3 {
 			t.Fatal("changed the caller's parameters")
