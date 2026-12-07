@@ -67,8 +67,8 @@ func (c *Conn) splitQueuedStream(s *numberSpace, index, maxPayload int) error {
 	if len(group.items)+2 > maxStreamDeliveryItems || additional > c.availableSendBytes() {
 		return ErrSendBuffer
 	}
-	left := &sendItem{frame: head, queued: true, transmitted: item.transmitted, delivery: group}
-	right := &sendItem{frame: tail, queued: true, transmitted: item.transmitted, delivery: group}
+	left := &sendItem{frame: head, queued: true, transmitted: item.transmitted, reinjected: item.reinjected, delivery: group}
+	right := &sendItem{frame: tail, queued: true, transmitted: item.transmitted, reinjected: item.reinjected, delivery: group}
 	item.delivery = group
 	item.queued = false
 	group.items = append(group.items, left, right)

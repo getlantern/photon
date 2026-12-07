@@ -91,7 +91,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if packet := out.large; packet != nil && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == packet.size {
 		app := packet.app
 		if app.mtu != nil && app.space.sent.get(packet.number) == packet.item && app.sent.RejectLargePacket(packet.number) {
-			queueLostItems(app.space, app.space, []recovery.Packet{{Number: packet.number}})
+			out.Conn.noteReinjectSurvivor(queueLostItems(app.space, app.space, []recovery.Packet{{Number: packet.number}}))
 			app.space.sent.remove(packet.number)
 			delete(app.space.untracked, packet.number)
 			if packet.ack {

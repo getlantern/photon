@@ -60,18 +60,23 @@ func pruneAcknowledged(s *numberSpace) {
 
 // queueLostItems permits retransmission on a different path while preserving
 // the old packet mapping for late ACKs. A shared item is queued at most once.
-func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
-	queueLostItemsSplit(source, destination, destination, lost)
+func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) (survivor bool) {
+	return queueLostItemsSplit(source, destination, destination, lost)
 }
 
 // queueLostItemsSplit is queueLostItems with STREAM data queued on streams
-// and every other frame on destination.
-func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recovery.Packet) {
+// and every other frame on destination. It reports whether a loss left
+// reinjected data with only its other copy in flight.
+func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recovery.Packet) (survivor bool) {
 	noteUntracked(source, lost)
 	for _, packet := range lost {
 		visitSendLeaves(source.sent.get(packet.Number), func(item *sendItem) bool {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
+				if item.reinjected {
+					item.reinjected, survivor = false, true
+					return false
+				}
 				item.queued = true
 				if _, ok := item.frame.(wire.StreamFrame); ok {
 					streams.appendQueue(item)
@@ -82,6 +87,7 @@ func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recov
 			return false
 		})
 	}
+	return survivor
 }
 
 // detachItems transfers reliable data out of a disposed path. Include queued
@@ -163,6 +169,19 @@ func (s *numberSpace) appendQueue(items ...*sendItem) {
 	if cap(s.queue) != before {
 		s.queueBase = s.queue[:0]
 	}
+}
+
+// removeQueued takes item out of the queue, keeping the order of the rest,
+// and clears the slot it frees so the array keeps nothing reachable.
+func (s *numberSpace) removeQueued(item *sendItem) {
+	kept := s.queue[:0]
+	for _, queued := range s.queue {
+		if queued != item {
+			kept = append(kept, queued)
+		}
+	}
+	clear(s.queue[len(kept):])
+	s.queue = kept
 }
 
 func (s *numberSpace) push(item *sendItem) {

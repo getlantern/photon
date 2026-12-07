@@ -38,6 +38,9 @@ type pathEntry struct {
 // All CID mutations must go through this table once it owns the connection.
 // Capacity errors are local resource failures, not peer protocol violations.
 type pathCIDs struct {
+	// reinjectEpoch counts losses that left reinjected data with a single
+	// copy; a reinjection cursor from an earlier epoch starts over.
+	reinjectEpoch uint64
 	// baseOnly uses path-zero ownership without negotiating multipath wire frames.
 	baseOnly bool
 	// congestionControl selects new paths' congestion controllers.

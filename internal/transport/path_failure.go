@@ -72,7 +72,9 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 			return
 		}
 		if !item.queued {
-			item.queued = true
+			// Queued to be sent again, it is no copy in flight: the next
+			// loss of one must queue it (sendItem.reinjected).
+			item.queued, item.reinjected = true, false
 			destination.appendQueue(item)
 		}
 	}

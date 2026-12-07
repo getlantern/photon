@@ -138,6 +138,46 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 			}
 		}
 	}
+	// Nothing left to send anywhere: a faster path with room resends what a
+	// slower one still has in flight.
+	for _, id := range order {
+		if !usable(id) || p.path(id).backup {
+			continue
+		}
+		// An attempt starts by clearing the deadline; one the data pass set,
+		// for data borrowed and held by the pacer, stays unless the attempt
+		// sets an earlier one.
+		app := p.path(id).application
+		before := app.pacingAt
+		b, err := c.nextReinjectedData(id, ids, now)
+		if err != nil {
+			return 0, nil, err
+		}
+		if b != nil {
+			return id, b, nil
+		}
+		if !before.IsZero() && (app.pacingAt.IsZero() || before.Before(app.pacingAt)) {
+			app.pacingAt = before
+		}
+	}
+	// Data the pacer held on loan to a path, borrowed or reinjected, has
+	// left that path's queue, so the discovery pass below, which starts by
+	// clearing the deadline, can't set it again. Every usable path's deadline
+	// was set afresh by the passes above; keep them for when discovery sends
+	// nothing.
+	type deadline struct {
+		id uint64
+		at time.Time
+	}
+	paced := make([]deadline, 0, 4)
+	for _, id := range order {
+		if !usable(id) {
+			continue
+		}
+		if at := p.path(id).application.pacingAt; !at.IsZero() {
+			paced = append(paced, deadline{id, at})
+		}
+	}
 	// Discovery is background traffic. Try ordinary output (including borrowing
 	// on backup paths) everywhere before committing any larger padded probe.
 	for _, backup := range []bool{false, true} {
@@ -153,6 +193,11 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 			if b != nil {
 				return id, b, nil
 			}
+		}
+	}
+	for _, d := range paced {
+		if app := p.path(d.id).application; app.pacingAt.IsZero() || d.at.Before(app.pacingAt) {
+			app.pacingAt = d.at
 		}
 	}
 	return 0, nil, nil

@@ -211,7 +211,11 @@ type sendItem struct {
 	queued, acked bool
 	transmitted   bool
 	retireCounted bool // counted in retiresOutstanding until acknowledged
-	bytes         int
+	// reinjected marks STREAM data a faster path resent while it was still
+	// in flight on a slower one (nextReinjectedData): the first loss of
+	// either copy queues nothing, the other being still in flight.
+	reinjected bool
+	bytes      int
 }
 type numberSpace struct {
 	authenticatedExpected uint64 // decoding reference, separate from ACK admission
@@ -1362,7 +1366,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 }
 func (c *Conn) queueLost(space int, lost []recovery.Packet) {
 	s := &c.spaces[space]
-	queueLostItems(s, s, lost)
+	c.noteReinjectSurvivor(queueLostItems(s, s, lost))
 }
 
 // LossDeadline returns the earliest ACK-based time-threshold loss deadline.
@@ -1801,7 +1805,7 @@ func (c *Conn) QueueProbe() error {
 			if oldest == nil {
 				break
 			}
-			oldest.queued = true
+			oldest.queued, oldest.reinjected = true, false // as queuePathProbe
 			s.appendQueue(oldest)
 			count++
 		}
