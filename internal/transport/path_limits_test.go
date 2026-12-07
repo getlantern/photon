@@ -166,7 +166,15 @@ func TestOpenPathBlockedFrames(t *testing.T) {
 	if err := cr.Wait(ctx, func(*ServerEndpoint) (bool, error) { return client.confirmed && client.multipath != nil, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) { return server.multipath != nil, nil }); err != nil {
+	// Capacity two keeps the server's maximum at 1: with four, its first
+	// timer would raise it to 3 (path_limits.go) during the waits below.
+	if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
+		if server.multipath == nil {
+			return false, nil
+		}
+		server.multipath.capacity = 2
+		return true, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	bind := netip.MustParseAddrPort("127.0.0.1:0")
@@ -192,7 +200,7 @@ func TestOpenPathBlockedFrames(t *testing.T) {
 		t.Fatal("path without the peer's CIDs", err)
 	}
 	if err := cr.Do(ctx, func(*ServerEndpoint) error {
-		if p := client.multipath; !p.cidsBlockedSent || p.cidsBlockedAt != (pathCIDBinding{1, 0}) || p.highestInitiated != 0 {
+		if p := client.multipath; p.cidsBlocked[1] != 0 || len(p.cidsBlocked) != 1 || p.highestInitiated != 0 {
 			return errors.New("no PATH_CIDS_BLOCKED, or the wait consumed the ID")
 		}
 		return nil
@@ -249,7 +257,9 @@ func TestBlockedFramesOncePerLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []uint64{1, 1, 2} {
+	// Two waits alternating, as concurrent OpenPath calls re-run, send one
+	// frame each.
+	for _, id := range []uint64{1, 2, 1, 2, 1} {
 		if err := c.queuePathCIDsBlocked(id); err != nil {
 			t.Fatal(err)
 		}
@@ -297,5 +307,26 @@ func TestUnusedPathAbandonRaisesLimit(t *testing.T) {
 	frames := queuedFrames[wire.MaxPathIDFrame](c)
 	if c.multipath.localMax != 4 || len(frames) != 1 || frames[0].Maximum != 4 {
 		t.Fatal("unused abandonment not released", c.multipath.localMax, frames)
+	}
+}
+
+// Initiating a higher ID abandons the unused IDs it skipped, so they don't
+// hold path capacity for the connection's life.
+func TestInitiationAbandonsSkippedPaths(t *testing.T) {
+	c, _, _ := pathDecodeFixture(t, wire.Version1)
+	p := c.multipath
+	// Path 1 is in use; initiating 3 skips 2.
+	c.abandonSkippedPaths(2, 3)
+	frames := queuedFrames[wire.PathAbandonFrame](c)
+	if len(frames) != 1 || frames[0] != (wire.PathAbandonFrame{PathID: 2}) {
+		t.Fatal("skipped ID not abandoned with NO_ERROR", frames)
+	}
+	if a := p.abandonment(2); a == nil || !a.sent || p.abandonment(1) != nil {
+		t.Fatal("abandonment state", p.abandonment(1), p.abandonment(2))
+	}
+	// An ID already abandoned is not abandoned again.
+	c.abandonSkippedPaths(2, 3)
+	if n := len(queuedFrames[wire.PathAbandonFrame](c)); n != 1 {
+		t.Fatal("abandoned a skipped ID twice", n)
 	}
 }

@@ -10,8 +10,8 @@ import (
 // Photon keeps the IDs it has opened to the peer at the path capacity: every
 // abandoned ID whose state is gone, whether collected after both PATH_ABANDONs
 // or abandoned before it held any, releases one, and the maximum rises by the
-// number released. A connection can then open paths for its whole lifetime,
-// never holding more than capacity at once. The maximum stops below
+// number released. A connection can then open up to 4,095 path IDs over its
+// life, never more than capacity at once. The maximum stops below
 // maxAbandonedPaths, so the peer can never make stop run out of tombstones.
 
 // localMaximumTarget returns the maximum path ID that keeps capacity IDs open.
@@ -88,7 +88,8 @@ func (c *Conn) queuePathsBlocked() error {
 }
 
 // queuePathCIDsBlocked tells the peer, once per path and sequence, that a
-// path is waiting for its CIDs (RFC 10069 §4.8).
+// path is waiting for its CIDs (RFC 10069 §4.8). Recording each path apart
+// keeps concurrent waits from re-sending each other's frames on every wake.
 func (c *Conn) queuePathCIDsBlocked(id uint64) error {
 	p := c.multipath
 	var next uint64
@@ -98,13 +99,20 @@ func (c *Conn) queuePathCIDsBlocked(id uint64) error {
 		}
 		next = max(next, s.peer.retireBefore)
 	}
-	at := pathCIDBinding{id, next}
-	if p.cidsBlockedSent && p.cidsBlockedAt == at {
+	if sent, ok := p.cidsBlocked[id]; ok && sent == next {
 		return nil
 	}
 	if err := c.queuePathControl(0, wire.PathCIDsBlockedFrame{PathID: id, NextSequence: next}); err != nil {
 		return err
 	}
-	p.cidsBlockedAt, p.cidsBlockedSent = at, true
+	if p.cidsBlocked == nil {
+		p.cidsBlocked = make(map[uint64]uint64)
+	}
+	for waiting := range p.cidsBlocked {
+		if waiting <= p.highestInitiated || p.abandonment(waiting) != nil {
+			delete(p.cidsBlocked, waiting)
+		}
+	}
+	p.cidsBlocked[id] = next
 	return nil
 }

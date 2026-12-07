@@ -81,12 +81,14 @@ type pathCIDs struct {
 	// says it must be counted again (stop and deletePath change it).
 	released   uint64
 	limitStale bool
-	// blockedAt records the PATHS_BLOCKED and PATH_CIDS_BLOCKED last sent,
-	// so a waiting OpenPath sends each once per limit.
+	// pathsBlockedAt records the PATHS_BLOCKED last sent, so a waiting
+	// OpenPath sends it once per peer maximum.
 	pathsBlockedAt   uint64
 	pathsBlockedSent bool
-	cidsBlockedAt    pathCIDBinding
-	cidsBlockedSent  bool
+	// cidsBlocked maps each path ID waiting for the peer's CIDs to the next
+	// sequence its PATH_CIDS_BLOCKED named; initiated and abandoned IDs are
+	// dropped, so it holds at most the IDs open to the peer.
+	cidsBlocked map[uint64]uint64
 }
 
 func newPathCIDs(localCID, peerCID []byte, localMax, peerMax, localLimit, peerLimit uint64, capacity int) (*pathCIDs, error) {

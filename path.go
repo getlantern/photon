@@ -87,7 +87,8 @@ func (p *Path) Close() error {
 // OpenPath opens and validates an additional path on a dialed connection.
 // Multipath must be negotiated. Each ID is usable once, in increasing
 // initiation order. Concurrent calls are ordered by the owner; initiating a
-// higher ID prevents later initiation of skipped lower IDs. IDs start at 1–3.
+// higher ID abandons skipped lower IDs, which can't be initiated later.
+// IDs start at 1–3 and go up to 4,095 over the connection's life.
 // A later ID waits, within ctx, until both endpoints allow it: each releases
 // an abandoned path three PTOs after both sides abandon it, and raises its
 // maximum path ID by one per path released. While it waits for the peer's

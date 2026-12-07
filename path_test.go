@@ -160,9 +160,9 @@ func TestPublicMultipath(t *testing.T) {
 	}
 }
 
-// Path IDs are not used up: as each closed path is released, both endpoints
-// raise their maximum path ID with MAX_PATH_ID and issue CIDs for the next
-// one, so a client can open and close paths well past the initial maximum.
+// As each closed or skipped path is released, both endpoints raise their
+// maximum path ID with MAX_PATH_ID and issue CIDs for the next one, so a
+// client can open and close paths well past the initial maximum.
 func TestPublicMultipathPathIDsRotate(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
 	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{EnableMultipath: true})
@@ -183,7 +183,9 @@ func TestPublicMultipathPathIDsRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := listener.Addr().(*net.UDPAddr)
-	for id := uint64(1); id <= 7; id++ {
+	// Odd IDs only: each initiation abandons the ID it skips, or the four
+	// skipped would hold every slot and the last open would never finish.
+	for id := uint64(1); id <= 9; id += 2 {
 		path, err := client.OpenPath(ctx, id, bind, remote)
 		if err != nil {
 			t.Fatalf("path %d: %v", id, err)
@@ -196,7 +198,7 @@ func TestPublicMultipathPathIDsRotate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := send.Write([]byte("after seven paths")); err != nil {
+	if _, err := send.Write([]byte("after five paths")); err != nil {
 		t.Fatal(err)
 	}
 	if err := send.Close(); err != nil {
@@ -207,7 +209,7 @@ func TestPublicMultipathPathIDsRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(receive)
-	if err != nil || string(data) != "after seven paths" {
+	if err != nil || string(data) != "after five paths" {
 		t.Fatalf("data=%q err=%v", data, err)
 	}
 }
