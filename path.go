@@ -85,9 +85,13 @@ func (p *Path) Close() error {
 }
 
 // OpenPath opens and validates an additional path on a dialed connection.
-// Multipath must be negotiated. IDs 1–3 are supported, each usable once,
-// in increasing initiation order. Concurrent calls are ordered by the owner;
-// initiating a higher ID prevents later initiation of skipped lower IDs.
+// Multipath must be negotiated. Each ID is usable once, in increasing
+// initiation order. Concurrent calls are ordered by the owner; initiating a
+// higher ID prevents later initiation of skipped lower IDs. IDs start at 1–3.
+// A later ID waits, within ctx, until both endpoints allow it: each releases
+// an abandoned path three PTOs after both sides abandon it, and raises its
+// maximum path ID by one per path released. While it waits for the peer's
+// limit or CIDs, the client sends PATHS_BLOCKED or PATH_CIDS_BLOCKED.
 // Both addresses require concrete IPs; local port zero selects a free port.
 // The peer must permit active migration to its handshake address.
 // The context bounds CID exchange and validation. Cancellation closes the new

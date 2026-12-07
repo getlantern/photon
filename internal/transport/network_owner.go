@@ -50,11 +50,9 @@ func (o *networkOwner) activate(now time.Time) error {
 			return c.closeReceiveFailure(err, now)
 		}
 	}
-	if activated && c.config.EnableMultipath {
-		for id := uint64(1); id <= min(uint64(3), c.multipath.localMax, c.multipath.peerMax); id++ {
-			if err := c.advertisePathCIDs(id); err != nil {
-				return c.closeReceiveFailure(err, now)
-			}
+	if activated {
+		if err := c.advertiseNewPaths(); err != nil {
+			return c.closeReceiveFailure(err, now)
 		}
 	}
 	o.activationChecked = true

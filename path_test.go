@@ -160,6 +160,58 @@ func TestPublicMultipath(t *testing.T) {
 	}
 }
 
+// Path IDs are not used up: as each closed path is released, both endpoints
+// raise their maximum path ID with MAX_PATH_ID and issue CIDs for the next
+// one, so a client can open and close paths well past the initial maximum.
+func TestPublicMultipathPathIDsRotate(t *testing.T) {
+	clientTLS, serverTLS := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{EnableMultipath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	client, err := DialAddr(ctx, listener.Addr().String(), clientTLS, &Config{EnableMultipath: true, LocalAddr: bind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.server.Close()
+	server, err := listener.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := listener.Addr().(*net.UDPAddr)
+	for id := uint64(1); id <= 7; id++ {
+		path, err := client.OpenPath(ctx, id, bind, remote)
+		if err != nil {
+			t.Fatalf("path %d: %v", id, err)
+		}
+		if err := path.Close(); err != nil {
+			t.Fatalf("close path %d: %v", id, err)
+		}
+	}
+	send, err := client.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := send.Write([]byte("after seven paths")); err != nil {
+		t.Fatal(err)
+	}
+	if err := send.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receive, err := server.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(receive)
+	if err != nil || string(data) != "after seven paths" {
+		t.Fatalf("data=%q err=%v", data, err)
+	}
+}
+
 func TestPublicMultipathFallback(t *testing.T) {
 	clientTLS, serverTLS := dialTLS(t)
 	l, err := ListenAddr("127.0.0.1:0", serverTLS, nil)

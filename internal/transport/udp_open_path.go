@@ -11,6 +11,16 @@ import (
 // SupportsMultipath reports confirmed mutual negotiation. Owner goroutine only.
 func (c *Conn) SupportsMultipath() bool { return c.confirmed && c.multipathNegotiated() }
 
+// blockedWait keeps a wait going when its BLOCKED frame could not be queued
+// for want of room or a path: the frame is advisory, and the next check
+// tries again.
+func blockedWait(err error) error {
+	if errors.Is(err, ErrSendBuffer) || errors.Is(err, errNoPathForControl) {
+		return nil
+	}
+	return err
+}
+
 // OpenPath owns a new socket and returns only after its path is validated.
 // The caller supplies an unused ID and concrete local/remote addresses.
 func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, remote netip.AddrPort) (netip.AddrPort, error) {
@@ -35,18 +45,24 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 			return true, err
 		}
 		p := c.multipath
-		if p == nil || c.config.Server || id <= p.highestInitiated || id > 3 || id > p.localMax || id > p.peerMax || p.abandonment(id) != nil {
+		if p == nil || c.config.Server || p.baseOnly || id <= p.highestInitiated || id > maxAbandonedPaths-1 || p.abandonment(id) != nil {
 			return true, errPathInitiation
+		}
+		// Above a maximum, wait for it to rise as abandoned paths are
+		// released (path_limits.go), telling the peer when its own is the
+		// limit. Missing peer CIDs wait the same way.
+		if id > p.peerMax {
+			return false, blockedWait(c.queuePathsBlocked())
+		}
+		if id > p.localMax {
+			return false, nil
 		}
 		state := p.path(id)
-		if state == nil {
-			return false, nil
-		}
-		if state.application != nil {
+		if state != nil && state.application != nil {
 			return true, errPathInitiation
 		}
-		if len(state.peer.active[state.peer.current].cid) == 0 {
-			return false, nil
+		if state == nil || len(state.peer.active[state.peer.current].cid) == 0 {
+			return false, blockedWait(c.queuePathCIDsBlocked(id))
 		}
 		for seq := range state.local.active {
 			if state.local.sent[seq] {

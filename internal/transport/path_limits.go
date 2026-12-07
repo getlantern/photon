@@ -1,0 +1,110 @@
+package transport
+
+import (
+	"errors"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// RFC 10069 §4.6 lets an endpoint raise its maximum path ID with MAX_PATH_ID.
+// Photon keeps the IDs it has opened to the peer at the path capacity: every
+// abandoned ID whose state is gone, whether collected after both PATH_ABANDONs
+// or abandoned before it held any, releases one, and the maximum rises by the
+// number released. A connection can then open paths for its whole lifetime,
+// never holding more than capacity at once. The maximum stops below
+// maxAbandonedPaths, so the peer can never make stop run out of tombstones.
+
+// localMaximumTarget returns the maximum path ID that keeps capacity IDs open.
+func (p *pathCIDs) localMaximumTarget() uint64 {
+	if p.limitStale {
+		var released uint64
+		for id := range p.abandoned {
+			if p.paths[id] == nil {
+				released++
+			}
+		}
+		p.released, p.limitStale = released, false
+	}
+	return min(uint64(p.capacity-1)+p.released, maxAbandonedPaths-1, 1<<32-1)
+}
+
+// refreshPathLimits raises the local maximum path ID when abandoned paths have
+// been released, telling the peer with MAX_PATH_ID, then issues CIDs for every
+// path ID both maxima now allow. A full send buffer leaves the rest for the
+// next call; nothing is raised that the peer was not told.
+func (c *Conn) refreshPathLimits() error {
+	p := c.multipath
+	if p == nil || p.baseOnly {
+		return nil
+	}
+	if target := p.localMaximumTarget(); target > p.localMax {
+		err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: target})
+		switch {
+		case err == nil:
+			p.localMax = target
+		case !errors.Is(err, ErrSendBuffer) && !errors.Is(err, errNoPathForControl):
+			return err
+		}
+	}
+	return c.advertiseNewPaths()
+}
+
+// advertiseNewPaths issues CIDs, under the EnableMultipath policy, for each
+// path ID up to both maxima that has none yet, so the peer can open it.
+func (c *Conn) advertiseNewPaths() error {
+	p := c.multipath
+	if !c.config.EnableMultipath || p == nil || p.baseOnly {
+		return nil
+	}
+	for id := p.advertisedThrough + 1; id <= min(p.localMax, p.peerMax); id++ {
+		if p.abandonment(id) == nil {
+			if p.path(id) == nil && len(p.paths) >= p.capacity {
+				return nil
+			}
+			if err := c.advertisePathCIDs(id); err != nil {
+				if errors.Is(err, ErrSendBuffer) || errors.Is(err, errNoPathForControl) {
+					return nil
+				}
+				return err
+			}
+		}
+		p.advertisedThrough = id
+	}
+	return nil
+}
+
+// queuePathsBlocked tells the peer, once per maximum, that its limit stopped
+// a path from opening (RFC 10069 §4.7).
+func (c *Conn) queuePathsBlocked() error {
+	p := c.multipath
+	if p.pathsBlockedSent && p.pathsBlockedAt == p.peerMax {
+		return nil
+	}
+	if err := c.queuePathControl(0, wire.PathsBlockedFrame{Maximum: p.peerMax}); err != nil {
+		return err
+	}
+	p.pathsBlockedAt, p.pathsBlockedSent = p.peerMax, true
+	return nil
+}
+
+// queuePathCIDsBlocked tells the peer, once per path and sequence, that a
+// path is waiting for its CIDs (RFC 10069 §4.8).
+func (c *Conn) queuePathCIDsBlocked(id uint64) error {
+	p := c.multipath
+	var next uint64
+	if s := p.path(id); s != nil {
+		for seq := range s.peer.active {
+			next = max(next, seq+1)
+		}
+		next = max(next, s.peer.retireBefore)
+	}
+	at := pathCIDBinding{id, next}
+	if p.cidsBlockedSent && p.cidsBlockedAt == at {
+		return nil
+	}
+	if err := c.queuePathControl(0, wire.PathCIDsBlockedFrame{PathID: id, NextSequence: next}); err != nil {
+		return err
+	}
+	p.cidsBlockedAt, p.cidsBlockedSent = at, true
+	return nil
+}

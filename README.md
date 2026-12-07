@@ -37,7 +37,9 @@ address. Elsewhere, bind listeners to a concrete IP and set the client's
 `Config.LocalAddr` to one (port zero is allowed).
 `ConnectionState.SupportsMultipath` reports negotiation.
 `Conn.OpenPath(ctx, id, local, remote)` opens and validates additional client
-paths with IDs 1–3 in increasing initiation order; `Path.Close` abandons the path and closes its socket.
+paths, with IDs in increasing initiation order; `Path.Close` abandons the path and closes its socket.
+At most four paths are open at once, and IDs are never used up: as abandoned
+paths are released, each endpoint raises its maximum path ID with MAX_PATH_ID.
 `Conn.AbandonPath(ctx, id)` retires a path (including primary ID zero) while
 preserving its socket, provided another validated path remains. This permits a
 planned handoff without closing a shared listener socket.
