@@ -7,11 +7,17 @@ import "net"
 // Only Linux queues ICMP errors for UDP sockets (IP_RECVERR); elsewhere
 // sizes are found by probing alone.
 
-func enableUDPErrorQueue(int, bool, bool) {}
+func enableUDPErrorQueue(int, bool, bool) errorQueueOptions { return errorQueueOptions{} }
+
+type errorQueueOptions struct{ v4, v6 int }
+
+func rememberUDPErrorQueue(*net.UDPConn, errorQueueOptions) {}
 
 func disableUDPErrorQueue(*net.UDPConn) {}
 
 func deferredSocketError(error) bool { return false }
+
+func icmpOnlyError(error) bool { return false }
 
 func udpDroppedLocally(error) bool { return false }
 

@@ -444,7 +444,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		// datagram, not this read (udp_errqueue_linux.go): take the queue's
 		// messages and read on.
 		if err != nil && udp != nil && deferredSocketError(err) {
-			if skipDeferredRead(drainUDPErrorQueue(udp), &unqueuedErrors) {
+			if skipDeferredRead(drainUDPErrorQueue(udp), err, &unqueuedErrors) {
 				releaseReadBuffer(pooled)
 				continue
 			}
@@ -507,13 +507,16 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	}
 }
 
-// skipDeferredRead reports whether a read that failed with an ICMP errno is
-// skipped, given what draining the error queue found. A failure that recurs
-// with nothing queued is the socket's own, not ICMP's: after
+// skipDeferredRead reports whether a read that failed with err, an ICMP
+// errno, is skipped, given what draining the error queue found. A receive
+// never fails with icmpOnlyError's errnos itself, so those are skipped even
+// with nothing queued: a full receive buffer keeps the kernel from queueing
+// the message but not from leaving its error on the socket. Any other
+// failure that recurs with nothing queued is the socket's own: after
 // maxUnqueuedReadErrors in a row it fails the socket, as before, rather than
 // spin. unqueued counts them.
-func skipDeferredRead(found drained, unqueued *int) bool {
-	if found.icmp || found.localTooBig {
+func skipDeferredRead(found drained, err error, unqueued *int) bool {
+	if found.icmp || found.localTooBig || icmpOnlyError(err) {
 		*unqueued = 0
 		return true
 	}
@@ -521,7 +524,7 @@ func skipDeferredRead(found drained, unqueued *int) bool {
 	return *unqueued <= maxUnqueuedReadErrors
 }
 
-// maxUnqueuedReadErrors is how many reads in a row may fail with an ICMP
+// maxUnqueuedReadErrors is how many reads in a row may fail with a routing
 // errno while the error queue is empty: another goroutine's drain can take
 // the entry a failed read was about, but not every time.
 const maxUnqueuedReadErrors = 8

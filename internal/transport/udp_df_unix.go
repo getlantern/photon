@@ -20,48 +20,52 @@ func configureUDPSocket(socket socketController) error {
 		return err
 	}
 	var optionErr error
-	err = raw.Control(func(fd uintptr) { optionErr = disableUDPFragmentation(int(fd), native) })
+	var prior errorQueueOptions
+	err = raw.Control(func(fd uintptr) { prior, optionErr = disableUDPFragmentation(int(fd), native) })
 	if err != nil {
 		return err
 	}
 	if optionErr != nil {
 		return fmt.Errorf("quic: disabling UDP fragmentation: %w", optionErr)
 	}
+	if udp, ok := socket.(*net.UDPConn); ok {
+		rememberUDPErrorQueue(udp, prior)
+	}
 	return nil
 }
-func disableUDPFragmentation(fd int, errorQueue bool) error {
+func disableUDPFragmentation(fd int, errorQueue bool) (prior errorQueueOptions, err error) {
 	address, err := unix.Getsockname(fd)
 	if err != nil {
-		return err
+		return prior, err
 	}
 	switch address.(type) {
 	case *unix.SockaddrInet4:
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue); err != nil {
-			return err
+			return prior, err
 		}
 		if errorQueue {
-			enableUDPErrorQueue(fd, true, false)
+			prior = enableUDPErrorQueue(fd, true, false)
 		}
-		return nil
+		return prior, nil
 	case *unix.SockaddrInet6:
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, udpDFOption6, udpDFValue); err != nil {
-			return err
+			return prior, err
 		}
 		only6, err := unix.GetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
 		if err != nil {
-			return err
+			return prior, err
 		}
 		if only6 == 0 && udpDFDualNeedsIPv4 {
 			if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue); err != nil {
-				return err
+				return prior, err
 			}
 		}
 		if errorQueue {
-			enableUDPErrorQueue(fd, only6 == 0, true)
+			prior = enableUDPErrorQueue(fd, only6 == 0, true)
 		}
-		return nil
+		return prior, nil
 	default:
-		return fmt.Errorf("unexpected UDP socket family")
+		return prior, fmt.Errorf("unexpected UDP socket family")
 	}
 }
 

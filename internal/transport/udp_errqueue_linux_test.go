@@ -313,3 +313,109 @@ func TestUDPServerSurvivesQueuedICMPError(t *testing.T) {
 		t.Fatal("error queue left undrained")
 	}
 }
+
+// A full receive buffer keeps the kernel from queueing an ICMP error
+// (sock_queue_err_skb) but not from leaving it on the socket: the next send
+// fails with it while the drain finds nothing. An ICMP-only errno is still
+// another datagram's, so the reader skips it however often it recurs and a
+// send whose retries all meet one counts as sent.
+func TestUnqueuedICMPErrorIsForeign(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	if err := configureUDPSocket(socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := socket.SetReadBuffer(1); err != nil { // the kernel's minimum
+		t.Fatal(err)
+	}
+	filler, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filler.Close()
+	for range 64 {
+		filler.WriteTo(make([]byte, 1000), socket.LocalAddr())
+	}
+	closed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := closed.LocalAddr().(*net.UDPAddr).AddrPort()
+	closed.Close()
+	if _, err := socket.WriteToUDPAddrPort([]byte{0x3f}, gone); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; socketError(t, socket) == 0; i++ {
+		if i == 100 {
+			t.Fatal("no ICMP error was left on the socket")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_, err = socket.WriteToUDPAddrPort([]byte{0x3f}, filler.LocalAddr().(*net.UDPAddr).AddrPort())
+	if !errors.Is(err, unix.ECONNREFUSED) {
+		t.Fatal("send did not fail with the unqueued ICMP error:", err)
+	}
+	if found := drainUDPErrorQueue(socket); found.icmp {
+		t.Fatal("the ICMP error was queued; the receive buffer was not full")
+	}
+
+	unqueued := 0
+	for i := range 4 * maxUnqueuedReadErrors {
+		if !skipDeferredRead(drained{}, unix.ECONNREFUSED, &unqueued) {
+			t.Fatal("reader gave up on an ICMP-only errno after", i)
+		}
+	}
+	var d deferredSend
+	for d.again(socket, unix.ECONNREFUSED) {
+	}
+	if n, err := d.settle(0, 9, unix.ECONNREFUSED); n != 9 || err != nil {
+		t.Fatal("ICMP-only errno with nothing queued failed the send:", n, err)
+	}
+}
+
+// Only the last failure decides: an ICMP error the first drain found
+// doesn't hide a routing error the retries then meet with nothing queued.
+func TestDeferredSendLastFailureDecides(t *testing.T) {
+	socket := queuedICMPSocket(t)
+	var d deferredSend
+	if !d.again(socket, unix.EHOSTUNREACH) || !d.icmp {
+		t.Fatal("the queued ICMP error was not found")
+	}
+	for d.again(socket, unix.ENETUNREACH) {
+	}
+	if _, err := d.settle(0, 9, unix.ENETUNREACH); !errors.Is(err, unix.ENETUNREACH) {
+		t.Fatal("an earlier drain's ICMP hid the send's own routing error")
+	}
+}
+
+// Handing a socket back clears the error ICMP left on it, which turning
+// IP_RECVERR off doesn't, and keeps the option on if the application had it.
+func TestDisableUDPErrorQueueHandsBackClean(t *testing.T) {
+	socket := queuedICMPSocket(t)
+	disableUDPErrorQueue(socket)
+	if socketError(t, socket) != 0 {
+		t.Fatal("ICMP's error left on the handed-back socket")
+	}
+
+	mine, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mine.Close()
+	raw, _ := mine.SyscallConn()
+	option := func() (v int) {
+		raw.Control(func(fd uintptr) { v, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR) })
+		return v
+	}
+	raw.Control(func(fd uintptr) { unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, 1) })
+	if err := configureUDPSocket(mine); err != nil {
+		t.Fatal(err)
+	}
+	disableUDPErrorQueue(mine)
+	if option() != 1 {
+		t.Fatal("the application's own IP_RECVERR was turned off")
+	}
+}

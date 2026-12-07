@@ -138,18 +138,25 @@ the next send or receive fails with it once, whichever datagram it is for.
 Whoever sees one drains the queue, whose entries are charged to the receive
 buffer, and a send retries after the drain, at most twice. A local EMSGSIZE
 queues a local-origin entry, so it is the datagram's own and returns at once
-for the size fallbacks. If the retries run out while the drains keep finding
-ICMP errors, the socket is being sent ICMP faster than a send can get between
-them, and the datagram counts as sent for loss recovery to resend: anyone can
-send ICMP that names the socket, and it must not fail an unrelated connection
-or shrink its size. A failure with nothing queued is the datagram's own and is
-returned as before. The reader reads on past such an error, unless reads keep
-failing with nothing queued, eight in a row, when it fails the socket as it
-did before rather than spin. Linux also reports a send dropped on a full local
+for the size fallbacks. ECONNREFUSED, EHOSTDOWN, ENONET and EPROTO only ever
+come from ICMP on an unconnected socket, and photon never connects its UDP
+sockets, so they are another datagram's even with nothing queued: the kernel
+leaves the error on the socket but can't queue the message when the receive
+buffer is full. If the last retry still fails with such an error, or with one
+the drain after it found ICMP errors for, the socket is being sent ICMP faster
+than a send can get between them, and the datagram counts as sent for loss
+recovery to resend: anyone can send ICMP that names the socket, and it must not
+fail an unrelated connection. Under such a flood, probes and whole batches can
+count as sent and then be lost, which costs window and can lower the search as
+other loss does. A routing error (EHOSTUNREACH, ENETUNREACH, EACCES, EMSGSIZE)
+with nothing queued after it is the datagram's own and is returned as before.
+The reader reads on past an ICMP error. A routing errno that keeps failing
+reads with nothing queued, eight in a row, fails the socket as it did before
+rather than spin. Linux also reports a send dropped on a full local
 queue as ENOBUFS only with IP_RECVERR (`udp_send_skb`); such a send still
 counts as made, as it did before. A socket the application passes in gets the
-option only while photon reads it: the reader turns it off and empties the
-queue when it stops. In the meantime its direct writes can see these errors;
+option only while photon reads it: when the reader stops it puts the option
+back as it was and clears the queue and the error left on the socket. In the meantime its direct writes can see these errors;
 writes through photon's API handle them. Other platforms don't queue ICMP
 errors for UDP and find sizes by probing alone.
 

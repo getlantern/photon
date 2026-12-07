@@ -20,31 +20,54 @@ import (
 // to the socket's receive buffer.
 
 // enableUDPErrorQueue turns on IP_RECVERR (and IPV6_RECVERR) where the
-// socket's family uses it. It is best effort: without it, sizes are found by
-// probing alone, as before.
-func enableUDPErrorQueue(fd int, v4, v6 bool) {
+// socket's family uses it, and returns what was set before. It is best
+// effort: without it, sizes are found by probing alone, as before.
+func enableUDPErrorQueue(fd int, v4, v6 bool) (prior errorQueueOptions) {
 	if v6 {
+		prior.v6, _ = unix.GetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_RECVERR)
 		_ = unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 1)
 	}
 	if v4 {
+		prior.v4, _ = unix.GetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_RECVERR)
 		_ = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_RECVERR, 1)
+	}
+	return prior
+}
+
+// errorQueueOptions are a socket's IP_RECVERR and IPV6_RECVERR values.
+type errorQueueOptions struct{ v4, v6 int }
+
+// udpErrorQueuePrior keeps the options of a socket the application had
+// already set, for disableUDPErrorQueue to put back.
+var udpErrorQueuePrior sync.Map // *net.UDPConn → errorQueueOptions
+
+func rememberUDPErrorQueue(socket *net.UDPConn, prior errorQueueOptions) {
+	if prior != (errorQueueOptions{}) {
+		udpErrorQueuePrior.Store(socket, prior)
 	}
 }
 
-// disableUDPErrorQueue turns IP_RECVERR off again and empties the queue,
-// for a socket the application keeps after photon is done with it.
+// disableUDPErrorQueue puts IP_RECVERR back as it was and clears what ICMP
+// left on the socket, for a socket the application keeps after photon is
+// done with it: turning the option off empties the queue, but the error
+// pending on the socket stays until read (SO_ERROR).
 func disableUDPErrorQueue(socket *net.UDPConn) {
+	var prior errorQueueOptions
+	if v, ok := udpErrorQueuePrior.LoadAndDelete(socket); ok {
+		prior = v.(errorQueueOptions)
+	}
 	raw, err := socket.SyscallConn()
 	if err != nil {
 		return
 	}
 	if raw.Control(func(fd uintptr) {
-		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 0)
-		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, 0)
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVERR, prior.v6)
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR, prior.v4)
 	}) != nil {
 		return
 	}
 	drainUDPErrorQueue(socket)
+	_ = raw.Control(func(fd uintptr) { _, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR) })
 }
 
 // deferredSocketError reports an errno the kernel converts an ICMP error to
@@ -64,6 +87,24 @@ func deferredSocketError(err error) bool {
 	return false
 }
 
+// icmpOnlyError reports an errno only ICMP gives an unconnected UDP
+// socket: its own sends and receives never fail with these. So one is
+// another datagram's even when the queue is empty, as it is when the
+// kernel couldn't queue the message because the receive buffer was full
+// (sock_queue_err_skb) but still left the error on the socket. photon
+// never connects its UDP sockets.
+func icmpOnlyError(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case unix.ECONNREFUSED, unix.EHOSTDOWN, unix.ENONET, unix.EPROTO:
+		return true
+	}
+	return false
+}
+
 // udpDroppedLocally reports a send the kernel dropped on a full local
 // queue. Linux reports that as ENOBUFS only with IP_RECVERR (udp_send_skb);
 // without it the send succeeds and loss recovery resends the data, so with
@@ -78,14 +119,20 @@ const deferredWriteRetries = 2
 // deferredSend settles one send on a socket with IP_RECVERR, telling the
 // datagram's own failure from one ICMP about other datagrams left on the
 // socket. A local EMSGSIZE queues a local-origin entry, so it is the
-// datagram's own at once. Any other failure is retried after draining; if
-// the retries run out while the drains keep finding ICMP errors, the socket
-// is being sent ICMP faster than a send can get between them, and the
-// datagram counts as sent, for loss recovery to resend, rather than letting
-// anyone's ICMP fail it. A failure with nothing queued is the datagram's own.
+// datagram's own at once. Any other failure is retried after draining. If
+// the last retry still fails with an error that is ICMP's (icmpOnlyError, or
+// one the drain after it found ICMP errors for), the socket is being sent
+// ICMP faster than a send can get between them, and the datagram counts as
+// sent, for loss recovery to resend, rather than letting anyone's ICMP fail
+// it. A routing error (EHOSTUNREACH, ENETUNREACH, EACCES, EMSGSIZE) with
+// nothing queued after it is the datagram's own.
+//
+// Another goroutine's drain can take the local-origin entry of its own
+// oversized send, so a send failing with ICMP's EMSGSIZE at that moment is
+// taken for an oversized one: rare, and the size search recovers.
 type deferredSend struct {
 	retries int
-	icmp    bool // a drain found ICMP errors
+	icmp    bool // the last failure was ICMP's
 }
 
 // again drains socket's error queue after a send failed with err, and
@@ -98,7 +145,7 @@ func (d *deferredSend) again(socket *net.UDPConn, err error) bool {
 	if found.localTooBig && errors.Is(err, unix.EMSGSIZE) {
 		return false
 	}
-	d.icmp = d.icmp || found.icmp
+	d.icmp = found.icmp || icmpOnlyError(err)
 	d.retries++
 	return d.retries <= deferredWriteRetries
 }
