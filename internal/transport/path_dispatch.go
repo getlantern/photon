@@ -128,7 +128,10 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err != nil {
 				return c.fail(err)
 			}
-			if respond {
+			// A path above the peer's limit was never open, since our CIDs
+			// stop there, and RFC 10069 §4 has the peer close on a frame
+			// naming it: the reply is recorded as sent but never queued.
+			if respond && f.PathID <= c.multipath.peerMax {
 				err := c.queuePathControl(decoded.pathID, wire.PathAbandonFrame{PathID: f.PathID})
 				if errors.Is(err, errNoPathForControl) {
 					return c.fail(&TransportError{Code: 0x10, FrameType: f.Type(), Reason: "no viable path after abandonment"})
@@ -136,6 +139,8 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				if err != nil {
 					return c.fail(err)
 				}
+			}
+			if respond {
 				if _, err := c.multipath.beginAbandon(f.PathID); err != nil {
 					return c.fail(err)
 				}

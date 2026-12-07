@@ -50,6 +50,58 @@ func TestMultipathPeerCIDRequirement(t *testing.T) {
 	}
 }
 
+// A multipath server serves a client that chose a zero-length CID without
+// advertising the extension, which RFC 10069 §2.1 forbids on such a
+// connection, so the client has no cause to close it.
+func TestMultipathServerZeroLengthClientCID(t *testing.T) {
+	for _, policy := range []bool{true, false} {
+		clientTLS, serverTLS := testTLS(t)
+		client, err := NewConn(Config{Version: wire.Version1, TLS: clientTLS, PeerCID: []byte("original"), OriginalDCID: []byte("original"), Parameters: wire.DefaultTransportParameters()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close() })
+		p := wire.DefaultTransportParameters()
+		maximum := uint64(3)
+		p.InitialMaxPathID = &maximum
+		config := Config{Server: true, Version: wire.Version1, TLS: serverTLS, LocalCID: []byte("server00"), OriginalDCID: []byte("original"), Parameters: p}
+		// The UDP runtime's policy, or an owner that sets the capacity itself.
+		if policy {
+			config.EnableMultipath = true
+		} else {
+			config.multipathCapacity = 4
+		}
+		server, err := NewConn(config)
+		if err != nil {
+			t.Fatal(policy, err)
+		}
+		t.Cleanup(func() { server.Close() })
+		if err = client.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err = server.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		drivePair(t, client, server, false, false)
+		if client.err != nil || server.err != nil || client.closed || server.closed || !client.confirmed {
+			t.Fatal("handshake failed", policy, client.err, server.err)
+		}
+		if client.peerParams == nil || client.peerParams.InitialMaxPathID != nil {
+			t.Fatal("server advertised multipath to a zero-length client CID", policy)
+		}
+		if server.config.EnableMultipath || server.config.multipathCapacity != 0 || server.config.Parameters.InitialMaxPathID != nil {
+			t.Fatal("kept multipath for a zero-length client CID", policy)
+		}
+		// EnableMultipath's peer-address rebinding stays, without EnableMigration.
+		if rebinding := server.config.allowCandidateMigration && server.config.allowFreshCIDMigration && server.config.allowIPMigration; rebinding != policy {
+			t.Fatal("rebinding changed by the fallback", policy, rebinding)
+		}
+		if *p.InitialMaxPathID != 3 {
+			t.Fatal("changed the caller's parameters")
+		}
+	}
+}
+
 // A TLS-only peer advertises the extension. Our side must complete the base
 // handshake without treating one-sided advertisement as negotiation.
 func TestMultipathUnilateralAdvertisementHandshake(t *testing.T) {

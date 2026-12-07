@@ -4,8 +4,10 @@ import (
 	"github.com/getlantern/photon/internal/recovery"
 
 	"bytes"
+	"cmp"
 	"errors"
 	"iter"
+	"slices"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -65,8 +67,11 @@ type pathCIDs struct {
 	localMax, peerMax, initialPeerMax uint64
 	localLimit, peerLimit             uint64
 	capacity                          int
-	// Retained bindings detect reuse even after rotation. Both maps have the
-	// same bounded cardinality and are never sized from a peer's path ID.
+	// Retained bindings detect reuse even after rotation, and let a Packet
+	// Too Big that quotes a retired CID find its path while its binding is
+	// kept. Both maps
+	// have the same bounded cardinality and are never sized from a peer's
+	// path ID: evictPeerHistory drops retired bindings to make room.
 	peerHistory map[pathCIDBinding]peerID
 	peerByCID   map[string]pathCIDBinding
 }
@@ -136,7 +141,7 @@ func (p *pathCIDs) receiveNew(frame wire.Frame) ([]wire.PathRetireConnectionIDFr
 	if known && (!bytes.Equal(old.cid, f.ConnectionID) || (old.hasToken && old.token != f.StatelessResetToken)) {
 		return nil, pathCIDViolation(typ, "connection ID binding changed")
 	}
-	if !known && len(p.peerHistory) >= maxPeerCIDHistory {
+	if !known && len(p.peerHistory) >= maxPeerCIDHistory && !p.evictPeerHistory() {
 		return nil, errPathCIDCapacity
 	}
 	s, err := p.prepare(id)
@@ -155,6 +160,40 @@ func (p *pathCIDs) receiveNew(frame wire.Frame) ([]wire.PathRetireConnectionIDFr
 		out = append(out, wire.PathRetireConnectionIDFrame{PathID: id, Sequence: seq})
 	}
 	return out, nil
+}
+
+// evictPeerHistory makes room in a full history by dropping bindings no
+// longer active, lowest sequence first, until half the history is free or
+// only active bindings remain. It reports whether it dropped any. Halving
+// keeps the sweep's cost amortised across the frames that refill it. A
+// peer that later reuses an evicted CID goes undetected, which RFC 9000
+// §19.15 allows: detecting reuse is a MAY. A repeat of an evicted binding's
+// frame is still answered, from the path's retirement floor.
+func (p *pathCIDs) evictPeerHistory() bool {
+	var retired []pathCIDBinding
+	for b := range p.peerHistory {
+		if s := p.paths[b.path]; s != nil {
+			if _, ok := s.peer.active[b.sequence]; ok {
+				continue
+			}
+		}
+		retired = append(retired, b)
+	}
+	if len(retired) == 0 {
+		return false
+	}
+	slices.SortFunc(retired, func(a, b pathCIDBinding) int {
+		return cmp.Or(cmp.Compare(a.sequence, b.sequence), cmp.Compare(a.path, b.path))
+	})
+	n := min(len(retired), len(p.peerHistory)-maxPeerCIDHistory/2)
+	for _, b := range retired[:n] {
+		key := string(p.peerHistory[b].cid)
+		if p.peerByCID[key] == b {
+			delete(p.peerByCID, key)
+		}
+		delete(p.peerHistory, b)
+	}
+	return true
 }
 
 func (p *pathCIDs) issue(id uint64) ([]wire.PathNewConnectionIDFrame, error) {

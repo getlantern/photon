@@ -155,12 +155,14 @@ func TestPathCIDTableBounds(t *testing.T) {
 	if len(p.peerHistory) != 3 || len(p.paths) != 2 {
 		t.Fatal("failed frame changed table")
 	}
+	// Only active bindings fill the history: there is nothing to evict.
 	for len(p.peerHistory) < maxPeerCIDHistory {
-		n := uint64(len(p.peerHistory))
+		n := uint64(len(p.peerHistory)) + 100
 		cid := fmt.Sprintf("saved%d", n)
-		b := pathCIDBinding{9, n}
+		b := pathCIDBinding{0, n}
 		p.peerHistory[b] = peerID{cid: []byte(cid)}
 		p.peerByCID[cid] = b
+		p.zero.peer.active[n] = peerID{cid: []byte(cid)}
 	}
 	if _, err = p.receiveNew(pathNew(1, 2, 2, "pathone2")); !errors.Is(err, errPathCIDCapacity) {
 		t.Fatal("missing history bound", err)
@@ -170,6 +172,85 @@ func TestPathCIDTableBounds(t *testing.T) {
 	}
 	if _, err = p.receiveNew(pathNew(1, 1, 0, "pathone1")); err != nil {
 		t.Fatal("duplicate rejected at capacity", err)
+	}
+}
+
+// A full history makes room by evicting retired bindings, lowest sequence
+// first, down to half, and keeps every active one.
+func TestPathCIDHistoryEvictsRetired(t *testing.T) {
+	p := testPathCIDs(t, 2)
+	for _, f := range []wire.PathNewConnectionIDFrame{pathNew(1, 0, 0, "pathone0"), pathNew(1, 1, 0, "pathone1")} {
+		if _, err := p.receiveNew(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for len(p.peerHistory) < maxPeerCIDHistory {
+		n := uint64(len(p.peerHistory))
+		cid := fmt.Sprintf("saved%d", n)
+		b := pathCIDBinding{9, n}
+		p.peerHistory[b] = peerID{cid: []byte(cid)}
+		p.peerByCID[cid] = b
+	}
+	if _, err := p.receiveNew(pathNew(1, 2, 2, "pathone2")); err != nil {
+		t.Fatal("full history of retired bindings refused a new one", err)
+	}
+	if len(p.peerHistory) != maxPeerCIDHistory/2+1 || len(p.peerByCID) != len(p.peerHistory) {
+		t.Fatal("evicted the wrong amount", len(p.peerHistory), len(p.peerByCID))
+	}
+	for _, b := range []pathCIDBinding{{0, 0}, {1, 0}, {1, 1}, {1, 2}} {
+		if _, ok := p.peerHistory[b]; !ok {
+			t.Fatal("evicted an active binding", b)
+		}
+	}
+	for b := range p.peerHistory {
+		if b.path == 9 && b.sequence < maxPeerCIDHistory/2+3 {
+			t.Fatal("kept a lower sequence over a higher one", b)
+		}
+	}
+}
+
+// A peer that keeps rotating its CIDs, on path zero with the base frame and
+// on another path, never runs the history out.
+func TestPathCIDRotationOutlivesHistory(t *testing.T) {
+	p := testPathCIDs(t, 2)
+	for i := uint64(1); i < 3*maxPeerCIDHistory; i++ {
+		zero := wire.NewConnectionIDFrame{Sequence: i, RetirePriorTo: i, ConnectionID: []byte(fmt.Sprintf("zero%d", i)), StatelessResetToken: [16]byte{byte(i), byte(i >> 8)}}
+		if _, err := p.receiveNew(zero); err != nil {
+			t.Fatal("path zero rotation", i, err)
+		}
+		if _, err := p.receiveNew(pathNew(1, i-1, i-1, fmt.Sprintf("one%d", i))); err != nil {
+			t.Fatal("path one rotation", i, err)
+		}
+	}
+	if len(p.peerHistory) > maxPeerCIDHistory || len(p.peerByCID) != len(p.peerHistory) {
+		t.Fatal("history bound", len(p.peerHistory))
+	}
+	// A late copy of an evicted binding's frame is answered with a
+	// retirement and never brings its CID back.
+	replays := []struct {
+		frame  wire.Frame
+		path   uint64
+		evicts pathCIDBinding
+	}{
+		{wire.NewConnectionIDFrame{Sequence: 1, RetirePriorTo: 1, ConnectionID: []byte("zero1"), StatelessResetToken: [16]byte{1}}, 0, pathCIDBinding{0, 1}},
+		{pathNew(1, 0, 0, "one1"), 1, pathCIDBinding{1, 0}},
+	}
+	for _, r := range replays {
+		if _, ok := p.peerHistory[r.evicts]; ok {
+			t.Fatal("binding not evicted", r.evicts)
+		}
+		s := p.paths[r.path]
+		current, active := s.peer.current, len(s.peer.active)
+		retired, err := p.receiveNew(r.frame)
+		if err != nil {
+			t.Fatal("replay rejected", r.evicts, err)
+		}
+		if len(retired) != 1 || retired[0] != (wire.PathRetireConnectionIDFrame{PathID: r.path, Sequence: r.evicts.sequence}) {
+			t.Fatal("replay not retired", r.evicts, retired)
+		}
+		if _, ok := s.peer.active[r.evicts.sequence]; ok || s.peer.current != current || len(s.peer.active) != active {
+			t.Fatal("replay reactivated its CID", r.evicts)
+		}
 	}
 }
 

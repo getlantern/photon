@@ -474,6 +474,14 @@ func NewConn(config Config) (*Conn, error) {
 		config.allowFreshCIDMigration = config.Server
 		config.allowIPMigration = config.Server
 	}
+	if config.Server && len(config.PeerCID) == 0 && p.InitialMaxPathID != nil {
+		// RFC 10069 §2.1: an endpoint advertising multipath MUST use
+		// nonzero CIDs both ways, and a client that chose a zero-length
+		// one would close on the advertisement. Serve it without multipath,
+		// keeping the peer-address rebinding EnableMultipath turned on.
+		p.InitialMaxPathID = nil
+		config.EnableMultipath, config.multipathCapacity = false, 0
+	}
 	if config.multipathCapacity < 0 || config.multipathCapacity > 64 || (config.multipathCapacity > 0 && p.InitialMaxPathID == nil) {
 		return nil, errors.New("quic: invalid multipath owner configuration")
 	}
