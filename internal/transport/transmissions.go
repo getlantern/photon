@@ -97,7 +97,6 @@ func detachItems(s *numberSpace) []*sendItem {
 	add := func(item *sendItem) {
 		if !item.acked && !seen[item] {
 			seen[item] = true
-			item.reinjected = false // its copies here are gone
 			out = append(out, item)
 		}
 	}
@@ -168,6 +167,19 @@ func (s *numberSpace) appendQueue(items ...*sendItem) {
 	if cap(s.queue) != before {
 		s.queueBase = s.queue[:0]
 	}
+}
+
+// removeQueued takes item out of the queue, keeping the order of the rest,
+// and clears the slot it frees so the array keeps nothing reachable.
+func (s *numberSpace) removeQueued(item *sendItem) {
+	kept := s.queue[:0]
+	for _, queued := range s.queue {
+		if queued != item {
+			kept = append(kept, queued)
+		}
+	}
+	clear(s.queue[len(kept):])
+	s.queue = kept
 }
 
 func (s *numberSpace) push(item *sendItem) {

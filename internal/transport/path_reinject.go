@@ -76,12 +76,13 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 				// Not sent: blocked, or a packet took something else ahead
 				// of it. The source packet stays to be considered again.
 				candidate.queued = false
-				clear(target.space.queue)
-				target.space.queue = target.space.queue[:0]
+				target.space.removeQueued(candidate)
 				return packet, err
 			}
 			target.space.uniformTail = nil
-			candidate.reinjected = true
+			// A split while sending leaves the parent off the ledger; loss
+			// handling sees the leaves.
+			visitSendLeaves(candidate, func(item *sendItem) bool { item.reinjected = true; return false })
 			// A packet still tracked holds the item it was sent with: one
 			// split since would have been queued again after a loss, and
 			// declared lost. So one reinjection covers it.

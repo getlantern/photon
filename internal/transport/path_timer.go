@@ -153,7 +153,9 @@ func (c *Conn) queuePathProbe(id uint64) error {
 	queue = app.space.queue
 	copy(queue[1:], queue[:len(queue)-1])
 	queue[0] = chosen
-	chosen.queued = true
+	// A probe is a copy of its own: the first loss of another must queue
+	// data again, or the probe's loss would find nothing left in flight.
+	chosen.queued, chosen.reinjected = true, false
 	app.space.queue = queue
 	app.space.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	return nil

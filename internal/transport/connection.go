@@ -1805,7 +1805,7 @@ func (c *Conn) QueueProbe() error {
 			if oldest == nil {
 				break
 			}
-			oldest.queued = true
+			oldest.queued, oldest.reinjected = true, false // as queuePathProbe
 			s.appendQueue(oldest)
 			count++
 		}

@@ -177,8 +177,8 @@ func TestTailReinjectionAbandonedPathCopyIsGone(t *testing.T) {
 	}
 }
 
-// With three paths, data already reinjected isn't reinjected again from
-// the path its copy is on.
+// Data already reinjected isn't reinjected again from the path its copy is
+// on, were that path slower than another (here the two paths swap RTTs).
 func TestTailReinjectionOnceAcrossPaths(t *testing.T) {
 	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
 	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b == nil || path != 0 {
@@ -209,5 +209,69 @@ func TestTailReinjectionNeedsSampledSource(t *testing.T) {
 	slow.Sampled, slow.Smoothed = false, 333*time.Millisecond
 	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b != nil {
 		t.Fatal("reinjected from an unsampled path", path, err)
+	}
+}
+
+// A probe of reinjected data is a copy of its own: once it is the only copy
+// left, its loss queues the data again.
+func TestTailReinjectionProbeClearsMark(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b == nil || path != 0 {
+		t.Fatal("no reinjection", path, err)
+	}
+	slow, fast := c.multipath.paths[1].application, c.multipath.paths[0].application
+	original, _ := slow.space.sent.first()
+	copyNumber, _ := fast.space.sent.first()
+	if err := c.queuePathProbe(0); err != nil || len(fast.space.queue) != 1 {
+		t.Fatal("no probe queued", err, len(fast.space.queue))
+	}
+	// Both earlier copies are lost while the probe waits; queued, it isn't
+	// queued again.
+	c.requeuePathLoss(1, slow, []recovery.Packet{{Number: original}})
+	c.requeuePathLoss(0, fast, []recovery.Packet{{Number: copyNumber}})
+	if b, err := c.nextPacketOnPath(0, now.Add(2*time.Millisecond)); err != nil || b == nil || len(fast.space.queue) != 0 {
+		t.Fatal("probe not sent", err)
+	}
+	probe, ok := fast.space.sent.after(copyNumber)
+	if !ok {
+		t.Fatal("probe not tracked")
+	}
+	c.requeuePathLoss(0, fast, []recovery.Packet{{Number: probe}})
+	if n := len(fast.space.queue) + len(slow.space.queue); n != 1 {
+		t.Fatal("the last copy's loss queued nothing", n)
+	}
+}
+
+// A send-time split and a trim of the prefix keep the reinjected mark on the
+// items that replace the reinjected one.
+func TestTailReinjectionMarkSurvivesSplitAndTrim(t *testing.T) {
+	root := &sendItem{frame: wire.StreamFrame{StreamID: 0, Data: make([]byte, 2500), Fin: true}, queued: true, bytes: 2532, reinjected: true}
+	c := &Conn{queuedBytes: root.bytes}
+	s := &numberSpace{queue: []*sendItem{root}}
+	if err := c.splitQueuedStream(s, 0, 1140); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range s.queue {
+		if !item.reinjected {
+			t.Fatal("split child lost the mark")
+		}
+	}
+	trimmed := &sendItem{frame: wire.StreamFrame{StreamID: 0, Data: make([]byte, 100), Fin: true}, reinjected: true}
+	plan, err := prepareStreamItemPrefix(trimmed, 50)
+	if err != nil || plan == nil || len(plan.changes) != 1 || plan.changes[0].fresh == nil {
+		t.Fatal("no trim planned", err)
+	}
+	if !plan.changes[0].fresh.reinjected {
+		t.Fatal("trimmed item lost the mark")
+	}
+}
+
+// When the reinjected copy isn't sent, only it leaves the target's queue.
+func TestRemoveQueuedKeepsOthers(t *testing.T) {
+	a, b, x := &sendItem{}, &sendItem{}, &sendItem{}
+	s := &numberSpace{queue: []*sendItem{a, x, b}}
+	s.removeQueued(x)
+	if len(s.queue) != 2 || s.queue[0] != a || s.queue[1] != b || s.queue[:3][2] != nil {
+		t.Fatal("removeQueued", s.queue)
 	}
 }
