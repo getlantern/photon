@@ -94,28 +94,16 @@ against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
 
 | Case | Default windows: before | after | 32/16 MiB windows: before | after |
 |---|---:|---:|---:|---:|
-| fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
-| fast+slow | 6.04 | 6.69 | 6.84 | 6.70 |
-| slow+fast (handshake on slow) | 4.91 | 6.15 | 6.77 | 6.64 |
-| fast+bad | 2.07 | 4.41 | 3.49 | 4.73 |
-| fast+lossy | 3.82 | 6.38 | 6.78 | 6.60 |
-| twin+twin (2 × 2.5 MB/s, 20 ms) | 4.81 | 4.79 | 4.81 | 4.78 |
+| fast alone | 4.78 | 4.78 | 4.78 | 4.78 |
+| fast+slow | 6.60 | 6.70 | 6.70 | 6.73 |
+| slow+fast | 6.20 | 6.38 | 6.67 | 6.73 |
+| fast+bad | 4.40 | 4.69 | 4.80 | 5.00 |
+| fast+lossy | 6.32 | 6.53 | 6.57 | 6.62 |
+| twin+twin | 4.79 | 4.80 | 4.80 | 4.80 |
 
-Tail reinjection, 2026-12-07, against `main` 1353640 (medians of 3
-interleaved runs, MB/s):
-
-| Case | Default windows: before | after | 32/16 MiB windows: before | after |
-|---|---:|---:|---:|---:|
-| fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
-| fast+slow | 6.62 | 6.59 | 6.68 | 6.68 |
-| slow+fast | 6.17 | 6.20 | 6.63 | 6.61 |
-| fast+bad | 4.40 | 4.65 | 4.79 | 4.94 |
-| fast+lossy | 6.27 | 6.28 | 6.61 | 6.63 |
-| twin+twin | 4.80 | 4.79 | 4.80 | 4.76 |
-
-Only fast+bad moves (+6% and +3%); the rest is within run-to-run noise.
-With large windows fast+bad now finishes ahead of the fast path alone; with
-the default ones it stays 3% behind, probably because the bad path's late
+fast+bad gains 7% and 4%, and default-window fast+lossy and slow+fast about
+3%; the rest is within run-to-run noise. With large windows fast+bad now finishes ahead of the fast path alone; with
+the default ones it stays 2% behind, probably because the bad path's late
 data holds the receive window shut while new data waits (not traced). A first version without the
 arrival test and the first-loss rule cost fast+slow 2% with default windows,
 resending data that would have arrived anyway.
