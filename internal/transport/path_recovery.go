@@ -33,6 +33,7 @@ type pathApplication struct {
 	mtuTimeoutAt         time.Time  // discovery ACK wait; independent of recovery loss
 	mtuNextProbe         time.Time  // minimum spacing for staged discovery sends
 	mtu                  *mtuSearch // nil until discovery is explicitly enabled by the owner
+	mtuTooBig            int        // ICMP Packet Too Big messages that lowered the search
 	// Fixed per-path response slot transferred from a committed migration.
 	migrationResponse *wire.PathResponseFrame
 	migration         *migrationSelection

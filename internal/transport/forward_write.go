@@ -121,7 +121,8 @@ func (s *UDPServer) writeForeignPacket(request *foreignWrite) (int, error) {
 	return writeForeignDatagram(connection, request.data, request.peer, request.marking)
 }
 
-// writeForeignDatagram performs exactly one write with the requested marking.
+// writeForeignDatagram performs one write with the requested marking, retried
+// only past errors ICMP about other datagrams left on the socket (deferredSend).
 // Generic sockets report unsupported marking before writing any bytes. A caller
 // may retry NotECT only after its owning engine rolls back ECN send accounting.
 func writeForeignDatagram(connection net.PacketConn, data []byte, peer netip.AddrPort, marking recovery.ECNMark) (int, error) {
@@ -133,7 +134,12 @@ func writeForeignDatagram(connection net.PacketConn, data []byte, peer netip.Add
 		return writeECNDatagram(control, data, peer, marking)
 	}
 	if udp, ok := connection.(*net.UDPConn); ok {
-		return udp.WriteToUDPAddrPort(data, peer)
+		var d deferredSend
+		n, err := udp.WriteToUDPAddrPort(data, peer)
+		for err != nil && d.again(udp, err) {
+			n, err = udp.WriteToUDPAddrPort(data, peer)
+		}
+		return d.settle(n, len(data), err)
 	}
 	return connection.WriteTo(data, net.UDPAddrFromAddrPort(peer))
 }

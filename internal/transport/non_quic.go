@@ -80,6 +80,13 @@ func (s *UDPServer) WriteTo(b []byte, addr net.Addr) (int, error) {
 	err := s.Do(context.Background(), func(*ServerEndpoint) error {
 		var err error
 		n, err = s.packetConn.WriteTo(b, addr)
+		if udp, ok := s.packetConn.(*net.UDPConn); ok {
+			var d deferredSend
+			for err != nil && d.again(udp, err) {
+				n, err = udp.WriteTo(b, addr)
+			}
+			n, err = d.settle(n, len(b), err)
+		}
 		return err
 	})
 	return n, err

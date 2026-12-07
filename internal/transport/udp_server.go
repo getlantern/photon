@@ -72,6 +72,7 @@ type receivedUDP struct {
 	data          []byte
 	peer          netip.AddrPort
 	err           error
+	tooBig        *packetTooBig // an ICMP Packet Too Big, not a datagram
 }
 
 var errOperationWouldBlock = errors.New("quic: runtime operation would block")
@@ -123,6 +124,11 @@ type UDPServer struct {
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
 	largeReads atomic.Bool
 	gso        map[*net.UDPConn]bool // owner only: whether each socket segments sends
+	// Packet Too Big messages this reader passed on in the current second,
+	// before fanning them out to every shard (deliverPacketTooBig).
+	tooBigMu     sync.Mutex
+	tooBigWindow time.Time
+	tooBigCount  int
 	// writers write queued batches, one per socket (send_writer.go);
 	// writersMu guards the list, which Close reads to flush them.
 	writersMu    sync.Mutex
@@ -187,7 +193,17 @@ func newPacketServerWithOwnership(sockets []net.PacketConn, endpoint *ServerEndp
 
 // buildPacketServer validates and prepares a runtime without starting its
 // goroutines, so sharded owners can be linked before any of them runs.
-func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (*UDPServer, error) {
+func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borrowed bool) (_ *UDPServer, err error) {
+	// A start that fails after configuring sockets hands them back as they
+	// were: no reader will run to do it.
+	var configured []*net.UDPConn
+	defer func() {
+		if err != nil {
+			for _, udp := range configured {
+				disableUDPErrorQueue(udp)
+			}
+		}
+	}()
 	if len(sockets) == 0 || len(sockets) > 64 {
 		return nil, errors.New("quic: invalid socket count")
 	}
@@ -233,6 +249,9 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		if udp, ok := sock.(OOBCapablePacketConn); ok {
 			if err := configureUDPSocket(udp); err != nil {
 				return nil, err
+			}
+			if native, ok := udp.(*net.UDPConn); ok {
+				configured = append(configured, native)
 			}
 			configureReceiveECN(udp)
 			if addresses[i].Addr().IsUnspecified() {
@@ -364,6 +383,13 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	var scratch *[65535]byte // for raw reception only (largeReads)
 	udp, _ := socket.(*net.UDPConn)
 	controlSocket, _ := socket.(OOBCapablePacketConn)
+	if udp != nil {
+		registerUDPErrorSink(udp, func(notice packetTooBig) { s.deliverPacketTooBig(local, notice) })
+		// A socket outlives its reader only if the application passed it
+		// in; give it back without the error queue, and empty.
+		defer disableUDPErrorQueue(udp)
+		defer unregisterUDPErrorSink(udp)
+	}
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
@@ -426,6 +452,10 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 				}
 			}
 		}
+		if udp != nil && icmpReadError(udp, err) {
+			releaseReadBuffer(pooled)
+			continue
+		}
 		// A datagram larger than the buffer is dropped, not a socket failure:
 		// an unauthenticated peer must not be able to end the reader.
 		if err != nil && udpReadTruncated(err) {
@@ -480,6 +510,21 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			return
 		}
 	}
+}
+
+// icmpReadError reports whether a read failed with an error ICMP left on
+// the socket about some earlier datagram, after taking the queue's
+// messages: a receive never fails with an ICMP errno itself
+// (udp_errqueue_linux.go), so the reader reads on. The failed read cleared
+// the error, so only fresh ICMP fails the next one and this can't spin.
+// Whatever is queued, the error is ICMP's: with a full receive buffer the
+// kernel leaves it on the socket without queueing the message.
+func icmpReadError(udp *net.UDPConn, err error) bool {
+	if !deferredSocketError(err) {
+		return false
+	}
+	drainUDPErrorQueue(udp)
+	return true
 }
 
 type deliverResult int
@@ -886,6 +931,26 @@ func (s *UDPServer) handleReceived(ctx context.Context, p receivedUDP) bool {
 	return s.handleReceivedTouching(ctx, p, func(*Conn) {}, &wakeAll)
 }
 
+// forwardPacketTooBig hands a Packet Too Big about this socket to every
+// handoff destination with a route through it: a connection moved there
+// sends on this socket but is matched only by its new owner. The quoted CID
+// is the peer's, which no route maps, so each destination gets the message
+// and validates and rate-limits it as its own reader's.
+func (s *UDPServer) forwardPacketTooBig(p receivedUDP) {
+	var sent map[*packetHandoff]bool
+	for route := range s.endpoint.router.forwardRegistrations {
+		if route.revoked.Load() || route.local != p.local || sent[route.target] {
+			continue
+		}
+		if sent == nil {
+			sent = make(map[*packetHandoff]bool)
+		}
+		sent[route.target] = true
+		notice := *p.tooBig
+		route.target.offer(receivedUDP{local: p.local, tooBig: &notice, forwarded: true})
+	}
+}
+
 // handleReceivedTouching is handleReceived reporting the connection whose state
 // the datagram changed through touch, or setting wakeAll when the change can't
 // be attributed to one connection.
@@ -893,6 +958,15 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	// A write's result is settled before any datagram that could depend
 	// on it: its packets left the host before such a datagram arrived.
 	s.settleWrites(touch)
+	if p.tooBig != nil {
+		if c := s.endpoint.handlePacketTooBig(p.local, p.tooBig, time.Now()); c != nil {
+			touch(c)
+		}
+		if !p.forwarded {
+			s.forwardPacketTooBig(p)
+		}
+		return true
+	}
 	if p.err == nil && !p.forwarded {
 		route := s.endpoint.router.forwardRoute(p.data)
 		cidSelected := route != nil
@@ -1286,5 +1360,10 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if src.addr.IsValid() {
 		return writeDatagramFrom(socket, out.Data, out.Peer, src, recovery.NotECT)
 	}
-	return socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	var d deferredSend
+	n, err := socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	for err != nil && d.again(socket, err) {
+		n, err = socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	}
+	return d.settle(n, len(out.Data), err)
 }

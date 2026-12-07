@@ -54,8 +54,12 @@ func writeGSOFrom(socket *net.UDPConn, data []byte, segment int, peer netip.Addr
 	header.SetLen(unix.CmsgLen(2))
 	binary.NativeEndian.PutUint16(control[unix.CmsgLen(0):], uint16(segment))
 	size += encodeDatagramControl(control[size:], peer, src, marking)
+	var d deferredSend
 	n, _, err := socket.WriteMsgUDPAddrPort(data, control[:size], peer)
-	return n, err
+	for err != nil && d.again(socket, err) {
+		n, _, err = socket.WriteMsgUDPAddrPort(data, control[:size], peer)
+	}
+	return d.settle(n, len(data), err)
 }
 
 // gsoUnsupportedError reports a send the kernel couldn't segment: EIO comes
