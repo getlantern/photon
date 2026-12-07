@@ -84,7 +84,7 @@ func prepareStreamItemPrefix(root *sendItem, end uint64) (*streamItemPrefixPlan,
 			continue
 		}
 		f.Data, f.Fin, f.OmitLength = f.Data[:n], false, false
-		plan.changes = append(plan.changes, streamPrefixReplacement{old: item, fresh: &sendItem{frame: f, queued: item.queued, transmitted: item.transmitted}})
+		plan.changes = append(plan.changes, streamPrefixReplacement{old: item, fresh: &sendItem{frame: f, queued: item.queued, transmitted: item.transmitted, reinjected: item.reinjected}})
 		newItems++
 	}
 	if len(items)+newItems+2*splits > maxStreamDeliveryItems {

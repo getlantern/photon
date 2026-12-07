@@ -97,6 +97,7 @@ func detachItems(s *numberSpace) []*sendItem {
 	add := func(item *sendItem) {
 		if !item.acked && !seen[item] {
 			seen[item] = true
+			item.reinjected = false // its copies here are gone
 			out = append(out, item)
 		}
 	}

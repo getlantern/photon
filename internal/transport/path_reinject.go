@@ -29,14 +29,17 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 		}
 		app := p.path(source).application
 		// Only a faster path's copy can arrive first; this spares scanning
-		// the others, which the arrival test below would reject anyway.
-		if fasterRTT(&target.sent.RTT, &app.sent.RTT) >= 0 {
+		// the others, which the arrival test below would reject anyway. A
+		// source without an RTT sample has only the initial estimate, which
+		// would make a fast new path's first flight look late.
+		if !app.sent.RTT.Sampled || fasterRTT(&target.sent.RTT, &app.sent.RTT) >= 0 {
 			continue
 		}
 		// A copy sent now arrives about half the target's RTT from now; the
 		// original, half the source's after it was sent. Data sent before
-		// the copy would arrive first is left to the original, and since
-		// the copy only arrives later as time passes, that holds for good.
+		// the copy would arrive first is left to the original for good: as
+		// time passes a copy only arrives later, unless the source's RTT
+		// rises, and that isn't revisited.
 		ahead := now.Add(target.sent.RTT.Smoothed/2 - app.sent.RTT.Smoothed/2)
 		s := app.space
 		number, ok := s.sent.first()
@@ -54,7 +57,9 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 			}
 			var candidate *sendItem
 			visitSendLeaves(s.sent.get(number), func(item *sendItem) bool {
-				if frame, ok := item.frame.(wire.StreamFrame); ok && !item.queued && len(frame.Data) <= target.streamPayloadLimit() {
+				// One already reinjected, from a slower path still, has its
+				// copy in flight.
+				if frame, ok := item.frame.(wire.StreamFrame); ok && !item.queued && !item.reinjected && len(frame.Data) <= target.streamPayloadLimit() {
 					candidate = item
 					return true
 				}

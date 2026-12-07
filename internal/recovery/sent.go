@@ -113,8 +113,10 @@ func NewSent(capacity int) (*Sent, error) {
 
 // SentAt reports when packet number in space was sent, if it is tracked.
 func (r *Sent) SentAt(space Space, number uint64) (time.Time, bool) {
-	p, ok := r.spaces[space].ledger.packet(number)
-	return p.SentAt, ok
+	if s := r.spaces[space].ledger.get(number); s != nil {
+		return s.packet.SentAt, true
+	}
+	return time.Time{}, false
 }
 
 func (r *Sent) CanTrack(space Space) bool {

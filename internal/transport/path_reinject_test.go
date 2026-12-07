@@ -146,3 +146,68 @@ func TestTailReinjectionFirstLossQueuesNothing(t *testing.T) {
 		t.Fatal("not queued once both copies were lost", n)
 	}
 }
+
+// A path abandoned with a copy no longer has it in flight: data it moves
+// to a survivor is queued to be sent again, so a later loss there queues
+// it again rather than counting on the abandoned copy.
+func TestTailReinjectionAbandonedPathCopyIsGone(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b == nil || path != 0 {
+		t.Fatal("no reinjection", path, err)
+	}
+	fast := c.multipath.paths[0].application
+	reinjected, _ := fast.space.sent.first()
+	c.evacuatePathTo(1, 0)
+	if len(fast.space.queue) != 1 {
+		t.Fatal("the abandoned path's data wasn't moved", len(fast.space.queue))
+	}
+	// The reinjected copy is lost while the data waits; then the copy sent
+	// from the queue is lost too.
+	c.requeuePathLoss(0, fast, []recovery.Packet{{Number: reinjected}})
+	if b, err := c.nextPacketOnPath(0, now.Add(2*time.Millisecond)); err != nil || b == nil {
+		t.Fatal("resend", err)
+	}
+	resent, ok := fast.space.sent.after(reinjected)
+	if !ok {
+		t.Fatal("no resent packet")
+	}
+	c.requeuePathLoss(0, fast, []recovery.Packet{{Number: resent}})
+	if len(fast.space.queue) != 1 {
+		t.Fatal("data with no copy left in flight wasn't queued again", len(fast.space.queue))
+	}
+}
+
+// With three paths, data already reinjected isn't reinjected again from
+// the path its copy is on.
+func TestTailReinjectionOnceAcrossPaths(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b == nil || path != 0 {
+		t.Fatal("no reinjection", path, err)
+	}
+	fast := c.multipath.paths[0].application
+	number, _ := fast.space.sent.first()
+	var item *sendItem
+	visitSendLeaves(fast.space.sent.get(number), func(i *sendItem) bool { item = i; return true })
+	if item == nil || !item.reinjected {
+		t.Fatal("reinjected item not marked")
+	}
+	// Were path 0 itself a slower source for an even faster path, its copy
+	// would be passed over.
+	c.multipath.paths[1].application.sent.RTT.Smoothed = time.Microsecond
+	c.multipath.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	fast.reinjectFrom = 0
+	if path, b, err := c.nextMultipathPacket(now.Add(2 * time.Millisecond)); err != nil || b != nil {
+		t.Fatal("reinjected a copy again", path, err)
+	}
+}
+
+// A path without an RTT sample isn't a source: its initial estimate would
+// make a fast new path's first flight look late.
+func TestTailReinjectionNeedsSampledSource(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	slow := &c.multipath.paths[1].application.sent.RTT
+	slow.Sampled, slow.Smoothed = false, 333*time.Millisecond
+	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b != nil {
+		t.Fatal("reinjected from an unsampled path", path, err)
+	}
+}

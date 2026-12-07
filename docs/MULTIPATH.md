@@ -75,7 +75,16 @@ Data is bound to a path only when a packet is built:
   arrive before the copy (sent time plus half the slower path's smoothed
   RTT, against now plus half the faster one's). Whichever copy is
   acknowledged first completes the data; the first loss of either queues
-  nothing, the other being in flight, and the second queues it again.
+  nothing, the other being in flight, and the second queues it again. A
+  path abandoned with a copy loses it: what it moves to a survivor is
+  queued afresh. Limits: data is reinjected at most once, from a path with
+  an RTT sample; a packet larger than the faster path's payload limit (a
+  larger confirmed MTU on the slower path) isn't split, so isn't
+  reinjected; a packet judged about to arrive isn't reconsidered if the
+  slower path's RTT later rises. "Nothing else to send" is also the end of
+  each burst, so request/response traffic reinjects a response's tail when
+  a slower path carried part of it, which happens only while the faster
+  path was held by its congestion window or pacing.
 
 Until 2026-12-05 writes were assigned to paths round robin, and windows grew
 against the fastest path's RTT. Medians of 3 interleaved runs, MB/s:
