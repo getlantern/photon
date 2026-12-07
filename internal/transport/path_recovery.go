@@ -16,9 +16,12 @@ type pathApplication struct {
 	ackScratch       []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	routeBlocked     bool              // source publication/capacity wakeup, not a pacing deadline
 	lastSentDatagram bool              // latest committed packet; no payload retained
-	// reinjectFrom is the lowest packet number nextReinjectedData has yet
-	// to consider on this path as a source of tail reinjection.
-	reinjectFrom uint64
+	// reinjectFrom holds, for each path this one has been a source of tail
+	// reinjection for, the lowest packet number nextReinjectedData has yet
+	// to consider for it. Whether a packet qualifies depends on the target
+	// (its RTT and payload limit), so one target's rejection can't skip it
+	// for another.
+	reinjectFrom []reinjectCursor
 
 	candidateChallenges  *Received
 	candidateCIDControls *Received

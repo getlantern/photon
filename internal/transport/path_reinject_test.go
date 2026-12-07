@@ -195,7 +195,7 @@ func TestTailReinjectionOnceAcrossPaths(t *testing.T) {
 	// would be passed over.
 	c.multipath.paths[1].application.sent.RTT.Smoothed = time.Microsecond
 	c.multipath.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
-	fast.reinjectFrom = 0
+	fast.reinjectFrom = nil
 	if path, b, err := c.nextMultipathPacket(now.Add(2 * time.Millisecond)); err != nil || b != nil {
 		t.Fatal("reinjected a copy again", path, err)
 	}
@@ -273,5 +273,77 @@ func TestRemoveQueuedKeepsOthers(t *testing.T) {
 	s.removeQueued(x)
 	if len(s.queue) != 2 || s.queue[0] != a || s.queue[1] != b || s.queue[:3][2] != nil {
 		t.Fatal("removeQueued", s.queue)
+	}
+}
+
+// addValidatedPath gives both ends of a sendingPathPair path id, validated.
+func addValidatedPath(t *testing.T, c, peer *Conn, id uint64, rtt time.Duration) {
+	t.Helper()
+	for _, conn := range []*Conn{c, peer} {
+		if _, err := conn.multipath.issue(id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.multipath.application(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pair := range [][2]*Conn{{c, peer}, {peer, c}} {
+		for seq, cid := range pair[0].multipath.paths[id].local.active {
+			f := wire.PathNewConnectionIDFrame{PathID: id, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, ConnectionID: cid.cid, StatelessResetToken: cid.token}}
+			if _, err := pair[1].multipath.receiveNew(f); err != nil {
+				t.Fatal(err)
+			}
+			pair[0].multipath.markSent(id, seq)
+		}
+	}
+	for _, conn := range []*Conn{c, peer} {
+		a := conn.multipath.paths[id].application
+		a.budget.Validate()
+		a.validation.state = PathValidated
+		a.space.ackPending = false
+	}
+	rttState := &c.multipath.paths[id].application.sent.RTT
+	rttState.Sampled, rttState.Smoothed = true, rtt
+}
+
+// Whether a packet qualifies depends on the target: one a middle path
+// rejects, because its own copy wouldn't arrive first, the fastest path
+// still reinjects.
+func TestTailReinjectionCursorPerTarget(t *testing.T) {
+	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	addValidatedPath(t, c, peer, 2, 60*time.Millisecond)
+	// 30 ms on, a copy from path 2 would arrive 60 ms after the original
+	// left, after it (50 ms); one from path 0 at 31 ms, before.
+	now := sent.Add(30 * time.Millisecond)
+	ids := []uint64{0, 1, 2}
+	if b, err := c.nextReinjectedData(2, ids, now); err != nil || b != nil {
+		t.Fatal("the middle path reinjected data that arrives first anyway", err)
+	}
+	if b, err := c.nextReinjectedData(0, ids, now); err != nil || b == nil {
+		t.Fatal("the middle path's rejection kept the fastest from reinjecting", err)
+	}
+}
+
+// A reinjection the pacer holds keeps its retry deadline through the
+// discovery pass that follows it.
+func TestTailReinjectionPacedKeepsDeadline(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	now = now.Add(time.Millisecond)
+	fast := c.multipath.paths[0].application
+	// A finished search: discovery has nothing to send, and sets no
+	// deadline of its own.
+	search, err := newMTUSearch(1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search.fixed = true
+	fast.mtu = &search
+	fast.pacer.Delay(now, fast.congestion.Window(), fast.sent.RTT.Smoothed, 1200)
+	fast.pacer.Sent(int(fast.congestion.Window()) * 2)
+	if path, b, err := c.nextMultipathPacket(now); err != nil || b != nil {
+		t.Fatal("sent while paced", path, err)
+	}
+	if fast.pacingAt.IsZero() || !fast.pacingAt.After(now) {
+		t.Fatal("paced reinjection lost its deadline", fast.pacingAt)
 	}
 }

@@ -14,7 +14,7 @@ import (
 // packet's data is resent on another path, and the other copy is a
 // duplicate the peer discards. Without it, data a slow path took near the
 // end arrives last and holds up the transfer however fast the other path
-// is. Each source packet is considered once (reinjectFrom); packets declared
+// is. Each source packet is considered once per target (reinjectFrom); packets declared
 // lost are skipped, their data having been queued again already, and so are
 // ones whose original would arrive before the copy.
 func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]byte, error) {
@@ -42,17 +42,18 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 		// rises, and that isn't revisited.
 		ahead := now.Add(target.sent.RTT.Smoothed/2 - app.sent.RTT.Smoothed/2)
 		s := app.space
+		from := app.reinjectCursor(p, dest)
 		number, ok := s.sent.first()
-		if ok && number < app.reinjectFrom {
-			number, ok = s.sent.after(app.reinjectFrom - 1)
+		if ok && number < *from {
+			number, ok = s.sent.after(*from - 1)
 		}
 		for ; ok; number, ok = s.sent.after(number) {
 			if _, lost := s.untracked[number]; lost {
-				app.reinjectFrom = number + 1
+				*from = number + 1
 				continue
 			}
 			if sentAt, tracked := app.sent.SentAt(recovery.Application, number); !tracked || !sentAt.After(ahead) {
-				app.reinjectFrom = number + 1
+				*from = number + 1
 				continue
 			}
 			var candidate *sendItem
@@ -66,7 +67,7 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 				return false
 			})
 			if candidate == nil {
-				app.reinjectFrom = number + 1
+				*from = number + 1
 				continue
 			}
 			candidate.queued = true
@@ -86,9 +87,29 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 			// A packet still tracked holds the item it was sent with: one
 			// split since would have been queued again after a loss, and
 			// declared lost. So one reinjection covers it.
-			app.reinjectFrom = number + 1
+			*from = number + 1
 			return packet, nil
 		}
 	}
 	return nil, nil
+}
+
+type reinjectCursor struct{ dest, from uint64 }
+
+// reinjectCursor returns where a scan of a's packets for target dest starts,
+// dropping the cursors of paths that are gone.
+func (a *pathApplication) reinjectCursor(p *pathCIDs, dest uint64) *uint64 {
+	for i := range a.reinjectFrom {
+		if a.reinjectFrom[i].dest == dest {
+			return &a.reinjectFrom[i].from
+		}
+	}
+	kept := a.reinjectFrom[:0]
+	for _, cursor := range a.reinjectFrom {
+		if _, live := p.paths[cursor.dest]; live {
+			kept = append(kept, cursor)
+		}
+	}
+	a.reinjectFrom = append(kept, reinjectCursor{dest: dest})
+	return &a.reinjectFrom[len(a.reinjectFrom)-1].from
 }
