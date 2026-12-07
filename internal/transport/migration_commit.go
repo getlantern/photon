@@ -49,6 +49,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	*app.budget = candidate.budget
 	*app.validation = pathValidation{state: PathValidated}
 	app.resetMTU()
+	c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
 	app.migrationResponse = candidate.responsePending

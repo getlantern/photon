@@ -114,6 +114,7 @@ func TestLargeStreamWriteRejection(t *testing.T) {
 			// Establish a large confirmed limit; actual encrypted discovery is covered
 			// separately. This test exercises the endpoint's committed write callback.
 			a.mtu.confirmed, a.mtu.upper = 3000, 3000
+			c.multipath.noteMTUConfirmed(a)
 			id, err := c.OpenStream(false)
 			if err != nil {
 				t.Fatal(err)
@@ -140,6 +141,9 @@ func TestLargeStreamWriteRejection(t *testing.T) {
 			}
 			if a.mtu.confirmed != 1200 || !a.mtuNeedsValidation || a.mtuRaiseDeadline().IsZero() {
 				t.Fatal("fallback state")
+			}
+			if len(c.multipath.mtuPairs) != 0 {
+				t.Fatal("the rejected size stayed recorded for the address pair")
 			}
 			if _, err := a.sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {
 				t.Fatal("rejected packet ACK", err)
@@ -284,6 +288,7 @@ func TestBlackholeConfirmationProbeWriteRejection(t *testing.T) {
 	app := c.multipath.paths[1].application
 	app.mtu.confirmed = 1400
 	app.mtuBlackhole.confirming = true
+	c.multipath.noteMTUConfirmed(app)
 	now := time.Unix(101, 0)
 	out, err := e.NextDatagram(now)
 	if err != nil || out == nil || out.mtu == nil || !out.mtu.confirm || len(out.Data) != 1400 {
@@ -295,6 +300,9 @@ func TestBlackholeConfirmationProbeWriteRejection(t *testing.T) {
 	}
 	if app.sent.BytesInFlight != 0 || app.mtu.confirmed != minimumQUICMTU || app.mtu.upper != minimumQUICMTU || app.mtuRaiseDeadline().IsZero() || app.mtuBlackhole.confirming {
 		t.Fatal("no fallback after the current size was rejected", app.sent.BytesInFlight, app.mtu.confirmed, app.mtu.upper)
+	}
+	if len(c.multipath.mtuPairs) != 0 {
+		t.Fatal("the rejected size stayed recorded for the address pair")
 	}
 }
 

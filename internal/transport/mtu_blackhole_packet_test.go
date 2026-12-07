@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -25,6 +26,11 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			c.multipath.paths[0].backup = true
 			a := c.multipath.paths[1].application
 			useNewReno(t, c)
+			// An address pair, so the confirmed size is recorded and the
+			// fallback has something to forget.
+			if err := c.bindPreparedPath(1, netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")); err != nil {
+				t.Fatal(err)
+			}
 			if err := c.startPathMTUSearch(1, 4800); err != nil {
 				t.Fatal(err)
 			}
@@ -96,6 +102,9 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			if !a.mtuBlackhole.confirming || a.mtu.confirmed != 3000 {
 				t.Fatal("real loss feedback did not raise a suspicion")
 			}
+			if len(c.multipath.mtuPairs) != 1 || c.multipath.mtuPairs[0].size != 3000 {
+				t.Fatal("confirmed size not recorded for the address pair", c.multipath.mtuPairs)
+			}
 			// Probes at the current size, each dropped, confirm it.
 			probes := 0
 			for i := 0; i < 400 && a.mtu.confirmed != 1200; i++ {
@@ -118,6 +127,9 @@ func TestEncryptedMTUBlackholeRecovery(t *testing.T) {
 			}
 			if a.mtu.confirmed != 1200 || a.mtu.upper != 1200 || a.mtuRaiseDeadline().IsZero() || a.congestion.Window() >= window {
 				t.Fatal("real loss feedback did not trigger conservative fallback")
+			}
+			if len(c.multipath.mtuPairs) != 0 {
+				t.Fatal("the fallback kept the address pair's size")
 			}
 			// Large packets sent while confirming were dropped too; none may
 			// follow the fallback.

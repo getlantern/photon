@@ -352,6 +352,7 @@ func requeueRejected(c *Conn, s *numberSpace, packets []batchPacket) {
 // reports false if validation can't start, and the connection must go.
 func (c *Conn) fallBackToMinimumSize(now time.Time) bool {
 	if app := c.batchPath(); app != nil {
+		c.multipath.forgetMTU(app)
 		app.resetMTU()
 		app.mtuNeedsValidation = true
 		app.mtu.upper = minimumQUICMTU

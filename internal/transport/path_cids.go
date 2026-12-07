@@ -38,6 +38,8 @@ type pathEntry struct {
 // All CID mutations must go through this table once it owns the connection.
 // Capacity errors are local resource failures, not peer protocol violations.
 type pathCIDs struct {
+	// mtuPairs remembers confirmed packet sizes by address pair (mtu_pairs.go).
+	mtuPairs []mtuPairSize
 	// reinjectEpoch counts losses that left reinjected data with a single
 	// copy; a reinjection cursor from an earlier epoch starts over.
 	reinjectEpoch uint64

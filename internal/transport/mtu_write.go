@@ -64,6 +64,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 				b.probing = false
 			}
 			if app.mtu.confirmed >= probe.size {
+				out.Conn.multipath.forgetMTU(app)
 				app.resetMTU()
 				app.mtuNeedsValidation = true
 				app.mtu.upper = minimumQUICMTU
@@ -79,6 +80,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		m := app.mtu
 		if m != nil && m.pending && m.lastNumber == probe.number && m.candidate == probe.size && app.sent.RejectMTUProbe(probe.number) {
 			m.tooLarge(probe.number)
+			out.Conn.multipath.forgetMTUFrom(app, probe.size)
 			// A local rejection is certain and immediate, unlike a loss:
 			// the next, smaller probe need not wait out the spacing.
 			app.mtuNextProbe = now
@@ -97,6 +99,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 			if packet.ack {
 				out.Conn.restoreBundledACK(app.space, packet.ackSent, packet.ackGeneration)
 			}
+			out.Conn.multipath.forgetMTU(app)
 			app.resetMTU()
 			app.mtuNeedsValidation = true
 			app.mtu.upper = minimumQUICMTU
@@ -115,6 +118,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 			if packet.ack {
 				out.Conn.restoreBundledACK(app.space, packet.ackSent, packet.ackGeneration)
 			}
+			out.Conn.multipath.forgetMTU(app)
 			app.resetMTU()
 			app.mtuNeedsValidation = true
 			app.mtu.upper = minimumQUICMTU

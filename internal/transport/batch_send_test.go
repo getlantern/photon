@@ -246,6 +246,12 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 				}
 				last, sealed := packets[len(packets)-1].number, c.sealed[applicationSpace]
 				_, unsentDatagrams := liveQueued(s) // a rejected DATAGRAM mustn't join them
+				if owned {
+					c.multipath.noteMTUConfirmed(c.batchPath())
+					if len(c.multipath.mtuPairs) != 1 {
+						t.Fatal("confirmed size not recorded", c.multipath.mtuPairs)
+					}
+				}
 				if !e.rejectBatch(c, packets, len(first.Data), first.idleBefore, c.idleRevision, now) {
 					t.Fatal("batch rollback refused")
 				}
@@ -254,6 +260,9 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 				}
 				if s.nextPN != last+1 || c.sealed[applicationSpace] != sealed {
 					t.Fatal("send counters rewound")
+				}
+				if owned && len(c.multipath.mtuPairs) != 0 {
+					t.Fatal("the rejected size stayed recorded for the address pair")
 				}
 				for _, p := range packets {
 					if _, err := sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: p.number, Largest: p.number}}}, now, 0, 0, true); !errors.Is(err, recovery.ErrACK) {

@@ -32,6 +32,7 @@ func (c *Conn) startPathMTUSearch(id uint64, ceiling int) error {
 		return err
 	}
 	app.mtu = &search
+	c.multipath.seedMTU(app)
 	return nil
 }
 

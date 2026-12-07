@@ -67,7 +67,9 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 		if !event.Probe {
 			c.loss.lost(event.Lost)
 			app.noteMTULoss(event.Lost)
-			app.observeMTUBlackhole(nil, event.Lost, now)
+			if app.observeMTUBlackhole(nil, event.Lost, now) {
+				c.multipath.forgetMTU(app)
+			}
 			app.updateMTURaise(now)
 			app.congestion.OnLoss(recovery.LossEvent{Lost: event.Lost, TotalLost: app.sent.LostBytes(), TotalDelivered: app.sent.DeliveredBytes(), TotalCE: app.sent.CEBytes(), Flight: app.sent.BytesInFlight, Now: now})
 			if len(event.Lost) > 0 && app.sent.PersistentCongestion(maxDelay) {
