@@ -94,14 +94,20 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 	return nil, nil
 }
 
-type reinjectCursor struct{ dest, from uint64 }
+type reinjectCursor struct{ dest, from, epoch uint64 }
 
 // reinjectCursor returns where a scan of a's packets for target dest starts,
-// dropping the cursors of paths that are gone.
+// dropping the cursors of paths that are gone. A packet passed over because
+// its data had a reinjected copy in flight qualifies again once that copy
+// or the original is lost, so such a loss (reinjectEpoch) restarts every
+// scan.
 func (a *pathApplication) reinjectCursor(p *pathCIDs, dest uint64) *uint64 {
 	for i := range a.reinjectFrom {
-		if a.reinjectFrom[i].dest == dest {
-			return &a.reinjectFrom[i].from
+		if cursor := &a.reinjectFrom[i]; cursor.dest == dest {
+			if cursor.epoch != p.reinjectEpoch {
+				cursor.from, cursor.epoch = 0, p.reinjectEpoch
+			}
+			return &cursor.from
 		}
 	}
 	kept := a.reinjectFrom[:0]
@@ -110,6 +116,6 @@ func (a *pathApplication) reinjectCursor(p *pathCIDs, dest uint64) *uint64 {
 			kept = append(kept, cursor)
 		}
 	}
-	a.reinjectFrom = append(kept, reinjectCursor{dest: dest})
+	a.reinjectFrom = append(kept, reinjectCursor{dest: dest, epoch: p.reinjectEpoch})
 	return &a.reinjectFrom[len(a.reinjectFrom)-1].from
 }

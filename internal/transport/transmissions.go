@@ -65,15 +65,16 @@ func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) {
 }
 
 // queueLostItemsSplit is queueLostItems with STREAM data queued on streams
-// and every other frame on destination.
-func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recovery.Packet) {
+// and every other frame on destination. It reports whether a loss left
+// reinjected data with only its other copy in flight.
+func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recovery.Packet) (survivor bool) {
 	noteUntracked(source, lost)
 	for _, packet := range lost {
 		visitSendLeaves(source.sent.get(packet.Number), func(item *sendItem) bool {
 			// Another path's ACK may already have completed a shared item.
 			if !item.queued && !item.acked {
 				if item.reinjected {
-					item.reinjected = false
+					item.reinjected, survivor = false, true
 					return false
 				}
 				item.queued = true
@@ -86,6 +87,7 @@ func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recov
 			return false
 		})
 	}
+	return survivor
 }
 
 // detachItems transfers reliable data out of a disposed path. Include queued

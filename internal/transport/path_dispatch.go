@@ -239,5 +239,9 @@ func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.
 	if home, ok := c.applicationEnqueuePath(); ok {
 		streams = c.multipath.path(home).application.space
 	}
-	queueLostItemsSplit(app.space, app.space, streams, lost)
+	if queueLostItemsSplit(app.space, app.space, streams, lost) {
+		// The surviving copy can be reinjected again (nextReinjectedData),
+		// though cursors may have passed it while it was marked.
+		c.multipath.reinjectEpoch++
+	}
 }

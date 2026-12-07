@@ -419,3 +419,25 @@ func TestTailReinjectionBlockedKeepsBorrowDeadline(t *testing.T) {
 		t.Fatal("blocked reinjection erased the borrowed data's deadline", fast.pacingAt)
 	}
 }
+
+// The fastest path passes over data a middle path reinjected; once the
+// middle path's copy is lost, the original is the only copy in flight, and
+// the fastest path reinjects it.
+func TestTailReinjectionSurvivorReconsidered(t *testing.T) {
+	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	addValidatedPath(t, c, peer, 2, 20*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	ids := []uint64{0, 1, 2}
+	if b, err := c.nextReinjectedData(2, ids, now); err != nil || b == nil {
+		t.Fatal("no reinjection on the middle path", err)
+	}
+	if b, err := c.nextReinjectedData(0, ids, now); err != nil || b != nil {
+		t.Fatal("reinjected data with two copies in flight", err)
+	}
+	middle := c.multipath.paths[2].application
+	copyNumber, _ := middle.space.sent.first()
+	c.requeuePathLoss(2, middle, []recovery.Packet{{Number: copyNumber}})
+	if b, err := c.nextReinjectedData(0, ids, now.Add(time.Millisecond)); err != nil || b == nil {
+		t.Fatal("the surviving original wasn't reinjected", err)
+	}
+}
