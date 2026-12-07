@@ -12,7 +12,9 @@ import (
 // or abandoned before it held any, releases one, and the maximum rises by the
 // number released. A connection can then open up to 4,095 path IDs over its
 // life, never more than capacity at once. The maximum stops below
-// maxAbandonedPaths, so the peer can never make stop run out of tombstones.
+// maxAbandonedPaths, so the peer can never make stop run out of tombstones,
+// and where the lifetime CID budget can no longer give a new ID its CIDs
+// (cidBudgetMaximum).
 
 // localMaximumTarget returns the maximum path ID that keeps capacity IDs open.
 func (p *pathCIDs) localMaximumTarget() uint64 {
@@ -28,6 +30,20 @@ func (p *pathCIDs) localMaximumTarget() uint64 {
 	return min(uint64(p.capacity-1)+p.released, maxAbandonedPaths-1, 1<<32-1)
 }
 
+// cidBudgetMaximum is the highest maximum path ID the connection's lifetime
+// CID budget (local_ids.go) can still give CIDs: one issue target for each
+// ID not yet advertised. Raising past it would let the peer wait on a path
+// we can't give CIDs to.
+func (p *pathCIDs) cidBudgetMaximum() uint64 {
+	perPath := issueTarget(p.peerLimit)
+	paths := uint64(max(p.localTemplate.remainingLifetime(), 0)) / perPath
+	pending := p.localMax - min(p.advertisedThrough, p.localMax)
+	if paths <= pending {
+		return p.localMax
+	}
+	return p.localMax + paths - pending
+}
+
 // refreshPathLimits raises the local maximum path ID when abandoned paths have
 // been released, telling the peer with MAX_PATH_ID, then issues CIDs for every
 // path ID both maxima now allow. A full send buffer leaves the rest for the
@@ -37,7 +53,8 @@ func (c *Conn) refreshPathLimits() error {
 	if p == nil || p.baseOnly {
 		return nil
 	}
-	if target := p.localMaximumTarget(); target > p.localMax {
+	c.abandonSkippedPaths()
+	if target := min(p.localMaximumTarget(), p.cidBudgetMaximum()); target > p.localMax {
 		err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: target})
 		switch {
 		case err == nil:
@@ -66,6 +83,11 @@ func (c *Conn) advertiseNewPaths() error {
 					return nil
 				}
 				return err
+			}
+			// The lifetime CID budget ran out: the path got none, so it
+			// stays unadvertised rather than leave the peer waiting.
+			if s := p.path(id); s == nil || len(s.local.active) == 0 {
+				return nil
 			}
 		}
 		p.advertisedThrough = id

@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -311,22 +312,104 @@ func TestUnusedPathAbandonRaisesLimit(t *testing.T) {
 }
 
 // Initiating a higher ID abandons the unused IDs it skipped, so they don't
-// hold path capacity for the connection's life.
+// hold path capacity for the connection's life. One that can't be queued is
+// retried on the next refresh, and none is abandoned twice.
 func TestInitiationAbandonsSkippedPaths(t *testing.T) {
 	c, _, _ := pathDecodeFixture(t, wire.Version1)
 	p := c.multipath
-	// Path 1 is in use; initiating 3 skips 2.
-	c.abandonSkippedPaths(2, 3)
+	// Path 1 is in use; initiating 3 skipped 2.
+	p.highestInitiated = 3
+	queued := c.queuedBytes
+	c.queuedBytes = maxSendBytes
+	c.abandonSkippedPaths()
+	if len(queuedFrames[wire.PathAbandonFrame](c)) != 0 || p.skippedThrough != 1 || p.abandonment(2) != nil {
+		t.Fatal("abandoned without queue room", p.skippedThrough)
+	}
+	c.queuedBytes = queued
+	for range 2 {
+		if err := c.refreshPathLimits(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	frames := queuedFrames[wire.PathAbandonFrame](c)
 	if len(frames) != 1 || frames[0] != (wire.PathAbandonFrame{PathID: 2}) {
-		t.Fatal("skipped ID not abandoned with NO_ERROR", frames)
+		t.Fatal("skipped ID not abandoned once with NO_ERROR", frames)
 	}
-	if a := p.abandonment(2); a == nil || !a.sent || p.abandonment(1) != nil {
-		t.Fatal("abandonment state", p.abandonment(1), p.abandonment(2))
+	if a := p.abandonment(2); a == nil || !a.sent || p.abandonment(1) != nil || p.skippedThrough != 2 {
+		t.Fatal("abandonment state", p.abandonment(1), p.abandonment(2), p.skippedThrough)
 	}
-	// An ID already abandoned is not abandoned again.
-	c.abandonSkippedPaths(2, 3)
-	if n := len(queuedFrames[wire.PathAbandonFrame](c)); n != 1 {
-		t.Fatal("abandoned a skipped ID twice", n)
+}
+
+// The maximum path ID rises only as far as the connection's lifetime CID
+// budget can give the new IDs CIDs, and a path that gets none stays
+// unadvertised.
+func TestPathLimitWithinCIDBudget(t *testing.T) {
+	c, _, _ := pathDecodeFixture(t, wire.Version1)
+	c.config.EnableMultipath = true
+	p := c.multipath
+	p.advertisedThrough = 3
+	for _, id := range []uint64{2, 3} {
+		if _, err := p.stop(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Room for one more path's CIDs: two, at the peer's limit of two.
+	for n := 0; p.localTemplate.remainingLifetime() > 2; n++ {
+		p.localTemplate.used[fmt.Sprintf("filler%04d", n)] = struct{}{}
+	}
+	// An ID still awaiting its advertisement has first claim on the budget.
+	p.advertisedThrough = 2
+	if err := c.refreshPathLimits(); err != nil {
+		t.Fatal(err)
+	}
+	if p.localMax != 3 {
+		t.Fatal("raised past the CIDs a pending advertisement needs", p.localMax)
+	}
+	p.advertisedThrough = 3
+	if err := c.refreshPathLimits(); err != nil {
+		t.Fatal(err)
+	}
+	if p.localMax != 4 {
+		t.Fatal("raised past the CID budget", p.localMax, p.localMaximumTarget())
+	}
+	p.peerMax = 4
+	if err := c.advertiseNewPaths(); err != nil {
+		t.Fatal(err)
+	}
+	if p.advertisedThrough != 4 || p.localTemplate.remainingLifetime() != 0 {
+		t.Fatal("budgeted path not advertised", p.advertisedThrough)
+	}
+	// With the budget spent, a further ID gets no CIDs and isn't advertised.
+	p.localMax, p.peerMax = 5, 5
+	if err := c.advertiseNewPaths(); err != nil {
+		t.Fatal(err)
+	}
+	if p.advertisedThrough != 4 {
+		t.Fatal("advertised a path without CIDs", p.advertisedThrough)
+	}
+}
+
+// Initiating a path abandons the IDs it skipped right away, without waiting
+// for a timer.
+func TestInitiationAbandonsSkippedAtOnce(t *testing.T) {
+	c, _, _ := pathDecodeFixture(t, wire.Version1)
+	p := c.multipath
+	if _, err := p.issue(3); err != nil {
+		t.Fatal(err)
+	}
+	for seq := range p.path(3).local.active {
+		p.markSent(3, seq)
+	}
+	if _, err := p.receiveNew(pathNew(3, 0, 0, "peerthr0")); err != nil {
+		t.Fatal(err)
+	}
+	// The peer disables active migration to its handshake address only.
+	c.handshakeRemote = netip.MustParseAddrPort("192.0.2.9:443")
+	if err := c.initiateMultipathPath(3, netip.MustParseAddrPort("192.0.2.1:5000"), netip.MustParseAddrPort("192.0.2.2:443")); err != nil {
+		t.Fatal(err)
+	}
+	frames := queuedFrames[wire.PathAbandonFrame](c)
+	if len(frames) != 1 || frames[0].PathID != 2 || p.abandonment(2) == nil {
+		t.Fatal("skipped ID not abandoned at initiation", frames)
 	}
 }

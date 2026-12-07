@@ -77,6 +77,9 @@ type pathCIDs struct {
 	// advertisedThrough is the highest path ID whose CIDs advertiseNewPaths
 	// has issued or skipped (path_limits.go).
 	advertisedThrough uint64
+	// skippedThrough is the highest path ID below highestInitiated that
+	// abandonSkippedPaths has abandoned or found in use (path_initiate.go).
+	skippedThrough uint64
 	// released counts abandoned path IDs whose state is gone; limitStale
 	// says it must be counted again (stop and deletePath change it).
 	released   uint64
