@@ -34,6 +34,7 @@ func TestParsePacketTooBig(t *testing.T) {
 	v4 := &unix.SockaddrInet4{Port: 443, Addr: [4]byte{192, 0, 2, 2}}
 	v6 := &unix.SockaddrInet6{Port: 443, Addr: netip.MustParseAddr("2001:db8::2").As16()}
 	mapped := &unix.SockaddrInet6{Port: 443, Addr: netip.MustParseAddr("::ffff:192.0.2.2").As16()}
+	scoped := &unix.SockaddrInet6{Port: 443, Addr: netip.MustParseAddr("fe80::2").As16(), ZoneId: 1}
 	for _, tc := range []struct {
 		name  string
 		oob   []byte
@@ -43,6 +44,7 @@ func TestParsePacketTooBig(t *testing.T) {
 	}{
 		{"ICMP fragmentation needed", errQueueEntry(unix.IPPROTO_IP, unix.IP_RECVERR, unix.SO_EE_ORIGIN_ICMP, 3, 4, 1280), v4, 1252, "192.0.2.2:443"},
 		{"ICMPv6 packet too big", errQueueEntry(unix.IPPROTO_IPV6, unix.IPV6_RECVERR, unix.SO_EE_ORIGIN_ICMP6, 2, 0, 1280), v6, 1232, "[2001:db8::2]:443"},
+		{"scoped IPv6 keeps its zone, as the reader names it", errQueueEntry(unix.IPPROTO_IPV6, unix.IPV6_RECVERR, unix.SO_EE_ORIGIN_ICMP6, 2, 0, 1280), scoped, 1232, netip.AddrPortFrom(netip.MustParseAddr("fe80::2").WithZone(zoneName(1)), 443).String()},
 		{"IPv4 on a dual-stack socket", errQueueEntry(unix.IPPROTO_IPV6, unix.IPV6_RECVERR, unix.SO_EE_ORIGIN_ICMP, 3, 4, 1400), mapped, 1372, "192.0.2.2:443"},
 		{"host unreachable carrying an MTU", errQueueEntry(unix.IPPROTO_IP, unix.IP_RECVERR, unix.SO_EE_ORIGIN_ICMP, 3, 1, 1280), v4, 0, ""},
 		{"ICMPv6 destination unreachable carrying an MTU", errQueueEntry(unix.IPPROTO_IPV6, unix.IPV6_RECVERR, unix.SO_EE_ORIGIN_ICMP6, 1, 4, 1280), v6, 0, ""},

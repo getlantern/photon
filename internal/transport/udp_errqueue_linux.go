@@ -275,7 +275,13 @@ func sockaddrToAddrPort(from unix.Sockaddr) (netip.AddrPort, bool) {
 	case *unix.SockaddrInet4:
 		return netip.AddrPortFrom(netip.AddrFrom4(a.Addr), uint16(a.Port)), true
 	case *unix.SockaddrInet6:
-		return canonicalPeer(netip.AddrPortFrom(netip.AddrFrom16(a.Addr), uint16(a.Port))), true
+		// The zone is named as the reader names it (sockaddrAddrPort), so a
+		// scoped peer matches its path's remote address.
+		addr := netip.AddrFrom16(a.Addr)
+		if a.ZoneId != 0 {
+			addr = addr.WithZone(zoneName(int(a.ZoneId)))
+		}
+		return canonicalPeer(netip.AddrPortFrom(addr, uint16(a.Port))), true
 	}
 	return netip.AddrPort{}, false
 }
