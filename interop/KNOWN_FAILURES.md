@@ -644,16 +644,21 @@ up to 16. Admission draws the Retry CID at random
 (`internal/transport/admission.go:85`), not for the issuing shard, and
 datagrams are routed by a hash of their destination CID, so the Initial that
 carries the token is usually admitted by another shard's endpoint than the one
-that issued it. That handoff has not been examined as a cause. Nor has any
-link to the earlier, also unexplained, Retry failure above (Intermittent Retry
-loop under handshake loss), whose traces showed repeated Initial/Retry
-exchanges with no TLS flight; that one stalled, where this one was rejected.
-No explanation has been established; a photon admission or client Retry fault
-is not ruled out.
+that issued it. That handoff is not the cause (examined 2026-12-07): every
+shard validates with the listener's one key and one lifetime, so a token
+issued by one shard and checked by another is treated exactly as if one shard
+did both. No link to the earlier, also unexplained, Retry failure above
+(Intermittent Retry loop under handshake loss) has been examined; its traces
+showed repeated Initial/Retry exchanges with no TLS flight, and that one
+stalled, where this one was rejected. No explanation has been established; a
+photon admission or client Retry fault is not ruled out.
 
 It occurred once in about 125 loaded runs. A further 48 loaded runs with a
 log line in the rejection branch of `RetryTokens.Validate` did not reproduce
-it. The close carries no reason, so a recurrence without that line reveals no
+it. Nor did a second attempt on 2026-12-07 that logged every token issued as
+well: 620 runs of the subtest beside 12 full interop suites, load average
+about 6, issued 15,655 Retry tokens and rejected none, apart from a test that
+rejects on purpose with a fake clock. The close carries no reason, so a recurrence without that line reveals no
 more than this one; it is not in the tree. To restore it, in
 `internal/token/retry.go`, inside the `if` at line 107, before the return:
 

@@ -463,6 +463,13 @@ func NewConn(config Config) (*Conn, error) {
 		}
 		config.Negotiation = &VersionNegotiationState{Original: n.Original, Preferences: append([]wire.Version(nil), n.Preferences...)}
 	}
+	if config.Server && len(config.PeerCID) == 0 && config.Parameters.InitialMaxPathID != nil {
+		// RFC 10069 §2.1: an endpoint advertising multipath MUST use
+		// nonzero CIDs both ways, and a client that chose a zero-length
+		// one would close on the advertisement. Serve it without multipath.
+		config.Parameters.InitialMaxPathID = nil
+		config.EnableMultipath, config.multipathCapacity = false, 0
+	}
 	p := config.Parameters
 	if config.EnableMigration && config.Server {
 		config.allowCandidateMigration, config.allowFreshCIDMigration, config.allowIPMigration = true, true, true

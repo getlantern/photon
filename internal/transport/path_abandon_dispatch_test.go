@@ -108,3 +108,39 @@ func TestMultipathResetTokenEligibility(t *testing.T) {
 		t.Fatal("retired token recognized from history")
 	}
 }
+
+// A peer may abandon a path ID within our limit but above its own. The path
+// was never open, and a reply naming it would break the peer's limit, so
+// none is queued; the abandonment still counts as answered.
+func TestPathAbandonAbovePeerLimit(t *testing.T) {
+	c, keys, _ := pathDecodeFixture(t, wire.Version1)
+	if c.multipath.localMax < 2 {
+		t.Fatal("fixture leaves no room above the peer's limit", c.multipath.localMax)
+	}
+	c.multipath.peerMax = 1
+	before := len(c.spaces[applicationSpace].queue)
+	payload, _ := (wire.PathAbandonFrame{PathID: 2}).Append(nil)
+	if err := c.handleMultipathPacket(sealPathPayload(t, keys, c.config.LocalCID, 0, 100, payload), time.Unix(101, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if c.err != nil || c.closed {
+		t.Fatal("abandonment closed the connection", c.err)
+	}
+	for _, item := range c.spaces[applicationSpace].queue[before:] {
+		if f, ok := item.frame.(wire.PathAbandonFrame); ok {
+			t.Fatal("replied above the peer's limit", f)
+		}
+	}
+	if a := c.multipath.abandoned[2]; a == nil || !a.sent || !a.received {
+		t.Fatal("abandonment not recorded as answered")
+	}
+	// Within the peer's limit the reply still goes out.
+	payload, _ = (wire.PathAbandonFrame{PathID: 1}).Append(nil)
+	if err := c.handleMultipathPacket(sealPathPayload(t, keys, c.config.LocalCID, 0, 101, payload), time.Unix(101, 0)); err != nil {
+		t.Fatal(err)
+	}
+	q := c.spaces[applicationSpace].queue
+	if f, ok := q[len(q)-1].frame.(wire.PathAbandonFrame); !ok || f.PathID != 1 {
+		t.Fatal("no reply within the peer's limit")
+	}
+}
