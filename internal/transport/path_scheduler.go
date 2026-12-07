@@ -140,17 +140,10 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	}
 	// Nothing left to send anywhere: a faster path with room resends what a
 	// slower one still has in flight.
-	type deadline struct {
-		id uint64
-		at time.Time
-	}
-	paced := make([]deadline, 0, 4)
 	for _, id := range order {
 		if !usable(id) || p.path(id).backup {
 			continue
 		}
-		app := p.path(id).application
-		before := app.pacingAt
 		b, err := c.nextReinjectedData(id, ids, now)
 		if err != nil {
 			return 0, nil, err
@@ -158,10 +151,22 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 		if b != nil {
 			return id, b, nil
 		}
-		// A reinjection the pacer held leaves the queue, so the discovery
-		// pass below, which starts by clearing the deadline, can't set it
-		// again; it is put back if discovery sends nothing.
-		if at := app.pacingAt; !at.IsZero() && at != before {
+	}
+	// Data the pacer held on loan to a path, borrowed or reinjected, has
+	// left that path's queue, so the discovery pass below, which starts by
+	// clearing the deadline, can't set it again. Every usable path's deadline
+	// was set afresh by the passes above; keep them for when discovery sends
+	// nothing.
+	type deadline struct {
+		id uint64
+		at time.Time
+	}
+	paced := make([]deadline, 0, 4)
+	for _, id := range order {
+		if !usable(id) {
+			continue
+		}
+		if at := p.path(id).application.pacingAt; !at.IsZero() {
 			paced = append(paced, deadline{id, at})
 		}
 	}

@@ -347,3 +347,40 @@ func TestTailReinjectionPacedKeepsDeadline(t *testing.T) {
 		t.Fatal("paced reinjection lost its deadline", fast.pacingAt)
 	}
 }
+
+// So does data the pacer holds while the faster path borrows it from a
+// slower path that can't send, when nothing after sets the deadline again.
+func TestTailReinjectionPacedBorrowKeepsDeadline(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 50*time.Millisecond)
+	now = now.Add(time.Millisecond)
+	fast, slow := c.multipath.paths[0].application, c.multipath.paths[1].application
+	c.multipath.paths[0].backup = true
+	id2, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteStream(id2, []byte("more data queued on the slow path"), true); err != nil {
+		t.Fatal(err)
+	}
+	c.multipath.paths[0].backup = false
+	if len(slow.space.queue) == 0 {
+		t.Fatal("nothing queued on the slow path")
+	}
+	slow.sent.BytesInFlight = slow.congestion.Window() // can't send its own
+	// No reinjection to set the deadline again: only the borrowing does.
+	fast.sent.RTT.Sampled = false
+	search, err := newMTUSearch(1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search.fixed = true
+	fast.mtu = &search
+	fast.pacer.Delay(now, fast.congestion.Window(), fast.sent.RTT.Smoothed, 1200)
+	fast.pacer.Sent(int(fast.congestion.Window()) * 2)
+	if path, b, err := c.nextMultipathPacket(now); err != nil || b != nil {
+		t.Fatal("sent while paced or blocked", path, err)
+	}
+	if fast.pacingAt.IsZero() || !fast.pacingAt.After(now) {
+		t.Fatal("paced borrowing lost its deadline", fast.pacingAt)
+	}
+}
