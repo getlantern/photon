@@ -4,19 +4,23 @@ package transport
 
 import (
 	"fmt"
+	"net"
 
 	"golang.org/x/sys/unix"
 )
 
 // configureUDPSocket disables IP fragmentation before the runtime takes
 // ownership or starts readers. Socket-option failures leave ownership unchanged.
+// A native UDP socket, whose sends retry the errors queued ICMP leaves on it,
+// also queues ICMP errors where the platform does (enableUDPErrorQueue).
 func configureUDPSocket(socket socketController) error {
+	_, native := socket.(*net.UDPConn)
 	raw, err := socket.SyscallConn()
 	if err != nil {
 		return err
 	}
 	var optionErr error
-	err = raw.Control(func(fd uintptr) { optionErr = disableUDPFragmentation(int(fd)) })
+	err = raw.Control(func(fd uintptr) { optionErr = disableUDPFragmentation(int(fd), native) })
 	if err != nil {
 		return err
 	}
@@ -25,14 +29,20 @@ func configureUDPSocket(socket socketController) error {
 	}
 	return nil
 }
-func disableUDPFragmentation(fd int) error {
+func disableUDPFragmentation(fd int, errorQueue bool) error {
 	address, err := unix.Getsockname(fd)
 	if err != nil {
 		return err
 	}
 	switch address.(type) {
 	case *unix.SockaddrInet4:
-		return unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue)
+		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue); err != nil {
+			return err
+		}
+		if errorQueue {
+			enableUDPErrorQueue(fd, true, false)
+		}
+		return nil
 	case *unix.SockaddrInet6:
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, udpDFOption6, udpDFValue); err != nil {
 			return err
@@ -42,7 +52,12 @@ func disableUDPFragmentation(fd int) error {
 			return err
 		}
 		if only6 == 0 && udpDFDualNeedsIPv4 {
-			return unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue)
+			if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, udpDFOption4, udpDFValue); err != nil {
+				return err
+			}
+		}
+		if errorQueue {
+			enableUDPErrorQueue(fd, only6 == 0, true)
 		}
 		return nil
 	default:

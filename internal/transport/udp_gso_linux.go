@@ -55,6 +55,12 @@ func writeGSOFrom(socket *net.UDPConn, data []byte, segment int, peer netip.Addr
 	binary.NativeEndian.PutUint16(control[unix.CmsgLen(0):], uint16(segment))
 	size += encodeDatagramControl(control[size:], peer, src, marking)
 	n, _, err := socket.WriteMsgUDPAddrPort(data, control[:size], peer)
+	for attempt := 0; err != nil && retryDeferredSocketError(socket, err, attempt); attempt++ {
+		n, _, err = socket.WriteMsgUDPAddrPort(data, control[:size], peer)
+	}
+	if err != nil && udpDroppedLocally(err) {
+		return len(data), nil
+	}
 	return n, err
 }
 

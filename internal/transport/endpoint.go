@@ -85,6 +85,8 @@ type ServerEndpoint struct {
 	tokens             *token.RetryTokens
 	router             *Router
 	conns              []*Conn
+	tooBigWindow       time.Time // start of the second packetTooBigRate counts in
+	tooBigCount        int
 	cursor             int
 	closed             bool
 }

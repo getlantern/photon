@@ -72,6 +72,7 @@ type receivedUDP struct {
 	data          []byte
 	peer          netip.AddrPort
 	err           error
+	tooBig        *packetTooBig // an ICMP Packet Too Big, not a datagram
 }
 
 var errOperationWouldBlock = errors.New("quic: runtime operation would block")
@@ -364,6 +365,10 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	var scratch *[65535]byte // for raw reception only (largeReads)
 	udp, _ := socket.(*net.UDPConn)
 	controlSocket, _ := socket.(OOBCapablePacketConn)
+	if udp != nil {
+		registerUDPErrorSink(udp, func(notice packetTooBig) { s.deliverPacketTooBig(local, notice) })
+		defer unregisterUDPErrorSink(udp)
+	}
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
@@ -425,6 +430,14 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 					}
 				}
 			}
+		}
+		// An error queued ICMP left on the socket is about some earlier
+		// datagram, not this read (udp_errqueue_linux.go): take the queue's
+		// messages and read on.
+		if err != nil && udp != nil && deferredSocketError(err) {
+			releaseReadBuffer(pooled)
+			drainUDPErrorQueue(udp)
+			continue
 		}
 		// A datagram larger than the buffer is dropped, not a socket failure:
 		// an unauthenticated peer must not be able to end the reader.
@@ -893,6 +906,12 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	// A write's result is settled before any datagram that could depend
 	// on it: its packets left the host before such a datagram arrived.
 	s.settleWrites(touch)
+	if p.tooBig != nil {
+		if c := s.endpoint.handlePacketTooBig(p.local, p.tooBig, time.Now()); c != nil {
+			touch(c)
+		}
+		return true
+	}
 	if p.err == nil && !p.forwarded {
 		route := s.endpoint.router.forwardRoute(p.data)
 		cidSelected := route != nil
@@ -1286,5 +1305,12 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if src.addr.IsValid() {
 		return writeDatagramFrom(socket, out.Data, out.Peer, src, recovery.NotECT)
 	}
-	return socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	n, err := socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	for attempt := 0; err != nil && retryDeferredSocketError(socket, err, attempt); attempt++ {
+		n, err = socket.WriteToUDPAddrPort(out.Data, out.Peer)
+	}
+	if err != nil && udpDroppedLocally(err) {
+		return len(out.Data), nil
+	}
+	return n, err
 }

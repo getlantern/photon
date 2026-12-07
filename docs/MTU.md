@@ -116,6 +116,48 @@ tests, which check the size is dropped. A hint is tried once: when its
 attempts end, however they end, it is cleared, so a later upward recheck
 bisects instead of retrying it.
 
+On Linux, ICMP Packet Too Big narrows the search as soon as a router reports
+it ([RFC 9000 §14.2.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.2.1),
+[RFC 8899 §4.6](https://www.rfc-editor.org/rfc/rfc8899.html#section-4.6)). Native
+UDP sockets set IP_RECVERR (and IPV6_RECVERR), so the kernel queues each ICMP
+error with the reported MTU and the start of the datagram it answers
+(`udp_errqueue_linux.go`). A message is applied only to a path whose remote
+address and local port match the datagram's, and whose quoted destination
+connection ID is one the peer issued for that path, which only those who see the
+path's packets know (`mtu_icmp.go`). Limits below 1200 are ignored, as §14.2.1
+requires, and an endpoint matches at most 64 messages a second. A limit above
+the confirmed size lowers the search's bound and drops the attempt it answers,
+so the next, smaller probe goes at once instead of after three losses. A limit
+below it means the confirmed size no longer fits: the path falls back to 1200,
+the address pair's size is dropped, and the limit is probed at once rather than
+waiting ten minutes for an upward recheck.
+
+IP_RECVERR changes three other things, all handled. The kernel leaves each
+ICMP error on the socket, and the next send or receive fails with it once,
+whichever datagram it is for. Sends retry such a failure (at most twice), the
+reader reads on rather than failing the socket, and whoever sees one drains the
+queue, whose entries are charged to the receive buffer. Linux also reports a
+send dropped on a full local queue as ENOBUFS only with IP_RECVERR
+(`udp_send_skb`); such a send still counts as made, as it did before, and loss
+recovery resends it. A socket the application passes in gets the same option,
+so its own direct writes can see these errors; writes through photon's API
+retry them. Other platforms don't queue ICMP errors for UDP and find sizes by
+probing alone.
+
+Tests: `TestPacketTooBigNarrowsSearch`, `TestPacketTooBigShrinksConfirmedSize`,
+`TestPacketTooBigValidation` (wrong addresses, ports, CIDs, CID length, short
+quotes, limits below 1200 or not below the bound), `TestPacketTooBigRateLimit`
+and `TestPacketTooBigDelivery` run everywhere. On Linux,
+`TestParsePacketTooBig`, `TestUDPWritesRetryQueuedICMPError` (every send
+function, against a real port-unreachable on loopback) and
+`TestUDPServerSurvivesQueuedICMPError` run unprivileged. With root and
+`PHOTON_NETNS_TESTS=1`, `TestPacketTooBigFromRouter` routes through a network
+namespace whose next link is 1280 bytes, for IPv4 and IPv6. A path that starts
+behind it settled on the router's limit (1252 and 1232) 4–23 ms into a
+transfer, against 249–422 ms by probing alone. A link that shrinks under a
+transfer settled on the limit within about 6 ms; by probing alone the path fell
+back to 1200 and stayed there.
+
 When search settles below the configured ceiling, a ten-minute upward-recheck
 deadline is armed once. Duplicate feedback cannot postpone it. Expiry reopens
 the upper interval while retaining the confirmed size and packet-number history.
@@ -139,7 +181,8 @@ engine test now confirms a 3000-byte size, lowers a deterministic link's limit t
 processing trigger fallback without injected loss metadata or a manual MTU reset.
 Reserved splitting then completes a 7.5 KiB stream with correct payload/FIN and
 full charge release. This proves the engine's simulated-link recovery sequence;
-real kernel MTU/ICMP behavior remains unverified.
+kernel ICMP handling is covered separately, through a routed network namespace
+(`TestPacketTooBigFromRouter`, above).
 
 Loss-driven fallback now requests fresh baseline path validation. The next
 path send initiates the existing padded 1200-byte PATH_CHALLENGE exchange and
