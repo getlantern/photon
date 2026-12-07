@@ -250,13 +250,12 @@ func (w *socketWriter) writeDatagram(datagram []byte, peer netip.AddrPort, src p
 func writeDatagramTo(socket *net.UDPConn, datagram []byte, peer netip.AddrPort, src packetSource, marking recovery.ECNMark) error {
 	var err error
 	if marking == recovery.NotECT && !src.addr.IsValid() {
+		var d deferredSend
 		_, err = socket.WriteToUDPAddrPort(datagram, peer)
-		for attempt := 0; err != nil && retryDeferredSocketError(socket, err, attempt); attempt++ {
+		for err != nil && d.again(socket, err) {
 			_, err = socket.WriteToUDPAddrPort(datagram, peer)
 		}
-		if err != nil && udpDroppedLocally(err) {
-			err = nil
-		}
+		_, err = d.settle(0, len(datagram), err)
 	} else {
 		_, err = writeDatagramFrom(socket, datagram, peer, src, marking)
 	}

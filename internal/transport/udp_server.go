@@ -124,6 +124,11 @@ type UDPServer struct {
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
 	largeReads atomic.Bool
 	gso        map[*net.UDPConn]bool // owner only: whether each socket segments sends
+	// Packet Too Big messages this reader passed on in the current second,
+	// before fanning them out to every shard (deliverPacketTooBig).
+	tooBigMu     sync.Mutex
+	tooBigWindow time.Time
+	tooBigCount  int
 	// writers write queued batches, one per socket (send_writer.go);
 	// writersMu guards the list, which Close reads to flush them.
 	writersMu    sync.Mutex
@@ -367,8 +372,12 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	controlSocket, _ := socket.(OOBCapablePacketConn)
 	if udp != nil {
 		registerUDPErrorSink(udp, func(notice packetTooBig) { s.deliverPacketTooBig(local, notice) })
+		// A socket outlives its reader only if the application passed it
+		// in; give it back without the error queue, and empty.
+		defer disableUDPErrorQueue(udp)
 		defer unregisterUDPErrorSink(udp)
 	}
+	unqueuedErrors := 0 // reads failing in a row with an ICMP errno and nothing queued
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
@@ -435,9 +444,12 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		// datagram, not this read (udp_errqueue_linux.go): take the queue's
 		// messages and read on.
 		if err != nil && udp != nil && deferredSocketError(err) {
-			releaseReadBuffer(pooled)
-			drainUDPErrorQueue(udp)
-			continue
+			if skipDeferredRead(drainUDPErrorQueue(udp), &unqueuedErrors) {
+				releaseReadBuffer(pooled)
+				continue
+			}
+		} else if err == nil {
+			unqueuedErrors = 0
 		}
 		// A datagram larger than the buffer is dropped, not a socket failure:
 		// an unauthenticated peer must not be able to end the reader.
@@ -494,6 +506,25 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 	}
 }
+
+// skipDeferredRead reports whether a read that failed with an ICMP errno is
+// skipped, given what draining the error queue found. A failure that recurs
+// with nothing queued is the socket's own, not ICMP's: after
+// maxUnqueuedReadErrors in a row it fails the socket, as before, rather than
+// spin. unqueued counts them.
+func skipDeferredRead(found drained, unqueued *int) bool {
+	if found.icmp || found.localTooBig {
+		*unqueued = 0
+		return true
+	}
+	*unqueued++
+	return *unqueued <= maxUnqueuedReadErrors
+}
+
+// maxUnqueuedReadErrors is how many reads in a row may fail with an ICMP
+// errno while the error queue is empty: another goroutine's drain can take
+// the entry a failed read was about, but not every time.
+const maxUnqueuedReadErrors = 8
 
 type deliverResult int
 
@@ -1305,12 +1336,10 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if src.addr.IsValid() {
 		return writeDatagramFrom(socket, out.Data, out.Peer, src, recovery.NotECT)
 	}
+	var d deferredSend
 	n, err := socket.WriteToUDPAddrPort(out.Data, out.Peer)
-	for attempt := 0; err != nil && retryDeferredSocketError(socket, err, attempt); attempt++ {
+	for err != nil && d.again(socket, err) {
 		n, err = socket.WriteToUDPAddrPort(out.Data, out.Peer)
 	}
-	if err != nil && udpDroppedLocally(err) {
-		return len(out.Data), nil
-	}
-	return n, err
+	return d.settle(n, len(out.Data), err)
 }

@@ -132,25 +132,42 @@ below it means the confirmed size no longer fits: the path falls back to 1200,
 the address pair's size is dropped, and the limit is probed at once rather than
 waiting ten minutes for an upward recheck.
 
-IP_RECVERR changes three other things, all handled. The kernel leaves each
-ICMP error on the socket, and the next send or receive fails with it once,
-whichever datagram it is for. Sends retry such a failure (at most twice), the
-reader reads on rather than failing the socket, and whoever sees one drains the
-queue, whose entries are charged to the receive buffer. Linux also reports a
-send dropped on a full local queue as ENOBUFS only with IP_RECVERR
-(`udp_send_skb`); such a send still counts as made, as it did before, and loss
-recovery resends it. A socket the application passes in gets the same option,
-so its own direct writes can see these errors; writes through photon's API
-retry them. Other platforms don't queue ICMP errors for UDP and find sizes by
-probing alone.
+IP_RECVERR changes three other things, all handled (`deferredSend` in
+`udp_errqueue_linux.go`). The kernel leaves each ICMP error on the socket, and
+the next send or receive fails with it once, whichever datagram it is for.
+Whoever sees one drains the queue, whose entries are charged to the receive
+buffer, and a send retries after the drain, at most twice. A local EMSGSIZE
+queues a local-origin entry, so it is the datagram's own and returns at once
+for the size fallbacks. If the retries run out while the drains keep finding
+ICMP errors, the socket is being sent ICMP faster than a send can get between
+them, and the datagram counts as sent for loss recovery to resend: anyone can
+send ICMP that names the socket, and it must not fail an unrelated connection
+or shrink its size. A failure with nothing queued is the datagram's own and is
+returned as before. The reader reads on past such an error, unless reads keep
+failing with nothing queued, eight in a row, when it fails the socket as it
+did before rather than spin. Linux also reports a send dropped on a full local
+queue as ENOBUFS only with IP_RECVERR (`udp_send_skb`); such a send still
+counts as made, as it did before. A socket the application passes in gets the
+option only while photon reads it: the reader turns it off and empties the
+queue when it stops. In the meantime its direct writes can see these errors;
+writes through photon's API handle them. Other platforms don't queue ICMP
+errors for UDP and find sizes by probing alone.
+
+A path whose size is fixed (discovery disabled) never probes, so a Packet Too
+Big below that size takes the reported limit at once. The reader passes on at
+most 64 messages a second before fanning them out to every shard, as each
+owner matches at most 64.
 
 Tests: `TestPacketTooBigNarrowsSearch`, `TestPacketTooBigShrinksConfirmedSize`,
 `TestPacketTooBigValidation` (wrong addresses, ports, CIDs, CID length, short
-quotes, limits below 1200 or not below the bound), `TestPacketTooBigRateLimit`
-and `TestPacketTooBigDelivery` run everywhere. On Linux,
+quotes, limits below 1200 or not below the bound), `TestPacketTooBigRateLimit`,
+`TestPacketTooBigFanOutRate`, `TestPacketTooBigFixedSize`,
+`TestPacketTooBigDelivery` and `TestSkipDeferredRead` run everywhere. On Linux,
 `TestParsePacketTooBig`, `TestUDPWritesRetryQueuedICMPError` (every send
-function, against a real port-unreachable on loopback) and
-`TestUDPServerSurvivesQueuedICMPError` run unprivileged. With root and
+function, against a real port-unreachable on loopback),
+`TestUDPWritesSurviveICMPFlood`, `TestDeferredSendSettle`,
+`TestBorrowedSocketErrorQueueOff` and `TestUDPServerSurvivesQueuedICMPError`
+run unprivileged; `TestLocalEMSGSIZEWithErrorQueue` needs root. With root and
 `PHOTON_NETNS_TESTS=1`, `TestPacketTooBigFromRouter` routes through a network
 namespace whose next link is 1280 bytes, for IPv4 and IPv6. A path that starts
 behind it settled on the router's limit (1252 and 1232) 4–23 ms into a

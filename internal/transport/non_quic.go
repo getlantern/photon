@@ -81,12 +81,11 @@ func (s *UDPServer) WriteTo(b []byte, addr net.Addr) (int, error) {
 		var err error
 		n, err = s.packetConn.WriteTo(b, addr)
 		if udp, ok := s.packetConn.(*net.UDPConn); ok {
-			for attempt := 0; err != nil && retryDeferredSocketError(udp, err, attempt); attempt++ {
+			var d deferredSend
+			for err != nil && d.again(udp, err) {
 				n, err = udp.WriteTo(b, addr)
 			}
-			if err != nil && udpDroppedLocally(err) {
-				n, err = len(b), nil
-			}
+			n, err = d.settle(n, len(b), err)
 		}
 		return err
 	})

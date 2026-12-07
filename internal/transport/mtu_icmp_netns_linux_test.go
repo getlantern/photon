@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
@@ -266,5 +268,51 @@ func TestPacketTooBigFromRouter(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A send larger than the interface allows is the datagram's own EMSGSIZE:
+// its local-origin queue entry tells it from ICMP's, so it comes back at
+// once for the size fallbacks, with the queue drained.
+func TestLocalEMSGSIZEWithErrorQueue(t *testing.T) {
+	if os.Getenv("PHOTON_NETNS_TESTS") != "1" || os.Geteuid() != 0 {
+		t.Skip("needs root and PHOTON_NETNS_TESTS=1: builds network namespaces")
+	}
+	if _, err := exec.LookPath("ip"); err != nil {
+		t.Skip("needs iproute2")
+	}
+	clientNS, _, _ := netnsRouted(t, false, 1500)
+	prefix := strings.TrimSuffix(clientNS, "a")
+	if out, err := exec.Command("ip", "-n", clientNS, "link", "set", prefix+"va", "mtu", "1300").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	socket := listenIn(t, clientNS, "udp4", "10.77.1.2:0")
+	if err := configureUDPSocket(socket); err != nil {
+		t.Fatal(err)
+	}
+	peer := netip.MustParseAddrPort("10.77.2.2:9")
+	// Nothing listens on the peer's port: its port unreachable is queued
+	// first, so the oversized send meets an ICMP error before its own.
+	if _, err := socket.WriteToUDPAddrPort([]byte{0x3f}, peer); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if socketError(t, socket) != 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if socketError(t, socket) == 0 {
+		t.Fatal("no port unreachable queued")
+	}
+	err := writeDatagramTo(socket, make([]byte, 1400), peer, packetSource{}, recovery.NotECT)
+	if !errors.Is(err, unix.EMSGSIZE) {
+		t.Fatal("want the datagram's own EMSGSIZE, got", err)
+	}
+	if socketError(t, socket) != 0 {
+		t.Fatal("error queue left undrained")
+	}
+	if err := writeDatagramTo(socket, make([]byte, 1200), peer, packetSource{}, recovery.NotECT); err != nil {
+		t.Fatal("a datagram that fits failed:", err)
 	}
 }

@@ -9,14 +9,22 @@ import "net"
 
 func enableUDPErrorQueue(int, bool, bool) {}
 
+func disableUDPErrorQueue(*net.UDPConn) {}
+
 func deferredSocketError(error) bool { return false }
 
-func retryDeferredSocketError(*net.UDPConn, error, int) bool { return false }
-
 func udpDroppedLocally(error) bool { return false }
+
+type deferredSend struct{}
+
+func (*deferredSend) again(*net.UDPConn, error) bool { return false }
+
+func (*deferredSend) settle(n, _ int, err error) (int, error) { return n, err }
+
+type drained struct{ icmp, localTooBig bool }
 
 func registerUDPErrorSink(*net.UDPConn, func(packetTooBig)) {}
 
 func unregisterUDPErrorSink(*net.UDPConn) {}
 
-func drainUDPErrorQueue(*net.UDPConn) {}
+func drainUDPErrorQueue(*net.UDPConn) drained { return drained{} }

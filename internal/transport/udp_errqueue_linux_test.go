@@ -10,6 +10,8 @@ import (
 	"unsafe"
 
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/token"
+	"github.com/getlantern/photon/internal/wire"
 	"golang.org/x/sys/unix"
 )
 
@@ -181,6 +183,95 @@ func TestUDPWritesRetryQueuedICMPError(t *testing.T) {
 // A send to a closed port must not end the socket's reader: the kernel's
 // port unreachable fails the reader's next call, and before IP_RECVERR's
 // handling that failed the whole local socket.
+// A flood of ICMP about other datagrams must not fail a send: hundreds of
+// queued port unreachables are drained in one go and the send goes.
+func TestUDPWritesSurviveICMPFlood(t *testing.T) {
+	socket := queuedICMPSocket(t)
+	closed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := closed.LocalAddr().(*net.UDPAddr).AddrPort()
+	closed.Close()
+	for range 2000 {
+		socket.WriteToUDPAddrPort([]byte{0x3f}, gone) // half fail on the last one's error
+	}
+	live, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	peer := live.LocalAddr().(*net.UDPAddr).AddrPort()
+	if err := writeDatagramTo(socket, []byte("after"), peer, packetSource{}, recovery.NotECT); err != nil {
+		t.Fatal("send failed under an ICMP flood:", err)
+	}
+	live.SetReadDeadline(time.Now().Add(time.Second))
+	var b [16]byte
+	if n, err := live.Read(b[:]); err != nil || string(b[:n]) != "after" {
+		t.Fatal("datagram not delivered: the drain left errors queued", n, err)
+	}
+	if socketError(t, socket) != 0 {
+		t.Fatal("error queue left undrained")
+	}
+}
+
+// Retries that keep meeting ICMP errors count the datagram as sent; one
+// whose drains found nothing failed on its own and reports it.
+func TestDeferredSendSettle(t *testing.T) {
+	flooded := deferredSend{retries: deferredWriteRetries + 1, icmp: true}
+	if n, err := flooded.settle(0, 9, unix.ECONNREFUSED); n != 9 || err != nil {
+		t.Fatal("flooded send not counted as sent", n, err)
+	}
+	quiet := deferredSend{retries: deferredWriteRetries + 1}
+	if _, err := quiet.settle(0, 9, unix.ENETUNREACH); !errors.Is(err, unix.ENETUNREACH) {
+		t.Fatal("the send's own failure was hidden")
+	}
+	early := deferredSend{retries: 1, icmp: true}
+	if _, err := early.settle(0, 9, unix.EMSGSIZE); !errors.Is(err, unix.EMSGSIZE) {
+		t.Fatal("a local EMSGSIZE was hidden")
+	}
+	var none deferredSend
+	if n, err := none.settle(0, 9, unix.ENOBUFS); n != 9 || err != nil {
+		t.Fatal("a full local queue's drop failed the send", n, err)
+	}
+	if _, err := none.settle(0, 9, unix.EINVAL); !errors.Is(err, unix.EINVAL) {
+		t.Fatal("an unrelated error was hidden")
+	}
+}
+
+// A socket the application passes in gets IP_RECVERR only while photon
+// uses it.
+func TestBorrowedSocketErrorQueueOff(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	recverr := func() int {
+		raw, _ := socket.SyscallConn()
+		value := -1
+		raw.Control(func(fd uintptr) { value, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR) })
+		return value
+	}
+	_, serverTLS := testTLS(t)
+	codec, _ := token.NewRetryTokens([32]byte{3}, nil, time.Minute)
+	endpoint, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: serverTLS}, codec, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewUDPServerBorrowed(socket, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recverr() != 1 {
+		t.Fatal("IP_RECVERR not on while photon reads")
+	}
+	server.Close()
+	if recverr() != 0 {
+		t.Fatal("IP_RECVERR left on for the application")
+	}
+}
+
 func TestUDPServerSurvivesQueuedICMPError(t *testing.T) {
 	s := testUDPServer(t)
 	closed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -200,13 +291,21 @@ func TestUDPServerSurvivesQueuedICMPError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sender.Close()
-	if _, err := sender.WriteToUDP([]byte{0x3f, 2}, s.socket.LocalAddr().(*net.UDPAddr)); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	// Non-QUIC capture starts with the first read, so a datagram sent
+	// before it is dropped: send until one is read.
+	var n int
 	var b [16]byte
-	n, _, err := s.ReadNonQUICPacket(ctx, b[:])
+	for range 20 {
+		if _, err := sender.WriteToUDP([]byte{0x3f, 2}, s.socket.LocalAddr().(*net.UDPAddr)); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		n, _, err = s.ReadNonQUICPacket(ctx, b[:])
+		cancel()
+		if err == nil {
+			break
+		}
+	}
 	if err != nil || n != 2 || b[1] != 2 {
 		t.Fatal("reader stopped after an ICMP error:", n, err)
 	}

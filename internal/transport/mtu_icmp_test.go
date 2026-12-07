@@ -178,3 +178,53 @@ func TestPacketTooBigDelivery(t *testing.T) {
 		t.Fatal("owner did not apply the message")
 	}
 }
+
+// A path whose size is fixed (discovery disabled) never probes, so a Packet
+// Too Big below that size takes the reported limit at once rather than
+// leaving the path at the minimum.
+func TestPacketTooBigFixedSize(t *testing.T) {
+	e, c, _ := mtuWriteEndpointPair(t, wire.Version1, 1500)
+	defer e.Close()
+	a := c.multipath.paths[1].application
+	a.mtu.fixed, a.mtu.confirmed = true, 1452
+	if e.handlePacketTooBig(tooBigLocal, tooBigNotice(tooBigPeer, 1372, tooBigQuote(t, c, 1)), time.Unix(101, 0)) != c {
+		t.Fatal("message not applied")
+	}
+	if a.mtu.confirmed != 1372 || a.mtu.upper != 1372 {
+		t.Fatalf("fixed size after message: %+v", *a.mtu)
+	}
+}
+
+// The reader fans each message out to every shard only within the rate, so
+// a flood costs the shards' queues no more than the owners would match.
+func TestPacketTooBigFanOutRate(t *testing.T) {
+	queue := newReceiveQueue(4 * packetTooBigRate)
+	reader := &UDPServer{packets: queue}
+	for range packetTooBigRate + 5 {
+		reader.deliverPacketTooBig(tooBigLocal, *tooBigNotice(tooBigPeer, 1300, nil))
+	}
+	if queue.len() != packetTooBigRate {
+		t.Fatalf("queued %d, want %d", queue.len(), packetTooBigRate)
+	}
+}
+
+// A read failing with an ICMP errno is skipped while the drain finds
+// ICMP's errors; one recurring with nothing queued fails the socket after
+// a few, rather than spinning.
+func TestSkipDeferredRead(t *testing.T) {
+	unqueued := 0
+	for i := range maxUnqueuedReadErrors {
+		if !skipDeferredRead(drained{}, &unqueued) {
+			t.Fatal("gave up after", i)
+		}
+	}
+	if !skipDeferredRead(drained{icmp: true}, &unqueued) || unqueued != 0 {
+		t.Fatal("a drain that found ICMP errors didn't reset the count")
+	}
+	for range maxUnqueuedReadErrors {
+		skipDeferredRead(drained{}, &unqueued)
+	}
+	if skipDeferredRead(drained{}, &unqueued) {
+		t.Fatal("a recurring failure with nothing queued kept the reader spinning")
+	}
+}

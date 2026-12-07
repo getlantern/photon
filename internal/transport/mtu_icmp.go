@@ -29,6 +29,18 @@ const packetTooBigRate = 64
 // reader: the quote names the peer's connection ID, which the shard router
 // can't map. A full queue drops it; probing still finds the size.
 func (s *UDPServer) deliverPacketTooBig(local netip.AddrPort, notice packetTooBig) {
+	// Bound the fan-out too, before every shard's queue pays for a message.
+	s.tooBigMu.Lock()
+	now := time.Now()
+	if now.Sub(s.tooBigWindow) >= time.Second {
+		s.tooBigWindow, s.tooBigCount = now, 0
+	}
+	allowed := s.tooBigCount < packetTooBigRate
+	s.tooBigCount++
+	s.tooBigMu.Unlock()
+	if !allowed {
+		return
+	}
 	if s.shards == nil {
 		s.packets.push(receivedUDP{local: local, peer: notice.peer, tooBig: &notice})
 		return
@@ -93,7 +105,9 @@ func (p *pathCIDs) quotesPeerCID(id uint64, quoted []byte) bool {
 		return false
 	}
 	for cid, binding := range p.peerByCID {
-		if binding.path == id && quotesDestinationCID(quoted, []byte(cid)) {
+		// An empty CID would match any quote. Multipath peer CIDs are never
+		// empty (newPathCIDs), but the check mustn't depend on it.
+		if binding.path == id && len(cid) != 0 && quotesDestinationCID(quoted, []byte(cid)) {
 			return true
 		}
 	}
@@ -120,8 +134,17 @@ func (c *Conn) applyPacketTooBig(id uint64, a *pathApplication, limit int, now t
 	a.mtuTooBig++
 	c.multipath.forgetMTUFrom(a, limit+1)
 	if limit < m.confirmed {
+		// No baseline revalidation, unlike a black hole: the hop that
+		// reported the limit forwarded the datagram that far, and a probe
+		// at the limit, sent at once, checks the path end to end.
 		a.resetMTU()
-		m.hint = limit
+		if m.fixed {
+			// A fixed size is never probed, so take the reported limit as
+			// it is rather than leave the path at the minimum.
+			m.confirmed = limit
+		} else {
+			m.hint = limit
+		}
 	} else if m.candidate > limit {
 		m.clearAttempts()
 	}
