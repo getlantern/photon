@@ -103,13 +103,14 @@ interleaved runs, MB/s):
 
 | Case | Default windows: before | after | 32/16 MiB windows: before | after |
 |---|---:|---:|---:|---:|
-| fast alone | 4.80 | 4.78 | 4.78 | 4.79 |
-| fast+slow | 6.58 | 6.67 | 6.68 | 6.69 |
-| slow+fast | 6.16 | 6.20 | 6.63 | 6.66 |
-| fast+bad | 4.41 | 4.64 | 4.67 | 4.86 |
-| fast+lossy | 6.32 | 6.44 | 6.61 | 6.69 |
-| twin+twin | 4.79 | 4.79 | 4.78 | 4.79 |
+| fast alone | 4.79 | 4.78 | 4.79 | 4.78 |
+| fast+slow | 6.62 | 6.59 | 6.68 | 6.68 |
+| slow+fast | 6.17 | 6.20 | 6.63 | 6.61 |
+| fast+bad | 4.40 | 4.65 | 4.79 | 4.94 |
+| fast+lossy | 6.27 | 6.28 | 6.61 | 6.63 |
+| twin+twin | 4.80 | 4.79 | 4.80 | 4.76 |
 
+Only fast+bad moves (+6% and +3%); the rest is within run-to-run noise.
 With large windows fast+bad now finishes ahead of the fast path alone; with
 the default ones it stays 3% behind, probably because the bad path's late
 data holds the receive window shut while new data waits (not traced). A first version without the
