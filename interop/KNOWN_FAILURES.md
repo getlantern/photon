@@ -618,3 +618,50 @@ policy repetitions and three full selected-group repetitions subsequently passed
 Stage and remaining-deadline logs now accompany failures; timeouts and assertions
 are unchanged. The case remains enabled. Further diagnosis requires reproducing
 with packet/handshake evidence, not treating these reruns as a proven fix.
+
+## Intermittent INVALID_TOKEN from our own listener (2026-12-06)
+
+Under six parallel copies of the interop suite (without `-race`, 14-core M4,
+load average about 10), `TestCarefulResumeSavesAndResumes/concrete/photon`
+failed after 0.33 s with `INVALID_TOKEN (remote)`: the photon client's dial
+through the WAN relay, in `resumeDownloadWith` (careful_resume_test.go:80), was
+closed by the photon listener it dialed. Both endpoints are ours.
+
+The only producer of that close is admission's stateless rejection of an
+authenticated Retry token (`internal/transport/admission.go:78`). A token
+authenticates only under the listener's random key (`listener.go:295-299`),
+which all its shards share (`internal/transport/shard_server.go:93`), and for
+the same address, version and Retry CID. Once authenticated, it is rejected
+only if its issue time is later than now, it is at least the one-minute
+lifetime old, or its original CID equals the Retry CID
+(`internal/token/retry.go:107`); `Issue` refuses the last. Each endpoint takes
+`time.Now()` as it handles a datagram (`internal/transport/udp_server.go:970`),
+and the system log showed no clock step around the failure. The photon client
+accepts at most one Retry (`internal/transport/retry.go:15`).
+
+The listener was sharded: one socket on `127.0.0.1:0`, so GOMAXPROCS shards,
+up to 16. Admission draws the Retry CID at random
+(`internal/transport/admission.go:85`), not for the issuing shard, and
+datagrams are routed by a hash of their destination CID, so the Initial that
+carries the token is usually admitted by another shard's endpoint than the one
+that issued it. That handoff has not been examined as a cause. Nor has any
+link to the earlier, also unexplained, Retry failure above (Intermittent Retry
+loop under handshake loss), whose traces showed repeated Initial/Retry
+exchanges with no TLS flight; that one stalled, where this one was rejected.
+No explanation has been established; a photon admission or client Retry fault
+is not ruled out.
+
+It occurred once in about 125 loaded runs. A further 48 loaded runs with a
+log line in the rejection branch of `RetryTokens.Validate` did not reproduce
+it. The close carries no reason, so a recurrence without that line reveals no
+more than this one; it is not in the tree. To restore it, in
+`internal/token/retry.go`, inside the `if` at line 107, before the return:
+
+```go
+println("ZZTOKEN reject issued", issued, "current", current,
+	"tokLife", binary.BigEndian.Uint16(plain[8:10]), "life", int64(t.lifetime/time.Second),
+	"odcid", fmt.Sprintf("%x", plain[10:]), "dcid", fmt.Sprintf("%x", retryCID), "addr", address.String())
+```
+
+then run the interop suite under the same load and look for `ZZTOKEN` in the
+failing package's output. The test is unchanged and stays enabled.
