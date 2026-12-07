@@ -80,9 +80,9 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 				return packet, err
 			}
 			target.space.uniformTail = nil
-			// A split while sending leaves the parent off the ledger; loss
-			// handling sees the leaves.
-			visitSendLeaves(candidate, func(item *sendItem) bool { item.reinjected = true; return false })
+			// It fits the target's payload limit, so the send didn't split it:
+			// the candidate is the leaf the ledger holds.
+			candidate.reinjected = true
 			// A packet still tracked holds the item it was sent with: one
 			// split since would have been queued again after a loss, and
 			// declared lost. So one reinjection covers it.
