@@ -68,7 +68,8 @@ type pathCIDs struct {
 	localLimit, peerLimit             uint64
 	capacity                          int
 	// Retained bindings detect reuse even after rotation, and let a Packet
-	// Too Big that quotes a recently retired CID find its path. Both maps
+	// Too Big that quotes a retired CID find its path while its binding is
+	// kept. Both maps
 	// have the same bounded cardinality and are never sized from a peer's
 	// path ID: evictPeerHistory drops retired bindings to make room.
 	peerHistory map[pathCIDBinding]peerID
