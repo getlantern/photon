@@ -372,10 +372,16 @@ nothing for it.
 
 A connection can now issue every value of its CID length: 65,536 at two
 bytes, 2^32 at a `Transport`'s default four, effectively unbounded at eight.
-Over a long life, a two-byte connection's IDs can therefore reach values
-other connections on the endpoint hold. The router refuses such an ID, as
-it always did, so a two-byte connection may sometimes issue one fewer; and
-two-byte IDs are too few to be unlinkable however they're made.
+Over a long life, a short connection's IDs can therefore reach values other
+connections on the endpoint hold. When one does, `Router.Sync` returns
+`ErrRouteCollision` and the endpoint removes and closes the issuing
+connection (`endpoint.go`). That was always so for a colliding random ID;
+the longer lifetime only gives more chances. Each new ID collides with
+probability about the number of IDs the endpoint's other connections hold
+over the ID space: negligible at the default four bytes and up, but real
+for two-byte IDs on a busy endpoint, which are too few to be unlinkable
+however they're made in any case. Skipping IDs the router already holds,
+rather than closing, is left for later.
 
 - **Outside the stream:** the handshake's CID and a preferred address's are
   random. These few are remembered, and the stream skips an ID equal to one.

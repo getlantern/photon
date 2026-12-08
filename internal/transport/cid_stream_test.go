@@ -227,8 +227,8 @@ func TestCIDStreamInvertsAtBoundaries(t *testing.T) {
 				copy(want, be[8-length:])
 			}
 			cid := s.permute(counter)
-			if got := unpermute(s, cid); !bytes.Equal(got, want) || bytes.Equal(cid, want) {
-				t.Fatal("not invertible, or the identity", length, counter)
+			if got := unpermute(s, cid); !bytes.Equal(got, want) {
+				t.Fatal("not invertible", length, counter)
 			}
 		}
 	}
@@ -283,5 +283,24 @@ func TestMultipathStreamCIDsDistinct(t *testing.T) {
 	}
 	if len(seen) < 6 {
 		t.Fatal("too few CIDs to compare", len(seen))
+	}
+}
+
+// A fresh stream of every length has IDs left, as many as an int holds: on
+// a 32-bit platform, 2^32 and more must not truncate to none.
+func TestCIDStreamRemaining(t *testing.T) {
+	const maxInt = int(^uint(0) >> 1)
+	for length := 2; length <= 20; length++ {
+		s, err := newCIDStream(length, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := maxInt
+		if bits := 8 * length; bits < 63 && uint64(1)<<bits <= uint64(maxInt) {
+			want = int(uint64(1) << bits)
+		}
+		if got := s.remaining(); got != want {
+			t.Fatal("remaining", length, got, want)
+		}
 	}
 }

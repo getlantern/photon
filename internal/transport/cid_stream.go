@@ -75,7 +75,8 @@ func (s *cidStream) remaining() int {
 		if s.next >= total {
 			return 0
 		}
-		return int(total - s.next)
+		// 2^32 and more don't fit a 32-bit int.
+		return int(min(total-s.next, uint64(maxInt)))
 	}
 	return int(min(^uint64(0)-s.next, uint64(maxInt)))
 }
