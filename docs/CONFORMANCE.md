@@ -210,6 +210,49 @@ that is left undone. Evidence: `TestRetirePriorToLeavingOnlyReservedIDs`,
 `TestRetirePriorToLeavingOnlySentIDsBaseConn`,
 `TestMigrationReservedCIDBecomesCurrentOnlyUnsent`.
 
+## RFC 9000 section 9.3: responding to a peer's migration (2026-12-08)
+
+Source: [RFC 9000 §9.3](https://www.rfc-editor.org/rfc/rfc9000.html#section-9.3).
+
+**Packets from the new address are processed as they arrive.** Before, a
+server held back packets on a rebinding peer's new address until it validated
+and committed it, recording only the packet that completed validation. The
+peer declared the rest lost: 65–93 packets across a loopback rebinding in a
+2 MiB transfer. Now each authenticated packet on the nominated candidate is
+recorded, acknowledged and processed on arrival, its validation frames left
+to the candidate. Authentication makes it the peer's, even when a copy came
+by another route; replays are duplicates. Its ACKs go to the established
+tuple until commit, and later ACKs still cover it.
+
+Sending still moves only after the new address is validated, as before, so
+`RemoteAddr` changes about a round trip after the first data from the new
+address. §9.3 says a recipient that permits the migration MUST send
+subsequent packets to the new address at once, within its amplification
+limit, while validating it. That remains a gap, left for a follow-up.
+
+Evidence: `TestRebindingDeclaresNoLoss` (none lost; 65–93 before), plus the
+updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
+`TestPeerMigrationPreservesResponsesOnCommit`,
+`TestMigrationCandidateProbeExchange` and `TestBoundCoalescedPostConfirmation`.
+
+**The previously active path is challenged (§9.3.3 MUST).** An off-path
+attacker forwarding copies of genuine packets can make the copies arrive first,
+so the genuine ones become duplicates. On committing a peer rebinding, the
+server now challenges the tuple the peer left (`migration_previous.go`):
+- **What's sent:** full-size probes, without the amplification limit, since
+  that tuple was validated, on a fresh peer CID when the migration used one.
+- **When it ends:** at a response on any path (§8.2.3), or after three PTOs.
+- **What it commits:** nothing. If the peer is really on the old path, the
+  newer non-probing packets the challenge draws there move the connection
+  back through ordinary migration.
+
+A preferred-address move is intentional, so it isn't probed.
+
+Evidence: `TestRebindingChallengesPreviousPath` (an answer on the current or
+the old tuple, expiry, and a fresh-CID probe keeping its CID across
+retries), the preferred-address check in `TestPreferredServerAdmissionAndCommit`,
+and the CID check in `TestMigrationCandidateProbeExchange`.
+
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 
 Source: [RFC 9000 §13.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-13.1).

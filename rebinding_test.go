@@ -141,9 +141,7 @@ func TestPublicClientAddressRebinding(t *testing.T) {
 									active.Store(back)
 								}
 								transfer(client, server, fmt.Sprintf("after rebinding %d", i))
-								if got := server.RemoteAddr().String(); got != back.LocalAddr().String() {
-									t.Fatalf("remote %s, want %s", got, back.LocalAddr())
-								}
+								awaitRemoteAddr(t, server, back.LocalAddr().String())
 
 								_, remote, ok := server.PathAddresses(0)
 								if !ok || remote.String() != back.LocalAddr().String() {

@@ -1,11 +1,15 @@
 package transport
 
-import "github.com/getlantern/photon/internal/wire"
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
 
 // commitPeerRebinding preserves packet-number and reliable-frame history. Port
 // changes retain recovery estimates; IP changes reset the network recovery
 // context under RFC 9000 section 9.4. Local-address changes use commitLocalMigration.
-func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bool, error) {
+func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now time.Time) (bool, error) {
 	state := c.multipath.path(id)
 	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return false, errMigrationState
@@ -56,6 +60,11 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	candidate.responsePending = nil
 	app.space.highestNonProbing = app.migration.highestNonProbing
 	app.space.haveNonProbing = app.migration.haveNonProbing
+	if !preferred {
+		if err := c.probePreviousPath(app, old, candidate.freshCID, now); err != nil {
+			return false, err
+		}
+	}
 	// Responses queued for the previous tuple must not follow the new binding.
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
 		switch frame.(type) {

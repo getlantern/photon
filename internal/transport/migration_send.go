@@ -33,6 +33,12 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	if app.migration == nil {
 		return nil, pathTuple{}, nil
 	}
+	if previous := app.migration.previous; previous != nil {
+		raw, tuple, err := c.sealMigrationProbe(id, previous, now, false)
+		if err != nil || raw != nil {
+			return raw, tuple, err
+		}
+	}
 	// Sealing can evict a responder from the list; walk a copy.
 	var responders [maxProbeResponders]*migrationCandidate
 	for _, r := range responders[:copy(responders[:], app.migration.responders)] {

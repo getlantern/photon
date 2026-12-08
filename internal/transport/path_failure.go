@@ -184,6 +184,13 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 				add(v.next)
 			}
 		}
+		if m := state.application.migration; m != nil && m.previous != nil {
+			add(m.previous.validation.expires)
+			add(m.previous.pacingAt)
+			if v := &m.previous.validation; !v.pending && len(v.probes) < 3 {
+				add(v.next)
+			}
+		}
 		if m := state.application.migration; m != nil {
 			for _, r := range m.responders {
 				add(r.validation.expires)

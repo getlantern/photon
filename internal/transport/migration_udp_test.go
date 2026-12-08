@@ -152,12 +152,11 @@ func TestUDPActorPortRebinding(t *testing.T) {
 			transfer(cr, client, sr, server, "before rebinding")
 			active.Store(newBack)
 			transfer(cr, client, sr, server, "after rebinding")
-			if err := sr.Do(ctx, func(*ServerEndpoint) error {
+			// The stream arrives as soon as its packets do, before the new
+			// port is validated, so wait for the commit.
+			if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
 				app := server.multipath.paths[0].application
-				if app.network.remote != newBack.LocalAddr().(*net.UDPAddr).AddrPort() || app.migration == nil || app.migration.candidate != nil || !app.budget.Validated() {
-					return errors.New("server did not commit validated relay port")
-				}
-				return nil
+				return app.network.remote == newBack.LocalAddr().(*net.UDPAddr).AddrPort() && app.migration != nil && app.migration.candidate == nil && app.budget.Validated(), server.Err()
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -171,12 +170,9 @@ func TestUDPActorPortRebinding(t *testing.T) {
 			}
 			active.Store(oldBack)
 			transfer(cr, client, sr, server, "second rebinding")
-			if err := sr.Do(ctx, func(*ServerEndpoint) error {
+			if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
 				app := server.multipath.paths[0].application
-				if app.network.remote != oldBack.LocalAddr().(*net.UDPAddr).AddrPort() || app.migration.candidate != nil {
-					return errors.New("return to original relay port did not commit")
-				}
-				return nil
+				return app.network.remote == oldBack.LocalAddr().(*net.UDPAddr).AddrPort() && app.migration.candidate == nil, server.Err()
 			}); err != nil {
 				t.Fatal(err)
 			}

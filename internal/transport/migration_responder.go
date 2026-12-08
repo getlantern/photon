@@ -119,7 +119,7 @@ func (m *migrationSelection) expireResponders(now time.Time) {
 }
 
 func (a *pathApplication) ownsProbeResponder(c *migrationCandidate) bool {
-	return c != nil && a.migration != nil && slices.Contains(a.migration.responders, c)
+	return c != nil && a.migration != nil && (slices.Contains(a.migration.responders, c) || a.migration.previous == c)
 }
 
 // answerProbe handles an authenticated packet on a tuple the migration slot

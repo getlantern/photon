@@ -54,9 +54,7 @@ func TestPublicMigrateBesideStagedPath(t *testing.T) {
 					if err != nil || string(data) != label {
 						t.Fatal("payload", label, string(data), err)
 					}
-					if server.RemoteAddr().String() != client.LocalAddr().String() {
-						t.Fatal("server sees", server.RemoteAddr(), "client is on", client.LocalAddr())
-					}
+					awaitRemoteAddr(t, server, client.LocalAddr().String())
 				}
 				path, err := client.AddPath(alternative)
 				if err != nil {

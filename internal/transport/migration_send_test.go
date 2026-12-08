@@ -160,6 +160,11 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if fresh && server.multipath.paths[1].peer.current != candidate.peerSequence {
 						t.Fatal("validated migration did not commit fresh CID")
 					}
+					// The old tuple is challenged, on a fresh CID of its own when
+					// the migration used one (RFC 9000 §9.3.3, §9.5).
+					if previous := app.migration.previous; previous == nil || previous.freshCID != fresh {
+						t.Fatal("previous path not probed on a matching CID")
+					}
 					if ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
 						t.Fatal("IP change retained old network recovery")
 					}
@@ -169,11 +174,9 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if app.space != oldSpace || app.sent != oldSent || app.congestion != oldCongestion {
 						t.Fatal("port rebinding replaced packet/recovery history")
 					}
-					// The original stream packet was not ACKed or dispatched before admission.
-					// Its unchanged ciphertext/PN can now be retransmitted and delivered.
-					if _, err := server.AcceptStream(false); err == nil {
-						t.Fatal("candidate stream delivered before admission")
-					}
+					// The stream packet was recorded and delivered as it arrived on
+					// the candidate, before admission, so the peer won't declare it
+					// lost. Its unchanged ciphertext, delivered again, is a duplicate.
 					if err := server.handleBoundMultipathPacket(ping, sa, rebound, now); err != nil {
 						t.Fatal(err)
 					}

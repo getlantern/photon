@@ -161,7 +161,7 @@ func (c *Conn) moreToSend() bool {
 // migrating reports whether the path has a migration under way, whose
 // probes and switch a batch mustn't straddle.
 func (a *pathApplication) migrating() bool {
-	return len(a.localMigrations) != 0 || (a.migration != nil && (a.migration.candidate != nil || a.migration.responding()))
+	return len(a.localMigrations) != 0 || (a.migration != nil && (a.migration.candidate != nil || a.migration.previous != nil || a.migration.responding()))
 }
 
 // onPrimaryPath reports whether out is on the path c's packets take: for a

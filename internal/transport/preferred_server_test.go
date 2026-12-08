@@ -88,6 +88,11 @@ func TestPreferredServerAdmissionAndCommit(t *testing.T) {
 			if err := server.handleBoundMultipathPacket(nomination, preferred, local, now.Add(220*time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
+			// A preferred-address move is intentional, not an apparent
+			// migration: the old tuple isn't challenged (RFC 9000 §9.3.3).
+			if app.migration.previous != nil {
+				t.Fatal("preferred-address commit probed the previous path")
+			}
 			if app.network.local != preferred || app.network.remote != local || app.migration.candidate != nil || server.peerIDs.current != candidate.peerSequence {
 				t.Fatal("validated preferred nomination did not commit")
 			}

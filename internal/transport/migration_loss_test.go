@@ -56,7 +56,10 @@ func TestLocalMigrationValidationPacketLoss(t *testing.T) {
 					var heldNumber uint64
 					var releaseAt time.Time
 					released := false
-					for tick := 0; tick < 80 && (!finished || held != nil); tick++ {
+					wantCommit := loss != "all-server-response" && !strings.HasPrefix(loss, "late-")
+					// Data on the candidate is delivered before it commits, so
+					// finishing the stream alone doesn't end the exchange.
+					for tick := 0; tick < 80 && (!finished || held != nil || (wantCommit && (!candidate.committed || server.CurrentRemoteAddr() != next))); tick++ {
 						if held != nil && !now.Before(releaseAt) {
 							if heldReceiver.spaces[applicationSpace].received.Expected() <= heldNumber {
 								t.Fatal("delayed packet did not arrive after newer admitted packets")
@@ -180,7 +183,6 @@ func TestLocalMigrationValidationPacketLoss(t *testing.T) {
 					if _, err := server.AcceptStream(false); !errors.Is(err, stream.ErrWouldBlock) {
 						t.Fatal("unexpected extra stream", err)
 					}
-					wantCommit := loss != "all-server-response" && !strings.HasPrefix(loss, "late-")
 					wantRemote := next
 					if !wantCommit {
 						wantRemote = old
