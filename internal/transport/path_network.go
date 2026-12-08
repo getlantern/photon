@@ -208,7 +208,8 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if err := c.dispatchMultipathPacketFrames(decoded, now, elsewhere); err != nil {
 		return err
 	}
-	if provisional && app.migration.provisional == nil && *app.network == tuple {
+	// Dispatch can end the path's migration state, as a PATH_ABANDON does.
+	if provisional && app.migration != nil && app.migration.provisional == nil && *app.network == tuple {
 		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
 	if accepting && c.multipath.abandonment(id) == nil {

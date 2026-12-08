@@ -475,6 +475,22 @@ func TestProvisionalPerTupleState(t *testing.T) {
 			t.Fatal("a response past the reserve was lost", f.a.controlResponses.count, found)
 		}
 	})
+	t.Run("abandoned", func(t *testing.T) {
+		// A PATH_ABANDON on the path sending provisionally ends its
+		// migration state during dispatch, without a crash.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		var payload []byte
+		payload, _ = (wire.PathAbandonFrame{PathID: 1}).Append(payload)
+		payload = append(payload, make([]byte, 100)...)
+		state := f.client.multipath.paths[1]
+		raw := sealPathPayload(t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, f.pn, payload)
+		_ = f.server.handleBoundMultipathPacket(raw, f.local, f.newer, f.now)
+	})
 	t.Run("commit-cid", func(t *testing.T) {
 		// The packet completing validation on the new tuple records its CID
 		// there, so a later rebinding on it isn't taken for a fresh one.
