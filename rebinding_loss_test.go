@@ -30,6 +30,8 @@ func awaitRemoteAddr(t *testing.T, c *Conn, want string) {
 // nothing on the new mapping, so any loss counted here is spurious. With the
 // old mapping kept, the server's ACKs before the commit still arrive; with it
 // gone, as is usual, they don't, and the later ACKs cover those packets.
+// PacketsLost is net of losses a late ACK recovers; TestUDPActorPortRebinding
+// checks that none is declared at all.
 func TestRebindingDeclaresNoLoss(t *testing.T) {
 	for _, keepOld := range []bool{true, false} {
 		t.Run(map[bool]string{true: "old-mapping-kept", false: "old-mapping-gone"}[keepOld], func(t *testing.T) {

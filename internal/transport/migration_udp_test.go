@@ -163,6 +163,17 @@ func TestUDPActorPortRebinding(t *testing.T) {
 			if server.CurrentRemoteAddr() != newBack.LocalAddr().(*net.UDPAddr).AddrPort() {
 				t.Fatal("published peer address did not follow rebinding")
 			}
+			// The server acknowledged the client's packets on the new port as
+			// they arrived, before validating it: the client declared none lost,
+			// not even any a late ACK later recovered.
+			if err := cr.Do(ctx, func(*ServerEndpoint) error {
+				if client.loss.declaredPackets != 0 {
+					return fmt.Errorf("client declared %d packets lost across the rebinding", client.loss.declaredPackets)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			before := replies.Load()
 			transfer(sr, server, cr, client, "return on rebound path")
 			if replies.Load() <= before {
