@@ -85,6 +85,14 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if provisional != (!fresh && !ipChanged) || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
 						t.Fatal("sending address before validation", provisional, app.network.remote)
 					}
+					// Sending provisionally left the validated address, whose
+					// check starts at once (RFC 9000 §9.3.3); set it aside to see
+					// the candidate's own probe blocked.
+					previous := app.migration.previous
+					if (previous != nil) != provisional || (provisional && previous.tuple.remote != ca) {
+						t.Fatal("previous-path check", previous != nil, provisional)
+					}
+					app.migration.previous = nil
 					pn, seals, oldCredit := app.space.nextPN, server.sealed[applicationSpace], app.budget.credit
 					credit := candidate.budget.credit
 					candidate.budget.credit = 0
@@ -98,6 +106,7 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if !provisional && app.budget.credit != oldCredit {
 						t.Fatal("blocked probe changed established budget")
 					}
+					app.migration.previous = previous
 					oldSpace, oldSent, oldCongestion := app.space, app.sent, app.congestion
 					candidate.budget.credit = credit
 					if provisional {

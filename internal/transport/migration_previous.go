@@ -44,6 +44,22 @@ func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, sequence u
 	return nil
 }
 
+// startPreviousProbe starts the check of old, which sending to candidate
+// leaves, unless one of it is already under way: a provisional switch starts
+// it, and the commit that follows keeps it. The CID is the one the peer used
+// on old, which candidate reused; the path's current one may have rotated.
+func (c *Conn) startPreviousProbe(id uint64, app *pathApplication, old pathTuple, candidate *migrationCandidate, now time.Time) {
+	if p := app.migration.previous; p != nil && p.tuple == old {
+		return
+	}
+	sequence := c.multipath.path(id).peer.current
+	if candidate.hasReuseSequence {
+		sequence = candidate.reuseSequence
+	}
+	// It fails only on an invalid time or PTO, which leaves no probe.
+	_ = c.probePreviousPath(app, old, sequence, now)
+}
+
 // previousDue reports whether the previous-path probe has a challenge to send
 // at now. Batching asks with the time it builds packets at, so the answer
 // can't go stale between the check and the packet.
@@ -63,6 +79,16 @@ func (m *migrationSelection) previousDue(now time.Time) bool {
 func (m *migrationSelection) previousResponse(frame wire.PathResponseFrame, now time.Time) {
 	if m != nil && m.previous != nil && m.previous.responseProof(frame, now) {
 		m.previous = nil
+	}
+}
+
+// previousResponse ends any path's previous-path probe that frame answers:
+// an answer may come on any path (RFC 9000 §8.2.3), under any path ID.
+func (c *Conn) previousResponse(frame wire.PathResponseFrame, now time.Time) {
+	for _, state := range c.multipath.all() {
+		if state.application != nil {
+			state.application.migration.previousResponse(frame, now)
+		}
 	}
 }
 

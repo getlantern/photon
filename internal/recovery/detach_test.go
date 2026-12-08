@@ -66,29 +66,34 @@ func TestPacketThresholdExcludesDetached(t *testing.T) {
 	}
 }
 
-// Only the latest maxDetached numbers are remembered, they survive the resets
-// that keep packet-number continuity, and a sent range holding one can't be
-// cancelled.
-func TestDetachedNumbersBoundedAndKept(t *testing.T) {
-	r, send, _ := skipSender(t)
+// Detached numbers are remembered while a tracked packet is older, whatever
+// their count, survive the resets that keep packet-number continuity, and a
+// sent range holding one can't be cancelled. Those older than every tracked
+// packet are forgotten: they can no longer affect one.
+func TestDetachedNumbersKeptWhileRelevant(t *testing.T) {
+	r, send, now := skipSender(t)
+	send(0)
 	var want []uint64
-	for pn := uint64(0); pn < 2*(maxDetached+1); pn += 2 {
-		send(pn)
+	for pn := uint64(1); pn < 12; pn += 2 {
 		if _, err := r.Detach(Application); err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, pn+1)
+		want = append(want, pn)
+		send(pn + 1)
 	}
-	want = want[len(want)-maxDetached:]
 	if got := r.spaces[Application].detached; !slices.Equal(got, want) {
 		t.Fatal("remembered", got, "want", want)
 	}
-	r.ResetForPathChange()
+	// An ACK of only the first, long-detached, number judges nothing.
+	events, err := r.OnACK(Application, ranges([2]uint64{1, 1}), now.Add(time.Second), 0, 0, true)
+	if _, _, armed := r.LossTime(); err != nil || len(events.Lost) != 0 || armed {
+		t.Fatal("a detached number judged the path's packet", events.Lost, armed)
+	}
 	r.ResetForRetry()
 	if got := r.spaces[Application].detached; !slices.Equal(got, want) {
 		t.Fatal("reset forgot detached numbers", got)
 	}
-	r2, send2, _ := skipSender(t)
+	r2, send2, now2 := skipSender(t)
 	send2(0)
 	if _, err := r2.Detach(Application); err != nil {
 		t.Fatal(err)
@@ -96,6 +101,17 @@ func TestDetachedNumbersBoundedAndKept(t *testing.T) {
 	send2(2)
 	if r2.CancelSentRange(0, 3) {
 		t.Fatal("cancelled a range holding a detached number")
+	}
+	// Once every packet older than it is settled, it's forgotten.
+	if _, err := r2.OnACK(Application, ranges([2]uint64{0, 2}), now2, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	send2(3)
+	if _, err := r2.Detach(Application); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.spaces[Application].detached; !slices.Equal(got, []uint64{4}) {
+		t.Fatal("kept a detached number older than every tracked packet", got)
 	}
 }
 

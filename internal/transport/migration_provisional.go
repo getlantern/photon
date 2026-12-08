@@ -68,6 +68,13 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	*app.budget = budget
 	app.network = &tuple
 	m.provisional = want
+	if want != nil && from == m.validated {
+		// Sending leaves the validated tuple before any commit: challenge it
+		// now (RFC 9000 §9.3.3), or a nomination that never completes
+		// validation, renewed after each expiry, would keep sending away
+		// without the check ever starting.
+		c.startPreviousProbe(id, app, m.validated, want, now)
+	}
 	c.handOffResponses(id, app, from, live, now)
 	c.publishPathAddress(id, tuple)
 	if id == 0 {

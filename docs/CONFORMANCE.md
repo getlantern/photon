@@ -292,8 +292,11 @@ with PATH_CHALLENGE. That draws fresh packets from a peer whose genuine
 packets an off-path attacker is copying, and a newer non-probing packet from
 the old address moves the connection back through ordinary migration.
 
-When a peer's move commits, photon challenges the tuple it left
-(`migration_previous.go`). This covers the provisional moves above too:
+When sending first leaves the validated tuple, photon challenges it
+(`migration_previous.go`). For a provisional move that is the switch, not
+the commit, which keeps the check under way: otherwise a nomination that
+never completes validation, renewed after each expiry, would keep sending
+away without the check ever starting. For other moves it is the commit.
 - **The probe:** full-size, on the CID the peer used there, which the committing
   candidate reused. If the committing packet rotated the path's current CID,
   the probe keeps the old one; if the peer retires it, the probe is dropped.
@@ -308,6 +311,8 @@ When a peer's move commits, photon challenges the tuple it left
   The peer may acknowledge it, but recovery keeps no record: it is neither
   in flight nor ack-eliciting, gives no RTT sample, doesn't reset PTO
   backoff, and stays out of the packet-threshold gap, as skipped numbers do.
+  Recovery remembers a detached number while any tracked packet is older,
+  the only packets it can affect.
   Acknowledged as an ACK's largest, it isn't the path's largest acknowledged
   packet, so neither threshold judges the path's packets by it.
   The window and pacer neither gate nor count it (§9.4).
@@ -321,7 +326,8 @@ issuing few needs for its next migration. The first attempt held one, which
 left the peer's later probes unanswered.
 
 Evidence:
-- `TestRebindingChallengesPreviousPath`: probe size, CID and timer; off the
+- `TestRebindingChallengesPreviousPath`: the check starting at a
+  provisional switch and kept by the commit; probe size, CID and timer; off the
   window, flight and ledger; an ACK of it; an answer on the old tuple, on
   another path, and with a non-probing packet that moves the connection back;
   expiry; a retired CID, or one rotated by the committing packet; a write
@@ -333,7 +339,7 @@ Evidence:
   connection ("a GSO batch's packet left its path").
 - `TestDetachedPacketACK`, `TestPacketThresholdExcludesDetached`,
   `TestDetachedLargestAckedDecidesNothing`,
-  `TestDetachedNumbersBoundedAndKept` (recovery).
+  `TestDetachedNumbersKeptWhileRelevant` (recovery).
 
 Recording candidate packets on arrival leaves today's defense as it was. A
 forwarded copy already raised the newest-packet mark before this change, so

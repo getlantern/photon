@@ -67,9 +67,21 @@ func (f *provisionalFixture) commitRebindingWith(before func()) *migrationCandid
 // previous-path probe: a full-size PATH_CHALLENGE to f.old on cid.
 func (f *provisionalFixture) previousProbe(cid []byte) (wire.PathChallengeFrame, uint64) {
 	f.t.Helper()
-	raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
-	if err != nil || raw == nil || tuple.remote != f.old || len(raw) != minimumQUICMTU {
-		f.t.Fatal("probe", tuple, len(raw), err)
+	// A candidate's probes and responders' answers go first.
+	var raw []byte
+	var tuple pathTuple
+	for range 8 {
+		var err error
+		raw, tuple, err = f.server.nextMigrationProbe(1, f.now)
+		if err != nil || raw == nil {
+			f.t.Fatal("no probe", err)
+		}
+		if tuple.remote == f.old {
+			break
+		}
+	}
+	if tuple.remote != f.old || len(raw) != minimumQUICMTU {
+		f.t.Fatal("probe", tuple, len(raw))
 	}
 	if string(raw[1:1+len(cid)]) != string(cid) {
 		f.t.Fatal("probe not on the old tuple's CID")
@@ -150,6 +162,29 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			t.Fatal("a response under another path ID didn't end the probe")
 		}
 	})
+	t.Run("answer-path-zero-unknown-tuple", func(t *testing.T) {
+		// Under path ID 0, from a tuple path 0 doesn't know, in a packet
+		// that admits no candidate.
+		f := newProvisionalFixture(t)
+		if err := f.server.bindPreparedPath(0, f.local, netip.MustParseAddrPort("192.0.2.1:500")); err != nil {
+			t.Fatal(err)
+		}
+		state := f.server.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		f.commitRebinding()
+		challenge, _ := f.previousProbe(cid)
+		var payload []byte
+		payload, _ = (wire.PathResponseFrame{Data: challenge.Data}).Append(payload)
+		payload = append(payload, make([]byte, 100)...)
+		zero := f.client.multipath.paths[0]
+		raw := sealPathPayload(t, f.client.writeKeys(applicationSpace), zero.peer.active[zero.peer.current].cid, 0, 1000, payload)
+		if err := f.server.handleBoundMultipathPacket(raw, f.local, netip.MustParseAddrPort("192.0.2.1:447"), f.now); err != nil {
+			t.Fatal(err)
+		}
+		if f.a.migration.previous != nil {
+			t.Fatal("a path-0 response from an unknown tuple didn't end path 1's probe")
+		}
+	})
 	t.Run("expire", func(t *testing.T) {
 		f := newProvisionalFixture(t)
 		state := f.server.multipath.paths[1]
@@ -194,11 +229,14 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		state := f.server.multipath.paths[1]
 		cid := state.peer.active[state.peer.current].cid
 		f.commitRebindingWith(func() {
-			next, ok := state.peer.nextUnused()
-			if !ok {
-				t.Fatal("no spare peer CID")
+			// Any other CID: the fixture's current one may be the highest.
+			for seq, id := range state.peer.active {
+				if seq != state.peer.current && id.reservation == nil {
+					state.peer.current = seq
+					return
+				}
 			}
-			state.peer.current = next
+			t.Fatal("no other peer CID")
 		})
 		if string(state.peer.active[state.peer.current].cid) == string(cid) {
 			t.Fatal("CID not rotated")
@@ -281,12 +319,36 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		cid := state.peer.active[state.peer.current].cid
 		f.commitRebinding()
 		challenge, _ := f.previousProbe(cid)
+		answered := f.a.migration.previous
 		f.send(f.old, wire.PathResponseFrame{Data: challenge.Data}, wire.PingFrame{})
 		if f.a.network.remote != f.old {
 			t.Fatal("the genuine peer's answer didn't bring the connection back")
 		}
-		if f.a.migration.previous != nil {
-			t.Fatal("answered probe kept")
+		// Going back is itself a move: it ends the answered probe and starts
+		// one of the address it leaves.
+		if p := f.a.migration.previous; p == answered || (p != nil && p.tuple.remote != f.newer) {
+			t.Fatal("answered probe kept, or the new one is of the wrong tuple")
+		}
+	})
+	t.Run("provisional-switch", func(t *testing.T) {
+		// Sending moves to a new port before validation: the check of the
+		// address it left starts then, not at a commit that may never come,
+		// and the commit keeps it.
+		f := newProvisionalFixture(t)
+		state := f.server.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		probe := f.a.migration.previous
+		if probe == nil || probe.tuple.remote != f.old {
+			t.Fatal("no check of the address provisional sending left")
+		}
+		f.previousProbe(cid)
+		if f.commitRebinding() != probe {
+			t.Fatal("the commit restarted the check")
 		}
 	})
 	t.Run("replaced", func(t *testing.T) {

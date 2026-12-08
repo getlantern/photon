@@ -245,9 +245,11 @@ func (r *Sent) Skip(space Space) (uint64, error) {
 	return s.next - 1, nil
 }
 
-// maxDetached is how many detached packet numbers a space remembers. Each
-// marks a packet sent to another address, which only a migration starts.
-const maxDetached = 4
+// maxDetached bounds the detached packet numbers a space remembers. Each
+// marks a packet sent to another address, which only a migration starts, and
+// is kept while a tracked packet is older (Detach), so the bound is reached
+// only if one stays outstanding through that many probes.
+const maxDetached = 32
 
 // Detach consumes the next application packet number for a packet that goes
 // to an address other than the path's: RFC 9000 Section 9.3.3's challenge of
@@ -262,6 +264,17 @@ func (r *Sent) Detach(space Space) (uint64, error) {
 	s := &r.spaces[space]
 	if s.next+1 >= wire.MaxVarint {
 		return 0, errors.New("quic: no packet number left to detach")
+	}
+	// A detached number older than every tracked packet can no longer sit
+	// between one and the largest acknowledged, nor, acknowledged, judge one.
+	if first, ok := s.ledger.first(); ok {
+		i := 0
+		for i < len(s.detached) && s.detached[i] < first {
+			i++
+		}
+		s.detached = append(s.detached[:0], s.detached[i:]...)
+	} else {
+		s.detached = s.detached[:0]
 	}
 	if len(s.detached) == maxDetached {
 		s.detached = append(s.detached[:0], s.detached[1:]...)
