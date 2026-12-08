@@ -252,7 +252,7 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 	if err := c.updateKeysBeforeLimit(now); err != nil {
 		return 0, pathTuple{}, nil, c.fail(err)
 	}
-	if c.probesHeld() && c.migrationProbeDue() {
+	if c.probesHeld() && c.migrationProbeDue(now) {
 		// A migration's probes keep their synchronous handling: hold the
 		// connection until its queued writes settle (the drain barrier).
 		return 0, pathTuple{}, nil, nil

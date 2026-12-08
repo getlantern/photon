@@ -98,3 +98,28 @@ func TestDetachedNumbersBoundedAndKept(t *testing.T) {
 		t.Fatal("cancelled a range holding a detached number")
 	}
 }
+
+// A detached number acknowledged as the largest isn't the path's largest
+// acknowledged packet: the path's own packets, by count and by time, decide
+// what is lost. An ACK of only a detached number declares nothing.
+func TestDetachedLargestAckedDecidesNothing(t *testing.T) {
+	r, send, now := skipSender(t)
+	send(0)
+	if _, err := r.Detach(Application); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Second)
+	events, err := r.OnACK(Application, ranges([2]uint64{1, 1}), later, 0, 0, true)
+	if _, _, armed := r.LossTime(); err != nil || len(events.Lost) != 0 || armed {
+		t.Fatal("an ACK of only the detached number judged the path's packet", events.Lost, armed)
+	}
+	send(2)
+	send(3)
+	if _, err := r.Detach(Application); err != nil {
+		t.Fatal(err)
+	}
+	events, err = r.OnACK(Application, ranges([2]uint64{3, 4}), now, 0, 0, true)
+	if err != nil || len(events.Lost) != 0 {
+		t.Fatal("lost with two packets of the path sent after it", events.Lost)
+	}
+}

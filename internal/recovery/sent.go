@@ -142,7 +142,10 @@ func (r *Sent) CanRecord(space Space, inFlight bool) bool {
 }
 
 // OnSent requires contiguous packet numbers starting at zero in each space,
-// apart from those Skip consumes. This makes ACK-of-unsent validation exact.
+// apart from those Skip and Detach consume. This makes ACK-of-unsent
+// validation exact but for detached numbers, which are ACKable: one whose
+// packet failed to write, or one no longer remembered, can be acknowledged
+// without error.
 func (r *Sent) OnSent(space Space, p Packet) error {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
@@ -295,6 +298,22 @@ func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 	return n
 }
 
+// largestPathAcked is the largest number f acknowledges that isn't detached.
+// At most maxDetached numbers are, so the walk is short.
+func (s *packetSpace) largestPathAcked(f wire.AckFrame) (uint64, bool) {
+	for _, r := range f.Ranges {
+		for pn := r.Largest; ; pn-- {
+			if !slices.Contains(s.detached, pn) {
+				return pn, true
+			}
+			if pn == r.Smallest {
+				break
+			}
+		}
+	}
+	return 0, false
+}
+
 // ackCursor reports whether f acknowledges each packet number of an
 // ascending sequence, advancing through f's ranges as the numbers grow.
 func ackCursor(f wire.AckFrame) func(uint64) bool {
@@ -428,8 +447,11 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		}
 		r.RTT.Update(now.Sub(largestPacket.SentAt), delay, maxDelay, confirmed)
 	}
-	if !s.hasAck || largest > s.largestAcked {
-		s.largestAcked = largest
+	// Loss detection judges the path's packets by the path's: a detached
+	// number, sent to another address, may be the largest acknowledged
+	// without being a packet the path sent after any of them.
+	if pathLargest, ok := s.largestPathAcked(f); ok && (!s.hasAck || pathLargest > s.largestAcked) {
+		s.largestAcked = pathLargest
 		s.hasAck = true
 	}
 	events.Lost = r.DetectLoss(space, now)

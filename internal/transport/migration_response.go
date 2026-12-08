@@ -13,7 +13,13 @@ func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame,
 		return nil
 	}
 	app := state.application
-	app.migration.previousResponse(frame, now)
+	// The probe's answer may come on any path (RFC 9000 §8.2.3), under any
+	// path ID.
+	for _, other := range c.multipath.all() {
+		if other.application != nil {
+			other.application.migration.previousResponse(frame, now)
+		}
+	}
 	for _, candidate := range app.localMigrations {
 		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); owned {
 			candidate.responseProof(frame, now)

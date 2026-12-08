@@ -298,13 +298,18 @@ When a peer's move commits, photon challenges the tuple it left
   candidate reused. If the committing packet rotated the path's current CID,
   the probe keeps the old one; if the peer retires it, the probe is dropped.
 - **Lifetime:** it retries up to three times over three PTOs. A response on
-  any path ends it (§8.2.3), and so does a write error to the old address,
-  which doesn't affect the connection. A later move replaces it.
+  any path, under any path ID, ends it (§8.2.3). So does a write error to the
+  old address, which doesn't affect the connection: with writes queued, the
+  probe waits for them to settle, as other probes do, so its error is always
+  handled synchronously. A later move replaces it, or ends it if the move is
+  on a fresh CID.
 - **Off the path's books:** the probe goes to an address the path no longer
   sends to, so it takes a detached packet number (`recovery.Sent.Detach`).
   The peer may acknowledge it, but recovery keeps no record: it is neither
   in flight nor ack-eliciting, gives no RTT sample, doesn't reset PTO
   backoff, and stays out of the packet-threshold gap, as skipped numbers do.
+  Acknowledged as an ACK's largest, it isn't the path's largest acknowledged
+  packet, so neither threshold judges the path's packets by it.
   The window and pacer neither gate nor count it (§9.4).
 - **No batching:** a GSO batch ends before a due probe. The check uses the
   time the next packet is built at, so it can't go stale.
@@ -319,11 +324,15 @@ Evidence:
 - `TestRebindingChallengesPreviousPath`: probe size, CID and timer; off the
   window, flight and ledger; an ACK of it; an answer on the old tuple, on
   another path, and with a non-probing packet that moves the connection back;
-  expiry; a retired or rotated CID; a write error; not mistaking a later
-  packet for it; no probe after a fresh-CID move; replacement.
+  expiry; a retired CID, or one rotated by the committing packet; a write
+  error; not mistaking a later packet for it; a fresh-CID move, which ends an
+  earlier probe and starts none; replacement.
+- `TestDrainBarrierHoldsPreviousProbe`: held behind queued writes, sent once
+  they settle.
 - `TestBatchEndsBeforePreviousProbe`: without the check, the batch fails the
   connection ("a GSO batch's packet left its path").
 - `TestDetachedPacketACK`, `TestPacketThresholdExcludesDetached`,
+  `TestDetachedLargestAckedDecidesNothing`,
   `TestDetachedNumbersBoundedAndKept` (recovery).
 
 Recording candidate packets on arrival leaves today's defense as it was. A

@@ -106,13 +106,18 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 		flight, outstanding := f.a.sent.BytesInFlight, f.a.sent.Outstanding(recovery.Application)
 		// A window with no room holds ordinary packets back, not this one.
-		f.a.sent.BytesInFlight = 1 << 40
+		const full = 1 << 40
+		f.a.sent.BytesInFlight = full
 		challenge, pn := f.previousProbe(cid)
-		f.a.sent.BytesInFlight = flight
-		if f.a.sent.BytesInFlight != flight || f.a.sent.Outstanding(recovery.Application) != outstanding {
-			t.Fatal("probe on the path's books", f.a.sent.BytesInFlight, flight)
+		if f.a.sent.BytesInFlight != full || f.a.sent.Outstanding(recovery.Application) != outstanding {
+			t.Fatal("probe on the path's books", f.a.sent.BytesInFlight, f.a.sent.Outstanding(recovery.Application), outstanding)
 		}
+		f.a.sent.BytesInFlight = flight
+		// Its ACK, alone, is accepted and changes nothing of the path's.
 		f.send(f.newer, wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}})
+		if f.a.sent.BytesInFlight != flight || f.a.sent.Outstanding(recovery.Application) != outstanding {
+			t.Fatal("the probe's ACK changed the path's books")
+		}
 		f.send(f.old, wire.PathResponseFrame{Data: challenge.Data})
 		if f.a.migration.previous != nil {
 			t.Fatal("response didn't end the probe")
@@ -130,6 +135,19 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		f.send(f.newer, wire.PathResponseFrame{Data: challenge.Data})
 		if f.a.migration.previous != nil {
 			t.Fatal("a response on another path didn't end the probe (§8.2.3)")
+		}
+	})
+	t.Run("answer-other-path-id", func(t *testing.T) {
+		f := newProvisionalFixture(t)
+		state := f.server.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		f.commitRebinding()
+		challenge, _ := f.previousProbe(cid)
+		if err := f.server.receiveMigrationResponse(0, wire.PathResponseFrame{Data: challenge.Data}, f.now); err != nil {
+			t.Fatal(err)
+		}
+		if f.a.migration.previous != nil {
+			t.Fatal("a response under another path ID didn't end the probe")
 		}
 	})
 	t.Run("expire", func(t *testing.T) {
@@ -219,26 +237,40 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 	})
 	t.Run("fresh-cid", func(t *testing.T) {
-		// A move on a CID the peer hadn't used isn't probed.
+		// A move on a CID the peer hadn't used isn't probed, and ends the
+		// probe of an earlier move: each move restarts the check.
 		f := newProvisionalFixture(t)
-		f.send(f.old, wire.PingFrame{})
+		if f.commitRebinding() == nil {
+			t.Fatal("no probe after the first move")
+		}
+		third := netip.MustParseAddrPort("192.0.2.1:446")
 		f.send(f.newer, wire.PingFrame{})
+		f.send(third, wire.PingFrame{})
 		candidate := f.a.migration.candidate
+		if candidate == nil || candidate.tuple.remote != third {
+			t.Fatal("no candidate for the second move")
+		}
+		// On a fresh CID the move isn't provisional: sending goes back.
 		candidate.freshCID = true
-		f.a.migration.provisional = nil
+		f.server.settlePeerAddress(1, f.a, f.now)
+		if f.a.migration.provisional != nil || f.a.network.remote != f.newer {
+			t.Fatal("still provisional")
+		}
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
-		if seq, ok := f.server.multipath.paths[1].peer.reserveMigrationID(candidate); ok {
-			candidate.peerSequence, candidate.hasPeerSequence = seq, true
-			f.server.multipath.paths[1].peer.sentMigrationID(candidate, seq)
+		peers := f.server.multipath.paths[1].peer
+		seq, ok := peers.reserveMigrationID(candidate)
+		if !ok {
+			t.Fatal("no spare peer CID")
 		}
-		f.a.migration.candidateNominated = true
+		candidate.peerSequence, candidate.hasPeerSequence = seq, true
+		peers.sentMigrationID(candidate, seq)
 		committed, err := f.server.commitPeerRebinding(1, candidate, f.now)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !committed {
+			t.Fatal("fresh-CID move", committed, err)
 		}
-		if committed && f.a.migration.previous != nil {
-			t.Fatal("fresh-CID move probed")
+		if f.a.migration.previous != nil {
+			t.Fatal("the earlier move's probe outlived a fresh-CID move")
 		}
 	})
 	t.Run("migrate-back", func(t *testing.T) {
@@ -299,5 +331,38 @@ func TestBatchEndsBeforePreviousProbe(t *testing.T) {
 	data, err := e.nextBatchPacket(c, first, now, nil)
 	if err != nil || data != nil || app.space.nextPN != next || c.closed {
 		t.Fatal("a batch went on past a due probe", len(data), err)
+	}
+}
+
+// With writes queued, a due previous-path probe waits for them to settle
+// (the drain barrier), as other probes do: a queued write's error would
+// remove the connection, where the probe's own ends only the probe. Once
+// the queue drains, the probe goes, written inline.
+func TestDrainBarrierHoldsPreviousProbe(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1, true)
+	c.config.allowCandidateMigration = true
+	app := c.batchPath()
+	openWindow(c)
+	now := time.Unix(101, 0)
+	old := pathTuple{app.network.local, netip.AddrPortFrom(app.network.remote.Addr(), app.network.remote.Port()+1)}
+	var err error
+	if app.migration, err = app.space.migrationSelection(*app.network); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.probePreviousPath(app, old, c.multipath.path(0).peer.current, now); err != nil {
+		t.Fatal(err)
+	}
+	if !c.probesHeldSoon(now) {
+		t.Fatal("a due probe doesn't keep batches inline")
+	}
+	c.queuedWrites = 1
+	out, err := e.NextDatagram(now)
+	if err != nil || (out != nil && out.Peer == old.remote) {
+		t.Fatal("probe built behind queued writes", err)
+	}
+	c.queuedWrites = 0
+	out, err = e.NextDatagram(now)
+	if err != nil || out == nil || out.Peer != old.remote || out.previous == nil {
+		t.Fatal("probe not sent once the queue drained", err)
 	}
 }

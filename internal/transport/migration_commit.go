@@ -49,10 +49,14 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	// RFC 9000 §9.3.3: challenge the tuple the peer left, on the CID it used
 	// there, which the candidate reused (migration_previous.go). The
 	// committing packet may already have rotated the path's current one.
+	// A fresh-CID move isn't probed, but it still restarts the check: an
+	// earlier probe, of an older tuple, would hold a CID this move retires.
 	if !candidate.freshCID && !preferred && candidate.hasReuseSequence {
 		if err := c.probePreviousPath(app, old, candidate.reuseSequence, now); err != nil {
 			return false, err
 		}
+	} else {
+		app.migration.previous = nil
 	}
 	if ipChanged || old.local != next.local {
 		c.noteReinjectSurvivor(app.resetMigrationRecovery())
