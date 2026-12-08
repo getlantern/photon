@@ -491,6 +491,25 @@ func TestProvisionalPerTupleState(t *testing.T) {
 		raw := sealPathPayload(t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, f.pn, payload)
 		_ = f.server.handleBoundMultipathPacket(raw, f.local, f.newer, f.now)
 	})
+	t.Run("revalidating", func(t *testing.T) {
+		// The path revalidates, as an MTU fallback has it, while sending
+		// provisionally: a newer packet from the validated address still
+		// brings sending back and is delivered.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		f.a.validation.state = PathValidating
+		f.send(f.old, wire.StreamFrame{StreamID: 0, Data: []byte("mtu"), Fin: true})
+		if f.a.network.remote != f.old || f.a.migration.provisional != nil {
+			t.Fatal("validated address's packet dropped while revalidating")
+		}
+		if _, err := f.server.AcceptStream(false); err != nil {
+			t.Fatal("data dropped", err)
+		}
+	})
 	t.Run("commit-cid", func(t *testing.T) {
 		// The packet completing validation on the new tuple records its CID
 		// there, so a later rebinding on it isn't taken for a fresh one.

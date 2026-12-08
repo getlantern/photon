@@ -46,11 +46,16 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	p := c.multipath
 	state := p.path(packet.pathID)
 	app := state.application
-	if p.abandonment(packet.pathID) != nil || app.network == nil || *app.network == tuple || (packet.pathID != 0 && app.validation.state != PathValidated) {
+	if p.abandonment(packet.pathID) != nil || app.network == nil || *app.network == tuple {
 		return nil
 	}
+	// The validated tuple is no unknown one: its packets pass even while
+	// the path revalidates, as an MTU fallback has it do.
 	if app.migration != nil && tuple == app.migration.validated {
 		return c.receiveOnValidatedTuple(authenticated, tuple, datagramBytes, now)
+	}
+	if packet.pathID != 0 && app.validation.state != PathValidated {
+		return nil
 	}
 	if app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple != tuple {
 		for _, frame := range packet.frames {
