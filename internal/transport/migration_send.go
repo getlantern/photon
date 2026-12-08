@@ -45,7 +45,7 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 			return raw, tuple, err
 		}
 	}
-	return nil, pathTuple{}, nil
+	return c.sealPreviousProbe(id, now)
 }
 
 // Immediate migration probes include PING to nominate the new source address;
@@ -176,43 +176,14 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if c.packetRoutes != nil && !c.packetRoutes.reserve(candidate.tuple) {
 		return nil, pathTuple{}, nil
 	}
-	if err := c.prepareApplicationKeys(); err != nil {
-		return nil, pathTuple{}, c.fail(err)
-	}
-	keys := c.writeKeys(applicationSpace)
-	if keys == nil {
-		return nil, pathTuple{}, nil
-	}
-	limit, _ := keys.UsageLimits()
-	if c.sealed[applicationSpace] >= limit {
-		if err := c.InitiateKeyUpdateAt(now); err != nil {
-			return nil, pathTuple{}, c.fail(aeadLimitError())
-		}
-		keys = c.writeKeys(applicationSpace)
-	}
 	pn := app.space.nextPN
 	if pn >= wire.MaxVarint {
 		return nil, pathTuple{}, c.exhaustPacketNumbers()
 	}
-	first := c.greaseQUICBit(0x43)
-	if c.applicationKeys.phase {
-		first |= 4
+	out, err := c.sealProbeDatagram(id, peer.cid, frame, size, local && !candidate.preferred && !candidate.explicitSwitch && challengePacket, pn, now)
+	if err != nil || out == nil {
+		return nil, pathTuple{}, err
 	}
-	header := append([]byte{first}, peer.cid...)
-	header = binary.BigEndian.AppendUint32(header, uint32(pn))
-	payload, err := frame.Append(c.payloadBuffer())
-	if err != nil {
-		return nil, pathTuple{}, c.fail(err)
-	}
-	if local && !candidate.preferred && !candidate.explicitSwitch && challengePacket {
-		payload = append(payload, 1)
-	} // PING
-	payload = append(payload, make([]byte, size-len(header)-16-len(payload))...)
-	out, err := keys.SealPathInto(c.sealStorage, header, payload, pn, uint32(id))
-	if err != nil {
-		return nil, pathTuple{}, c.fail(err)
-	}
-	c.sealed[applicationSpace]++
 	if challenge, ok := frame.(wire.PathChallengeFrame); ok {
 		if err := candidate.sent(challenge, len(out), now); err != nil {
 			return nil, pathTuple{}, c.fail(err)
@@ -238,4 +209,44 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()
 	return out, candidate.tuple, nil
+}
+
+// sealProbeDatagram seals frame, padded to size, as path id's packet pn to
+// cid, with a PING after it when ping is set. Nil means no keys yet; an error
+// has already failed the connection.
+func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frame wire.Frame, size int, ping bool, pn uint64, now time.Time) ([]byte, error) {
+	if err := c.prepareApplicationKeys(); err != nil {
+		return nil, c.fail(err)
+	}
+	keys := c.writeKeys(applicationSpace)
+	if keys == nil {
+		return nil, nil
+	}
+	limit, _ := keys.UsageLimits()
+	if c.sealed[applicationSpace] >= limit {
+		if err := c.InitiateKeyUpdateAt(now); err != nil {
+			return nil, c.fail(aeadLimitError())
+		}
+		keys = c.writeKeys(applicationSpace)
+	}
+	first := c.greaseQUICBit(0x43)
+	if c.applicationKeys.phase {
+		first |= 4
+	}
+	header := append([]byte{first}, cid...)
+	header = binary.BigEndian.AppendUint32(header, uint32(pn))
+	payload, err := frame.Append(c.payloadBuffer())
+	if err != nil {
+		return nil, c.fail(err)
+	}
+	if ping {
+		payload = append(payload, 1)
+	}
+	payload = append(payload, make([]byte, size-len(header)-16-len(payload))...)
+	out, err := keys.SealPathInto(c.sealStorage, header, payload, pn, uint32(id))
+	if err != nil {
+		return nil, c.fail(err)
+	}
+	c.sealed[applicationSpace]++
+	return out, nil
 }

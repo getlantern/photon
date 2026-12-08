@@ -79,6 +79,7 @@ type packetSpace struct {
 	eliciting         int             // ack-eliciting packets in ledger
 	rejected          rejectedNumbers // locally rejected packets; never ACKable
 	skipped           []uint64        // the latest skipped packet numbers, ascending; never ACKable
+	detached          []uint64        // the latest detached packet numbers, ascending; ACKable
 	next              uint64
 	largestAcked      uint64
 	hasAck            bool
@@ -241,6 +242,32 @@ func (r *Sent) Skip(space Space) (uint64, error) {
 	return s.next - 1, nil
 }
 
+// maxDetached is how many detached packet numbers a space remembers. Each
+// marks a packet sent to another address, which only a migration starts.
+const maxDetached = 4
+
+// Detach consumes the next application packet number for a packet that goes
+// to an address other than the path's: RFC 9000 Section 9.3.3's challenge of
+// the address a peer left. The peer may acknowledge it, but recovery keeps
+// no record of it: it is neither in flight nor ack-eliciting, gives no RTT
+// sample, and stays out of the reordering gap, as a skipped number does, so
+// the path's own packets are judged by the path's own packets alone.
+func (r *Sent) Detach(space Space) (uint64, error) {
+	if space != Application {
+		return 0, errors.New("quic: packet numbers are detached only in the application space")
+	}
+	s := &r.spaces[space]
+	if s.next+1 >= wire.MaxVarint {
+		return 0, errors.New("quic: no packet number left to detach")
+	}
+	if len(s.detached) == maxDetached {
+		s.detached = append(s.detached[:0], s.detached[1:]...)
+	}
+	s.detached = append(s.detached, s.next)
+	s.next++
+	return s.next - 1, nil
+}
+
 // Skipped returns the skipped packet numbers space still remembers,
 // ascending.
 func (r *Sent) Skipped(space Space) []uint64 {
@@ -250,11 +277,17 @@ func (r *Sent) Skipped(space Space) []uint64 {
 	return slices.Clone(r.spaces[space].skipped)
 }
 
-// skippedBetween counts the skipped packet numbers strictly between lo and
-// hi: numbers that no packet sent after lo carries.
+// skippedBetween counts the skipped and detached packet numbers strictly
+// between lo and hi: numbers that no packet of the path sent after lo
+// carries.
 func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 	var n uint64
 	for _, pn := range s.skipped {
+		if lo < pn && pn < hi {
+			n++
+		}
+	}
+	for _, pn := range s.detached {
 		if lo < pn && pn < hi {
 			n++
 		}
@@ -527,12 +560,13 @@ func (r *Sent) Discard(space Space) {
 func (r *Sent) ResetForRetry() {
 	previousECN := r.ecnPath.State()
 	var rejected [3]rejectedNumbers
-	var skipped [3][]uint64
+	var skipped, detached [3][]uint64
 	var next [3]uint64
 	for i := range r.spaces {
 		next[i] = r.spaces[i].next
 		rejected[i] = r.spaces[i].rejected
 		skipped[i] = r.spaces[i].skipped
+		detached[i] = r.spaces[i].detached
 	}
 	fresh, _ := NewSent(r.capacity)
 	*r = *fresh
@@ -546,6 +580,7 @@ func (r *Sent) ResetForRetry() {
 		r.spaces[i].next = next[i]
 		r.spaces[i].rejected = rejected[i]
 		r.spaces[i].skipped = skipped[i]
+		r.spaces[i].detached = detached[i]
 	}
 }
 

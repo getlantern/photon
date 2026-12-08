@@ -28,6 +28,11 @@ type migrationSelection struct {
 	// (migration_provisional.go).
 	provisional     *migrationCandidate
 	validatedBudget Amplification
+	// previous challenges the tuple the peer's last migration left
+	// (migration_previous.go).
+	previous *migrationCandidate
+	// previousPN is the packet number of previous's latest probe.
+	previousPN uint64
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {
@@ -93,6 +98,9 @@ func (m *migrationSelection) expire(now time.Time) {
 		m.candidate = nil
 	}
 	m.expireResponders(now)
+	if m.previous != nil && m.previous.expire(now) {
+		m.previous = nil
+	}
 	// Keep the ordering watermark: an expired nomination cannot be replayed to
 	// allocate a fresh candidate or restart its amplification/validation state.
 }

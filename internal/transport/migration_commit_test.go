@@ -36,7 +36,7 @@ func TestPortRebindingPreservesOutstandingRecovery(t *testing.T) {
 	candidate.validation.state = PathValidated
 	candidate.budget.Validate()
 	before := c.queuedBytes
-	committed, err := c.commitPeerRebinding(1, candidate)
+	committed, err := c.commitPeerRebinding(1, candidate, now)
 	if err != nil || !committed {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestPortRebindingPreservesOutstandingRecovery(t *testing.T) {
 	next, _ := app.migration.observeAuthenticated(other, 1, true, 1200, now, time.Second)
 	next.validation.state = PathValidated
 	next.budget.Validate()
-	committed, err = c.commitPeerRebinding(1, next)
+	committed, err = c.commitPeerRebinding(1, next, now)
 	if err != nil || committed || app.network.remote != changed || app.migration.candidate != next {
 		t.Fatal("IP change committed through port-only policy", err)
 	}
@@ -96,7 +96,7 @@ func TestFreshCIDCommitRejectsPeerRetirement(t *testing.T) {
 	if _, err := peers.add(wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: seq, ConnectionID: replacement.cid, StatelessResetToken: replacement.token}); err != nil {
 		t.Fatal(err)
 	}
-	if committed, err := c.commitPeerRebinding(1, candidate); err != nil || committed {
+	if committed, err := c.commitPeerRebinding(1, candidate, time.Unix(101, 0)); err != nil || committed {
 		t.Fatal("retired CID committed", committed, err)
 	}
 	if app.network.remote != remote || app.migration.candidate != nil {
@@ -128,7 +128,7 @@ func TestMigrationCommitRejectsSocketAddressChanges(t *testing.T) {
 		}
 		candidate.validation.state = PathValidated
 		app.sent.RTT.Update(time.Millisecond, 0, 0, true)
-		if committed, err := c.commitPeerRebinding(1, candidate); err != nil || committed {
+		if committed, err := c.commitPeerRebinding(1, candidate, time.Unix(101, 0)); err != nil || committed {
 			t.Fatal("unsupported socket transition committed", err)
 		}
 		if *app.network != (pathTuple{local, remote}) || !app.sent.RTT.Sampled || app.migration.candidate != candidate {

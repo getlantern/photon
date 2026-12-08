@@ -57,6 +57,15 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if packet.pathID != 0 && app.validation.state != PathValidated {
 		return nil
 	}
+	// The previous-path probe's answer may come from the tuple it challenged,
+	// in a packet that admits no candidate (migration_previous.go).
+	if app.migration != nil && app.migration.previous != nil {
+		for _, frame := range packet.frames {
+			if response, ok := frame.(wire.PathResponseFrame); ok {
+				app.migration.previousResponse(response, now)
+			}
+		}
+	}
 	if app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple != tuple {
 		for _, frame := range packet.frames {
 			if response, ok := frame.(wire.PathResponseFrame); ok {
@@ -158,7 +167,7 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 		}
 	}
 	if candidate.validation.state == PathValidated {
-		committed, err := c.commitPeerRebinding(packet.pathID, candidate)
+		committed, err := c.commitPeerRebinding(packet.pathID, candidate, now)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,150 @@
+package transport
+
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// RFC 9000 §9.3.3: in response to an apparent migration, an endpoint MUST
+// validate the previously active path with PATH_CHALLENGE. An off-path
+// attacker forwarding copies of genuine packets can otherwise steer the
+// connection through itself: the copies arrive first, and the genuine
+// packets are then dropped as duplicates. The challenge draws fresh packets
+// from the peer on its real path, and a newer non-probing packet there moves
+// the connection back through ordinary migration (migration_receive.go).
+//
+// The probe never commits anything. It is done when a response arrives on
+// any path (§8.2.3) or its three PTOs run out. It goes to an address the
+// path no longer sends to, so it is kept off the path's books entirely: its
+// packet number is detached (recovery.Sent.Detach), so loss detection,
+// RTT, PTO and congestion control never see it; the path's window and pacer
+// neither gate nor count it (§9.4); it never joins a GSO batch; and a failed
+// write to the old address drops the probe, not the connection.
+
+// probePreviousPath starts the challenge of old, the tuple a peer's
+// migration just left, on sequence, the peer CID the path used there. That
+// tuple was validated, so the probe isn't held to the amplification limit. A
+// probe already under way, of an older tuple, is replaced: each migration
+// restarts the check.
+//
+// A migration on a CID the peer hadn't used on the established tuple isn't
+// probed. The attack forwards copies of genuine packets, which carry the
+// established CID. And such a probe would need a spare peer CID of its own,
+// which a peer issuing few needs for the probes of its next migration.
+func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, sequence uint64, now time.Time) error {
+	probe, err := newUncreditedMigrationCandidate(old, now, c.migrationPTO(app))
+	if err != nil {
+		return err
+	}
+	probe.budget.Validate()
+	probe.reuseSequence, probe.hasReuseSequence = sequence, true
+	app.migration.previous = probe
+	return nil
+}
+
+// previousDue reports whether the previous-path probe has a challenge to send
+// at now. Batching asks with the time it builds packets at, so the answer
+// can't go stale between the check and the packet.
+func (m *migrationSelection) previousDue(now time.Time) bool {
+	if m == nil || m.previous == nil {
+		return false
+	}
+	v := &m.previous.validation
+	if v.state != PathValidating || !now.Before(v.expires) {
+		return false
+	}
+	return v.pending || (len(v.probes) < 3 && (v.next.IsZero() || !now.Before(v.next)))
+}
+
+// previousResponse ends the previous-path probe on a matching response,
+// whatever path it arrives on (RFC 9000 §8.2.3).
+func (m *migrationSelection) previousResponse(frame wire.PathResponseFrame, now time.Time) {
+	if m != nil && m.previous != nil && m.previous.responseProof(frame, now) {
+		m.previous = nil
+	}
+}
+
+// sealPreviousProbe builds the previous-path probe's next challenge, if one is
+// due. It touches nothing of the path's but its packet numbers.
+func (c *Conn) sealPreviousProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
+	state := c.multipath.path(id)
+	app := state.application
+	probe := app.migration.previous
+	if c.pendingWrite != nil || !app.migration.previousDue(now) {
+		return nil, pathTuple{}, nil
+	}
+	peer, ok := state.peer.active[probe.reuseSequence]
+	if !ok || len(peer.cid) == 0 {
+		// The peer retired the CID it used there, so it has left that
+		// tuple for good: nothing is left to check.
+		app.migration.previous = nil
+		return nil, pathTuple{}, nil
+	}
+	challenge, ready, err := probe.challenge(now)
+	if err != nil || !ready {
+		return nil, pathTuple{}, err
+	}
+	if c.packetRoutes != nil && !c.packetRoutes.reserve(probe.tuple) {
+		return nil, pathTuple{}, nil
+	}
+	pn := app.space.nextPN
+	if pn >= wire.MaxVarint {
+		return nil, pathTuple{}, c.exhaustPacketNumbers()
+	}
+	out, err := c.sealProbeDatagram(id, peer.cid, challenge, minimumQUICMTU, false, pn, now)
+	if err != nil || out == nil {
+		return nil, pathTuple{}, err
+	}
+	if err := probe.sent(challenge, len(out), now); err != nil {
+		return nil, pathTuple{}, c.fail(err)
+	}
+	if err := app.detachPacketNumber(pn); err != nil {
+		return nil, pathTuple{}, c.fail(err)
+	}
+	app.migration.previousPN = pn
+	c.sentTotals.emitted(len(out))
+	c.publishStatistics()
+	return out, probe.tuple, nil
+}
+
+// detachPacketNumber consumes pn, the path's next packet number, for a packet
+// sent to another address (recovery.Sent.Detach).
+func (a *pathApplication) detachPacketNumber(pn uint64) error {
+	detached, err := a.sent.Detach(recovery.Application)
+	if err != nil {
+		return err
+	}
+	if detached != pn || pn != a.space.nextPN {
+		return errSkipMismatch
+	}
+	a.space.nextPN++
+	return nil
+}
+
+// outboundPreviousProbe identifies a previous-path probe's datagram, so a
+// failed write of it ends the probe rather than the connection.
+type outboundPreviousProbe struct {
+	app   *pathApplication
+	probe *migrationCandidate
+}
+
+// outboundPrevious describes the datagram just built for path id to tuple if
+// it is the previous-path probe: the path's latest packet number, detached
+// for it.
+func (c *Conn) outboundPrevious(id uint64, tuple pathTuple) *outboundPreviousProbe {
+	if c.multipath == nil {
+		return nil
+	}
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil {
+		return nil
+	}
+	app := state.application
+	m := app.migration
+	if m == nil || m.previous == nil || len(m.previous.validation.probes) == 0 || m.previous.tuple != tuple || m.previousPN != app.space.nextPN-1 {
+		return nil
+	}
+	return &outboundPreviousProbe{app: app, probe: m.previous}
+}

@@ -266,9 +266,8 @@ Two kinds of move still wait for validation before sending there:
   would count the data sent there provisionally as lost, and the new path's
   MTU is unknown.
 
-The §9.3.3 gap below matters more now that sending moves at once. Against an
-off-path attacker forwarding a peer's packets, photon relies on the peer's
-next packet on its real path arriving first.
+Against an off-path attacker forwarding a peer's packets, the §9.3.3 probe
+below draws the peer's next packet on its real path.
 
 Evidence:
 - `TestRebindingSendsBeforeValidation`: the move; the allowance shared with
@@ -287,14 +286,45 @@ updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,
 `TestMigrationCandidateProbeExchange` and `TestBoundCoalescedPostConfirmation`.
 
-**The previously active path is not challenged yet (§9.3.3 MUST).** In
-response to an apparent migration, an endpoint MUST validate the previously
-active path with PATH_CHALLENGE. That draws fresh packets from a peer whose
-genuine packets an off-path attacker is copying, so the connection moves back.
-Photon has never done this. An attempt, kept on the `previous-path-probe`
-branch, sent those probes in the path's own packet-number space, and review
-showed that leaks into the path's loss detection, timers, batching and
-write-error handling. It needs its own design.
+**The previously active path is challenged (§9.3.3 MUST).** In response to
+an apparent migration, an endpoint MUST validate the previously active path
+with PATH_CHALLENGE. That draws fresh packets from a peer whose genuine
+packets an off-path attacker is copying, and a newer non-probing packet from
+the old address moves the connection back through ordinary migration.
+
+When a peer's move commits, photon challenges the tuple it left
+(`migration_previous.go`). This covers the provisional moves above too:
+- **The probe:** full-size, on the CID the peer used there, which the committing
+  candidate reused. If the committing packet rotated the path's current CID,
+  the probe keeps the old one; if the peer retires it, the probe is dropped.
+- **Lifetime:** it retries up to three times over three PTOs. A response on
+  any path ends it (§8.2.3), and so does a write error to the old address,
+  which doesn't affect the connection. A later move replaces it.
+- **Off the path's books:** the probe goes to an address the path no longer
+  sends to, so it takes a detached packet number (`recovery.Sent.Detach`).
+  The peer may acknowledge it, but recovery keeps no record: it is neither
+  in flight nor ack-eliciting, gives no RTT sample, doesn't reset PTO
+  backoff, and stays out of the packet-threshold gap, as skipped numbers do.
+  The window and pacer neither gate nor count it (§9.4).
+- **No batching:** a GSO batch ends before a due probe. The check uses the
+  time the next packet is built at, so it can't go stale.
+
+A move on a CID the peer hadn't used on the established tuple isn't probed.
+The attack forwards copies of genuine packets, which carry the established
+CID. And such a probe would need a spare peer CID of its own, which a peer
+issuing few needs for its next migration. The first attempt held one, which
+left the peer's later probes unanswered.
+
+Evidence:
+- `TestRebindingChallengesPreviousPath`: probe size, CID and timer; off the
+  window, flight and ledger; an ACK of it; an answer on the old tuple, on
+  another path, and with a non-probing packet that moves the connection back;
+  expiry; a retired or rotated CID; a write error; not mistaking a later
+  packet for it; no probe after a fresh-CID move; replacement.
+- `TestBatchEndsBeforePreviousProbe`: without the check, the batch fails the
+  connection ("a GSO batch's packet left its path").
+- `TestDetachedPacketACK`, `TestPacketThresholdExcludesDetached`,
+  `TestDetachedNumbersBoundedAndKept` (recovery).
 
 Recording candidate packets on arrival leaves today's defense as it was. A
 forwarded copy already raised the newest-packet mark before this change, so
