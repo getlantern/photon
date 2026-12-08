@@ -400,6 +400,81 @@ func TestProvisionalPerTupleState(t *testing.T) {
 			t.Fatal("data dropped", err)
 		}
 	})
+	t.Run("rollback-reuses-candidate", func(t *testing.T) {
+		// Sending leaves a probe-first candidate's address with a response
+		// queued there: the candidate, which keeps that address's budget,
+		// answers it, not a second responder with a copy of the budget.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PathChallengeFrame{Data: [8]byte{1}})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		if f.a.migration.provisional != candidate {
+			t.Fatal("not provisional")
+		}
+		f.send(f.newer, wire.PathChallengeFrame{Data: [8]byte{3}}, wire.PingFrame{})
+		f.send(f.old, wire.PingFrame{})
+		if f.a.migration.provisional != nil || f.a.migration.candidate != candidate {
+			t.Fatal("rollback")
+		}
+		for _, r := range f.a.migration.responders {
+			if r.tuple == candidate.tuple {
+				t.Fatal("a second responder answers on the candidate's address")
+			}
+		}
+		// It owes an earlier answer too, and the address's allowance limits
+		// both: padding-only packets from the peer add credit without
+		// nominating the address again.
+		f.send(f.newer)
+		f.send(f.newer)
+		if !f.answeredOn(f.newer, [8]byte{3}) {
+			t.Fatal("response not answered on its address")
+		}
+	})
+	t.Run("challenge-at-expiry", func(t *testing.T) {
+		// A challenge on the provisional tuple that is the first sign of
+		// expiry: sending goes back, and the answer stays on the arrival
+		// tuple.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		f.now = candidate.validation.expires
+		f.send(f.newer, wire.PathChallengeFrame{Data: [8]byte{4}})
+		if f.a.network.remote != f.old || f.a.hasPathResponse() {
+			t.Fatal("expiry didn't take sending back, or the answer follows it")
+		}
+		if !f.answeredOn(f.newer, [8]byte{4}) {
+			t.Fatal("challenge not answered on its arrival tuple")
+		}
+	})
+	t.Run("commit-overflow", func(t *testing.T) {
+		// Responses past the reserve at commit wait in the path's queue
+		// rather than being lost.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		for i := range 8 {
+			candidate.responseTail.push(wire.PathResponseFrame{Data: [8]byte{byte(10 + i)}})
+		}
+		f.a.controlResponses.push(wire.PathResponseFrame{Data: [8]byte{99}})
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
+		committed, err := f.server.commitPeerRebinding(1, candidate)
+		if err != nil || !committed {
+			t.Fatal("commit", committed, err)
+		}
+		found := false
+		for _, item := range f.a.space.queue {
+			if r, ok := item.frame.(wire.PathResponseFrame); ok && r.Data == [8]byte{99} {
+				found = true
+			}
+		}
+		if f.a.controlResponses.count != 8 || !found {
+			t.Fatal("a response past the reserve was lost", f.a.controlResponses.count, found)
+		}
+	})
 	t.Run("commit-cid", func(t *testing.T) {
 		// The packet completing validation on the new tuple records its CID
 		// there, so a later rebinding on it isn't taken for a fresh one.

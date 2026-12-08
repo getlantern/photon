@@ -59,9 +59,14 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
 	if provisional {
-		// The candidate's answers are older than the path's.
+		// The candidate's answers are older than the path's; past the
+		// reserve they wait in the path's queue, which is next's now.
 		for i := range queued.count {
-			app.controlResponses.push(queued.frames[i])
+			if !app.controlResponses.push(queued.frames[i]) {
+				if err := c.queuePathResponse(id, queued.frames[i]); err != nil {
+					return false, err
+				}
+			}
 		}
 	}
 	app.migrationResponse = candidate.responsePending

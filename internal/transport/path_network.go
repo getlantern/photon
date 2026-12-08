@@ -191,8 +191,21 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	}
 	// Observing can expire the candidate the path sends to. Settle after the
 	// credit, so a candidate this datagram created isn't credited twice.
+	live := *app.budget
 	c.settlePeerAddress(id, app, now)
-	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
+	// Sending moved away from the tuple this packet came in on: its
+	// challenges are answered there (RFC 9000 §8.2.2).
+	elsewhere := *app.network != tuple
+	if elsewhere {
+		if r := c.tupleResponder(id, app, tuple, live, now); r != nil {
+			for _, frame := range decoded.frames {
+				if f, ok := frame.(wire.PathChallengeFrame); ok && r.queueResponse(wire.PathResponseFrame{Data: f.Data}) != nil {
+					break
+				}
+			}
+		}
+	}
+	if err := c.dispatchMultipathPacketFrames(decoded, now, elsewhere); err != nil {
 		return err
 	}
 	if provisional && app.migration.provisional == nil && *app.network == tuple {

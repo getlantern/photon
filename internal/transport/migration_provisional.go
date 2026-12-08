@@ -118,6 +118,11 @@ func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple,
 // the responder answers on it (RFC 9000 §9.5).
 func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, budget Amplification, now time.Time) *migrationCandidate {
 	m := app.migration
+	// A probe-first candidate kept after sending leaves its address holds
+	// that address's budget: it answers there, so one budget is spent.
+	if m.candidate != nil && m.candidate.tuple == tuple {
+		return m.candidate
+	}
 	for _, r := range m.responders {
 		if r.tuple == tuple {
 			return r
