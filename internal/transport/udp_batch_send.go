@@ -72,7 +72,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	// below decides after, so the writer can seal its further packets.
 	c := first.Conn
 	var w *socketWriter
-	if c.queuedWrites > 0 || !c.probesHeldSoon() {
+	if c.queuedWrites > 0 || !c.probesHeldSoon(now) {
 		w = s.writerFor(socket)
 	}
 	deferSeal := w != nil && (c.queuedWrites > 0 || !w.full())
@@ -90,7 +90,7 @@ func (s *UDPServer) sendBatch(first *Outbound, limit int, packetStorage []byte, 
 	// build meanwhile, or must, to keep the order of what it already queued
 	// (docs/PIPELINED_SENDS.md). A lone batch is written here: the handoff
 	// would only add a goroutine switch.
-	if c.queuedWrites > 0 || (c.moreToSend() && !c.probesHeldSoon()) {
+	if c.queuedWrites > 0 || (c.moreToSend() && !c.probesHeldSoon(now)) {
 		if w == nil {
 			w = s.writerFor(socket)
 		}

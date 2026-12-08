@@ -56,10 +56,10 @@ func (c *Conn) clearDuePacing(now time.Time) {
 func (c *Conn) probesHeld() bool { return c.queuedWrites > 0 }
 
 // migrationProbeDue reports whether any of c's paths has a migration that
-// may send a probe.
-func (c *Conn) migrationProbeDue() bool {
+// may send a probe, or a previous-path probe due at now.
+func (c *Conn) migrationProbeDue(now time.Time) bool {
 	for id, state := range c.multipath.all() {
-		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && app.migrating() {
+		if app := state.application; app != nil && c.multipath.abandonment(id) == nil && (app.migrating() || app.migration.previousDue(now)) {
 			return true
 		}
 	}
@@ -69,9 +69,9 @@ func (c *Conn) migrationProbeDue() bool {
 // probesHeldSoon reports whether c has a probe due that queueing would
 // hold: its batch is written inline instead, so the probe isn't kept
 // waiting behind it.
-func (c *Conn) probesHeldSoon() bool {
+func (c *Conn) probesHeldSoon(now time.Time) bool {
 	if app := c.batchPath(); app != nil {
-		return app.mtuChallenge != nil || app.migrating() || app.mtuNeedsValidation
+		return app.mtuChallenge != nil || app.migrating() || app.migration.previousDue(now) || app.mtuNeedsValidation
 	}
 	return c.baseMTUChallenge != nil || c.baseMTUNeedsValidation
 }

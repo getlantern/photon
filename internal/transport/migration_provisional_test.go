@@ -528,7 +528,7 @@ func TestProvisionalPerTupleState(t *testing.T) {
 		f.a.controlResponses.push(wire.PathResponseFrame{Data: [8]byte{99}})
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
-		committed, err := f.server.commitPeerRebinding(1, candidate)
+		committed, err := f.server.commitPeerRebinding(1, candidate, f.now)
 		if err != nil || !committed {
 			t.Fatal("commit", committed, err)
 		}
@@ -590,7 +590,7 @@ func TestProvisionalPerTupleState(t *testing.T) {
 		f.a.migrationResponse = &wire.PathResponseFrame{Data: [8]byte{7}}
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
-		committed, err := f.server.commitPeerRebinding(1, candidate)
+		committed, err := f.server.commitPeerRebinding(1, candidate, f.now)
 		if err != nil || !committed {
 			t.Fatal("commit", committed, err)
 		}

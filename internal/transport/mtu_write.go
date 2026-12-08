@@ -51,6 +51,14 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if out == nil || err == nil {
 		return
 	}
+	if p := out.previous; p != nil && out.Conn != nil {
+		// The address the peer left may be gone: that ends the check, not
+		// the connection (migration_previous.go).
+		if m := p.app.migration; m != nil && m.previous == p.probe {
+			m.previous = nil
+		}
+		return
+	}
 	if probe := out.mtu; probe != nil && probe.confirm && out.Conn != nil && errors.Is(err, syscall.EMSGSIZE) && len(out.Data) == probe.size {
 		// The probe's size no longer fits locally. The descriptor, not the
 		// suspicion, decides: an ACK for another large packet may have

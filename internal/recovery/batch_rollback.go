@@ -92,7 +92,7 @@ func (r *Sent) RejectBatchECN(n int) bool {
 // packets, but as a backstop a range part of which has left the ledger is
 // accepted: its numbers are recorded, and what is still tracked cancelled.
 // It changes nothing and reports false if the range runs past the space's
-// packets, holds an MTU probe, a skipped number or a number already
+// packets, holds an MTU probe, a skipped or detached number or a number already
 // rejected, or would take the rejected set past capacity.
 func (r *Sent) CancelSentRange(first uint64, n int) bool {
 	end, ok := r.sentRange(first, n)
@@ -101,7 +101,7 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 		return false
 	}
 	for pn := first; pn < end; pn++ {
-		if s.rejected.contains(pn) || slices.Contains(s.skipped, pn) {
+		if s.rejected.contains(pn) || slices.Contains(s.skipped, pn) || slices.Contains(s.detached, pn) {
 			return false
 		}
 	}

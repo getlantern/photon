@@ -20,6 +20,7 @@ var ErrListenerClosed = errors.New("quic: listener closed")
 type Outbound struct {
 	ecn       ecnCommit
 	migration *outboundMigrationProbe
+	previous  *outboundPreviousProbe
 	// ECN must match the marking committed to recovery for every packet in Data.
 	ECN       recovery.ECNMark
 	baseLarge *outboundBaseLarge
@@ -364,6 +365,7 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 				out = new(Outbound)
 			}
 			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore}
+			out.previous = c.outboundPrevious(pathID, tuple)
 			out.mtu = c.outboundMTUProbe(pathID, len(data))
 			if out.mtu != nil {
 				out.mtu.idleBefore = idleBefore

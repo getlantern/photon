@@ -188,7 +188,9 @@ func (e *ServerEndpoint) nextBatchPacket(c *Conn, first *Outbound, now time.Time
 		return nil, nil
 	}
 	app := c.batchPath()
-	if c.multipath != nil && (app == nil || app.migrating()) {
+	// A due previous-path probe would be built next, to another address.
+	// Asked with the time the packet is built at, the answer can't go stale.
+	if c.multipath != nil && (app == nil || app.migrating() || app.migration.previousDue(now)) {
 		return nil, nil
 	}
 	if c.batch.fast && c.batchFastStill() {

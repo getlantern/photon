@@ -13,6 +13,7 @@ func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame,
 		return nil
 	}
 	app := state.application
+	c.previousResponse(frame, now)
 	for _, candidate := range app.localMigrations {
 		if _, owned := state.peer.migrationID(candidate, candidate.peerSequence); owned {
 			candidate.responseProof(frame, now)
@@ -23,7 +24,7 @@ func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame,
 		proved := candidate.responseProof(frame, now)
 		app.migration.liftProvisional(app)
 		if proved {
-			_, err := c.commitPeerRebinding(id, candidate)
+			_, err := c.commitPeerRebinding(id, candidate, now)
 			return err
 		}
 	}

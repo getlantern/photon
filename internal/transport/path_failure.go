@@ -192,6 +192,15 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 					add(r.pacingAt)
 				}
 			}
+			if p := m.previous; p != nil && p.validation.state == PathValidating {
+				add(p.validation.expires)
+				// Held behind queued writes (the drain barrier), a due retry
+				// would wake the owner for nothing; the writer wakes it when
+				// the connection's last write settles.
+				if v := &p.validation; !v.pending && len(v.probes) < 3 && !c.probesHeld() {
+					add(v.next)
+				}
+			}
 		}
 		for _, candidate := range state.application.localMigrations {
 			if candidate.validation.state == PathValidating {

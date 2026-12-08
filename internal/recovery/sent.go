@@ -79,6 +79,7 @@ type packetSpace struct {
 	eliciting         int             // ack-eliciting packets in ledger
 	rejected          rejectedNumbers // locally rejected packets; never ACKable
 	skipped           []uint64        // the latest skipped packet numbers, ascending; never ACKable
+	detached          []uint64        // the latest detached packet numbers, ascending; ACKable
 	next              uint64
 	largestAcked      uint64
 	hasAck            bool
@@ -141,7 +142,10 @@ func (r *Sent) CanRecord(space Space, inFlight bool) bool {
 }
 
 // OnSent requires contiguous packet numbers starting at zero in each space,
-// apart from those Skip consumes. This makes ACK-of-unsent validation exact.
+// apart from those Skip and Detach consume. This makes ACK-of-unsent
+// validation exact but for detached numbers, which are ACKable: one whose
+// packet failed to write, or one no longer remembered, can be acknowledged
+// without error.
 func (r *Sent) OnSent(space Space, p Packet) error {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
@@ -241,6 +245,45 @@ func (r *Sent) Skip(space Space) (uint64, error) {
 	return s.next - 1, nil
 }
 
+// maxDetached bounds the detached packet numbers a space remembers. Each
+// marks a packet sent to another address, which only a migration starts, and
+// is kept while a tracked packet is older (Detach), so the bound is reached
+// only if one stays outstanding through that many probes.
+const maxDetached = 32
+
+// Detach consumes the next application packet number for a packet that goes
+// to an address other than the path's: RFC 9000 Section 9.3.3's challenge of
+// the address a peer left. The peer may acknowledge it, but recovery keeps
+// no record of it: it is neither in flight nor ack-eliciting, gives no RTT
+// sample, and stays out of the reordering gap, as a skipped number does, so
+// the path's own packets are judged by the path's own packets alone.
+func (r *Sent) Detach(space Space) (uint64, error) {
+	if space != Application {
+		return 0, errors.New("quic: packet numbers are detached only in the application space")
+	}
+	s := &r.spaces[space]
+	if s.next+1 >= wire.MaxVarint {
+		return 0, errors.New("quic: no packet number left to detach")
+	}
+	// A detached number older than every tracked packet can no longer sit
+	// between one and the largest acknowledged, nor, acknowledged, judge one.
+	if first, ok := s.ledger.first(); ok {
+		i := 0
+		for i < len(s.detached) && s.detached[i] < first {
+			i++
+		}
+		s.detached = append(s.detached[:0], s.detached[i:]...)
+	} else {
+		s.detached = s.detached[:0]
+	}
+	if len(s.detached) == maxDetached {
+		s.detached = append(s.detached[:0], s.detached[1:]...)
+	}
+	s.detached = append(s.detached, s.next)
+	s.next++
+	return s.next - 1, nil
+}
+
 // Skipped returns the skipped packet numbers space still remembers,
 // ascending.
 func (r *Sent) Skipped(space Space) []uint64 {
@@ -250,8 +293,9 @@ func (r *Sent) Skipped(space Space) []uint64 {
 	return slices.Clone(r.spaces[space].skipped)
 }
 
-// skippedBetween counts the skipped packet numbers strictly between lo and
-// hi: numbers that no packet sent after lo carries.
+// skippedBetween counts the skipped and detached packet numbers strictly
+// between lo and hi: numbers that no packet of the path sent after lo
+// carries.
 func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 	var n uint64
 	for _, pn := range s.skipped {
@@ -259,7 +303,28 @@ func (s *packetSpace) skippedBetween(lo, hi uint64) uint64 {
 			n++
 		}
 	}
+	for _, pn := range s.detached {
+		if lo < pn && pn < hi {
+			n++
+		}
+	}
 	return n
+}
+
+// largestPathAcked is the largest number f acknowledges that isn't detached.
+// At most maxDetached numbers are, so the walk is short.
+func (s *packetSpace) largestPathAcked(f wire.AckFrame) (uint64, bool) {
+	for _, r := range f.Ranges {
+		for pn := r.Largest; ; pn-- {
+			if !slices.Contains(s.detached, pn) {
+				return pn, true
+			}
+			if pn == r.Smallest {
+				break
+			}
+		}
+	}
+	return 0, false
 }
 
 // ackCursor reports whether f acknowledges each packet number of an
@@ -395,8 +460,11 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		}
 		r.RTT.Update(now.Sub(largestPacket.SentAt), delay, maxDelay, confirmed)
 	}
-	if !s.hasAck || largest > s.largestAcked {
-		s.largestAcked = largest
+	// Loss detection judges the path's packets by the path's: a detached
+	// number, sent to another address, may be the largest acknowledged
+	// without being a packet the path sent after any of them.
+	if pathLargest, ok := s.largestPathAcked(f); ok && (!s.hasAck || pathLargest > s.largestAcked) {
+		s.largestAcked = pathLargest
 		s.hasAck = true
 	}
 	events.Lost = r.DetectLoss(space, now)
@@ -527,12 +595,13 @@ func (r *Sent) Discard(space Space) {
 func (r *Sent) ResetForRetry() {
 	previousECN := r.ecnPath.State()
 	var rejected [3]rejectedNumbers
-	var skipped [3][]uint64
+	var skipped, detached [3][]uint64
 	var next [3]uint64
 	for i := range r.spaces {
 		next[i] = r.spaces[i].next
 		rejected[i] = r.spaces[i].rejected
 		skipped[i] = r.spaces[i].skipped
+		detached[i] = r.spaces[i].detached
 	}
 	fresh, _ := NewSent(r.capacity)
 	*r = *fresh
@@ -546,6 +615,7 @@ func (r *Sent) ResetForRetry() {
 		r.spaces[i].next = next[i]
 		r.spaces[i].rejected = rejected[i]
 		r.spaces[i].skipped = skipped[i]
+		r.spaces[i].detached = detached[i]
 	}
 }
 
