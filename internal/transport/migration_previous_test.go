@@ -27,6 +27,7 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		server.config.allowCandidateMigration = true
 		now := time.Unix(101, 0)
 		pn := uint64(0)
+		var dcid []byte // the client's DCID; nil for its current one
 		send := func(remote netip.AddrPort, frames ...wire.Frame) {
 			t.Helper()
 			var payload []byte
@@ -38,7 +39,11 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			}
 			payload = append(payload, make([]byte, 1200-len(payload))...)
 			state := client.multipath.paths[1]
-			raw := sealPathPayload(t, client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, pn, payload)
+			cid := state.peer.active[state.peer.current].cid
+			if dcid != nil {
+				cid = dcid
+			}
+			raw := sealPathPayload(t, client.writeKeys(applicationSpace), cid, 1, pn, payload)
 			pn++
 			if err := server.handleBoundMultipathPacket(raw, local, remote, now); err != nil {
 				t.Fatal(err)
@@ -74,6 +79,11 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 		if deadline := server.multipathPathsDeadline(); deadline.IsZero() || deadline.After(previous.validation.expires) {
 			t.Fatal("the probe arms no timer", deadline)
+		}
+		// On the established CID it holds no reservation, so it has none to
+		// yield and keeps probing.
+		if a.migration.yieldPrevious(new(migrationCandidate)) || a.migration.previous != previous {
+			t.Fatal("a probe holding no CID yielded")
 		}
 		// Its probes keep the batched fast path off, as a candidate's do.
 		if !a.migrating() {
@@ -165,6 +175,44 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			}
 			if string(raw[1:1+len(current)]) == string(current) {
 				t.Fatal("probe sent the new established CID to the old tuple")
+			}
+			// The probe now holds the only spare peer CID. A move to a third
+			// tuple on a fresh CID needs one to answer on, and the probe
+			// yields it.
+			var fresh []byte
+			local := server.multipath.paths[1].local
+			using := client.multipath.paths[1].peer.active[client.multipath.paths[1].peer.current].cid
+			for seq, id := range local.active {
+				if _, seen := local.observed[seq]; local.sent[seq] && !seen && string(id.cid) != string(using) {
+					fresh = id.cid
+				}
+			}
+			if fresh == nil {
+				t.Fatal("no unused server CID for the client to move on")
+			}
+			server.config.allowFreshCIDMigration = true
+			dcid = fresh
+			send(netip.MustParseAddrPort("192.0.2.1:446"), wire.PathChallengeFrame{Data: [8]byte{7}}, wire.PingFrame{})
+			if a.migration.candidate == nil {
+				t.Fatal("no candidate for the fresh-CID move")
+			}
+			// Responders hold every other spare, as other probes on a peer
+			// issuing few CIDs would. (Unowned reservations would just be
+			// swept up before the candidate reserves.)
+			for len(a.migration.responders) < maxProbeResponders {
+				r := &migrationCandidate{respondOnly: true, freshCID: true}
+				seq, ok := server.multipath.paths[1].peer.reserveMigrationID(r)
+				if !ok {
+					break
+				}
+				r.peerSequence, r.hasPeerSequence = seq, true
+				a.migration.responders = append(a.migration.responders, r)
+			}
+			if _, _, err := server.nextMigrationProbe(1, now); err != nil {
+				t.Fatal(err)
+			}
+			if a.migration.previous != nil {
+				t.Fatal("previous-path probe kept its CID from a migration that needed one")
 			}
 			continue
 		}

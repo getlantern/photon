@@ -17,16 +17,22 @@ import (
 // a response arrives on any path or its three PTOs run out.
 
 // probePreviousPath starts the challenge to old, the tuple a peer rebinding
-// just left. That tuple was validated, so the probe isn't held to the
-// amplification limit. It uses a fresh peer CID when the migration did, so
-// the new CID isn't linked to the old address.
-func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, freshCID bool, now time.Time) error {
+// just left on the CID it already used there. That tuple was validated, so
+// the probe isn't held to the amplification limit.
+//
+// A migration on a CID the peer hadn't used on the established tuple isn't
+// probed. The attack this guards against forwards copies of genuine packets,
+// which carry the established CID; §9.3.3 notes a change in CID more likely
+// means an intentional migration. And such a probe would hold a spare peer
+// CID of its own, which a peer issuing few (four, by default) needs for the
+// probes of its next migration: holding one left those unanswered.
+func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, now time.Time) error {
 	probe, err := newUncreditedMigrationCandidate(old, now, c.migrationPTO(app))
 	if err != nil {
 		return err
 	}
 	probe.budget.Validate()
-	probe.freshCID, probe.previous = freshCID, true
+	probe.previous = true
 	app.migration.previous, app.migration.previousDue = probe, true
 	return nil
 }
@@ -44,4 +50,17 @@ func (c *migrationCandidate) validationOrNil() *pathValidation {
 		return nil
 	}
 	return &c.validation
+}
+
+// yieldPrevious gives up the previous-path probe, and the peer CID it holds,
+// for a candidate or responder that can't reserve one, and reports whether it
+// did. A migration under way matters more than this check on the path the
+// peer left: holding the CID could leave the peer's probes unanswered when it
+// supplies few.
+func (m *migrationSelection) yieldPrevious(c *migrationCandidate) bool {
+	if m.previous == nil || m.previous == c || !m.previous.hasPeerSequence {
+		return false
+	}
+	m.previous, m.previousDue = nil, false
+	return true
 }

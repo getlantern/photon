@@ -141,6 +141,14 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if !candidate.hasPeerSequence {
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
+			if !ok && app.migration != nil && app.migration.yieldPrevious(candidate) {
+				// An unsent reservation is released at once; a sent one waits
+				// for its RETIRE, as an evicted responder's does.
+				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+					return nil, pathTuple{}, err
+				}
+				candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
+			}
 			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate, state.peer, now, c.migrationPTO(app), &candidate.pacingAt) {
 				// On queue pressure, a later pass's sweep retries.
 				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
