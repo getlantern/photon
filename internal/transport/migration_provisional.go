@@ -83,12 +83,10 @@ func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple,
 	var pending []wire.PathResponseFrame
 	if app.migrationResponse != nil {
 		pending = append(pending, *app.migrationResponse)
-		app.migrationResponse = nil
 	}
 	for i := range app.controlResponses.count {
 		pending = append(pending, app.controlResponses.frames[i])
 	}
-	app.controlResponses = pathResponseQueue{}
 	for _, item := range app.space.queue {
 		if f, ok := item.frame.(wire.PathResponseFrame); ok && !item.acked {
 			pending = append(pending, f)
@@ -97,19 +95,41 @@ func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple,
 	if len(pending) == 0 {
 		return
 	}
-	c.retirePathFrames(app.space, func(f wire.Frame) bool {
-		_, ok := f.(wire.PathResponseFrame)
-		return ok
-	})
+	// What no responder on from can hold stays on the path: an answer on
+	// another path still validates the peer's (RFC 9000 §8.2.3), and it
+	// beats none, since PATH_RESPONSE is never retransmitted.
 	r := c.tupleResponder(id, app, from, budget, now)
 	if r == nil {
-		return // every responder slot holds another tuple's
+		return
 	}
+	moved := map[[8]byte]int{}
 	for _, f := range pending {
 		if r.queueResponse(f) != nil {
-			return
+			break
+		}
+		moved[f.Data]++
+	}
+	take := func(f wire.PathResponseFrame) bool {
+		if moved[f.Data] == 0 {
+			return false
+		}
+		moved[f.Data]--
+		return true
+	}
+	if app.migrationResponse != nil && take(*app.migrationResponse) {
+		app.migrationResponse = nil
+	}
+	kept := pathResponseQueue{}
+	for i := range app.controlResponses.count {
+		if f := app.controlResponses.frames[i]; !take(f) {
+			kept.push(f)
 		}
 	}
+	app.controlResponses = kept
+	c.retirePathFrames(app.space, func(f wire.Frame) bool {
+		r, ok := f.(wire.PathResponseFrame)
+		return ok && take(r)
+	})
 }
 
 // tupleResponder returns the responder answering on tuple, made if need be

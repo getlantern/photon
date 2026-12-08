@@ -345,10 +345,76 @@ func TestProvisionalPerTupleState(t *testing.T) {
 			t.Fatal("not provisional")
 		}
 		*f.a.validation = pathValidation{state: PathValidating, interval: time.Second}
-		f.a.validation.recordSent(wire.PathChallengeFrame{Data: [8]byte{5}}, 1200, f.now)
+		f.a.migration.validatedBudget = Amplification{}
+		f.a.validation.recordSentTo(wire.PathChallengeFrame{Data: [8]byte{5}}, 1200, f.now, f.a.migration.validated)
 		f.send(f.newer, wire.PathResponseFrame{Data: [8]byte{5}})
 		if f.a.budget.Validated() || !f.a.migration.validatedBudget.Validated() {
 			t.Fatal("the validated tuple's proof lifted the provisional one's limit")
+		}
+	})
+	for _, mtu := range []bool{false, true} {
+		name := "path-validation-provisional"
+		if mtu {
+			name += "-mtu"
+		}
+		t.Run(name, func(t *testing.T) {
+			// A challenge the path sends while sending is provisional, as
+			// a frame or as an MTU fallback's, goes to the provisional
+			// tuple: its answer lifts that tuple's limit.
+			f := newProvisionalFixture(t)
+			f.a.mtuNeedsValidation = mtu
+			provisionalChallenge(t, f)
+		})
+	}
+	t.Run("handoff-no-slot", func(t *testing.T) {
+		// Sending goes back with a response queued for the provisional
+		// tuple and no responder slot free: the response stays queued on
+		// the path rather than being lost.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		f.a.migration.candidate = nil
+		for port := uint16(600); len(f.a.migration.responders) < maxProbeResponders; port++ {
+			tuple := pathTuple{local: f.local, remote: netip.AddrPortFrom(f.old.Addr(), port)}
+			r, err := newUncreditedMigrationCandidate(tuple, f.now, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.respondOnly = true
+			f.a.migration.responders = append(f.a.migration.responders, r)
+		}
+		f.a.controlResponses.push(wire.PathResponseFrame{Data: [8]byte{6}})
+		f.send(f.old, wire.PingFrame{})
+		if f.a.network.remote != f.old {
+			t.Fatal("sending didn't go back")
+		}
+		if !f.a.hasPathResponse() {
+			t.Fatal("the response was lost")
+		}
+	})
+	t.Run("handoff-overflow", func(t *testing.T) {
+		// More responses than a responder holds: those past its queue stay
+		// on the path rather than being lost.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		for i := range 12 {
+			if err := f.server.queuePathResponse(1, wire.PathResponseFrame{Data: [8]byte{byte(20 + i)}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.send(f.old, wire.PingFrame{})
+		if f.a.network.remote != f.old {
+			t.Fatal("sending didn't go back")
+		}
+		if !f.a.hasPathResponse() {
+			t.Fatal("responses past the responder's queue were lost")
 		}
 	})
 	t.Run("old-challenge", func(t *testing.T) {
@@ -543,4 +609,34 @@ func TestProvisionalPerTupleState(t *testing.T) {
 			t.Fatal("committing packet's CID not recorded on the validated tuple")
 		}
 	})
+}
+
+func provisionalChallenge(t *testing.T, f *provisionalFixture) {
+	t.Helper()
+	f.send(f.old, wire.PingFrame{})
+	f.send(f.newer, wire.PingFrame{})
+	if f.a.migration.provisional == nil {
+		t.Fatal("not provisional")
+	}
+	f.send(f.newer)
+	f.send(f.newer)
+	*f.a.validation = pathValidation{state: PathValidating, interval: time.Second}
+	if err := f.server.queueChallengeOnPath(1); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		if len(f.a.validation.probes) > 0 {
+			break
+		}
+		if _, _, err := f.server.nextMultipathPacket(f.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.a.validation.probes) == 0 || f.a.validation.probes[0].tuple.remote != f.newer {
+		t.Fatal("challenge not recorded on the provisional tuple", f.a.validation.probes)
+	}
+	f.send(f.newer, wire.PathResponseFrame{Data: f.a.validation.probes[0].token})
+	if !f.a.budget.Validated() {
+		t.Fatal("the provisional tuple's proof didn't lift its limit")
+	}
 }

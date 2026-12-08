@@ -246,9 +246,13 @@ used, the NAT case, the nominating packet now moves sending there at once
   - **Responses:** a PATH_RESPONSE goes out on the tuple its challenge came in
     on (§8.2.2). Responses the path has queued when sending moves, and
     challenges from the validated tuple while sending is elsewhere, are
-    answered by a responder on that tuple.
-  - **Validation:** an answer to the path's own challenge proves the
-    validated tuple, not the provisional one.
+    answered by a responder on that tuple. Responses that responder can't
+    hold, or all of them when no responder slot is free, stay on the path
+    and go to its current tuple: §8.2.3 lets an answer on any path validate,
+    and PATH_RESPONSE is never retransmitted.
+  - **Validation:** each of the path's challenges records the tuple it went
+    to, and an answer proves that tuple's budget: the validated tuple's, the
+    provisional one's, or a candidate's.
   - **Budget:** a candidate that stops being provisional keeps what the path
     spent on its address.
 - **`RemoteAddr`:** it follows these moves at once, so it can briefly report
