@@ -366,12 +366,22 @@ an eight-round Feistel network on the ID's bytes with AES as its round
 function, under a random key per connection. Distinct counter values give
 distinct IDs, and the IDs look random to anyone without the key. Memory is
 constant, however many IDs the connection issues, and staging a path's
-advertisement copies a counter rather than the whole history.
+advertisement copies a counter rather than the whole history. The key is
+made on the first draw, so a connection that never issues a CID pays
+nothing for it.
+
+A connection can now issue every value of its CID length: 65,536 at two
+bytes, 2^32 at a `Transport`'s default four, effectively unbounded at eight.
+Over a long life, a two-byte connection's IDs can therefore reach values
+other connections on the endpoint hold. The router refuses such an ID, as
+it always did, so a two-byte connection may sometimes issue one fewer; and
+two-byte IDs are too few to be unlinkable however they're made.
 
 - **Outside the stream:** the handshake's CID and a preferred address's are
   random. These few are remembered, and the stream skips an ID equal to one.
-- **Sharded listeners:** the stream draws until an ID routes to the shard.
-  IDs it skips are never issued.
+- **Sharded listeners:** the stream draws until an ID routes to the shard,
+  up to as many draws as before, enough for a listener of 256 shards. IDs
+  it skips are never issued.
 - **Application generators:** a `ConnectionIDGenerator`'s contract is to
   return unique IDs, but photon still remembers each one and stops at 4,096,
   as before, rather than trust it further.
@@ -379,7 +389,10 @@ advertisement copies a counter rather than the whole history.
   as before.
 
 Evidence: `TestCIDStreamIsAPermutation` (all 65,536 two-byte IDs, once
-each), `TestCIDStreamDistinctAndKeyed`, `TestCIDStreamAccept`,
+each), `TestCIDStreamInvertsAtBoundaries` (every length, inverted at the
+counters where bytes carry, up to 2^64), `TestCIDStreamDistinctAndKeyed`,
+`TestCIDStreamAccept`, `TestCIDStreamCost`, `TestMultipathStreamCIDsDistinct`
+(paths sharing one stream),
 `TestLocalIDStreamOutlivesRememberedBound` (12,288 issued and retired, one
 remembered), `TestLocalIDStreamSkipsRememberedCID`,
 `TestConnCIDStreamChoice`, and `TestEngineCIDRotationOutlivesRememberedBound`

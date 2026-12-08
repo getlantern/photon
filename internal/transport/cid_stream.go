@@ -22,9 +22,14 @@ import (
 // AES as its round function. It needs IDs of at least two bytes; a one-byte
 // ID has only 256 values, and its connection keeps every one it issues.
 type cidStream struct {
+	// block is made on the first draw: a connection that never issues a
+	// CID, such as one whose handshake doesn't finish, pays nothing.
 	block  cipher.Block
 	next   uint64 // the counter value the next ID permutes
 	length int
+	// in and f are the round function's buffers, kept here so they don't
+	// escape to the heap through cipher.Block's interface on every round.
+	in, f [aes.BlockSize]byte
 	// accept, if set, restricts IDs to those it accepts, as a sharded
 	// listener's do to the shard they route to. A rejected ID is skipped,
 	// never issued, so the stream's IDs stay distinct.
@@ -33,24 +38,33 @@ type cidStream struct {
 
 const cidStreamRounds = 8
 
-// cidStreamDraws bounds how many IDs one call to issue skips for accept:
-// enough for a shard of a listener's maximum shard count to be drawn many
-// times over.
-const cidStreamDraws = 1 << 12
+// cidStreamDraws bounds how many IDs one draw skips for accept: as many as
+// generateShardCID draws for a listener of the most shards, so a shard's ID
+// is all but certain to turn up, (1-1/256)^16384, about e^-64, to miss.
+const cidStreamDraws = shardDrawBound * maxRequestedShards
 
 func newCIDStream(length int, accept func([]byte) bool) (*cidStream, error) {
 	if length < 2 || length > 20 {
 		return nil, errors.New("quic: connection ID stream needs 2 to 20 bytes")
 	}
+	return &cidStream{length: length, accept: accept}, nil
+}
+
+// key makes the stream's random key, once.
+func (s *cidStream) key() error {
+	if s.block != nil {
+		return nil
+	}
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
-		return nil, err
+		return err
 	}
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &cidStream{block: block, length: length, accept: accept}, nil
+	s.block = block
+	return nil
 }
 
 // remaining is how many counter values are left, at most the largest int.
@@ -69,18 +83,21 @@ func (s *cidStream) remaining() int {
 // draw returns the next ID the stream may issue, skipping those accept
 // rejects, or false when the counter is spent or cidStreamDraws IDs in a row
 // were rejected.
-func (s *cidStream) draw() ([]byte, bool) {
+func (s *cidStream) draw() ([]byte, bool, error) {
+	if err := s.key(); err != nil {
+		return nil, false, err
+	}
 	for range cidStreamDraws {
 		if s.remaining() == 0 {
-			return nil, false
+			return nil, false, nil
 		}
 		cid := s.permute(s.next)
 		s.next++
 		if s.accept == nil || s.accept(cid) {
-			return cid, true
+			return cid, true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 // permute maps counter, as a big-endian ID-length value, through the
@@ -98,7 +115,7 @@ func (s *cidStream) permute(counter uint64) []byte {
 	}
 	half := s.length / 2
 	left, right := out[:half], out[half:]
-	var in, f [aes.BlockSize]byte
+	in, f := s.in[:], s.f[:]
 	for round := range cidStreamRounds {
 		// Alternate which half is changed, so after an even number of
 		// rounds every byte has been mixed by every other.
@@ -106,9 +123,10 @@ func (s *cidStream) permute(counter uint64) []byte {
 		if round%2 == 1 {
 			changed, source = right, left
 		}
-		in = [aes.BlockSize]byte{byte(round), byte(s.length)}
+		clear(in)
+		in[0], in[1] = byte(round), byte(s.length)
 		copy(in[2:], source)
-		s.block.Encrypt(f[:], in[:])
+		s.block.Encrypt(f, in)
 		for i := range changed {
 			changed[i] ^= f[i]
 		}

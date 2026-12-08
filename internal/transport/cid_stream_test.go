@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -16,13 +17,13 @@ func TestCIDStreamIsAPermutation(t *testing.T) {
 	}
 	seen := make(map[string]bool, 1<<16)
 	for range 1 << 16 {
-		cid, ok := s.draw()
+		cid, ok, _ := s.draw()
 		if !ok || len(cid) != 2 || seen[string(cid)] {
 			t.Fatal("not a permutation at", len(seen), ok)
 		}
 		seen[string(cid)] = true
 	}
-	if _, ok := s.draw(); ok || s.remaining() != 0 {
+	if _, ok, _ := s.draw(); ok || s.remaining() != 0 {
 		t.Fatal("drew past the ID space")
 	}
 }
@@ -39,8 +40,8 @@ func TestCIDStreamDistinctAndKeyed(t *testing.T) {
 		seen := map[string]bool{}
 		same := 0
 		for range 50000 {
-			x, ok := a.draw()
-			y, _ := b.draw()
+			x, ok, _ := a.draw()
+			y, _, _ := b.draw()
 			if !ok || len(x) != length || seen[string(x)] {
 				t.Fatal("repeated or short ID", length, len(seen))
 			}
@@ -66,13 +67,13 @@ func TestCIDStreamAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 1000 {
-		cid, ok := s.draw()
+		cid, ok, _ := s.draw()
 		if !ok || cid[0]%4 != 1 {
 			t.Fatal("drew a rejected ID")
 		}
 	}
 	none, _ := newCIDStream(8, func([]byte) bool { return false })
-	if _, ok := none.draw(); ok {
+	if _, ok, _ := none.draw(); ok {
 		t.Fatal("drew with nothing accepted")
 	}
 }
@@ -112,6 +113,9 @@ func TestLocalIDStreamOutlivesRememberedBound(t *testing.T) {
 func TestLocalIDStreamSkipsRememberedCID(t *testing.T) {
 	stream, err := newCIDStream(8, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.key(); err != nil {
 		t.Fatal(err)
 	}
 	first := stream.permute(0)
@@ -173,5 +177,111 @@ func TestEngineCIDRotationOutlivesRememberedBound(t *testing.T) {
 	}
 	if n := len(server.localIDs.ids.issued); n > 2 {
 		t.Fatal("server remembered its stream CIDs", n)
+	}
+}
+
+// unpermute inverts cidStream.permute: the rounds undone in reverse order.
+func unpermute(s *cidStream, cid []byte) []byte {
+	out := bytes.Clone(cid)
+	half := s.length / 2
+	left, right := out[:half], out[half:]
+	var in, f [16]byte
+	for round := cidStreamRounds - 1; round >= 0; round-- {
+		changed, source := left, right
+		if round%2 == 1 {
+			changed, source = right, left
+		}
+		in = [16]byte{byte(round), byte(s.length)}
+		copy(in[2:], source)
+		s.block.Encrypt(f[:], in[:])
+		for i := range changed {
+			changed[i] ^= f[i]
+		}
+	}
+	return out
+}
+
+// For every length, permute inverts back to the counter's encoding at the
+// counters where its bytes carry: so counters past 2^16, which the draws
+// above never reach, map to distinct IDs too.
+func TestCIDStreamInvertsAtBoundaries(t *testing.T) {
+	counters := []uint64{0, 1, 255, 256, 1<<16 - 1, 1 << 16, 1<<24 + 5, 1<<32 - 1, 1<<40 + 7, 1<<56 - 1, ^uint64(0) - 1}
+	for length := 2; length <= 20; length++ {
+		s, err := newCIDStream(length, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.key(); err != nil {
+			t.Fatal(err)
+		}
+		for _, counter := range counters {
+			if length < 8 && counter>>(8*length) != 0 {
+				continue
+			}
+			want := make([]byte, length)
+			var be [8]byte
+			binary.BigEndian.PutUint64(be[:], counter)
+			if length >= 8 {
+				copy(want[length-8:], be[:])
+			} else {
+				copy(want, be[8-length:])
+			}
+			cid := s.permute(counter)
+			if got := unpermute(s, cid); !bytes.Equal(got, want) || bytes.Equal(cid, want) {
+				t.Fatal("not invertible, or the identity", length, counter)
+			}
+		}
+	}
+}
+
+// The key is made on the first draw, not for every connection, and a draw
+// allocates only the ID it returns.
+func TestCIDStreamCost(t *testing.T) {
+	s, err := newCIDStream(8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.block != nil {
+		t.Fatal("key made before any draw")
+	}
+	if _, _, err := s.draw(); err != nil || s.block == nil {
+		t.Fatal("no key after a draw", err)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { s.draw() }); allocs > 1 {
+		t.Fatal("allocations per draw", allocs)
+	}
+}
+
+// CIDs advertised for several paths, all drawn from the connection's one
+// stream, are distinct from each other and from path zero's.
+func TestMultipathStreamCIDsDistinct(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	p := c.multipath
+	if p.localTemplate.ids.stream == nil {
+		t.Fatal("no stream")
+	}
+	seen := map[string]uint64{}
+	note := func(id uint64, l *localIDs) {
+		for _, cid := range l.active {
+			if other, dup := seen[string(cid.cid)]; dup && other != id {
+				t.Fatal("CID on paths", other, "and", id)
+			}
+			seen[string(cid.cid)] = id
+		}
+	}
+	for id, state := range p.all() {
+		note(id, state.local)
+	}
+	for id := uint64(2); id <= min(p.localMax, p.peerMax); id++ {
+		if p.paths[id] != nil {
+			continue
+		}
+		if err := c.advertisePathCIDs(id); err != nil {
+			t.Fatal(id, err)
+		}
+		note(id, p.paths[id].local)
+	}
+	if len(seen) < 6 {
+		t.Fatal("too few CIDs to compare", len(seen))
 	}
 }

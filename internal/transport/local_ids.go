@@ -132,7 +132,10 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 			// A stream ID can repeat none of the stream's; skip one that
 			// equals a CID issued outside it.
 			for {
-				cid, ok := stream.draw()
+				cid, ok, err := stream.draw()
+				if err != nil {
+					return nil, err
+				}
 				if !ok {
 					return frames, nil // spent, or no ID accept takes
 				}
