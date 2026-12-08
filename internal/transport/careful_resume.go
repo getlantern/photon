@@ -142,6 +142,13 @@ func (c *Conn) saveSnapshot(states CongestionStates, r recovery.Resumer) bool {
 		return false
 	}
 	remote := c.CurrentRemoteAddr()
+	// The congestion state belongs to the validated address, not to one the
+	// path sends to provisionally.
+	if p := c.multipath; p != nil {
+		if zero := p.path(0); zero != nil && zero.application != nil && zero.application.migration != nil && zero.application.migration.provisional != nil {
+			remote = zero.application.migration.validated.remote
+		}
+	}
 	if !remote.IsValid() {
 		remote = c.carefulResume.admitted
 	}

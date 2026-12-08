@@ -166,7 +166,13 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		return err
 	}
 	app := state.application
-	state.local.noteReceived(decoded.destinationCID, tuple)
+	// A tuple the path sends to provisionally isn't validated yet: the CID's
+	// record stays with the validated one (migration_provisional.go) until
+	// this packet's dispatch commits it.
+	provisional := app.migration != nil && app.migration.provisional != nil
+	if !provisional {
+		state.local.noteReceived(decoded.destinationCID, tuple)
+	}
 	app.space.noteNonProbing(decoded.number, decoded.frames)
 	if app.migration != nil {
 		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, hasNonProbing(decoded.frames), datagramBytes, now, c.migrationPTO(app)); err != nil {
@@ -183,8 +189,28 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if err := app.budget.Received(datagramBytes); err != nil {
 		return c.fail(err)
 	}
-	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
+	// Observing can expire the candidate the path sends to. Settle after the
+	// credit, so a candidate this datagram created isn't credited twice.
+	live := *app.budget
+	c.settlePeerAddress(id, app, now)
+	// Sending moved away from the tuple this packet came in on: its
+	// challenges are answered there (RFC 9000 §8.2.2).
+	elsewhere := *app.network != tuple
+	if elsewhere {
+		if r := c.tupleResponder(id, app, tuple, live, now); r != nil {
+			for _, frame := range decoded.frames {
+				if f, ok := frame.(wire.PathChallengeFrame); ok && r.queueResponse(wire.PathResponseFrame{Data: f.Data}) != nil {
+					break
+				}
+			}
+		}
+	}
+	if err := c.dispatchMultipathPacketFrames(decoded, now, elsewhere); err != nil {
 		return err
+	}
+	// Dispatch can end the path's migration state, as a PATH_ABANDON does.
+	if provisional && app.migration != nil && app.migration.provisional == nil && *app.network == tuple {
+		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
 	if accepting && c.multipath.abandonment(id) == nil {
 		if err := c.validateMultipathPath(id); err != nil {

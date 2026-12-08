@@ -34,7 +34,9 @@ func (c *Conn) CurrentPathAddresses(id uint64) (local, remote netip.AddrPort, ok
 	return netip.AddrPort{}, netip.AddrPort{}, false
 }
 
-// publishPathAddress runs only on the owner, after committing a binding.
+// publishPathAddress runs only on the owner, after committing a binding or
+// moving a path's sending to a rebinding peer's new address before it is
+// validated (migration_provisional.go), and back.
 func (c *Conn) publishPathAddress(id uint64, tuple pathTuple) {
 	old := c.pathSnapshots.Load()
 	if old != nil && (*old)[id] == tuple {

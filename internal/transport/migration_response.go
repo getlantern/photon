@@ -20,7 +20,9 @@ func (c *Conn) receiveMigrationResponse(id uint64, frame wire.PathResponseFrame,
 	}
 	if app.migration != nil && app.migration.candidate != nil {
 		candidate := app.migration.candidate
-		if candidate.responseProof(frame, now) {
+		proved := candidate.responseProof(frame, now)
+		app.migration.liftProvisional(app)
+		if proved {
 			_, err := c.commitPeerRebinding(id, candidate)
 			return err
 		}

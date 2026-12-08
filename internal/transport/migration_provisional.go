@@ -1,0 +1,162 @@
+package transport
+
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// RFC 9000 §9.3: a newer non-probing packet from a new peer address means
+// the peer has migrated there, and an endpoint that permits it MUST send to
+// that address from then on while it validates it. Until then the address
+// gets only its anti-amplification allowance (§9.3.1), and if validation
+// fails the endpoint MUST go back to the last validated address (§9.3.2).
+// commitPeerRebinding completes the move once the address is validated.
+//
+// Photon does this for a peer that rebinds its port on the CID it already
+// used: a NAT rebinding. A move on a fresh CID still waits for validation,
+// because sending there first would give the new CID a past on the old
+// address if the move were reverted (§9.5). So does a move to another IP:
+// its commit resets recovery (§9.4), which would count the data sent there
+// provisionally as lost, and its path's size is unknown.
+
+// provisionable reports whether c is the nominated candidate sending can
+// move to before validation.
+func (m *migrationSelection) provisionable(c *migrationCandidate) bool {
+	return c != nil && c == m.candidate && !c.preferred && !c.freshCID && c.tuple.remote.Addr() == m.validated.remote.Addr() && c.tuple.local == m.validated.local && c.validation.state == PathValidating && (!c.requiresNomination || m.candidateNominated)
+}
+
+// liftProvisional carries a provisional candidate's lifted amplification
+// limit to the path's budget: a response to even a short probe proves the
+// address (RFC 9000 §8.2.3), and without the lift ordinary data could keep
+// the allowance below the 1200 bytes the full-size probe needs (§8.2.1).
+func (m *migrationSelection) liftProvisional(app *pathApplication) {
+	if m != nil && m.provisional != nil && m.provisional.budget.Validated() {
+		app.budget.Validate()
+	}
+}
+
+// settlePeerAddress points the path's sending address at the nominated
+// candidate, if it may send there before validation, and otherwise at the
+// last validated address. While the candidate's address is unvalidated the
+// path sends within its amplification budget; the validated budget is kept
+// to restore on the way back.
+func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time) {
+	m := app.migration
+	if m == nil || app.network == nil {
+		return
+	}
+	want := m.candidate
+	if !m.provisionable(want) {
+		want = nil
+	}
+	if want == m.provisional {
+		return
+	}
+	from, live := *app.network, *app.budget
+	if m.provisional == nil {
+		m.validatedBudget = live
+	} else {
+		// Ordinary sends spent the path's budget: the outgoing candidate's
+		// own must not offer that credit again if it is nominated anew.
+		m.provisional.budget = live
+	}
+	tuple, budget := m.validated, m.validatedBudget
+	if want != nil {
+		tuple, budget = want.tuple, want.budget
+	}
+	*app.budget = budget
+	app.network = &tuple
+	m.provisional = want
+	c.handOffResponses(id, app, from, live, now)
+	c.publishPathAddress(id, tuple)
+	if id == 0 {
+		c.publishRemoteAddress(tuple.remote)
+	}
+}
+
+// handOffResponses moves the PATH_RESPONSEs the path has queued, all for
+// challenges that came in on from, to a responder answering on from: a
+// response MUST go out on the path its challenge arrived on (RFC 9000
+// §8.2.2), not follow sending to another address.
+func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, budget Amplification, now time.Time) {
+	var pending []wire.PathResponseFrame
+	if app.migrationResponse != nil {
+		pending = append(pending, *app.migrationResponse)
+	}
+	for i := range app.controlResponses.count {
+		pending = append(pending, app.controlResponses.frames[i])
+	}
+	for _, item := range app.space.queue {
+		if f, ok := item.frame.(wire.PathResponseFrame); ok && !item.acked {
+			pending = append(pending, f)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	// What no responder on from can hold stays on the path: an answer on
+	// another path still validates the peer's (RFC 9000 §8.2.3), and it
+	// beats none, since PATH_RESPONSE is never retransmitted.
+	r := c.tupleResponder(id, app, from, budget, now)
+	if r == nil {
+		return
+	}
+	moved := map[[8]byte]int{}
+	for _, f := range pending {
+		if r.queueResponse(f) != nil {
+			break
+		}
+		moved[f.Data]++
+	}
+	take := func(f wire.PathResponseFrame) bool {
+		if moved[f.Data] == 0 {
+			return false
+		}
+		moved[f.Data]--
+		return true
+	}
+	if app.migrationResponse != nil && take(*app.migrationResponse) {
+		app.migrationResponse = nil
+	}
+	kept := pathResponseQueue{}
+	for i := range app.controlResponses.count {
+		if f := app.controlResponses.frames[i]; !take(f) {
+			kept.push(f)
+		}
+	}
+	app.controlResponses = kept
+	c.retirePathFrames(app.space, func(f wire.Frame) bool {
+		r, ok := f.(wire.PathResponseFrame)
+		return ok && take(r)
+	})
+}
+
+// tupleResponder returns the responder answering on tuple, made if need be
+// with budget, the sending budget tuple had: the validated tuple's, or a
+// provisional candidate's. The peer used the path's current CID there, so
+// the responder answers on it (RFC 9000 §9.5).
+func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, budget Amplification, now time.Time) *migrationCandidate {
+	m := app.migration
+	// A probe-first candidate kept after sending leaves its address holds
+	// that address's budget: it answers there, so one budget is spent.
+	if m.candidate != nil && m.candidate.tuple == tuple {
+		return m.candidate
+	}
+	for _, r := range m.responders {
+		if r.tuple == tuple {
+			return r
+		}
+	}
+	if len(m.responders) >= maxProbeResponders {
+		return nil
+	}
+	r, err := newUncreditedMigrationCandidate(tuple, now, c.migrationPTO(app))
+	if err != nil {
+		return nil
+	}
+	r.respondOnly, r.budget = true, budget
+	r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	m.responders = append(m.responders, r)
+	return r
+}

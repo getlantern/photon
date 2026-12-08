@@ -340,7 +340,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 			c.queuedBytes -= item.bytes
 			c.pendingDatagrams--
 		case wire.PathChallengeFrame:
-			app.validation.recordSent(f, len(out), now)
+			app.validation.recordSentTo(f, len(out), now, app.sendTuple())
 			c.queuedBytes -= item.bytes
 		case wire.PathResponseFrame:
 			c.queuedBytes -= item.bytes
@@ -362,7 +362,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if reservedResponse {
 		app.controlResponses.pop()
 	} else if challenge, ok := f.(wire.PathChallengeFrame); ok {
-		app.validation.recordSent(challenge, len(out), now)
+		app.validation.recordSentTo(challenge, len(out), now, app.sendTuple())
 		app.mtuChallenge = nil
 	} else if mtuSize == 0 {
 		ackApp.space.clearACK()

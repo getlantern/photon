@@ -77,18 +77,32 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						t.Fatal(err)
 					}
 					candidate := app.migration.candidate
+					// A port rebinding on the established CID moves sending to the
+					// new address at once, within its own amplification budget;
+					// a move on a fresh CID or to another IP waits for
+					// validation (RFC 9000 §9.3).
+					provisional := app.migration.provisional == candidate
+					if provisional != (!fresh && !ipChanged) || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
+						t.Fatal("sending address before validation", provisional, app.network.remote)
+					}
 					pn, seals, oldCredit := app.space.nextPN, server.sealed[applicationSpace], app.budget.credit
 					credit := candidate.budget.credit
 					candidate.budget.credit = 0
+					if provisional {
+						app.budget.credit = 0 // the candidate's probes draw on the path's budget
+					}
 					raw, _, err := server.nextMigrationProbe(1, now)
 					if err != nil || raw != nil || app.space.nextPN != pn || server.sealed[applicationSpace] != seals || len(candidate.validation.probes) != 0 {
 						t.Fatal("blocked probe consumed state", err)
 					}
-					if app.budget.credit != oldCredit {
+					if !provisional && app.budget.credit != oldCredit {
 						t.Fatal("blocked probe changed established budget")
 					}
 					oldSpace, oldSent, oldCongestion := app.space, app.sent, app.congestion
 					candidate.budget.credit = credit
+					if provisional {
+						app.budget.credit = oldCredit
+					}
 					app.sent.RTT.Update(25*time.Millisecond, 0, 0, true)
 					var short, expanded bool
 					extraPackets := uint64(0)

@@ -21,6 +21,9 @@ const (
 type pathProbe struct {
 	token    [8]byte
 	expanded bool
+	// tuple is where a multipath path sent the challenge; zero on the base
+	// path, which has one address at a time.
+	tuple pathTuple
 }
 type pathValidation struct {
 	state         PathValidationState
@@ -76,10 +79,14 @@ func (c *Conn) sentPathChallenge(f wire.PathChallengeFrame, size int, now time.T
 }
 
 func (v *pathValidation) recordSent(f wire.PathChallengeFrame, size int, now time.Time) {
+	v.recordSentTo(f, size, now, pathTuple{})
+}
+
+func (v *pathValidation) recordSentTo(f wire.PathChallengeFrame, size int, now time.Time, tuple pathTuple) {
 	if v.state != PathValidating || len(v.probes) >= 3 {
 		return
 	}
-	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200})
+	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200, tuple: tuple})
 	v.pending = false
 	if v.expires.IsZero() {
 		v.expires = now.Add(triple(v.interval))
@@ -144,13 +151,18 @@ func (c *Conn) handlePathResponse(f wire.PathResponseFrame, now time.Time) error
 
 // matchResponse recognizes only a challenge actually sent in this path context.
 func (v *pathValidation) matchResponse(f wire.PathResponseFrame, now time.Time) (bool, bool) {
+	p, ok := v.matchProbe(f, now)
+	return ok, p.expanded
+}
+
+func (v *pathValidation) matchProbe(f wire.PathResponseFrame, now time.Time) (pathProbe, bool) {
 	if v.state != PathValidating || (!v.expires.IsZero() && !now.Before(v.expires)) {
-		return false, false
+		return pathProbe{}, false
 	}
 	for _, p := range v.probes {
 		if p.token == f.Data {
-			return true, p.expanded
+			return p, true
 		}
 	}
-	return false, false
+	return pathProbe{}, false
 }

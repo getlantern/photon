@@ -91,11 +91,12 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 		return nil
 	}
 	app := state.application
-	matched, expanded := app.validation.matchResponse(f, now)
+	probe, matched := app.validation.matchProbe(f, now)
 	if !matched {
 		return nil
 	}
-	app.budget.Validate()
+	app.provenBudget(probe.tuple).Validate()
+	expanded := probe.expanded
 	c.retireChallengesOnPath(id)
 	if expanded {
 		app.mtuNeedsValidation = false
@@ -105,4 +106,35 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 	interval := app.validation.interval
 	*app.validation = pathValidation{state: PathValidating, interval: interval}
 	return c.queueChallengeOnPath(id) // Validate the minimum packet size as well.
+}
+
+// sendTuple is where the path's packets go now.
+func (a *pathApplication) sendTuple() pathTuple {
+	if a.network == nil {
+		return pathTuple{}
+	}
+	return *a.network
+}
+
+// provenBudget is the budget of the tuple a challenge went to, which its
+// answer proves: the one sending uses, the validated tuple's while sending
+// is provisional, or a candidate's. A challenge whose tuple wasn't recorded
+// went where sending was.
+func (a *pathApplication) provenBudget(tuple pathTuple) *Amplification {
+	m := a.migration
+	if tuple == (pathTuple{}) || tuple == a.sendTuple() || m == nil {
+		return a.budget
+	}
+	if m.provisional != nil && tuple == m.validated {
+		return &m.validatedBudget
+	}
+	if m.candidate != nil && tuple == m.candidate.tuple {
+		return &m.candidate.budget
+	}
+	for _, r := range m.responders {
+		if r.tuple == tuple {
+			return &r.budget
+		}
+	}
+	return &Amplification{} // proof for a tuple no budget follows
 }

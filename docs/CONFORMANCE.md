@@ -224,13 +224,64 @@ to the candidate. Authentication makes it the peer's, even when a copy came
 by another route; replays are duplicates. Its ACKs go to the established
 tuple until commit, and later ACKs still cover it.
 
-Sending still moves only after the new address is validated, as before, so
-`RemoteAddr` changes about a round trip after the first data from the new
-address. §9.3 says a recipient that permits the migration MUST send
-subsequent packets to the new address at once, within its amplification
-limit, while validating it. That remains a gap, left for a follow-up.
+**Sending moves to the new address at once (2026-12-08).** §9.3 says a
+recipient that permits the migration MUST send subsequent packets to the new
+address while validating it, and MUST return to the last validated address if
+validation fails (§9.3.2). For a port rebinding on the CID the peer already
+used, the NAT case, the nominating packet now moves sending there at once
+(`migration_provisional.go`):
+- **Allowance:** until validation, sending is held to the new address's
+  anti-amplification allowance (§9.3.1). The path's budget is that
+  address's, and the candidate's challenges draw on the same allowance. An
+  answer even to a short challenge lifts the limit: it proves the address,
+  and the full-size challenge then needs no allowance left over from data.
+- **Going back:** sending returns to the validated address when validation
+  fails or a newer packet comes from it. Any packet from that address,
+  including one reordered from before the rebinding, is processed there as
+  ordinary traffic. The validated budget is restored.
+- **Completion:** commit completes the move, keeping the PATH_RESPONSEs the
+  path queued for the new address. It is judged from the last validated
+  tuple, and the committing packet's CID is recorded on the new one.
+- **Per-tuple state:**
+  - **Responses:** a PATH_RESPONSE goes out on the tuple its challenge came in
+    on (§8.2.2). Responses the path has queued when sending moves, and
+    challenges from the validated tuple while sending is elsewhere, are
+    answered by a responder on that tuple. Responses that responder can't
+    hold, or all of them when no responder slot is free, stay on the path
+    and go to its current tuple: §8.2.3 lets an answer on any path validate,
+    and PATH_RESPONSE is never retransmitted.
+  - **Validation:** each of the path's challenges records the tuple it went
+    to, and an answer proves that tuple's budget: the validated tuple's, the
+    provisional one's, or a candidate's.
+  - **Budget:** a candidate that stops being provisional keeps what the path
+    spent on its address.
+- **`RemoteAddr`:** it follows these moves at once, so it can briefly report
+  an address not yet validated. Careful resume keys its saved congestion
+  state by the validated address.
 
-Evidence: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
+Two kinds of move still wait for validation before sending there:
+- **A move on a fresh CID:** sending first would put the new CID on the new
+  address, and going back would leave it linked to the old one (§9.5).
+- **A move to another IP:** its commit resets congestion state (§9.4), which
+  would count the data sent there provisionally as lost, and the new path's
+  MTU is unknown.
+
+The §9.3.3 gap below matters more now that sending moves at once. Against an
+off-path attacker forwarding a peer's packets, photon relies on the peer's
+next packet on its real path arriving first.
+
+Evidence:
+- `TestRebindingSendsBeforeValidation`: the move; the allowance shared with
+  probes; its lift on an answer; going back on a newer packet or on expiry,
+  whether expiry is seen by the timer, a probe or a packet; reordered packets
+  from the validated address; and responses kept at commit.
+- `TestProvisionalPerTupleState`: responses on their arrival tuple, queued or
+  new; validation evidence; stale budgets; data with a response from the old
+  tuple; and the committing packet's CID.
+- `TestMigrationCandidateProbeExchange`: provisional only for a port change
+  on the established CID.
+- `TestSaveCongestionState`: the snapshot key.
+- Also: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
 kept or gone; 65–93 before, with it kept), plus the
 updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,

@@ -19,7 +19,9 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 		// Keep validation without changing CIDs, routing, or recovery.
 		return false, nil
 	}
-	old, next := *app.network, candidate.tuple
+	// The path may already send to next, provisionally: the move is from the
+	// last validated address.
+	old, next := app.migration.validated, candidate.tuple
 	ipChanged := old.remote.Addr() != next.remote.Addr()
 	preferred := candidate.preferred && c.config.Server && id == 0 && matchesPreferredAddress(c.config.Parameters.PreferredAddress, next.local)
 	if next.local.Addr().Is4() != next.remote.Addr().Is4() || (old.local != next.local && !preferred) || (ipChanged && !c.config.allowIPMigration && !preferred) {
@@ -34,6 +36,9 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 			c.peerCID = clone(state.peer.active[state.peer.current].cid)
 		}
 	}
+	// Sending already went to next, provisionally: what the path queued was
+	// for next, and stays.
+	provisional := app.migration.provisional == candidate
 	if _, err := app.migration.commit(candidate); err != nil {
 		return false, err
 	}
@@ -50,19 +55,33 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	*app.validation = pathValidation{state: PathValidated}
 	app.resetMTU()
 	c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses
+	queued := app.controlResponses
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
+	if provisional {
+		// The candidate's answers are older than the path's; past the
+		// reserve they wait in the path's queue, which is next's now.
+		for i := range queued.count {
+			if !app.controlResponses.push(queued.frames[i]) {
+				if err := c.queuePathResponse(id, queued.frames[i]); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
 	app.migrationResponse = candidate.responsePending
 	candidate.responsePending = nil
 	app.space.highestNonProbing = app.migration.highestNonProbing
 	app.space.haveNonProbing = app.migration.haveNonProbing
 	// Responses queued for the previous tuple must not follow the new binding.
-	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
-		switch frame.(type) {
-		case wire.PathChallengeFrame, wire.PathResponseFrame:
-			return true
-		}
-		return false
-	})
+	if !provisional {
+		c.retirePathFrames(app.space, func(frame wire.Frame) bool {
+			switch frame.(type) {
+			case wire.PathChallengeFrame, wire.PathResponseFrame:
+				return true
+			}
+			return false
+		})
+	}
 	return true, nil
 }
