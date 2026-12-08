@@ -227,29 +227,44 @@ tuple until commit, and later ACKs still cover it.
 **Sending moves to the new address at once (2026-12-08).** §9.3 says a
 recipient that permits the migration MUST send subsequent packets to the new
 address while validating it, and MUST return to the last validated address if
-validation fails (§9.3.2). For a rebinding on the CID the peer already used,
-the NAT case, the nominating packet now moves sending there at once
+validation fails (§9.3.2). For a port rebinding on the CID the peer already
+used, the NAT case, the nominating packet now moves sending there at once
 (`migration_provisional.go`):
 - **Allowance:** until validation, sending is held to the new address's
   anti-amplification allowance (§9.3.1). The path's budget is that
-  address's, and the candidate's challenges draw on the same allowance. The
-  validated budget is kept for the way back.
+  address's, and the candidate's challenges draw on the same allowance. An
+  answer even to a short challenge lifts the limit: it proves the address,
+  and the full-size challenge then needs no allowance left over from data.
 - **Going back:** sending returns to the validated address when validation
-  fails, or when a newer packet arrives from that address. That packet is
-  then processed there as ordinary traffic.
-- **Completion:** commit completes the move as before, resetting congestion
-  state for an IP change (§9.4).
-- **`RemoteAddr`:** for these moves it follows the first data from the new
-  address.
+  fails or a newer packet comes from it. Any packet from that address,
+  including one reordered from before the rebinding, is processed there as
+  ordinary traffic. The validated budget is restored.
+- **Completion:** commit completes the move, keeping the PATH_RESPONSEs the
+  path queued for the new address.
+- **`RemoteAddr`:** it follows these moves at once, so it can briefly report
+  an address not yet validated. Careful resume keys its saved congestion
+  state by the validated address.
 
-A move on a fresh CID still waits for validation before sending there.
-Sending first would put the new CID on the new address, and going back would
-then leave it linked to the old one (§9.5). That narrower gap remains.
+Two kinds of move still wait for validation before sending there:
+- **A move on a fresh CID:** sending first would put the new CID on the new
+  address, and going back would leave it linked to the old one (§9.5).
+- **A move to another IP:** its commit resets congestion state (§9.4), which
+  would count the data sent there provisionally as lost, and the new path's
+  MTU is unknown.
 
-Evidence: `TestRebindingSendsBeforeValidation` (the move, the allowance shared
-with probes, and going back on a newer packet or on expiry),
-`TestMigrationCandidateProbeExchange` (provisional only on the established
-CID), `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
+The §9.3.3 gap below matters more now that sending moves at once. Against an
+off-path attacker forwarding a peer's packets, photon relies on the peer's
+next packet on its real path arriving first.
+
+Evidence:
+- `TestRebindingSendsBeforeValidation`: the move; the allowance shared with
+  probes; its lift on an answer; going back on a newer packet or on expiry,
+  whether expiry is seen by the timer, a probe or a packet; reordered packets
+  from the validated address; and responses kept at commit.
+- `TestMigrationCandidateProbeExchange`: provisional only for a port change
+  on the established CID.
+- `TestSaveCongestionState`: the snapshot key.
+- Also: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
 kept or gone; 65–93 before, with it kept), plus the
 updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,

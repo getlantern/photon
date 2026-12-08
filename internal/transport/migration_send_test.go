@@ -77,11 +77,12 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						t.Fatal(err)
 					}
 					candidate := app.migration.candidate
-					// A rebinding on the established CID moves sending to the new
-					// address at once, within its own amplification budget; a
-					// move on a fresh CID waits for validation (RFC 9000 §9.3).
+					// A port rebinding on the established CID moves sending to the
+					// new address at once, within its own amplification budget;
+					// a move on a fresh CID or to another IP waits for
+					// validation (RFC 9000 §9.3).
 					provisional := app.migration.provisional == candidate
-					if provisional == fresh || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
+					if provisional != (!fresh && !ipChanged) || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
 						t.Fatal("sending address before validation", provisional, app.network.remote)
 					}
 					pn, seals, oldCredit := app.space.nextPN, server.sealed[applicationSpace], app.budget.credit

@@ -126,10 +126,11 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 		app.migration.adoptResponder(previous, now, c.migrationPTO(app))
 	}
 	c.settlePeerAddress(packet.pathID, app)
-	if candidate == nil && *app.network == tuple {
-		// A newer packet from the validated address the path had moved away
-		// from, before validating the move: the path is back on it (RFC
-		// 9000 §9.3), and this is ordinary traffic there.
+	if candidate == nil && tuple == app.migration.validated {
+		// A packet from the validated address while the path sends to a
+		// candidate's provisionally: a newer one has brought sending back
+		// (RFC 9000 §9.3), and either way it is ordinary traffic there,
+		// not least one sent before the rebinding and reordered.
 		state.local.noteReceived(packet.destinationCID, tuple)
 		decoded, err := c.recordMultipathPacket(authenticated, now)
 		if err != nil || decoded == nil {

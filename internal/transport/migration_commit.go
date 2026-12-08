@@ -36,6 +36,9 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 			c.peerCID = clone(state.peer.active[state.peer.current].cid)
 		}
 	}
+	// Sending already went to next, provisionally: what the path queued was
+	// for next, and stays.
+	provisional := app.migration.provisional == candidate
 	if _, err := app.migration.commit(candidate); err != nil {
 		return false, err
 	}
@@ -52,19 +55,28 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	*app.validation = pathValidation{state: PathValidated}
 	app.resetMTU()
 	c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses
+	queued := app.controlResponses
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
+	if provisional {
+		// The candidate's answers are older than the path's.
+		for i := range queued.count {
+			app.controlResponses.push(queued.frames[i])
+		}
+	}
 	app.migrationResponse = candidate.responsePending
 	candidate.responsePending = nil
 	app.space.highestNonProbing = app.migration.highestNonProbing
 	app.space.haveNonProbing = app.migration.haveNonProbing
 	// Responses queued for the previous tuple must not follow the new binding.
-	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
-		switch frame.(type) {
-		case wire.PathChallengeFrame, wire.PathResponseFrame:
-			return true
-		}
-		return false
-	})
+	if !provisional {
+		c.retirePathFrames(app.space, func(frame wire.Frame) bool {
+			switch frame.(type) {
+			case wire.PathChallengeFrame, wire.PathResponseFrame:
+				return true
+			}
+			return false
+		})
+	}
 	return true, nil
 }

@@ -187,6 +187,9 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if err := app.budget.Received(datagramBytes); err != nil {
 		return c.fail(err)
 	}
+	// Observing can expire the candidate the path sends to. Settle after the
+	// credit, so a candidate this datagram created isn't credited twice.
+	c.settlePeerAddress(id, app)
 	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
 		return err
 	}
