@@ -246,14 +246,18 @@ server now challenges the tuple the peer left (`migration_previous.go`):
 - **What it commits:** nothing. If the peer is really on the old path, the
   newer non-probing packets the challenge draws there move the connection
   back through ordinary migration.
-- **What it costs the new path:** nothing in congestion or RTT (§9.4). Its
-  probes are recorded `OffPath`: their loss, expected when the old NAT
-  mapping is gone, is not congestion evidence for NewReno, BBR, the
-  delivery rate or persistent congestion, and an ACK whose largest packet is
-  one gives no RTT sample. Batched sending is held off only while a probe is
-  due to go out, not for its whole three PTOs.
-- **CIDs:** like a responder, it moves to a CID of its own if the established
-  CID changes meanwhile (§9.5), and re-reserves one if the peer revokes its
+- **What it costs the new path:** nothing (§9.4). Its probes are recorded
+  `OffPath`, neither in flight nor ack-eliciting, so the path's flight,
+  congestion window, PTO, delivery rate and pacer never count them, and the
+  window and pacer don't gate them. Only their packet numbers are kept, to
+  validate ACKs. An ACK of one doesn't advance the path's largest
+  acknowledged for loss detection, so a faster old path can't declare the
+  path's own outstanding packets lost, and an ACK whose largest packet is one
+  samples no RTT. Batched sending is held off only while a probe is due to go
+  out, not for its whole three PTOs.
+- **CIDs:** it records the CID the old tuple used, and like a responder it
+  moves to a CID of its own if the established CID changes, even before its
+  first probe (§9.5), and re-reserves one if the peer revokes its
   CID, rather than stop its retries. It gives that CID up, and stops, when a
   migration under way can't reserve one.
 
