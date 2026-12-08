@@ -524,6 +524,7 @@ func TestProvisionalPerTupleState(t *testing.T) {
 		for i := range 8 {
 			candidate.responseTail.push(wire.PathResponseFrame{Data: [8]byte{byte(10 + i)}})
 		}
+		candidate.responsePending = &wire.PathResponseFrame{Data: [8]byte{9}}
 		f.a.controlResponses.push(wire.PathResponseFrame{Data: [8]byte{99}})
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
@@ -574,6 +575,27 @@ func TestProvisionalPerTupleState(t *testing.T) {
 		}
 		if _, err := f.server.AcceptStream(false); err != nil {
 			t.Fatal("data dropped", err)
+		}
+	})
+	t.Run("commit-keeps-primary", func(t *testing.T) {
+		// A primary answer left on the path, by a hand-off that couldn't
+		// move it, survives a provisional commit whose candidate owes none.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		if f.a.migration.provisional != candidate || candidate.responsePending != nil {
+			t.Fatal("not provisional, or the candidate owes an answer")
+		}
+		f.a.migrationResponse = &wire.PathResponseFrame{Data: [8]byte{7}}
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
+		committed, err := f.server.commitPeerRebinding(1, candidate)
+		if err != nil || !committed {
+			t.Fatal("commit", committed, err)
+		}
+		if f.a.migrationResponse == nil || f.a.migrationResponse.Data != [8]byte{7} {
+			t.Fatal("the path's primary answer was lost")
 		}
 	})
 	t.Run("commit-cid", func(t *testing.T) {

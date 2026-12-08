@@ -55,22 +55,32 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 	*app.validation = pathValidation{state: PathValidated}
 	app.resetMTU()
 	c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses
-	queued := app.controlResponses
+	var carried []wire.PathResponseFrame
+	if provisional {
+		// What the path holds was for next: its primary answer, which a
+		// hand-off may have left there, then its queue.
+		if app.migrationResponse != nil {
+			carried = append(carried, *app.migrationResponse)
+		}
+		for i := range app.controlResponses.count {
+			carried = append(carried, app.controlResponses.frames[i])
+		}
+	}
 	app.controlResponses = candidate.responseTail
 	candidate.responseTail = pathResponseQueue{}
-	if provisional {
-		// The candidate's answers are older than the path's; past the
-		// reserve they wait in the path's queue, which is next's now.
-		for i := range queued.count {
-			if !app.controlResponses.push(queued.frames[i]) {
-				if err := c.queuePathResponse(id, queued.frames[i]); err != nil {
-					return false, err
-				}
+	app.migrationResponse = candidate.responsePending
+	candidate.responsePending = nil
+	// The candidate's answers are older than the path's; past the reserve
+	// they wait in the path's queue, which is next's now.
+	for _, f := range carried {
+		if app.migrationResponse == nil {
+			app.migrationResponse = &f
+		} else if !app.controlResponses.push(f) {
+			if err := c.queuePathResponse(id, f); err != nil {
+				return false, err
 			}
 		}
 	}
-	app.migrationResponse = candidate.responsePending
-	candidate.responsePending = nil
 	app.space.highestNonProbing = app.migration.highestNonProbing
 	app.space.haveNonProbing = app.migration.haveNonProbing
 	// Responses queued for the previous tuple must not follow the new binding.
