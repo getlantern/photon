@@ -206,9 +206,7 @@ func TestPublicAddPathConcurrentCandidates(t *testing.T) {
 						t.Fatal("payload", string(data), err)
 					}
 					received.Close()
-					if server.RemoteAddr().String() != via.Conn.LocalAddr().String() {
-						t.Fatal("server sees", server.RemoteAddr(), "want", via.Conn.LocalAddr())
-					}
+					awaitRemoteAddr(t, server, via.Conn.LocalAddr().String())
 				}
 				if err := b.Switch(); err != nil {
 					t.Fatal("switch to second", err)

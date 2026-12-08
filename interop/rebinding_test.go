@@ -110,8 +110,12 @@ func TestUpstreamClientNATRebinding(t *testing.T) {
 				if err != nil || string(data) != payload {
 					t.Fatalf("request %q: %v", data, err)
 				}
-				if server.RemoteAddr().String() != back.LocalAddr().String() {
-					t.Fatal("server did not commit rebound address")
+				// The request arrives before the rebound address is
+				// validated; the server moves to it a round trip later.
+				for deadline := time.Now().Add(2 * time.Second); server.RemoteAddr().String() != back.LocalAddr().String(); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("server did not commit rebound address")
+					}
 				}
 				reply, err := server.OpenUniStreamSync(ctx)
 				if err != nil {

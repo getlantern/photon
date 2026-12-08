@@ -152,17 +152,27 @@ func TestUDPActorPortRebinding(t *testing.T) {
 			transfer(cr, client, sr, server, "before rebinding")
 			active.Store(newBack)
 			transfer(cr, client, sr, server, "after rebinding")
-			if err := sr.Do(ctx, func(*ServerEndpoint) error {
+			// The stream arrives as soon as its packets do, before the new
+			// port is validated, so wait for the commit.
+			if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
 				app := server.multipath.paths[0].application
-				if app.network.remote != newBack.LocalAddr().(*net.UDPAddr).AddrPort() || app.migration == nil || app.migration.candidate != nil || !app.budget.Validated() {
-					return errors.New("server did not commit validated relay port")
-				}
-				return nil
+				return app.network.remote == newBack.LocalAddr().(*net.UDPAddr).AddrPort() && app.migration != nil && app.migration.candidate == nil && app.budget.Validated(), server.Err()
 			}); err != nil {
 				t.Fatal(err)
 			}
 			if server.CurrentRemoteAddr() != newBack.LocalAddr().(*net.UDPAddr).AddrPort() {
 				t.Fatal("published peer address did not follow rebinding")
+			}
+			// The server acknowledged the client's packets on the new port as
+			// they arrived, before validating it: the client declared none lost,
+			// not even any a late ACK later recovered.
+			if err := cr.Do(ctx, func(*ServerEndpoint) error {
+				if client.loss.declaredPackets != 0 {
+					return fmt.Errorf("client declared %d packets lost across the rebinding", client.loss.declaredPackets)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 			before := replies.Load()
 			transfer(sr, server, cr, client, "return on rebound path")
@@ -171,12 +181,9 @@ func TestUDPActorPortRebinding(t *testing.T) {
 			}
 			active.Store(oldBack)
 			transfer(cr, client, sr, server, "second rebinding")
-			if err := sr.Do(ctx, func(*ServerEndpoint) error {
+			if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
 				app := server.multipath.paths[0].application
-				if app.network.remote != oldBack.LocalAddr().(*net.UDPAddr).AddrPort() || app.migration.candidate != nil {
-					return errors.New("return to original relay port did not commit")
-				}
-				return nil
+				return app.network.remote == oldBack.LocalAddr().(*net.UDPAddr).AddrPort() && app.migration.candidate == nil, server.Err()
 			}); err != nil {
 				t.Fatal(err)
 			}

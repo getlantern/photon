@@ -25,8 +25,9 @@ func (c *Conn) dispatchMultipathPacket(decoded *pathPacket, now time.Time) error
 	return c.dispatchMultipathPacketFrames(decoded, now, false)
 }
 
-// Candidate admission already queued challenges before committing its tuple.
-// Other frames in the committing packet still require normal dispatch.
+// A candidate packet's challenges are answered on its own tuple before it is
+// recorded (migration_receive.go); challengesHandled skips them here, and the
+// packet's other frames get normal dispatch.
 func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time, challengesHandled bool) error {
 	if decoded.receipt != NewPacket {
 		return nil

@@ -109,9 +109,7 @@ func TestPublicAddPathFollowsPreferredAddress(t *testing.T) {
 				if err != nil || string(data) != "after switch" {
 					t.Fatal("payload", string(data), err)
 				}
-				if server.RemoteAddr().String() != alternative.Conn.LocalAddr().String() {
-					t.Fatal("server sees", server.RemoteAddr())
-				}
+				awaitRemoteAddr(t, server, alternative.Conn.LocalAddr().String())
 			})
 		}
 	}

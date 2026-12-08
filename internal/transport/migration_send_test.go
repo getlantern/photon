@@ -169,11 +169,9 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if app.space != oldSpace || app.sent != oldSent || app.congestion != oldCongestion {
 						t.Fatal("port rebinding replaced packet/recovery history")
 					}
-					// The original stream packet was not ACKed or dispatched before admission.
-					// Its unchanged ciphertext/PN can now be retransmitted and delivered.
-					if _, err := server.AcceptStream(false); err == nil {
-						t.Fatal("candidate stream delivered before admission")
-					}
+					// The stream packet was recorded and delivered as it arrived on
+					// the candidate, before admission, so the peer won't declare it
+					// lost. Its unchanged ciphertext, delivered again, is a duplicate.
 					if err := server.handleBoundMultipathPacket(ping, sa, rebound, now); err != nil {
 						t.Fatal(err)
 					}

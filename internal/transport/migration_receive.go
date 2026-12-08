@@ -24,9 +24,9 @@ func (c *Conn) migrationPTO(app *pathApplication) time.Duration {
 
 // receiveMigrationCandidate supports client remote-address rebinding on servers.
 // It authenticates before allocating candidate state or crediting a new tuple.
-// Candidate packets are not recorded/ACKed; only validation and CID lifecycle
-// frames are processed. Application data stays retransmittable until admission. A packet
-// completing validation is admitted after a supported binding commit.
+// Packets on the nominated candidate are recorded, acknowledged on the
+// established tuple and processed as they arrive; sending moves to the new
+// tuple only once it is validated and committed.
 func (c *Conn) receiveMigrationCandidate(raw []byte, tuple pathTuple, now time.Time, datagramBytes int) error {
 	return c.receiveMigrationCandidateECN(raw, tuple, now, datagramBytes, ECNUnknown)
 }
@@ -147,15 +147,21 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 		}
 		if committed {
 			state.local.noteReceived(packet.destinationCID, tuple)
-			decoded, err := c.recordMultipathPacket(authenticated, now)
-			if err != nil || decoded == nil {
-				return err
-			}
-			if err := c.dispatchMultipathPacketFrames(decoded, now, true); err != nil {
-				return err
-			}
-			c.armPathRecovery(packet.pathID, now)
 		}
 	}
+	// The packet is authenticated, so it is the peer's, even if a copy came
+	// by another route. Record and process it now rather than at commit:
+	// until then its ACKs go to the established tuple, and later ones still
+	// cover it, so the peer doesn't declare it lost while the address is
+	// validated. The candidate answered its challenges above, and a response
+	// it already matched can't match again.
+	decoded, err := c.recordMultipathPacket(authenticated, now)
+	if err != nil || decoded == nil {
+		return err
+	}
+	if err := c.dispatchMultipathPacketFrames(decoded, now, true); err != nil {
+		return err
+	}
+	c.armPathRecovery(packet.pathID, now)
 	return nil
 }

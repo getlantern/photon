@@ -91,7 +91,9 @@ func TestBoundCoalescedPostConfirmation(t *testing.T) {
 							t.Fatal("trailing packet not admitted or datagram credit wrong")
 						}
 					} else if scenario == "candidate" {
-						if app.migration == nil || app.migration.candidate == nil || app.migration.candidate.budget.credit != uint64(3*len(datagram)) || app.budget.credit != 0 || ackScheduled(app.space) {
+						// The candidate's packet is acknowledged on arrival, but
+						// the whole datagram credits only the candidate.
+						if app.migration == nil || app.migration.candidate == nil || app.migration.candidate.budget.credit != uint64(3*len(datagram)) || app.budget.credit != 0 || !ackScheduled(app.space) {
 							t.Fatal("candidate coalescing crossed admission boundary")
 						}
 					} else if server.authenticatedPackets != before || app.budget.credit != 0 || ackScheduled(app.space) {

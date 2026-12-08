@@ -77,9 +77,7 @@ func testPublicLocalMigration(t *testing.T, grease bool) {
 					if err != nil || string(data) != "migrated" {
 						t.Fatal("migration stream", string(data), err)
 					}
-					if server.RemoteAddr().String() != old {
-						t.Fatal("server retained old peer address")
-					}
+					awaitRemoteAddr(t, server, old)
 					if _, err := received.Write([]byte("reply")); err != nil {
 						t.Fatal(err)
 					}

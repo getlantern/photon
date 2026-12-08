@@ -210,6 +210,48 @@ that is left undone. Evidence: `TestRetirePriorToLeavingOnlyReservedIDs`,
 `TestRetirePriorToLeavingOnlySentIDsBaseConn`,
 `TestMigrationReservedCIDBecomesCurrentOnlyUnsent`.
 
+## RFC 9000 section 9.3: responding to a peer's migration (2026-12-08)
+
+Source: [RFC 9000 §9.3](https://www.rfc-editor.org/rfc/rfc9000.html#section-9.3).
+
+**Packets from the new address are processed as they arrive.** Before, a
+server held back packets on a rebinding peer's new address until it validated
+and committed it, recording only the packet that completed validation. The
+peer declared the rest lost: 65–93 packets across a loopback rebinding in a
+2 MiB transfer. Now each authenticated packet on the nominated candidate is
+recorded, acknowledged and processed on arrival, its validation frames left
+to the candidate. Authentication makes it the peer's, even when a copy came
+by another route; replays are duplicates. Its ACKs go to the established
+tuple until commit, and later ACKs still cover it.
+
+Sending still moves only after the new address is validated, as before, so
+`RemoteAddr` changes about a round trip after the first data from the new
+address. §9.3 says a recipient that permits the migration MUST send
+subsequent packets to the new address at once, within its amplification
+limit, while validating it. That remains a gap, left for a follow-up.
+
+Evidence: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
+kept or gone; 65–93 before, with it kept), plus the
+updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
+`TestPeerMigrationPreservesResponsesOnCommit`,
+`TestMigrationCandidateProbeExchange` and `TestBoundCoalescedPostConfirmation`.
+
+**The previously active path is not challenged yet (§9.3.3 MUST).** In
+response to an apparent migration, an endpoint MUST validate the previously
+active path with PATH_CHALLENGE. That draws fresh packets from a peer whose
+genuine packets an off-path attacker is copying, so the connection moves back.
+Photon has never done this. An attempt, kept on the `previous-path-probe`
+branch, sent those probes in the path's own packet-number space, and review
+showed that leaks into the path's loss detection, timers, batching and
+write-error handling. It needs its own design.
+
+Recording candidate packets on arrival leaves today's defense as it was. A
+forwarded copy already raised the newest-packet mark before this change, so
+the genuine copy of the same packet never cancelled anything. What does is a
+newer genuine packet reaching the established tuple before its copy, and that
+is unchanged (`TestAuthenticatedMigrationCandidateAdmission`: "newer
+established packet failed to cancel candidate").
+
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 
 Source: [RFC 9000 §13.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-13.1).

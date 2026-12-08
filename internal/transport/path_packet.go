@@ -154,8 +154,9 @@ func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id u
 	return true, nil
 }
 
-// recordMultipathPacket commits only after the owner admits the packet's tuple.
-// Copy metadata so admission does not erase evidence in the authentication result.
+// recordMultipathPacket records an authenticated packet: one on an established
+// tuple, or on a nominated migration candidate (migration_receive.go). Copy
+// metadata so admission does not erase evidence in the authentication result.
 func (c *Conn) recordMultipathPacket(authenticated *authenticatedPathPacket, now time.Time) (*pathPacket, error) {
 	return c.recordMultipathPacketInto(authenticated, now, new(pathPacket))
 }

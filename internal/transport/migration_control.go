@@ -6,10 +6,12 @@ import (
 )
 
 // receiveMigrationCIDControl applies connection-wide CID lifecycle information
-// without admitting the candidate's application frames or recording its packet.
-// Otherwise retirement/replacement can deadlock validation or fallback when all
-// unused IDs are consumed. A separate history prevents duplicate candidate
-// packets from repeatedly queuing retirement responses.
+// from a candidate packet before its tuple is selected and the packet
+// recorded, including for a packet that never nominates the tuple. Otherwise
+// retirement/replacement can deadlock validation or fallback when all unused
+// IDs are consumed. A separate history prevents duplicate candidate packets
+// from repeatedly queuing retirement responses, and dispatch skips the CID
+// frames already applied here.
 func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) error {
 	app := c.multipath.path(packet.pathID).application
 	if receivedPacketNumber(app.space.received, packet.number) || receivedPacketNumber(app.candidateCIDControls, packet.number) {
