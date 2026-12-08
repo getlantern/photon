@@ -230,3 +230,207 @@ func TestRebindingSendsBeforeValidation(t *testing.T) {
 		})
 	}
 }
+
+// provisionalFixture is a server path on old, with a client able to send on
+// any tuple, for tests of what the path keeps per tuple while sending
+// provisionally.
+type provisionalFixture struct {
+	t                 *testing.T
+	client, server    *Conn
+	a                 *pathApplication
+	local, old, newer netip.AddrPort
+	now               time.Time
+	pn                uint64
+}
+
+func newProvisionalFixture(t *testing.T) *provisionalFixture {
+	t.Helper()
+	client, server := sendingPathPair(t, wire.Version1)
+	f := &provisionalFixture{t: t, client: client, server: server, now: time.Unix(101, 0),
+		local: netip.MustParseAddrPort("192.0.2.2:443"), old: netip.MustParseAddrPort("192.0.2.1:444"), newer: netip.MustParseAddrPort("192.0.2.1:445")}
+	if err := server.bindPreparedPath(1, f.local, f.old); err != nil {
+		t.Fatal(err)
+	}
+	f.a = server.multipath.paths[1].application
+	f.a.validation.state = PathValidated
+	f.a.budget.Validate()
+	server.config.allowCandidateMigration = true
+	return f
+}
+
+func (f *provisionalFixture) send(remote netip.AddrPort, frames ...wire.Frame) {
+	f.t.Helper()
+	var payload []byte
+	for _, fr := range frames {
+		var err error
+		if payload, err = fr.Append(payload); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	payload = append(payload, make([]byte, 100)...)
+	state := f.client.multipath.paths[1]
+	raw := sealPathPayload(f.t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, f.pn, payload)
+	f.pn++
+	if err := f.server.handleBoundMultipathPacket(raw, f.local, remote, f.now); err != nil {
+		f.t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Millisecond)
+}
+
+// answeredOn reports whether the server's migration datagrams carry a
+// PATH_RESPONSE with token to remote, skipping those to other tuples, and
+// that none carries it elsewhere.
+func (f *provisionalFixture) answeredOn(remote netip.AddrPort, token [8]byte) bool {
+	f.t.Helper()
+	found := false
+	for range 8 {
+		raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if raw == nil {
+			break
+		}
+		decoded, err := f.client.decodeMultipathPacket(raw, f.now)
+		if err != nil || decoded == nil {
+			f.t.Fatal(err)
+		}
+		for _, fr := range decoded.frames {
+			if r, ok := fr.(wire.PathResponseFrame); ok && r.Data == token {
+				if tuple.remote != remote {
+					f.t.Fatal("response sent to", tuple.remote)
+				}
+				found = true
+			}
+		}
+	}
+	return found
+}
+
+// While the path sends to a rebinding peer's new port provisionally, each
+// tuple keeps its own state: budgets, validation evidence, the responses
+// owed on it, and CID records.
+func TestProvisionalPerTupleState(t *testing.T) {
+	t.Run("stale-budget", func(t *testing.T) {
+		// A probe-first candidate, nominated, keeps what the path spent
+		// on its address when a newer packet from the old one un-nominates
+		// it: nominated again, it can't spend that credit twice.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PathChallengeFrame{Data: [8]byte{1}})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		if candidate == nil || f.a.migration.provisional != candidate || !candidate.requiresNomination {
+			t.Fatal("probe-first candidate not provisional")
+		}
+		if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+			t.Fatal(err)
+		}
+		spent := f.a.budget.credit
+		f.send(f.old, wire.PingFrame{})
+		if f.a.migration.provisional != nil || f.a.migration.candidate != candidate || candidate.budget.credit != spent {
+			t.Fatal("un-nominated candidate kept a stale budget", candidate.budget.credit, spent)
+		}
+	})
+	t.Run("path-validation", func(t *testing.T) {
+		// An answer to the path's own challenge, sent to its validated
+		// tuple, proves that tuple, not the provisional one.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		*f.a.validation = pathValidation{state: PathValidating, interval: time.Second}
+		f.a.validation.recordSent(wire.PathChallengeFrame{Data: [8]byte{5}}, 1200, f.now)
+		f.send(f.newer, wire.PathResponseFrame{Data: [8]byte{5}})
+		if f.a.budget.Validated() || !f.a.migration.validatedBudget.Validated() {
+			t.Fatal("the validated tuple's proof lifted the provisional one's limit")
+		}
+	})
+	t.Run("old-challenge", func(t *testing.T) {
+		// A challenge from the old address, the probe-first candidate's
+		// sending provisional: no receive error, and the answer goes out
+		// on the old address, where the challenge came in.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PathChallengeFrame{Data: [8]byte{1}})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil {
+			t.Fatal("not provisional")
+		}
+		f.send(f.old, wire.PathChallengeFrame{Data: [8]byte{8}})
+		if f.a.network.remote != f.newer {
+			t.Fatal("a probing packet moved sending")
+		}
+		if !f.answeredOn(f.old, [8]byte{8}) {
+			t.Fatal("old address's challenge not answered there")
+		}
+	})
+	t.Run("queued-response", func(t *testing.T) {
+		// A response the path queued for a challenge from the old address
+		// goes there after sending moves, not to the new one.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PathChallengeFrame{Data: [8]byte{6}}, wire.PingFrame{})
+		if !f.a.hasPathResponse() {
+			t.Fatal("no response queued")
+		}
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.migration.provisional == nil || f.a.hasPathResponse() {
+			t.Fatal("response still queued on the path that now sends elsewhere")
+		}
+		if !f.answeredOn(f.old, [8]byte{6}) {
+			t.Fatal("queued response not sent on the old address")
+		}
+	})
+	t.Run("response-and-data", func(t *testing.T) {
+		// A newer packet from the old address carrying a PATH_RESPONSE and
+		// data: sending comes back, and the data is delivered.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		f.send(f.old, wire.PathResponseFrame{Data: [8]byte{9}}, wire.StreamFrame{StreamID: 0, Data: []byte("back"), Fin: true})
+		if f.a.network.remote != f.old || f.a.migration.provisional != nil {
+			t.Fatal("newer old-address packet didn't bring sending back")
+		}
+		if _, err := f.server.AcceptStream(false); err != nil {
+			t.Fatal("data dropped", err)
+		}
+	})
+	t.Run("commit-cid", func(t *testing.T) {
+		// The packet completing validation on the new tuple records its CID
+		// there, so a later rebinding on it isn't taken for a fresh one.
+		f := newProvisionalFixture(t)
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		candidate := f.a.migration.candidate
+		for i := 0; i < 20 && f.a.migration.provisional != nil; i++ {
+			raw, _, err := f.server.nextMigrationProbe(1, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw == nil {
+				if next := candidate.validation.next; next.After(f.now) {
+					f.now = next
+				}
+				f.send(f.newer, wire.PingFrame{})
+				continue
+			}
+			decoded, err := f.client.decodeMultipathPacket(raw, f.now)
+			if err != nil || decoded == nil {
+				t.Fatal(err)
+			}
+			if ch, ok := decoded.frames[0].(wire.PathChallengeFrame); ok {
+				f.send(f.newer, wire.PathResponseFrame{Data: ch.Data})
+			}
+		}
+		state := f.client.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		if f.a.migration.validated.remote != f.newer || !f.server.multipath.paths[1].local.receivedOn(cid, *f.a.network) {
+			t.Fatal("committing packet's CID not recorded on the validated tuple")
+		}
+	})
+}

@@ -19,7 +19,7 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	var candidate *migrationCandidate
 	if app.migration != nil {
 		app.migration.expire(now)
-		c.settlePeerAddress(id, app)
+		c.settlePeerAddress(id, app, now)
 		candidate = app.migration.candidate
 	}
 	if err := c.retireMigrationReservations(id, candidate); err != nil && !errors.Is(err, ErrSendBuffer) {

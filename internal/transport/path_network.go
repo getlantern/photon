@@ -167,8 +167,10 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	}
 	app := state.application
 	// A tuple the path sends to provisionally isn't validated yet: the CID's
-	// record stays with the validated one (migration_provisional.go).
-	if app.migration == nil || app.migration.provisional == nil {
+	// record stays with the validated one (migration_provisional.go) until
+	// this packet's dispatch commits it.
+	provisional := app.migration != nil && app.migration.provisional != nil
+	if !provisional {
 		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
 	app.space.noteNonProbing(decoded.number, decoded.frames)
@@ -189,9 +191,12 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	}
 	// Observing can expire the candidate the path sends to. Settle after the
 	// credit, so a candidate this datagram created isn't credited twice.
-	c.settlePeerAddress(id, app)
+	c.settlePeerAddress(id, app, now)
 	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
 		return err
+	}
+	if provisional && app.migration.provisional == nil && *app.network == tuple {
+		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
 	if accepting && c.multipath.abandonment(id) == nil {
 		if err := c.validateMultipathPath(id); err != nil {

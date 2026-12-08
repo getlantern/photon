@@ -1,5 +1,11 @@
 package transport
 
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
+
 // RFC 9000 §9.3: a newer non-probing packet from a new peer address means
 // the peer has migrated there, and an endpoint that permits it MUST send to
 // that address from then on while it validates it. Until then the address
@@ -35,7 +41,7 @@ func (m *migrationSelection) liftProvisional(app *pathApplication) {
 // last validated address. While the candidate's address is unvalidated the
 // path sends within its amplification budget; the validated budget is kept
 // to restore on the way back.
-func (c *Conn) settlePeerAddress(id uint64, app *pathApplication) {
+func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time) {
 	m := app.migration
 	if m == nil || app.network == nil {
 		return
@@ -47,8 +53,13 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication) {
 	if want == m.provisional {
 		return
 	}
+	from, live := *app.network, *app.budget
 	if m.provisional == nil {
-		m.validatedBudget = *app.budget
+		m.validatedBudget = live
+	} else {
+		// Ordinary sends spent the path's budget: the outgoing candidate's
+		// own must not offer that credit again if it is nominated anew.
+		m.provisional.budget = live
 	}
 	tuple, budget := m.validated, m.validatedBudget
 	if want != nil {
@@ -56,9 +67,71 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication) {
 	}
 	*app.budget = budget
 	app.network = &tuple
+	m.provisional = want
+	c.handOffResponses(id, app, from, live, now)
 	c.publishPathAddress(id, tuple)
 	if id == 0 {
 		c.publishRemoteAddress(tuple.remote)
 	}
-	m.provisional = want
+}
+
+// handOffResponses moves the PATH_RESPONSEs the path has queued, all for
+// challenges that came in on from, to a responder answering on from: a
+// response MUST go out on the path its challenge arrived on (RFC 9000
+// §8.2.2), not follow sending to another address.
+func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, budget Amplification, now time.Time) {
+	var pending []wire.PathResponseFrame
+	if app.migrationResponse != nil {
+		pending = append(pending, *app.migrationResponse)
+		app.migrationResponse = nil
+	}
+	for i := range app.controlResponses.count {
+		pending = append(pending, app.controlResponses.frames[i])
+	}
+	app.controlResponses = pathResponseQueue{}
+	for _, item := range app.space.queue {
+		if f, ok := item.frame.(wire.PathResponseFrame); ok && !item.acked {
+			pending = append(pending, f)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	c.retirePathFrames(app.space, func(f wire.Frame) bool {
+		_, ok := f.(wire.PathResponseFrame)
+		return ok
+	})
+	r := c.tupleResponder(id, app, from, budget, now)
+	if r == nil {
+		return // every responder slot holds another tuple's
+	}
+	for _, f := range pending {
+		if r.queueResponse(f) != nil {
+			return
+		}
+	}
+}
+
+// tupleResponder returns the responder answering on tuple, made if need be
+// with budget, the sending budget tuple had: the validated tuple's, or a
+// provisional candidate's. The peer used the path's current CID there, so
+// the responder answers on it (RFC 9000 §9.5).
+func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, budget Amplification, now time.Time) *migrationCandidate {
+	m := app.migration
+	for _, r := range m.responders {
+		if r.tuple == tuple {
+			return r
+		}
+	}
+	if len(m.responders) >= maxProbeResponders {
+		return nil
+	}
+	r, err := newUncreditedMigrationCandidate(tuple, now, c.migrationPTO(app))
+	if err != nil {
+		return nil
+	}
+	r.respondOnly, r.budget = true, budget
+	r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	m.responders = append(m.responders, r)
+	return r
 }

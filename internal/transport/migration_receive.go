@@ -49,6 +49,9 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if p.abandonment(packet.pathID) != nil || app.network == nil || *app.network == tuple || (packet.pathID != 0 && app.validation.state != PathValidated) {
 		return nil
 	}
+	if app.migration != nil && tuple == app.migration.validated {
+		return c.receiveOnValidatedTuple(authenticated, tuple, datagramBytes, now)
+	}
 	if app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple != tuple {
 		for _, frame := range packet.frames {
 			if response, ok := frame.(wire.PathResponseFrame); ok {
@@ -125,24 +128,7 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if previous != nil && app.migration.candidate != previous {
 		app.migration.adoptResponder(previous, now, c.migrationPTO(app))
 	}
-	c.settlePeerAddress(packet.pathID, app)
-	if candidate == nil && tuple == app.migration.validated {
-		// A packet from the validated address while the path sends to a
-		// candidate's provisionally: a newer one has brought sending back
-		// (RFC 9000 §9.3), and either way it is ordinary traffic there,
-		// not least one sent before the rebinding and reordered.
-		state.local.noteReceived(packet.destinationCID, tuple)
-		decoded, err := c.recordMultipathPacket(authenticated, now)
-		if err != nil || decoded == nil {
-			return err
-		}
-		app.space.noteNonProbing(decoded.number, decoded.frames)
-		if err := c.dispatchMultipathPacket(decoded, now); err != nil {
-			return err
-		}
-		c.armPathRecovery(packet.pathID, now)
-		return nil
-	}
+	c.settlePeerAddress(packet.pathID, app, now)
 	if candidate == nil {
 		return c.answerProbe(app, packet, tuple, freshCID, datagramBytes, now)
 	}
@@ -186,6 +172,45 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 		return err
 	}
 	if err := c.dispatchMultipathPacketFrames(decoded, now, true); err != nil {
+		return err
+	}
+	c.armPathRecovery(packet.pathID, now)
+	return nil
+}
+
+// receiveOnValidatedTuple handles a packet from the path's validated tuple
+// while the path sends to a candidate's provisionally
+// (migration_provisional.go). It is ordinary traffic there, including one
+// sent before the rebinding and reordered. A newer non-probing one brings
+// sending back (RFC 9000 §9.3); until then, its challenges are answered on
+// this tuple, where they came in (§8.2.2).
+func (c *Conn) receiveOnValidatedTuple(authenticated *authenticatedPathPacket, tuple pathTuple, datagramBytes int, now time.Time) error {
+	packet := &authenticated.packet
+	state := c.multipath.path(packet.pathID)
+	app := state.application
+	m := app.migration
+	state.local.noteReceived(packet.destinationCID, tuple)
+	if _, err := m.observeAuthenticated(tuple, packet.number, hasNonProbing(packet.frames), datagramBytes, now, c.migrationPTO(app)); err != nil {
+		return err
+	}
+	c.settlePeerAddress(packet.pathID, app, now)
+	decoded, err := c.recordMultipathPacket(authenticated, now)
+	if err != nil || decoded == nil {
+		return err
+	}
+	app.space.noteNonProbing(decoded.number, decoded.frames)
+	elsewhere := *app.network != tuple
+	if elsewhere {
+		r := c.tupleResponder(packet.pathID, app, tuple, m.validatedBudget, now)
+		for _, frame := range decoded.frames {
+			if f, ok := frame.(wire.PathChallengeFrame); ok && r != nil {
+				if err := r.queueResponse(wire.PathResponseFrame{Data: f.Data}); err != nil {
+					break
+				}
+			}
+		}
+	}
+	if err := c.dispatchMultipathPacketFrames(decoded, now, elsewhere); err != nil {
 		return err
 	}
 	c.armPathRecovery(packet.pathID, now)

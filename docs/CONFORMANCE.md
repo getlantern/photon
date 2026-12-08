@@ -240,7 +240,17 @@ used, the NAT case, the nominating packet now moves sending there at once
   including one reordered from before the rebinding, is processed there as
   ordinary traffic. The validated budget is restored.
 - **Completion:** commit completes the move, keeping the PATH_RESPONSEs the
-  path queued for the new address.
+  path queued for the new address. It is judged from the last validated
+  tuple, and the committing packet's CID is recorded on the new one.
+- **Per-tuple state:**
+  - **Responses:** a PATH_RESPONSE goes out on the tuple its challenge came in
+    on (§8.2.2). Responses the path has queued when sending moves, and
+    challenges from the validated tuple while sending is elsewhere, are
+    answered by a responder on that tuple.
+  - **Validation:** an answer to the path's own challenge proves the
+    validated tuple, not the provisional one.
+  - **Budget:** a candidate that stops being provisional keeps what the path
+    spent on its address.
 - **`RemoteAddr`:** it follows these moves at once, so it can briefly report
   an address not yet validated. Careful resume keys its saved congestion
   state by the validated address.
@@ -261,6 +271,9 @@ Evidence:
   probes; its lift on an answer; going back on a newer packet or on expiry,
   whether expiry is seen by the timer, a probe or a packet; reordered packets
   from the validated address; and responses kept at commit.
+- `TestProvisionalPerTupleState`: responses on their arrival tuple, queued or
+  new; validation evidence; stale budgets; data with a response from the old
+  tuple; and the committing packet's CID.
 - `TestMigrationCandidateProbeExchange`: provisional only for a port change
   on the established CID.
 - `TestSaveCongestionState`: the snapshot key.

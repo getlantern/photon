@@ -95,7 +95,13 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 	if !matched {
 		return nil
 	}
-	app.budget.Validate()
+	// The path's own challenges went to its validated tuple: while it sends
+	// to another provisionally, their proof is that tuple's.
+	if m := app.migration; m != nil && m.provisional != nil {
+		m.validatedBudget.Validate()
+	} else {
+		app.budget.Validate()
+	}
 	c.retireChallengesOnPath(id)
 	if expanded {
 		app.mtuNeedsValidation = false
