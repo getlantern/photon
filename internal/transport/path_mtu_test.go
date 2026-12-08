@@ -233,7 +233,7 @@ func TestPathMTURebindingInvalidatesEvidence(t *testing.T) {
 		}
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
-		if committed, err := c.commitPeerRebinding(1, candidate, now); err != nil || !committed {
+		if committed, err := c.commitPeerRebinding(1, candidate); err != nil || !committed {
 			t.Fatal("commit", err)
 		}
 		if app.mtu.confirmed != 1200 || app.mtu.pending || app.mtu.lastNumber != old {

@@ -160,12 +160,6 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if fresh && server.multipath.paths[1].peer.current != candidate.peerSequence {
 						t.Fatal("validated migration did not commit fresh CID")
 					}
-					// The old tuple is challenged after a rebinding on the
-					// established CID, not after a move to a fresh one, which is
-					// the peer's own (RFC 9000 §9.3.3).
-					if previous := app.migration.previous; (previous != nil) == fresh || (previous != nil && previous.freshCID) {
-						t.Fatal("previous-path probe after fresh =", fresh, previous)
-					}
 					if ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
 						t.Fatal("IP change retained old network recovery")
 					}

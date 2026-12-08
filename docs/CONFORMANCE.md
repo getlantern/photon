@@ -236,48 +236,21 @@ updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,
 `TestMigrationCandidateProbeExchange` and `TestBoundCoalescedPostConfirmation`.
 
-**The previously active path is challenged (§9.3.3 MUST).** An off-path
-attacker forwarding copies of genuine packets can make the copies arrive first,
-so the genuine ones become duplicates. On committing a peer rebinding, the
-server now challenges the tuple the peer left (`migration_previous.go`):
-- **What's sent:** full-size probes, without the amplification limit, since
-  that tuple was validated, on the CID the peer already used there.
-- **When it ends:** at a response on any path (§8.2.3), or after three PTOs.
-- **What it commits:** nothing. If the peer is really on the old path, the
-  newer non-probing packets the challenge draws there move the connection
-  back through ordinary migration.
-- **What it costs the new path:** nothing (§9.4). Its probes are recorded
-  `OffPath`, neither in flight nor ack-eliciting, so the path's flight,
-  congestion window, PTO, delivery rate and pacer never count them, and the
-  window and pacer don't gate them. Only their packet numbers are kept, to
-  validate ACKs. An ACK of one doesn't advance the path's largest
-  acknowledged for loss detection, so a faster old path can't declare the
-  path's own outstanding packets lost, and an ACK whose largest packet is one
-  samples no RTT. Batched sending is held off only while a probe is due to go
-  out, not for its whole three PTOs.
-- **CIDs:** it records the CID the old tuple used, and like a responder it
-  moves to a CID of its own if the established CID changes, even before its
-  first probe (§9.5), and re-reserves one if the peer revokes its
-  CID, rather than stop its retries. It gives that CID up, and stops, when a
-  migration under way can't reserve one.
+**The previously active path is not challenged yet (§9.3.3 MUST).** In
+response to an apparent migration, an endpoint MUST validate the previously
+active path with PATH_CHALLENGE. That draws fresh packets from a peer whose
+genuine packets an off-path attacker is copying, so the connection moves back.
+Photon has never done this. An attempt, kept on the `previous-path-probe`
+branch, sent those probes in the path's own packet-number space, and review
+showed that leaks into the path's loss detection, timers, batching and
+write-error handling. It needs its own design.
 
-Two moves aren't probed:
-- **A preferred-address move:** it is intentional.
-- **A move on a CID the peer hadn't used on the established tuple:** the
-  attack forwards copies of genuine packets, which carry the established
-  CID, and §9.3.3 itself notes a change in CID more likely means an
-  intentional migration. Probing those moves would also hold a spare peer CID
-  of their own. A peer issuing the default four needs that CID to have the
-  probes of its next migration answered: in `TestMigrationCancellationCommitRace`,
-  eight concurrent client migrations then failed about one run in five.
-
-Evidence: `TestRebindingChallengesPreviousPath` (an answer on the current or
-the old tuple, expiry, a fresh-CID probe keeping its CID across retries and
-re-reserving one when revoked, a CID change, yielding its CID to a
-migration, off-path recording, and batching held only while a probe is
-due), `TestOffPathProbeAccounting`, the preferred-address check in `TestPreferredServerAdmissionAndCommit`,
-the fresh-CID check in `TestMigrationCandidateProbeExchange`, and
-`TestMigrationCancellationCommitRace`.
+Recording candidate packets on arrival leaves today's defense as it was. A
+forwarded copy already raised the newest-packet mark before this change, so
+the genuine copy of the same packet never cancelled anything. What does is a
+newer genuine packet reaching the established tuple before its copy, and that
+is unchanged (`TestAuthenticatedMigrationCandidateAdmission`: "newer
+established packet failed to cancel candidate").
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 

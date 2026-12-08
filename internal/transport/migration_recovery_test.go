@@ -42,7 +42,7 @@ func TestMigrationRecoveryPreservesReliableLateACK(t *testing.T) {
 	}
 	candidate.validation.state = PathValidated
 	candidate.budget.Validate()
-	if committed, err := c.commitPeerRebinding(0, candidate, now); err != nil || !committed {
+	if committed, err := c.commitPeerRebinding(0, candidate); err != nil || !committed {
 		t.Fatal("IP migration commit failed", err)
 	}
 	if app.network.remote != newRemote || c.CurrentRemoteAddr() != newRemote {

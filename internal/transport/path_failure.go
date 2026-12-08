@@ -127,11 +127,8 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 		if state.application == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		if m := state.application.migration; m != nil {
-			m.expire(now)
-			if v := m.previous.validationOrNil(); v != nil && v.state == PathValidating && !v.pending && len(v.probes) < 3 && !now.Before(v.next) {
-				m.previousDue = true
-			}
+		if state.application.migration != nil {
+			state.application.migration.expire(now)
 		}
 		if err := c.expireValidationOnPath(id, now); err != nil {
 			return c.fail(err)
@@ -184,13 +181,6 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 			add(m.candidate.pacingAt)
 			v := &m.candidate.validation
 			if !v.pending && len(v.probes) < 3 {
-				add(v.next)
-			}
-		}
-		if m := state.application.migration; m != nil && m.previous != nil {
-			add(m.previous.validation.expires)
-			add(m.previous.pacingAt)
-			if v := &m.previous.validation; !v.pending && len(v.probes) < 3 {
 				add(v.next)
 			}
 		}

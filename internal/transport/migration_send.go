@@ -33,15 +33,6 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	if app.migration == nil {
 		return nil, pathTuple{}, nil
 	}
-	if previous := app.migration.previous; previous != nil {
-		raw, tuple, err := c.sealMigrationProbe(id, previous, now, false)
-		if raw != nil {
-			app.migration.previousDue = false
-		}
-		if err != nil || raw != nil {
-			return raw, tuple, err
-		}
-	}
 	// Sealing can evict a responder from the list; walk a copy.
 	var responders [maxProbeResponders]*migrationCandidate
 	for _, r := range responders[:copy(responders[:], app.migration.responders)] {
@@ -115,7 +106,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if !candidate.freshCID {
 		if !candidate.hasReuseSequence {
 			candidate.reuseSequence, candidate.hasReuseSequence = peerSequence, true
-		} else if (candidate.respondOnly || candidate.previous) && candidate.reuseSequence != peerSequence {
+		} else if candidate.respondOnly && candidate.reuseSequence != peerSequence {
 			// The established CID changed since the peer reused a DCID on
 			// this tuple, and the new one went to another address (RFC 9000,
 			// section 9.5): answer on a CID of the tuple's own.
@@ -125,30 +116,21 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.freshCID {
 		if candidate.hasPeerSequence {
 			if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
-				if !candidate.respondOnly && !candidate.previous {
+				if !candidate.respondOnly {
 					if app.migration != nil && app.migration.candidate == candidate {
 						app.migration.candidate = nil
 					}
 					// Local ownership is checked by nextLocalMigrationProbe before this call.
 					return nil, pathTuple{}, nil
 				}
-				// A responder or previous-path probe never commits, so a
-				// replacement CID, never sent to another address, can carry
-				// what it owes.
+				// A responder only answers, so a replacement CID, never sent
+				// to another address, can carry what it owes.
 				candidate.hasPeerSequence = false
 			}
 		}
 		if !candidate.hasPeerSequence {
 			var ok bool
 			candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
-			if !ok && app.migration != nil && app.migration.yieldPrevious(candidate) {
-				// An unsent reservation is released at once; a sent one waits
-				// for its RETIRE, as an evicted responder's does.
-				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
-					return nil, pathTuple{}, err
-				}
-				candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
-			}
 			if !ok && app.migration != nil && app.migration.evictIdleResponder(candidate, state.peer, now, c.migrationPTO(app), &candidate.pacingAt) {
 				// On queue pressure, a later pass's sweep retries.
 				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
@@ -176,13 +158,10 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.budget.CanSend(1200) {
 		size = 1200
 	}
-	// A previous-path probe goes to the tuple the path left, so the path's
-	// window and pacer neither gate nor count it (RFC 9000 §9.4).
-	offPath := candidate.previous
-	if !candidate.budget.CanSend(size) || (!offPath && !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false)) || !app.sent.CanRecord(recovery.Application, !offPath) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+	if !candidate.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) || !app.sent.CanRecord(recovery.Application, true) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
 		return nil, pathTuple{}, nil
 	}
-	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 && !offPath {
+	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
 		candidate.pacingAt = now.Add(delay)
 		return nil, pathTuple{}, nil
 	}
@@ -237,14 +216,10 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		candidate.popResponse()
 		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = now, pn, false
 	}
-	// The path records a previous-path probe only by number, to validate its
-	// ACKs; flight, PTO, RTT and loss detection leave it out.
-	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: !offPath, InFlight: !offPath, OffPath: offPath}); err != nil {
+	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	if !offPath {
-		app.pacer.Sent(len(out))
-	}
+	app.pacer.Sent(len(out))
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)
 	c.sentIdleActivity(now, true)
