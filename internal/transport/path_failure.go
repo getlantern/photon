@@ -129,6 +129,7 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 		}
 		if state.application.migration != nil {
 			state.application.migration.expire(now)
+			c.settlePeerAddress(id, state.application)
 		}
 		if err := c.expireValidationOnPath(id, now); err != nil {
 			return c.fail(err)

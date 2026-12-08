@@ -155,6 +155,13 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if local && !candidate.preferred && !candidate.explicitSwitch && challengePacket {
 		size++
 	}
+	// While the path sends to the candidate's address provisionally, the
+	// path's budget is that address's, and its probes draw on it too: the
+	// candidate works on the path's budget and hands it back once sent.
+	shared := app.migration != nil && app.migration.provisional == candidate
+	if shared {
+		candidate.budget = *app.budget
+	}
 	if candidate.budget.CanSend(1200) {
 		size = 1200
 	}
@@ -215,6 +222,9 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		}
 		candidate.popResponse()
 		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = now, pn, false
+	}
+	if shared {
+		*app.budget = candidate.budget
 	}
 	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
 		return nil, pathTuple{}, c.fail(err)

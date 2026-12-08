@@ -224,13 +224,32 @@ to the candidate. Authentication makes it the peer's, even when a copy came
 by another route; replays are duplicates. Its ACKs go to the established
 tuple until commit, and later ACKs still cover it.
 
-Sending still moves only after the new address is validated, as before, so
-`RemoteAddr` changes about a round trip after the first data from the new
-address. §9.3 says a recipient that permits the migration MUST send
-subsequent packets to the new address at once, within its amplification
-limit, while validating it. That remains a gap, left for a follow-up.
+**Sending moves to the new address at once (2026-12-08).** §9.3 says a
+recipient that permits the migration MUST send subsequent packets to the new
+address while validating it, and MUST return to the last validated address if
+validation fails (§9.3.2). For a rebinding on the CID the peer already used,
+the NAT case, the nominating packet now moves sending there at once
+(`migration_provisional.go`):
+- **Allowance:** until validation, sending is held to the new address's
+  anti-amplification allowance (§9.3.1). The path's budget is that
+  address's, and the candidate's challenges draw on the same allowance. The
+  validated budget is kept for the way back.
+- **Going back:** sending returns to the validated address when validation
+  fails, or when a newer packet arrives from that address. That packet is
+  then processed there as ordinary traffic.
+- **Completion:** commit completes the move as before, resetting congestion
+  state for an IP change (§9.4).
+- **`RemoteAddr`:** for these moves it follows the first data from the new
+  address.
 
-Evidence: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
+A move on a fresh CID still waits for validation before sending there.
+Sending first would put the new CID on the new address, and going back would
+then leave it linked to the old one (§9.5). That narrower gap remains.
+
+Evidence: `TestRebindingSendsBeforeValidation` (the move, the allowance shared
+with probes, and going back on a newer packet or on expiry),
+`TestMigrationCandidateProbeExchange` (provisional only on the established
+CID), `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
 kept or gone; 65–93 before, with it kept), plus the
 updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,

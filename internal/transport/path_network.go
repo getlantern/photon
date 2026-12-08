@@ -166,7 +166,11 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		return err
 	}
 	app := state.application
-	state.local.noteReceived(decoded.destinationCID, tuple)
+	// A tuple the path sends to provisionally isn't validated yet: the CID's
+	// record stays with the validated one (migration_provisional.go).
+	if app.migration == nil || app.migration.provisional == nil {
+		state.local.noteReceived(decoded.destinationCID, tuple)
+	}
 	app.space.noteNonProbing(decoded.number, decoded.frames)
 	if app.migration != nil {
 		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, hasNonProbing(decoded.frames), datagramBytes, now, c.migrationPTO(app)); err != nil {

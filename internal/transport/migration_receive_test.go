@@ -69,11 +69,11 @@ func TestAuthenticatedMigrationCandidateAdmission(t *testing.T) {
 			t.Fatal("fresh authenticated address not nominated")
 		}
 		candidate := app.migration.candidate
-		// The packet is recorded and acknowledged on arrival, on the
-		// established tuple, but grants that tuple no credit and moves no
-		// binding.
-		if candidate.budget.credit != uint64(3*len(newer)) || app.budget.credit != credit || app.network.remote != ca {
-			t.Fatal("candidate admission changed established credit/binding")
+		// The packet is recorded and acknowledged on arrival, and the path
+		// sends to the new address at once (RFC 9000 §9.3), within that
+		// address's credit; the validated budget is kept to go back to.
+		if candidate.budget.credit != uint64(3*len(newer)) || app.migration.provisional != candidate || app.network.remote != changed || app.budget.Validated() || app.budget.credit != uint64(3*len(newer)) || app.migration.validatedBudget.credit != credit {
+			t.Fatal("candidate admission: provisional binding or credit", app.network.remote, app.budget.credit)
 		}
 		if !app.space.ackPending || app.space.received.Expected() <= expected {
 			t.Fatal("candidate packet not recorded for acknowledgement")

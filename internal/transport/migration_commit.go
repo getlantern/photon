@@ -19,7 +19,9 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate) (bo
 		// Keep validation without changing CIDs, routing, or recovery.
 		return false, nil
 	}
-	old, next := *app.network, candidate.tuple
+	// The path may already send to next, provisionally: the move is from the
+	// last validated address.
+	old, next := app.migration.validated, candidate.tuple
 	ipChanged := old.remote.Addr() != next.remote.Addr()
 	preferred := candidate.preferred && c.config.Server && id == 0 && matchesPreferredAddress(c.config.Parameters.PreferredAddress, next.local)
 	if next.local.Addr().Is4() != next.remote.Addr().Is4() || (old.local != next.local && !preferred) || (ipChanged && !c.config.allowIPMigration && !preferred) {

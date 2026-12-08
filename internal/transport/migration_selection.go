@@ -23,6 +23,11 @@ type migrationSelection struct {
 	highestProbePacket uint64
 	haveProbePacket    bool
 	responders         []*migrationCandidate // Answer other probed tuples; see migration_responder.go.
+	// provisional is the candidate the path sends to before validation, and
+	// validatedBudget the budget of validated, kept to go back to
+	// (migration_provisional.go).
+	provisional     *migrationCandidate
+	validatedBudget Amplification
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {
@@ -101,7 +106,7 @@ func (m *migrationSelection) commit(candidate *migrationCandidate) (pathTuple, e
 	}
 	old := m.validated
 	m.validated = candidate.tuple
-	m.candidate = nil
+	m.candidate, m.provisional = nil, nil
 	return old, nil
 }
 

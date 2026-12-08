@@ -24,9 +24,11 @@ func (c *Conn) migrationPTO(app *pathApplication) time.Duration {
 
 // receiveMigrationCandidate supports client remote-address rebinding on servers.
 // It authenticates before allocating candidate state or crediting a new tuple.
-// Packets on the nominated candidate are recorded, acknowledged on the
-// established tuple and processed as they arrive; sending moves to the new
-// tuple only once it is validated and committed.
+// Packets on the nominated candidate are recorded, acknowledged and processed
+// as they arrive. For a rebinding on the established CID, sending moves to the
+// new tuple at once, within its amplification limit, and back if validation
+// fails (migration_provisional.go); otherwise it moves once the tuple is
+// validated and committed.
 func (c *Conn) receiveMigrationCandidate(raw []byte, tuple pathTuple, now time.Time, datagramBytes int) error {
 	return c.receiveMigrationCandidateECN(raw, tuple, now, datagramBytes, ECNUnknown)
 }
@@ -61,16 +63,22 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 			return nil
 		}
 	}
+	// A move is judged from the last validated tuple: the path may be
+	// sending to a nominated one provisionally (migration_provisional.go).
+	base := *app.network
+	if app.migration != nil {
+		base = app.migration.validated
+	}
 	// Only the server's advertised preferred socket authorizes a local-address
 	// change. The endpoint independently checks that this socket is registered.
-	preferred := packet.pathID == 0 && app.network.local != tuple.local && matchesPreferredAddress(c.config.Parameters.PreferredAddress, tuple.local)
-	if tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || (app.network.local != tuple.local && !preferred) || (app.network.remote.Addr() != tuple.remote.Addr() && !c.config.allowIPMigration && !preferred) {
+	preferred := packet.pathID == 0 && base.local != tuple.local && matchesPreferredAddress(c.config.Parameters.PreferredAddress, tuple.local)
+	if tuple.local.Addr().Is4() != tuple.remote.Addr().Is4() || (base.local != tuple.local && !preferred) || (base.remote.Addr() != tuple.remote.Addr() && !c.config.allowIPMigration && !preferred) {
 		return nil
 	}
 	// Reusing our current sending CID at the new peer address relies on the
 	// RFC 9000 section 9.5 exception: the peer reused an authenticated DCID from
 	// the established tuple. Otherwise probes require an exclusive unused peer CID.
-	freshCID := preferred || !state.local.receivedOn(packet.destinationCID, *app.network)
+	freshCID := preferred || !state.local.receivedOn(packet.destinationCID, base)
 	if freshCID && !c.config.allowFreshCIDMigration {
 		return nil
 	}
@@ -116,6 +124,23 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	}
 	if previous != nil && app.migration.candidate != previous {
 		app.migration.adoptResponder(previous, now, c.migrationPTO(app))
+	}
+	c.settlePeerAddress(packet.pathID, app)
+	if candidate == nil && *app.network == tuple {
+		// A newer packet from the validated address the path had moved away
+		// from, before validating the move: the path is back on it (RFC
+		// 9000 §9.3), and this is ordinary traffic there.
+		state.local.noteReceived(packet.destinationCID, tuple)
+		decoded, err := c.recordMultipathPacket(authenticated, now)
+		if err != nil || decoded == nil {
+			return err
+		}
+		app.space.noteNonProbing(decoded.number, decoded.frames)
+		if err := c.dispatchMultipathPacket(decoded, now); err != nil {
+			return err
+		}
+		c.armPathRecovery(packet.pathID, now)
+		return nil
 	}
 	if candidate == nil {
 		return c.answerProbe(app, packet, tuple, freshCID, datagramBytes, now)

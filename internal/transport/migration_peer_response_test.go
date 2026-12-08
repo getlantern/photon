@@ -43,22 +43,26 @@ func TestPeerMigrationPreservesResponsesOnCommit(t *testing.T) {
 			return raw
 		}
 		send(old, wire.PingFrame{})
-		send(changed, wire.PingFrame{})
+		// A probe only: the burst below nominates the tuple, after the
+		// candidate queued its responses (the path then sends there
+		// provisionally, RFC 9000 §9.3).
+		send(changed, wire.PathChallengeFrame{Data: [8]byte{9}})
 		if a.migration == nil || a.migration.candidate == nil {
 			t.Fatal("no candidate")
 		}
 		candidate := a.migration.candidate
-		raw, tuple, err := server.nextMigrationProbe(1, now)
-		if err != nil || raw == nil || tuple.remote != changed {
-			t.Fatal("candidate challenge", err)
-		}
-		decoded, err := client.decodeMultipathPacket(raw, now)
-		if err != nil || decoded == nil {
-			t.Fatal(err)
-		}
-		challenge, ok := decoded.frames[0].(wire.PathChallengeFrame)
-		if !ok {
-			t.Fatal("not challenge")
+		var challenge wire.PathChallengeFrame
+		for found := false; !found; {
+			// The answer to the probe goes first.
+			raw, tuple, err := server.nextMigrationProbe(1, now)
+			if err != nil || raw == nil || tuple.remote != changed {
+				t.Fatal("candidate challenge", err)
+			}
+			decoded, err := client.decodeMultipathPacket(raw, now)
+			if err != nil || decoded == nil {
+				t.Fatal(err)
+			}
+			challenge, found = decoded.frames[0].(wire.PathChallengeFrame)
 		}
 		// Retire the original peer CID during candidate validation, then include
 		// its obsolete advertisement in the challenge/data packet below.
@@ -74,7 +78,9 @@ func TestPeerMigrationPreservesResponsesOnCommit(t *testing.T) {
 		cidFrame := func(seq, floor uint64, id peerID) wire.Frame {
 			return wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: floor, ConnectionID: id.cid, StatelessResetToken: id.token}}
 		}
-		send(changed, cidFrame(1, 1, replacement))
+		// On the validated tuple: a PATH_NEW_CONNECTION_ID is non-probing, so
+		// on the candidate's it would nominate it before the burst.
+		send(old, cidFrame(1, 1, replacement))
 		burst := send(changed, cidFrame(0, 0, obsolete), wire.PathChallengeFrame{Data: [8]byte{1}}, wire.PathChallengeFrame{Data: [8]byte{2}}, wire.StreamFrame{StreamID: 4, Data: []byte("withheld"), Fin: true})
 		// The burst itself is recorded on arrival; its replays add nothing.
 		expected := a.space.received.Expected()
@@ -99,7 +105,11 @@ func TestPeerMigrationPreservesResponsesOnCommit(t *testing.T) {
 		}
 		payload := []byte("committing stream")
 		send(changed, wire.PathResponseFrame{Data: challenge.Data}, wire.PathChallengeFrame{Data: [8]byte{3}}, wire.StreamFrame{StreamID: 0, Data: payload, Fin: true})
-		if a.network.remote != changed || a.migrationResponse == nil || a.controlResponses.count != 2 || candidate.responsePending != nil || candidate.responseTail.count != 0 {
+		// The commit hands the candidate's queued responses to the path. The
+		// last packet came on the tuple the path already sent to
+		// provisionally, so its challenge was answered there; the order
+		// check below covers all three.
+		if a.network.remote != changed || a.migrationResponse == nil || candidate.responsePending != nil || candidate.responseTail.count != 0 {
 			t.Fatal("commit lost/duplicated responses")
 		}
 		for i := byte(1); i <= 3; i++ {

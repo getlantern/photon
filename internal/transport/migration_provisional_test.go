@@ -1,0 +1,159 @@
+package transport
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// A server sends to a rebinding peer's new address as soon as a newer
+// non-probing packet nominates it, within that address's anti-amplification
+// limit, and goes back to the validated address when a newer packet comes
+// from it or when validation fails (RFC 9000 §9.3, §9.3.1, §9.3.2).
+func TestRebindingSendsBeforeValidation(t *testing.T) {
+	for _, end := range []string{"old-path-packet", "expiry", "validated"} {
+		t.Run(end, func(t *testing.T) {
+			client, server := sendingPathPair(t, wire.Version1)
+			local := netip.MustParseAddrPort("192.0.2.2:443")
+			old := netip.MustParseAddrPort("192.0.2.1:444")
+			changed := netip.MustParseAddrPort("192.0.2.1:445")
+			if err := server.bindPreparedPath(1, local, old); err != nil {
+				t.Fatal(err)
+			}
+			a := server.multipath.paths[1].application
+			a.validation.state = PathValidated
+			a.budget.Validate()
+			server.config.allowCandidateMigration = true
+			now := time.Unix(101, 0)
+			pn := uint64(0)
+			send := func(remote netip.AddrPort, frames ...wire.Frame) int {
+				t.Helper()
+				var payload []byte
+				for _, f := range frames {
+					var err error
+					if payload, err = f.Append(payload); err != nil {
+						t.Fatal(err)
+					}
+				}
+				payload = append(payload, make([]byte, 100)...)
+				state := client.multipath.paths[1]
+				raw := sealPathPayload(t, client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, pn, payload)
+				pn++
+				if err := server.handleBoundMultipathPacket(raw, local, remote, now); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Millisecond)
+				return len(raw)
+			}
+			send(old, wire.PingFrame{})
+			validated := *a.budget
+			if !validated.Validated() {
+				t.Fatal("fixture path not validated")
+			}
+			// A newer non-probing packet from a new port nominates it.
+			received := send(changed, wire.PingFrame{})
+			candidate := a.migration.candidate
+			if candidate == nil || a.migration.provisional != candidate || a.network.remote != changed {
+				t.Fatal("sending didn't move to the nominated address", a.network.remote)
+			}
+			if a.budget.Validated() || a.budget.credit != uint64(3*received) {
+				t.Fatal("provisional sends not held to the new address's allowance", a.budget.credit)
+			}
+			// Ordinary data goes there, and stops at three times what came
+			// from it.
+			for i := range uint64(40) {
+				if err := server.queueFrameOnPath(1, wire.StreamFrame{StreamID: 1, Offset: 100 * i, Data: make([]byte, 100)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := 0
+			for {
+				raw, err := server.nextPacketOnPath(1, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raw == nil {
+					break
+				}
+				if a.network.remote != changed {
+					t.Fatal("packet went to", a.network.remote)
+				}
+				sent += len(raw)
+			}
+			if sent < 3*received/2 || sent > 3*received {
+				t.Fatal("provisional sends", sent, "for", received, "received")
+			}
+			// The candidate's challenges draw on that same allowance, not on
+			// one of their own, which the data didn't spend: a further packet
+			// from the peer credits both, and the probe debits the path's.
+			// (A reset pacer leaves the budget as the only gate.)
+			send(changed, wire.PingFrame{})
+			*a.pacer = recovery.Pacer{}
+			before := a.budget.credit
+			probe, _, err := server.nextMigrationProbe(1, now)
+			if err != nil || probe == nil || a.budget.credit != before-uint64(len(probe)) {
+				t.Fatal("probe not charged to the path's allowance", len(probe), before, a.budget.credit, err)
+			}
+			switch end {
+			case "old-path-packet":
+				// The peer is still on the old address: a newer packet from
+				// it moves sending straight back, and is processed there.
+				if err := server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+					t.Fatal(err)
+				}
+				// A packet on the new address first: it mustn't move the CID's
+				// record off the validated address.
+				send(changed, wire.PingFrame{})
+				before := a.space.received.Expected()
+				send(old, wire.StreamFrame{StreamID: 0, Data: []byte("still here"), Fin: true})
+				if a.network.remote != old || a.migration.provisional != nil || !a.budget.Validated() {
+					t.Fatal("newer packet from the validated address didn't move sending back", a.network.remote)
+				}
+				if a.space.received.Expected() <= before {
+					t.Fatal("packet from the validated address not recorded")
+				}
+				if _, err := server.AcceptStream(false); err != nil {
+					t.Fatal("stream on the validated address not delivered", err)
+				}
+			case "expiry":
+				if err := server.expireMultipathPaths(candidate.validation.expires); err != nil {
+					t.Fatal(err)
+				}
+				if a.network.remote != old || a.migration.provisional != nil || !a.budget.Validated() || a.budget.credit != validated.credit {
+					t.Fatal("failed validation didn't restore the validated address", a.network.remote)
+				}
+			case "validated":
+				// The data spent the allowance, so the first challenge can't be
+				// padded to 1200 bytes and the path needs a full-size one too
+				// (RFC 9000 §8.2.1): the peer keeps sending, which grows it.
+				for i := 0; i < 20 && a.migration.provisional != nil; i++ {
+					send(changed, wire.PingFrame{})
+					raw, _, err := server.nextMigrationProbe(1, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if raw == nil {
+						// Challenges are paced a PTO apart.
+						if next := candidate.validation.next; next.After(now) {
+							now = next
+						}
+						continue
+					}
+					decoded, err := client.decodeMultipathPacket(raw, now)
+					if err != nil || decoded == nil {
+						t.Fatal(err)
+					}
+					if challenge, ok := decoded.frames[0].(wire.PathChallengeFrame); ok {
+						send(changed, wire.PathResponseFrame{Data: challenge.Data})
+					}
+				}
+				if a.network.remote != changed || a.migration.provisional != nil || !a.budget.Validated() || a.migration.validated.remote != changed {
+					t.Fatal("validation didn't complete the move", a.network.remote)
+				}
+			}
+		})
+	}
+}

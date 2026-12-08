@@ -91,10 +91,23 @@ func TestBoundCoalescedPostConfirmation(t *testing.T) {
 							t.Fatal("trailing packet not admitted or datagram credit wrong")
 						}
 					} else if scenario == "candidate" {
-						// The candidate's packet is acknowledged on arrival, but
-						// the whole datagram credits only the candidate.
-						if app.migration == nil || app.migration.candidate == nil || app.migration.candidate.budget.credit != uint64(3*len(datagram)) || app.budget.credit != 0 || !ackScheduled(app.space) {
+						// The candidate's packet is acknowledged on arrival, and the
+						// whole datagram credits only the candidate's address: the
+						// validated budget gets nothing, and a path sending there
+						// provisionally has the candidate's budget.
+						m := app.migration
+						if m == nil || m.candidate == nil || m.candidate.budget.credit != uint64(3*len(datagram)) || !ackScheduled(app.space) {
 							t.Fatal("candidate coalescing crossed admission boundary")
+						}
+						validated := app.budget.credit
+						if m.provisional != nil {
+							validated = m.validatedBudget.credit
+							if app.budget.credit != uint64(3*len(datagram)) {
+								t.Fatal("provisional budget isn't the candidate's", app.budget.credit)
+							}
+						}
+						if validated != 0 {
+							t.Fatal("candidate datagram credited the validated budget", validated)
 						}
 					} else if server.authenticatedPackets != before || app.budget.credit != 0 || ackScheduled(app.space) {
 						t.Fatal("invalid coalesced datagram mutated authenticated state")
