@@ -22,22 +22,26 @@ type migrationCandidate struct {
 	preferred          bool  // Authenticated preferred-address destination authorization.
 	sparePreferredID   bool  // Leave the preferred_address CID for a migration still to come.
 	respondOnly        bool  // Answer PATH_CHALLENGEs on the tuple; never probe or commit it.
-	committed          bool
-	freshCID           bool
-	peerSequence       uint64
-	hasPeerSequence    bool
-	reuseSequence      uint64 // The established peer CID a reused DCID authorized on the tuple.
-	hasReuseSequence   bool
-	pacingAt           time.Time
-	respondedAt        time.Time // When a PATH_RESPONSE last went out on the tuple,
-	respondedPN        uint64    // the packet carrying it,
-	responseLanded     bool      // and whether the peer acknowledged that packet.
-	tuple              pathTuple
-	budget             Amplification
-	validation         pathValidation
-	pending            wire.PathChallengeFrame
-	responsePending    *wire.PathResponseFrame
-	responseTail       pathResponseQueue
+	// previous challenges the tuple a peer rebinding left, and never
+	// commits it (migration_previous.go). Like a responder it lives outside
+	// the slot, so it follows the responders' CID rules.
+	previous         bool
+	committed        bool
+	freshCID         bool
+	peerSequence     uint64
+	hasPeerSequence  bool
+	reuseSequence    uint64 // The established peer CID a reused DCID authorized on the tuple.
+	hasReuseSequence bool
+	pacingAt         time.Time
+	respondedAt      time.Time // When a PATH_RESPONSE last went out on the tuple,
+	respondedPN      uint64    // the packet carrying it,
+	responseLanded   bool      // and whether the peer acknowledged that packet.
+	tuple            pathTuple
+	budget           Amplification
+	validation       pathValidation
+	pending          wire.PathChallengeFrame
+	responsePending  *wire.PathResponseFrame
+	responseTail     pathResponseQueue
 }
 
 // repoint moves a staged candidate to a new peer address on the same local

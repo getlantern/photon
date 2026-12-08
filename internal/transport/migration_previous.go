@@ -26,8 +26,8 @@ func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, freshCID b
 		return err
 	}
 	probe.budget.Validate()
-	probe.freshCID = freshCID
-	app.migration.previous = probe
+	probe.freshCID, probe.previous = freshCID, true
+	app.migration.previous, app.migration.previousDue = probe, true
 	return nil
 }
 
@@ -37,4 +37,11 @@ func (m *migrationSelection) previousResponse(frame wire.PathResponseFrame, now 
 	if m != nil && m.previous != nil && m.previous.responseProof(frame, now) {
 		m.previous = nil
 	}
+}
+
+func (c *migrationCandidate) validationOrNil() *pathValidation {
+	if c == nil {
+		return nil
+	}
+	return &c.validation
 }

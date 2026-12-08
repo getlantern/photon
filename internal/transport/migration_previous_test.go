@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -13,7 +14,7 @@ import (
 // validation lets it send. A response on any path ends the probe; without
 // one it ends after three PTOs. Neither moves the connection.
 func TestRebindingChallengesPreviousPath(t *testing.T) {
-	for _, mode := range []string{"answer", "answer-old", "expire", "fresh"} {
+	for _, mode := range []string{"answer", "answer-old", "expire", "fresh", "cid-change"} {
 		client, server := sendingPathPair(t, wire.Version1)
 		local := netip.MustParseAddrPort("192.0.2.2:443")
 		old := netip.MustParseAddrPort("192.0.2.1:444")
@@ -95,9 +96,78 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			if string(first[1:1+cid]) != string(second[1:1+cid]) || string(first[1:1+cid]) == string(client.config.LocalCID) {
 				t.Fatal("retry lost the probe's own CID")
 			}
+			// Between probes, batched sending is back on; the timer turns it
+			// off again for the next one.
+			if a.migrating() {
+				t.Fatal("probe not due, yet counted as migration work")
+			}
+			if err := server.expireMultipathPaths(previous.validation.next); err != nil {
+				t.Fatal(err)
+			}
+			if !a.migrating() {
+				t.Fatal("due probe not counted as migration work")
+			}
+			// The peer revokes the probe's CID, leaving spares: the last retry
+			// goes out on one of them instead of being dropped.
+			peers := server.multipath.paths[1].peer
+			peers.limit = 4
+			floor := previous.peerSequence + 1
+			for i, seq := range []uint64{20, 21, 22} {
+				retire := uint64(0)
+				if i == 2 {
+					retire = floor
+				}
+				f := wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: retire, ConnectionID: []byte{'s', 'p', 'a', 'r', 'e', byte(seq), 0, 0}, StatelessResetToken: [16]byte{byte(seq)}}}
+				if _, err := server.multipath.receiveNew(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = previous.validation.next
+			third, tuple, err := server.nextMigrationProbe(1, now)
+			if err != nil || third == nil || tuple.remote != old || string(third[1:1+cid]) == string(first[1:1+cid]) {
+				t.Fatal("revoked probe CID stopped the retries", tuple, err)
+			}
+			// Each probe is recorded off-path: neither its loss nor its RTT
+			// counts for the path (RFC 9000 §9.4).
+			probes := 0
+			for _, packet := range a.sent.Abandon(recovery.Application) {
+				if packet.OffPath {
+					probes++
+				}
+			}
+			if probes != 3 {
+				t.Fatal("previous-path probes not recorded off-path", probes)
+			}
 			continue
 		}
 		oldChallenge := probe(old)
+		if mode == "cid-change" {
+			// The established CID changes between probes. The next probe
+			// to the old tuple takes a CID of its own rather than send the
+			// new established one to a second address (RFC 9000 §9.5).
+			peers := server.multipath.paths[1].peer
+			peers.limit = 4
+			for i, seq := range []uint64{20, 21} {
+				retire := uint64(0)
+				if i == 1 {
+					retire = peers.current + 1
+				}
+				f := wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: retire, ConnectionID: []byte{'s', 'p', 'a', 'r', 'e', byte(seq), 0, 0}, StatelessResetToken: [16]byte{byte(seq)}}}
+				if _, err := server.multipath.receiveNew(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := peers.active[peers.current].cid
+			now = previous.validation.next
+			raw, tuple, err := server.nextMigrationProbe(1, now)
+			if err != nil || raw == nil || tuple.remote != old {
+				t.Fatal("probe after CID change", tuple, err)
+			}
+			if string(raw[1:1+len(current)]) == string(current) {
+				t.Fatal("probe sent the new established CID to the old tuple")
+			}
+			continue
+		}
 		if mode == "expire" {
 			if err := server.expireMultipathPaths(previous.validation.expires); err != nil {
 				t.Fatal(err)

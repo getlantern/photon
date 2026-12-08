@@ -210,7 +210,7 @@ func (h *congestionHistory) sent(space Space, p *Packet, sampled bool) {
 	} else {
 		r = new(congestionRecord)
 	}
-	*r = congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe, sampled: sampled, bytes: uint16(p.Bytes)}
+	*r = congestionRecord{id: id, sent: p.SentAt, eliciting: p.AckEliciting && !p.MTUProbe && !p.OffPath, sampled: sampled, bytes: uint16(p.Bytes)}
 	if p.SentAt.Before(h.lastSent) {
 		h.regressed = true
 	} else {

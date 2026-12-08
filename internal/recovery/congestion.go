@@ -120,7 +120,7 @@ func (c *NewReno) OnLoss(e LossEvent) {
 	var latest time.Time
 	found := false
 	for _, p := range packets {
-		if p.InFlight && !p.MTUProbe && (!found || p.SentAt.After(latest)) {
+		if p.InFlight && !p.MTUProbe && !p.OffPath && (!found || p.SentAt.After(latest)) {
 			latest = p.SentAt
 			found = true
 		}

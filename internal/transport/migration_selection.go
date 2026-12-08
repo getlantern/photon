@@ -25,6 +25,10 @@ type migrationSelection struct {
 	responders         []*migrationCandidate // Answer other probed tuples; see migration_responder.go.
 	// previous challenges the tuple a peer rebinding left (migration_previous.go).
 	previous *migrationCandidate
+	// previousDue says previous has a challenge to send now. It, not
+	// previous alone, keeps batched sending off (pathApplication.migrating),
+	// so an unanswered probe to a dead old path doesn't for three PTOs.
+	previousDue bool
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {

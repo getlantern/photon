@@ -26,10 +26,19 @@ func awaitRemoteAddr(t *testing.T, c *Conn, want string) {
 
 // A NAT rebinding mid-transfer loses nothing: the server records and
 // acknowledges packets from the client's new address while it validates
-// that address, so the client declares none of them lost. The relay keeps
-// forwarding the server's packets to the old address, as a NAT still
-// holding the old mapping would, so any loss counted here is spurious.
+// that address, so the client declares none of them lost. The relay drops
+// nothing on the new mapping, so any loss counted here is spurious. With the
+// old mapping kept, the server's ACKs before the commit still arrive; with it
+// gone, as is usual, they don't, and the later ACKs cover those packets.
 func TestRebindingDeclaresNoLoss(t *testing.T) {
+	for _, keepOld := range []bool{true, false} {
+		t.Run(map[bool]string{true: "old-mapping-kept", false: "old-mapping-gone"}[keepOld], func(t *testing.T) {
+			testRebindingDeclaresNoLoss(t, keepOld)
+		})
+	}
+}
+
+func testRebindingDeclaresNoLoss(t *testing.T, keepOld bool) {
 	clientTLS, serverTLS := dialTLS(t)
 	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
 	if err != nil {
@@ -73,6 +82,9 @@ func TestRebindingDeclaresNoLoss(t *testing.T) {
 				n, _, err := back.ReadFromUDP(buffer)
 				if err != nil {
 					return
+				}
+				if back == oldBack && !keepOld && active.Load() == newBack {
+					continue // the old mapping is gone
 				}
 				if addr := clientAddress.Load(); addr != nil {
 					if _, err = front.WriteToUDP(buffer[:n], addr); err != nil {

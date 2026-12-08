@@ -27,6 +27,10 @@ type Packet struct {
 	Bytes                  int
 	AckEliciting, InFlight bool
 	MTUProbe               bool // dedicated padded size probe; loss is not congestion evidence
+	// OffPath marks a probe sent on another network path sharing this
+	// packet-number space, such as the challenge to a path a peer left (RFC
+	// 9000 §9.3.3). Neither its loss nor its RTT counts for this path (§9.4).
+	OffPath bool
 	// Delivery is set by Sent.OnSent for in-flight packets.
 	Delivery DeliveryState
 }
@@ -389,7 +393,7 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		eliciting = eliciting || p.AckEliciting
 		r.remove(s, p)
 	}
-	if largestNew && eliciting {
+	if largestNew && eliciting && !largestPacket.OffPath {
 		if space != Application {
 			delay = 0
 		}
@@ -468,7 +472,7 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 	for _, p := range lost {
 		r.ecnPath.Lost(space, p.Number)
 		// A lost MTU probe shows the path is smaller, not congested.
-		if p.InFlight && !p.MTUProbe {
+		if p.InFlight && !p.MTUProbe && !p.OffPath {
 			r.rate.lost += uint64(p.Bytes)
 		}
 	}

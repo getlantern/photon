@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// Candidate challenge processing must not acknowledge withheld STREAM data.
-// Keep its replay history separate, but retain it across binding commits so
-// replaying the old packet can admit data without answering its challenge twice.
+// Candidate challenges are answered on the candidate's tuple before its packet
+// is recorded. Keep their replay history separate, and retain it across
+// binding commits, so a replayed packet never answers its challenge twice.
 func (a *pathApplication) recordCandidateChallenges(pn uint64, frames []wire.Frame, now time.Time) (bool, error) {
 	hasChallenge := false
 	for _, f := range frames {

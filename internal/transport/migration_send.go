@@ -35,6 +35,9 @@ func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, 
 	}
 	if previous := app.migration.previous; previous != nil {
 		raw, tuple, err := c.sealMigrationProbe(id, previous, now, false)
+		if raw != nil {
+			app.migration.previousDue = false
+		}
 		if err != nil || raw != nil {
 			return raw, tuple, err
 		}
@@ -112,7 +115,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if !candidate.freshCID {
 		if !candidate.hasReuseSequence {
 			candidate.reuseSequence, candidate.hasReuseSequence = peerSequence, true
-		} else if candidate.respondOnly && candidate.reuseSequence != peerSequence {
+		} else if (candidate.respondOnly || candidate.previous) && candidate.reuseSequence != peerSequence {
 			// The established CID changed since the peer reused a DCID on
 			// this tuple, and the new one went to another address (RFC 9000,
 			// section 9.5): answer on a CID of the tuple's own.
@@ -122,15 +125,16 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.freshCID {
 		if candidate.hasPeerSequence {
 			if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
-				if !candidate.respondOnly {
+				if !candidate.respondOnly && !candidate.previous {
 					if app.migration != nil && app.migration.candidate == candidate {
 						app.migration.candidate = nil
 					}
 					// Local ownership is checked by nextLocalMigrationProbe before this call.
 					return nil, pathTuple{}, nil
 				}
-				// A responder only answers, so a replacement CID, never sent
-				// to another address, can carry what it owes.
+				// A responder or previous-path probe never commits, so a
+				// replacement CID, never sent to another address, can carry
+				// what it owes.
 				candidate.hasPeerSequence = false
 			}
 		}
@@ -222,7 +226,9 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		candidate.popResponse()
 		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = now, pn, false
 	}
-	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
+	// A previous-path probe goes to the tuple the path left: neither its
+	// loss nor its RTT counts for the new one (RFC 9000 §9.4).
+	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true, OffPath: candidate.previous}); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
 	app.pacer.Sent(len(out))

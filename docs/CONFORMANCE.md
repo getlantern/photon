@@ -230,7 +230,8 @@ address. §9.3 says a recipient that permits the migration MUST send
 subsequent packets to the new address at once, within its amplification
 limit, while validating it. That remains a gap, left for a follow-up.
 
-Evidence: `TestRebindingDeclaresNoLoss` (none lost; 65–93 before), plus the
+Evidence: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
+kept or gone; 65–93 before, with it kept), plus the
 updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,
 `TestPeerMigrationPreservesResponsesOnCommit`,
 `TestMigrationCandidateProbeExchange` and `TestBoundCoalescedPostConfirmation`.
@@ -245,12 +246,22 @@ server now challenges the tuple the peer left (`migration_previous.go`):
 - **What it commits:** nothing. If the peer is really on the old path, the
   newer non-probing packets the challenge draws there move the connection
   back through ordinary migration.
+- **What it costs the new path:** nothing in congestion or RTT (§9.4). Its
+  probes are recorded `OffPath`: their loss, expected when the old NAT
+  mapping is gone, is not congestion evidence for NewReno, BBR, the
+  delivery rate or persistent congestion, and an ACK whose largest packet is
+  one gives no RTT sample. Batched sending is held off only while a probe is
+  due to go out, not for its whole three PTOs.
+- **CIDs:** like a responder, it moves to a CID of its own if the established
+  CID changes meanwhile (§9.5), and re-reserves one if the peer revokes its
+  CID, rather than stop its retries.
 
 A preferred-address move is intentional, so it isn't probed.
 
 Evidence: `TestRebindingChallengesPreviousPath` (an answer on the current or
-the old tuple, expiry, and a fresh-CID probe keeping its CID across
-retries), the preferred-address check in `TestPreferredServerAdmissionAndCommit`,
+the old tuple, expiry, a fresh-CID probe keeping its CID across retries and
+re-reserving one when revoked, a CID change, off-path recording, and
+batching held only while a probe is due), `TestOffPathProbeAccounting`, the preferred-address check in `TestPreferredServerAdmissionAndCommit`,
 and the CID check in `TestMigrationCandidateProbeExchange`.
 
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
