@@ -54,15 +54,16 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if app.migration != nil && tuple == app.migration.validated {
 		return c.receiveOnValidatedTuple(authenticated, tuple, datagramBytes, now)
 	}
-	if packet.pathID != 0 && app.validation.state != PathValidated {
-		return nil
-	}
 	// A previous-path probe's answer may come from the tuple it challenged,
-	// in a packet that admits no candidate (migration_previous.go).
+	// in a packet that admits no candidate (migration_previous.go), and on
+	// a path revalidating, as an MTU fallback has it, which admits none.
 	for _, frame := range packet.frames {
 		if response, ok := frame.(wire.PathResponseFrame); ok {
 			c.previousResponse(response, now)
 		}
+	}
+	if packet.pathID != 0 && app.validation.state != PathValidated {
+		return nil
 	}
 	if app.migration != nil && app.migration.candidate != nil && app.migration.candidate.tuple != tuple {
 		for _, frame := range packet.frames {

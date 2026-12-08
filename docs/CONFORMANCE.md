@@ -294,7 +294,7 @@ the old address moves the connection back through ordinary migration.
 
 When sending first leaves the validated tuple, photon challenges it
 (`migration_previous.go`). For a provisional move that is the switch, not
-the commit, which keeps the check under way: otherwise a nomination that
+the commit, which neither restarts the check nor revives an answered one: otherwise a nomination that
 never completes validation, renewed after each expiry, would keep sending
 away without the check ever starting. For other moves it is the commit.
 - **The probe:** full-size, on the CID the peer used there, which the committing
@@ -327,7 +327,8 @@ left the peer's later probes unanswered.
 
 Evidence:
 - `TestRebindingChallengesPreviousPath`: the check starting at a
-  provisional switch and kept by the commit; probe size, CID and timer; off the
+  provisional switch, kept by the commit, and not restarted once answered;
+  an answer while the path revalidates; probe size, CID and timer; off the
   window, flight and ledger; an ACK of it; an answer on the old tuple, on
   another path, and with a non-probing packet that moves the connection back;
   expiry; a retired CID, or one rotated by the committing packet; a write

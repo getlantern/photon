@@ -351,6 +351,47 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			t.Fatal("the commit restarted the check")
 		}
 	})
+	t.Run("answered-before-commit", func(t *testing.T) {
+		// A check the provisional switch started and the peer answered isn't
+		// started again by the commit: sending moves no further.
+		f := newProvisionalFixture(t)
+		state := f.server.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		challenge, _ := f.previousProbe(cid)
+		f.send(f.newer, wire.PathResponseFrame{Data: challenge.Data})
+		if f.a.migration.previous != nil {
+			t.Fatal("answer didn't end the check")
+		}
+		candidate := f.a.migration.candidate
+		if f.a.migration.provisional != candidate {
+			t.Fatal("not provisional")
+		}
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
+		committed, err := f.server.commitPeerRebinding(1, candidate, f.now)
+		if err != nil || !committed {
+			t.Fatal("commit", committed, err)
+		}
+		if f.a.migration.previous != nil {
+			t.Fatal("the commit restarted an answered check")
+		}
+	})
+	t.Run("answer-while-revalidating", func(t *testing.T) {
+		// The path revalidates, as an MTU fallback has it: an answer from
+		// the old tuple still ends the probe.
+		f := newProvisionalFixture(t)
+		state := f.server.multipath.paths[1]
+		cid := state.peer.active[state.peer.current].cid
+		f.commitRebinding()
+		challenge, _ := f.previousProbe(cid)
+		f.a.validation.state = PathValidating
+		f.send(f.old, wire.PathResponseFrame{Data: challenge.Data})
+		if f.a.migration.previous != nil {
+			t.Fatal("an answer during revalidation didn't end the probe")
+		}
+	})
 	t.Run("replaced", func(t *testing.T) {
 		// Each migration restarts the check: a later one replaces the probe.
 		f := newProvisionalFixture(t)

@@ -52,7 +52,11 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	// A fresh-CID move isn't probed, but it still restarts the check: an
 	// earlier probe, of an older tuple, would hold a CID this move retires.
 	if !candidate.freshCID && !preferred && candidate.hasReuseSequence {
-		c.startPreviousProbe(id, app, old, candidate, now)
+		// A provisional switch already started the check, when sending
+		// left old: it may even be answered, and sending moves no further.
+		if !provisional {
+			c.startPreviousProbe(id, app, old, candidate, now)
+		}
 	} else {
 		app.migration.previous = nil
 	}
