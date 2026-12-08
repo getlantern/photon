@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -322,7 +323,7 @@ func TestInitiationAbandonsSkippedPaths(t *testing.T) {
 	queued := c.queuedBytes
 	c.queuedBytes = maxSendBytes
 	c.abandonSkippedPaths()
-	if len(queuedFrames[wire.PathAbandonFrame](c)) != 0 || p.skippedThrough != 1 || p.abandonment(2) != nil {
+	if len(queuedFrames[wire.PathAbandonFrame](c)) != 0 || p.skippedThrough != 1 || p.abandonment(2) != nil || !p.limitsDeferred {
 		t.Fatal("abandoned without queue room", p.skippedThrough)
 	}
 	c.queuedBytes = queued
@@ -411,5 +412,54 @@ func TestInitiationAbandonsSkippedAtOnce(t *testing.T) {
 	frames := queuedFrames[wire.PathAbandonFrame](c)
 	if len(frames) != 1 || frames[0].PathID != 2 || p.abandonment(2) == nil {
 		t.Fatal("skipped ID not abandoned at initiation", frames)
+	}
+}
+
+// A MAX_PATH_ID deferred by a full send buffer goes out on the next ACK,
+// without waiting for a timer an idle connection may never arm.
+func TestDeferredPathLimitRetriedOnACK(t *testing.T) {
+	c, keys, _ := pathDecodeFixture(t, wire.Version1)
+	p := c.multipath
+	if _, err := p.stop(3); err != nil {
+		t.Fatal(err)
+	}
+	queued := c.queuedBytes
+	c.queuedBytes = maxSendBytes
+	if err := c.refreshPathLimits(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.limitsDeferred || p.localMax != 3 {
+		t.Fatal("deferral not recorded", p.limitsDeferred, p.localMax)
+	}
+	c.queuedBytes = queued
+	app := p.path(0).application
+	now := time.Unix(101, 0)
+	next := app.space.nextPN
+	if err := app.recordSent(recovery.Packet{Number: next, SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := (wire.AckFrame{Ranges: []wire.AckRange{{Smallest: next, Largest: next}}}).Append(nil)
+	if err := c.handleMultipathPacket(sealPathPayload(t, keys, c.config.LocalCID, 0, 100, payload), now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	frames := queuedFrames[wire.MaxPathIDFrame](c)
+	if p.limitsDeferred || p.localMax != 4 || len(frames) != 1 || frames[0].Maximum != 4 {
+		t.Fatal("deferred MAX_PATH_ID not retried on ACK", p.limitsDeferred, p.localMax, frames)
+	}
+}
+
+// An advertisement that doesn't fit the send buffer is left for the next
+// refresh, flagged so an ACK makes it.
+func TestDeferredAdvertisementFlagged(t *testing.T) {
+	c, _, _ := pathDecodeFixture(t, wire.Version1)
+	c.config.EnableMultipath = true
+	p := c.multipath
+	p.advertisedThrough, p.localMax, p.peerMax = 1, 5, 5
+	c.queuedBytes = maxSendBytes
+	if err := c.advertiseNewPaths(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.limitsDeferred || p.advertisedThrough != 1 {
+		t.Fatal("deferred advertisement", p.limitsDeferred, p.advertisedThrough)
 	}
 }

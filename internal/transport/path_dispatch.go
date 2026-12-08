@@ -210,6 +210,11 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				c.notePathLoss(acknowledgedPath, app, events.Lost)
 				c.armPathRecovery(acknowledgedPath, now)
 			}
+			if c.multipath.limitsDeferred {
+				if err := c.refreshPathLimits(); err != nil {
+					return c.fail(err)
+				}
+			}
 		case wire.NewTokenFrame:
 			c.receiveAddressToken(f.Token, now)
 		case wire.PingFrame, wire.HandshakeDoneFrame:

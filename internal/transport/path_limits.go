@@ -47,19 +47,24 @@ func (p *pathCIDs) cidBudgetMaximum() uint64 {
 // refreshPathLimits raises the local maximum path ID when abandoned paths have
 // been released, telling the peer with MAX_PATH_ID, then issues CIDs for every
 // path ID both maxima now allow. A full send buffer leaves the rest for the
-// next call; nothing is raised that the peer was not told.
+// next call, which an ACK makes as soon as it frees room (limitsDeferred),
+// so the retry doesn't wait on a timer an idle connection may never arm.
+// Nothing is raised that the peer was not told.
 func (c *Conn) refreshPathLimits() error {
 	p := c.multipath
 	if p == nil || p.baseOnly {
 		return nil
 	}
+	p.limitsDeferred = false
 	c.abandonSkippedPaths()
 	if target := min(p.localMaximumTarget(), p.cidBudgetMaximum()); target > p.localMax {
 		err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: target})
 		switch {
 		case err == nil:
 			p.localMax = target
-		case !errors.Is(err, ErrSendBuffer) && !errors.Is(err, errNoPathForControl):
+		case errors.Is(err, ErrSendBuffer) || errors.Is(err, errNoPathForControl):
+			p.limitsDeferred = true
+		default:
 			return err
 		}
 	}
@@ -80,6 +85,7 @@ func (c *Conn) advertiseNewPaths() error {
 			}
 			if err := c.advertisePathCIDs(id); err != nil {
 				if errors.Is(err, ErrSendBuffer) || errors.Is(err, errNoPathForControl) {
+					p.limitsDeferred = true
 					return nil
 				}
 				return err

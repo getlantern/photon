@@ -80,6 +80,9 @@ type pathCIDs struct {
 	// skippedThrough is the highest path ID below highestInitiated that
 	// abandonSkippedPaths has abandoned or found in use (path_initiate.go).
 	skippedThrough uint64
+	// limitsDeferred says a MAX_PATH_ID, CID advertisement or skipped
+	// abandonment waits for send-buffer room or a path; an ACK retries it.
+	limitsDeferred bool
 	// released counts abandoned path IDs whose state is gone; limitStale
 	// says it must be counted again (stop and deletePath change it).
 	released   uint64
