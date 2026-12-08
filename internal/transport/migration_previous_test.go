@@ -422,9 +422,21 @@ func TestDrainBarrierHoldsPreviousProbe(t *testing.T) {
 	if err != nil || (out != nil && out.Peer == old.remote) {
 		t.Fatal("probe built behind queued writes", err)
 	}
+
 	c.queuedWrites = 0
 	out, err = e.NextDatagram(now)
 	if err != nil || out == nil || out.Peer != old.remote || out.previous == nil {
 		t.Fatal("probe not sent once the queue drained", err)
+	}
+	// Held at its retry time, it arms no elapsed timer to spin on: the
+	// writer wakes the owner when the queue drains.
+	now = app.migration.previous.validation.next
+	c.queuedWrites = 1
+	if d := c.multipathPathsDeadline(); !d.IsZero() && !d.After(now) {
+		t.Fatal("a held retry keeps an elapsed deadline", d)
+	}
+	c.queuedWrites = 0
+	if d := c.multipathPathsDeadline(); d.IsZero() || d.After(now) {
+		t.Fatal("the retry's deadline didn't return once the queue drained", d)
 	}
 }
