@@ -148,6 +148,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err := c.evacuatePath(f.PathID); err != nil {
 				return c.fail(err)
 			}
+			if err := c.refreshPathLimits(); err != nil {
+				return c.fail(err)
+			}
 		case wire.PathStatusFrame:
 			if _, err := c.multipath.receiveStatus(f); err != nil {
 				return c.fail(err)
@@ -156,12 +159,20 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err := c.multipath.updatePeerMaximum(f); err != nil {
 				return c.fail(err)
 			}
+			if err := c.advertiseNewPaths(); err != nil {
+				return c.fail(err)
+			}
 		case wire.PathsBlockedFrame:
 			if err := c.multipath.receivePathsBlocked(f); err != nil {
 				return c.fail(err)
 			}
 		case wire.PathCIDsBlockedFrame:
 			if err := c.multipath.receivePathCIDsBlocked(f); err != nil {
+				return c.fail(err)
+			}
+			// A retirement already replaces an advertised path's CID, so
+			// only a path whose advertisement is pending can be missing them.
+			if err := c.advertiseNewPaths(); err != nil {
 				return c.fail(err)
 			}
 		case wire.DatagramFrame:
@@ -198,6 +209,11 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				app := state.application
 				c.notePathLoss(acknowledgedPath, app, events.Lost)
 				c.armPathRecovery(acknowledgedPath, now)
+			}
+			if c.multipath.limitsDeferred {
+				if err := c.refreshPathLimits(); err != nil {
+					return c.fail(err)
+				}
 			}
 		case wire.NewTokenFrame:
 			c.receiveAddressToken(f.Token, now)

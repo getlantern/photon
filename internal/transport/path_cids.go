@@ -74,6 +74,27 @@ type pathCIDs struct {
 	// path ID: evictPeerHistory drops retired bindings to make room.
 	peerHistory map[pathCIDBinding]peerID
 	peerByCID   map[string]pathCIDBinding
+	// advertisedThrough is the highest path ID whose CIDs advertiseNewPaths
+	// has issued or skipped (path_limits.go).
+	advertisedThrough uint64
+	// skippedThrough is the highest path ID below highestInitiated that
+	// abandonSkippedPaths has abandoned or found in use (path_initiate.go).
+	skippedThrough uint64
+	// limitsDeferred says a MAX_PATH_ID, CID advertisement or skipped
+	// abandonment waits for send-buffer room or a path; an ACK retries it.
+	limitsDeferred bool
+	// released counts abandoned path IDs whose state is gone; limitStale
+	// says it must be counted again (stop and deletePath change it).
+	released   uint64
+	limitStale bool
+	// pathsBlockedAt records the PATHS_BLOCKED last sent, so a waiting
+	// OpenPath sends it once per peer maximum.
+	pathsBlockedAt   uint64
+	pathsBlockedSent bool
+	// cidsBlocked maps each path ID waiting for the peer's CIDs to the next
+	// sequence its PATH_CIDS_BLOCKED named; initiated and abandoned IDs are
+	// dropped, so it holds at most the IDs open to the peer.
+	cidsBlocked map[uint64]uint64
 }
 
 func newPathCIDs(localCID, peerCID []byte, localMax, peerMax, localLimit, peerLimit uint64, capacity int) (*pathCIDs, error) {
@@ -338,6 +359,7 @@ func (p *pathCIDs) setPath(id uint64, s *pathCIDState) {
 
 func (p *pathCIDs) deletePath(id uint64) {
 	delete(p.paths, id)
+	p.limitStale = true
 	if id == 0 {
 		p.zero = nil
 	}

@@ -150,6 +150,9 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 	// late ACKs could already have completed them. Disposal only removes the
 	// old references.
 	c.multipath.collectAbandoned(now)
+	if err := c.refreshPathLimits(); err != nil {
+		return c.fail(err)
+	}
 	return nil
 }
 

@@ -3,6 +3,8 @@ package transport
 import (
 	"errors"
 	"net/netip"
+
+	"github.com/getlantern/photon/internal/wire"
 )
 
 var errPathInitiation = errors.New("quic: path cannot be initiated")
@@ -62,5 +64,31 @@ func (c *Conn) initiateMultipathPath(id uint64, local, remote netip.AddrPort) er
 	}
 	p.highestInitiated = id
 	c.publishPathAddress(id, tuple)
+	c.abandonSkippedPaths()
 	return nil
+}
+
+// abandonSkippedPaths abandons the unused IDs an initiation jumped over: they
+// can never be initiated, and each would otherwise hold one of the capacity
+// IDs the peer and we keep open (path_limits.go) for the connection's life.
+// RFC 10069 §3.4 allows abandoning an unused path to remove such a hole. An
+// abandonment that can't be queued yet is retried from refreshPathLimits, on
+// the next ACK or multipath timer: skippedThrough only passes IDs that are
+// handled.
+func (c *Conn) abandonSkippedPaths() {
+	p := c.multipath
+	for id := max(p.skippedThrough+1, 1); id < p.highestInitiated; id++ {
+		state := p.path(id)
+		if p.abandonment(id) == nil && (state == nil || state.application == nil) {
+			// NO_ERROR (0): the path is closed for no fault.
+			if err := c.queuePathControl(p.highestInitiated, wire.PathAbandonFrame{PathID: id}); err != nil {
+				p.limitsDeferred = true
+				return
+			}
+			if _, err := p.beginAbandon(id); err != nil {
+				return
+			}
+		}
+		p.skippedThrough = id
+	}
 }

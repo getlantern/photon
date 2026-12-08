@@ -168,7 +168,10 @@ type Config struct {
 	// state, perhaps from another client behind the same address, can then
 	// send at most that much before the path confirms it.
 	CarefulResumeMaxJump uint64
-	// EnableMultipath opts into RFC 10069 multipath, with path IDs 0–3.
+	// EnableMultipath opts into RFC 10069 multipath, with up to four paths
+	// open at once. Path IDs start at 0–3 and rise with MAX_PATH_ID as
+	// abandoned paths are released, up to 4,095 over a connection's life, or
+	// fewer once it has issued its 4,096 connection IDs (about four a path).
 	// Both endpoints must opt in. ListenAddr requires a concrete bind address
 	// except on Linux and macOS, where packet info serves wildcard ones.
 	// Servers validate client address rebinding within the existing socket family,

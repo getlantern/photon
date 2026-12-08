@@ -28,6 +28,21 @@ type localIDs struct {
 	lastMatch uint64
 }
 
+// remainingLifetime is how many more CIDs the connection can ever issue: its
+// uniqueness registry, shared by every path, holds 4,096. A 1-byte CID has
+// only 256 possible values.
+func (l *localIDs) remainingLifetime() int {
+	maxIDs := 4096
+	if l.length == 1 {
+		maxIDs = 256
+	}
+	return maxIDs - len(l.used)
+}
+
+// issueTarget is how many CIDs issue keeps active for a peer whose active
+// limit is peerLimit.
+func issueTarget(peerLimit uint64) uint64 { return min(peerLimit, 4) }
+
 func newLocalIDs(initial []byte) *localIDs {
 	return &localIDs{active: map[uint64]peerID{0: {cid: clone(initial)}}, length: len(initial), issued: true, sent: map[uint64]bool{0: true}, used: map[string]struct{}{string(initial): {}}}
 }
@@ -48,17 +63,13 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 	}
 	// Four is a local issuance policy, not a receive-side restriction. The peer
 	// may advertise more capacity without forcing us to allocate that many IDs.
-	target := min(peerLimit, 4)
+	target := issueTarget(peerLimit)
 	var frames []wire.NewConnectionIDFrame
 	for uint64(len(l.active)) < target {
 		// Bound lifetime uniqueness history. Issuance is optional; preserve
 		// existing active IDs rather than reusing a retired ID or growing
-		// memory without limit. A 1-byte CID has only 256 possible values.
-		maxIDs := 4096
-		if l.length == 1 {
-			maxIDs = 256
-		}
-		if len(l.used) >= maxIDs {
+		// memory without limit.
+		if l.remainingLifetime() <= 0 {
 			return frames, nil
 		}
 		if l.issued && l.highest == wire.MaxVarint {

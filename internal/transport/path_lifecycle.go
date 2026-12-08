@@ -30,6 +30,7 @@ func (p *pathCIDs) stop(id uint64) (*pathAbandonment, error) {
 	}
 	a := new(pathAbandonment)
 	p.abandoned[id] = a
+	p.limitStale = true
 	if s := p.path(id); s != nil {
 		s.peer.clearActive()
 	}
