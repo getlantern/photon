@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"maps"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -19,7 +20,7 @@ type localIDs struct {
 	sent     map[uint64]bool
 	highest  uint64
 	issued   bool
-	used     map[string]struct{}
+	ids      *cidRegistry // shared by every path
 	length   int
 	// lastMatch is the sequence number the last received packet's
 	// connection ID matched. A peer keeps using one, so checking it first
@@ -28,15 +29,65 @@ type localIDs struct {
 	lastMatch uint64
 }
 
-// remainingLifetime is how many more CIDs the connection can ever issue: its
-// uniqueness registry, shared by every path, holds 4,096. A 1-byte CID has
-// only 256 possible values.
+// cidRegistry keeps a connection's issued CIDs distinct, for every path, as
+// RFC 9000 Section 5.1 requires. Photon's own CIDs come from a stream that
+// can't repeat one (cid_stream.go), so it remembers only the few issued
+// outside it: the handshake's, and a preferred address's. A CID from an
+// application's generator, whose contract is to be unique, is remembered,
+// and the connection stops issuing at 4,096 rather than trust it further;
+// a one-byte CID has only 256 values, all remembered.
+type cidRegistry struct {
+	issued map[string]struct{}
+	stream *cidStream
+}
+
+// rememberedIDs bounds the CIDs a registry without a stream remembers.
+const rememberedIDs = 4096
+
+func newCIDRegistry(initial []byte) *cidRegistry {
+	r := &cidRegistry{issued: map[string]struct{}{}}
+	if len(initial) > 0 {
+		r.issued[string(initial)] = struct{}{}
+	}
+	return r
+}
+
+// clone copies the registry for issuance that may yet be rolled back.
+func (r *cidRegistry) clone() *cidRegistry {
+	c := &cidRegistry{issued: maps.Clone(r.issued)}
+	if r.stream != nil {
+		stream := *r.stream
+		c.stream = &stream
+	}
+	return c
+}
+
+// adopt takes staged's state, keeping r the object every path shares.
+func (r *cidRegistry) adopt(staged *cidRegistry) {
+	r.issued = staged.issued
+	if staged.stream != nil {
+		*r.stream = *staged.stream
+	}
+}
+
+func (r *cidRegistry) contains(cid []byte) bool {
+	_, ok := r.issued[string(cid)]
+	return ok
+}
+
+// remember records a CID issued outside the stream.
+func (r *cidRegistry) remember(cid []byte) { r.issued[string(cid)] = struct{}{} }
+
+// remainingLifetime is how many more CIDs the connection can ever issue.
 func (l *localIDs) remainingLifetime() int {
-	maxIDs := 4096
+	if l.ids.stream != nil {
+		return l.ids.stream.remaining()
+	}
+	maxIDs := rememberedIDs
 	if l.length == 1 {
 		maxIDs = 256
 	}
-	return maxIDs - len(l.used)
+	return maxIDs - len(l.ids.issued)
 }
 
 // issueTarget is how many CIDs issue keeps active for a peer whose active
@@ -44,17 +95,17 @@ func (l *localIDs) remainingLifetime() int {
 func issueTarget(peerLimit uint64) uint64 { return min(peerLimit, 4) }
 
 func newLocalIDs(initial []byte) *localIDs {
-	return &localIDs{active: map[uint64]peerID{0: {cid: clone(initial)}}, length: len(initial), issued: true, sent: map[uint64]bool{0: true}, used: map[string]struct{}{string(initial): {}}}
+	return &localIDs{active: map[uint64]peerID{0: {cid: clone(initial)}}, length: len(initial), issued: true, sent: map[uint64]bool{0: true}, ids: newCIDRegistry(initial)}
 }
 
 // newPathLocalIDs shares the connection's lifetime uniqueness registry. The
 // caller serializes issuance across paths. Each path starts at sequence zero;
 // path creation itself neither issues nor marks a CID as sent.
 func newPathLocalIDs(initial *localIDs) (*localIDs, error) {
-	if initial == nil || initial.length < 1 || initial.length > 20 || initial.used == nil {
+	if initial == nil || initial.length < 1 || initial.length > 20 || initial.ids == nil {
 		return nil, errors.New("quic: multipath requires a nonzero connection ID")
 	}
-	return &localIDs{active: make(map[uint64]peerID), sent: make(map[uint64]bool), length: initial.length, used: initial.used, resetKey: initial.resetKey, generate: initial.generate}, nil
+	return &localIDs{active: make(map[uint64]peerID), sent: make(map[uint64]bool), length: initial.length, ids: initial.ids, resetKey: initial.resetKey, generate: initial.generate}, nil
 }
 
 func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) {
@@ -77,30 +128,45 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		}
 		var id peerID
 		id.hasToken = true
-		unique := false
-		for tries := 0; tries < 16; tries++ {
-			var err error
-			id.cid, err = generateLocalCID(l.length, l.generate)
-			if err != nil {
-				return nil, err
+		if stream := l.ids.stream; stream != nil {
+			// A stream ID can repeat none of the stream's; skip one that
+			// equals a CID issued outside it.
+			for {
+				cid, ok := stream.draw()
+				if !ok {
+					return frames, nil // spent, or no ID accept takes
+				}
+				if !l.ids.contains(cid) {
+					id.cid = cid
+					break
+				}
 			}
-			if _, used := l.used[string(id.cid)]; !used {
-				unique = true
-				break
+		} else {
+			unique := false
+			for tries := 0; tries < 16; tries++ {
+				var err error
+				id.cid, err = generateLocalCID(l.length, l.generate)
+				if err != nil {
+					return nil, err
+				}
+				if !l.ids.contains(id.cid) {
+					unique = true
+					break
+				}
 			}
-		}
-		if !unique {
-			if l.generate != nil {
-				return nil, errors.New("quic: generator repeated previously issued CID")
+			if !unique {
+				if l.generate != nil {
+					return nil, errors.New("quic: generator repeated previously issued CID")
+				}
+				return frames, nil // Keep active IDs if the bounded uniqueness search is exhausted.
 			}
-			return frames, nil // Keep active IDs if the bounded uniqueness search is exhausted.
+			l.ids.remember(id.cid)
 		}
 		if l.resetKey != nil {
 			id.token = l.resetKey.token(id.cid)
 		} else if _, err := rand.Read(id.token[:]); err != nil {
 			return nil, err
 		}
-		l.used[string(id.cid)] = struct{}{}
 		if l.issued {
 			l.highest++
 		}
@@ -229,12 +295,12 @@ func (l *localIDs) reservePreferred(address *wire.PreferredAddress) error {
 	if l == nil || !l.issued || l.highest != 0 || len(l.active) != 1 || l.length == 0 || l.length > 20 || len(address.ConnectionID) != l.length {
 		return errors.New("quic: preferred CID requires fresh fixed-length handshake IDs")
 	}
-	if _, exists := l.used[string(address.ConnectionID)]; exists {
+	if l.ids.contains(address.ConnectionID) {
 		return errors.New("quic: preferred CID reuses an issued connection ID")
 	}
 	l.active[1] = peerID{cid: clone(address.ConnectionID), token: address.StatelessResetToken, hasToken: true}
 	l.sent[1] = true
-	l.used[string(address.ConnectionID)] = struct{}{}
+	l.ids.remember(address.ConnectionID)
 	l.highest = 1
 	return nil
 }

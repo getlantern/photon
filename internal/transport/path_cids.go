@@ -104,7 +104,7 @@ func newPathCIDs(localCID, peerCID []byte, localMax, peerMax, localLimit, peerLi
 	local, peer := newLocalIDs(localCID), newPeerIDs(peerCID, localLimit)
 	binding := pathCIDBinding{}
 	zero := &pathCIDState{local: local, peer: peer}
-	return &pathCIDs{localTemplate: &localIDs{length: local.length, used: local.used}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: zero}, order: []pathEntry{{0, zero}}, zero: zero, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
+	return &pathCIDs{localTemplate: &localIDs{length: local.length, ids: local.ids}, abandoned: make(map[uint64]*pathAbandonment), paths: map[uint64]*pathCIDState{0: zero}, order: []pathEntry{{0, zero}}, zero: zero, localMax: localMax, peerMax: peerMax, initialPeerMax: peerMax, localLimit: localLimit, peerLimit: peerLimit, capacity: capacity, peerHistory: map[pathCIDBinding]peerID{binding: peer.active[0]}, peerByCID: map[string]pathCIDBinding{string(peerCID): binding}}, nil
 }
 
 func pathCIDViolation(typ uint64, reason string) error {

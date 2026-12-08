@@ -39,6 +39,11 @@ type Config struct {
 	// GenerateConnectionID supplies local IDs; output is copied and length-checked.
 	// It runs on the owner and must not block or reenter connection operations.
 	GenerateConnectionID func() ([]byte, error)
+	// shardCID, set by a sharded listener with its own GenerateConnectionID,
+	// accepts the CIDs that route to the connection's shard. The connection
+	// then issues its later CIDs from its stream (cid_stream.go), filtered
+	// by it, rather than from GenerateConnectionID.
+	shardCID func([]byte) bool
 	// VerifySourceAddress requests Retry for an unvalidated source. Nil requires
 	// Retry. Admission invokes this only after Initial integrity verification.
 	VerifySourceAddress func(netip.AddrPort) bool
@@ -603,6 +608,14 @@ func NewConn(config Config) (*Conn, error) {
 	c.localIDs = newLocalIDs(config.LocalCID)
 	c.localIDs.resetKey = config.ResetKey
 	c.localIDs.generate = config.GenerateConnectionID
+	// Photon's own CIDs come from a stream that never repeats one; an
+	// application's generator keeps its CIDs remembered (local_ids.go).
+	if (config.GenerateConnectionID == nil || config.shardCID != nil) && len(config.LocalCID) >= 2 {
+		if c.localIDs.ids.stream, err = newCIDStream(len(config.LocalCID), config.shardCID); err != nil {
+			h.Close()
+			return nil, err
+		}
+	}
 	if p.StatelessResetToken != nil {
 		id := c.localIDs.active[0]
 		id.token, id.hasToken = *p.StatelessResetToken, true

@@ -15,10 +15,26 @@ import (
 // Every ID a shard's endpoint issues, at admission and in NEW_CONNECTION_ID
 // frames afterwards, routes back to that shard.
 func TestShardEndpointIssuesOwnIDs(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "template", true: "configure-client"}[selected], func(t *testing.T) {
+			testShardEndpointIssuesOwnIDs(t, selected)
+		})
+	}
+}
+
+// testShardEndpointIssuesOwnIDs checks a shard's connection, with the
+// listener's config or one ConfigureClient selects.
+func testShardEndpointIssuesOwnIDs(t *testing.T, selected bool) {
 	const shards, index = 4, 2
 	client, unused := testPair(t, wire.Version1)
 	codec, _ := token.NewRetryTokens([32]byte{5}, nil, time.Minute)
-	e, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, codec, 4)
+	config := Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}
+	if selected {
+		config.ConfigureClient = func(cfg Config, _ netip.AddrPort) (Config, error) {
+			return Config{Version: cfg.Version, TLS: cfg.TLS, Parameters: cfg.Parameters}, nil
+		}
+	}
+	e, err := NewServerEndpoint(config, codec, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +81,11 @@ func TestShardEndpointIssuesOwnIDs(t *testing.T) {
 	}
 	if len(server.localIDs.active) < 2 {
 		t.Fatal("no NEW_CONNECTION_ID IDs issued to check", len(server.localIDs.active))
+	}
+	// Its later IDs come from its non-repeating stream, filtered to the
+	// shard, not remembered draws (cid_stream.go).
+	if server.localIDs.ids.stream == nil || server.localIDs.ids.stream.accept == nil || len(server.localIDs.ids.issued) > 1 {
+		t.Fatal("shard's IDs not from a filtered stream")
 	}
 	for seq, id := range server.localIDs.active {
 		if got := router.shardOf(id.cid); got != index {

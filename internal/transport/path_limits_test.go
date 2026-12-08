@@ -355,9 +355,7 @@ func TestPathLimitWithinCIDBudget(t *testing.T) {
 		}
 	}
 	// Room for one more path's CIDs: two, at the peer's limit of two.
-	for n := 0; p.localTemplate.remainingLifetime() > 2; n++ {
-		p.localTemplate.used[fmt.Sprintf("filler%04d", n)] = struct{}{}
-	}
+	leaveLifetime(t, p.localTemplate, 2)
 	// An ID still awaiting its advertisement has first claim on the budget.
 	p.advertisedThrough = 2
 	if err := c.refreshPathLimits(); err != nil {
@@ -461,5 +459,24 @@ func TestDeferredAdvertisementFlagged(t *testing.T) {
 	}
 	if !p.limitsDeferred || p.advertisedThrough != 1 {
 		t.Fatal("deferred advertisement", p.limitsDeferred, p.advertisedThrough)
+	}
+}
+
+// leaveLifetime spends l's connection's CID lifetime down to n more.
+func leaveLifetime(t *testing.T, l *localIDs, n int) {
+	t.Helper()
+	if s := l.ids.stream; s != nil {
+		if bits := 8 * s.length; bits < 63 {
+			s.next = uint64(1)<<bits - uint64(n)
+		} else {
+			s.next = ^uint64(0) - uint64(n)
+		}
+	} else {
+		for i := 0; l.remainingLifetime() > n; i++ {
+			l.ids.remember([]byte(fmt.Sprintf("filler%04d", i)))
+		}
+	}
+	if l.remainingLifetime() != n {
+		t.Fatal("lifetime left", l.remainingLifetime())
 	}
 }

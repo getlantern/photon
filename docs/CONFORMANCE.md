@@ -349,6 +349,43 @@ newer genuine packet reaching the established tuple before its copy, and that
 is unchanged (`TestAuthenticatedMigrationCandidateAdmission`: "newer
 established packet failed to cancel candidate").
 
+## RFC 9000 section 5.1: connection ID uniqueness for a connection's life (2026-12-09)
+
+Source: [RFC 9000 §5.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1).
+The same connection ID MUST NOT be issued more than once on the same
+connection, and IDs MUST NOT let an observer correlate them (§9.5).
+
+Photon used to keep every CID it ever issued, on every path, to check each
+new one against them, and so stopped issuing at 4,096. A connection that
+migrates, opens paths or rotates CIDs often then ran out: a long-lived
+mobile connection could no longer migrate.
+
+Now photon's own CIDs come from a stream that can't repeat one
+(`cid_stream.go`). Each is a keyed pseudorandom permutation of a counter:
+an eight-round Feistel network on the ID's bytes with AES as its round
+function, under a random key per connection. Distinct counter values give
+distinct IDs, and the IDs look random to anyone without the key. Memory is
+constant, however many IDs the connection issues, and staging a path's
+advertisement copies a counter rather than the whole history.
+
+- **Outside the stream:** the handshake's CID and a preferred address's are
+  random. These few are remembered, and the stream skips an ID equal to one.
+- **Sharded listeners:** the stream draws until an ID routes to the shard.
+  IDs it skips are never issued.
+- **Application generators:** a `ConnectionIDGenerator`'s contract is to
+  return unique IDs, but photon still remembers each one and stops at 4,096,
+  as before, rather than trust it further.
+- **One-byte CIDs:** they have only 256 values, so every one is remembered,
+  as before.
+
+Evidence: `TestCIDStreamIsAPermutation` (all 65,536 two-byte IDs, once
+each), `TestCIDStreamDistinctAndKeyed`, `TestCIDStreamAccept`,
+`TestLocalIDStreamOutlivesRememberedBound` (12,288 issued and retired, one
+remembered), `TestLocalIDStreamSkipsRememberedCID`,
+`TestConnCIDStreamChoice`, and `TestEngineCIDRotationOutlivesRememberedBound`
+(4,296 rotations through a connection pair, each CID new; it fails at round
+4,096 with the old cap).
+
 ## RFC 9000 section 13.1: acknowledgments of unsent packets (2026-09-29)
 
 Source: [RFC 9000 §13.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-13.1).

@@ -49,6 +49,9 @@ func (s *endpointShard) generator(length int) func() ([]byte, error) {
 	return func() ([]byte, error) { return s.router.generateShardCID(length, s.index, nil) }
 }
 
+// accepts reports whether cid routes to this shard.
+func (s *endpointShard) accepts(cid []byte) bool { return s.router.shardOf(cid) == s.index }
+
 // NewShardedUDPServer runs a listener as shards owner runtimes behind a single
 // reader of socket. It builds every shard's endpoint itself, from one config,
 // one set of Retry tokens and one capacity, so the shards cannot disagree on
