@@ -26,13 +26,16 @@ import (
 // means an intentional migration. And such a probe would hold a spare peer
 // CID of its own, which a peer issuing few (four, by default) needs for the
 // probes of its next migration: holding one left those unanswered.
-func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, now time.Time) error {
+func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, sequence uint64, now time.Time) error {
 	probe, err := newUncreditedMigrationCandidate(old, now, c.migrationPTO(app))
 	if err != nil {
 		return err
 	}
 	probe.budget.Validate()
 	probe.previous = true
+	// The CID the old tuple used: should the established CID change before
+	// the first probe, that probe takes one of its own (migration_send.go).
+	probe.reuseSequence, probe.hasReuseSequence = sequence, true
 	app.migration.previous, app.migration.previousDue = probe, true
 	return nil
 }

@@ -63,7 +63,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	// A preferred-address move, or one on a CID the peer had not used on
 	// the established tuple, is the peer's own (migration_previous.go).
 	if !preferred && !candidate.freshCID {
-		if err := c.probePreviousPath(app, old, now); err != nil {
+		if err := c.probePreviousPath(app, old, state.peer.current, now); err != nil {
 			return false, err
 		}
 	}

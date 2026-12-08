@@ -176,10 +176,13 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.budget.CanSend(1200) {
 		size = 1200
 	}
-	if !candidate.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) || !app.sent.CanRecord(recovery.Application, true) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+	// A previous-path probe goes to the tuple the path left, so the path's
+	// window and pacer neither gate nor count it (RFC 9000 §9.4).
+	offPath := candidate.previous
+	if !candidate.budget.CanSend(size) || (!offPath && !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false)) || !app.sent.CanRecord(recovery.Application, !offPath) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
 		return nil, pathTuple{}, nil
 	}
-	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
+	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 && !offPath {
 		candidate.pacingAt = now.Add(delay)
 		return nil, pathTuple{}, nil
 	}
@@ -234,12 +237,14 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		candidate.popResponse()
 		candidate.respondedAt, candidate.respondedPN, candidate.responseLanded = now, pn, false
 	}
-	// A previous-path probe goes to the tuple the path left: neither its
-	// loss nor its RTT counts for the new one (RFC 9000 §9.4).
-	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true, OffPath: candidate.previous}); err != nil {
+	// The path records a previous-path probe only by number, to validate its
+	// ACKs; flight, PTO, RTT and loss detection leave it out.
+	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: !offPath, InFlight: !offPath, OffPath: offPath}); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	app.pacer.Sent(len(out))
+	if !offPath {
+		app.pacer.Sent(len(out))
+	}
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)
 	c.sentIdleActivity(now, true)

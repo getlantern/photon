@@ -14,7 +14,7 @@ import (
 // validation lets it send. A response on any path ends the probe; without
 // one it ends after three PTOs. Neither moves the connection.
 func TestRebindingChallengesPreviousPath(t *testing.T) {
-	for _, mode := range []string{"answer", "answer-old", "expire", "fresh", "cid-change"} {
+	for _, mode := range []string{"answer", "answer-old", "expire", "fresh", "cid-change", "cid-change-first"} {
 		client, server := sendingPathPair(t, wire.Version1)
 		local := netip.MustParseAddrPort("192.0.2.2:443")
 		old := netip.MustParseAddrPort("192.0.2.1:444")
@@ -150,7 +150,47 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			}
 			continue
 		}
+		if mode == "cid-change-first" {
+			// The established CID changes before the first probe: that probe
+			// already takes a CID of its own.
+			peers := server.multipath.paths[1].peer
+			peers.limit = 4
+			for i, seq := range []uint64{20, 21} {
+				retire := uint64(0)
+				if i == 1 {
+					retire = peers.current + 1
+				}
+				f := wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: retire, ConnectionID: []byte{'s', 'p', 'a', 'r', 'e', byte(seq), 0, 0}, StatelessResetToken: [16]byte{byte(seq)}}}
+				if _, err := server.multipath.receiveNew(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := peers.active[peers.current].cid
+			raw, tuple, err := server.nextMigrationProbe(1, now)
+			if err != nil || raw == nil || tuple.remote != old || string(raw[1:1+len(current)]) == string(current) {
+				t.Fatal("first probe sent the new established CID to the old tuple", tuple, err)
+			}
+			continue
+		}
+		// The path's window and pacer neither gate nor count the probe: it
+		// goes out with the window full, and adds nothing to the flight.
+		flight := a.sent.BytesInFlight
+		window := a.congestion.Window()
+		a.sent.BytesInFlight = max(flight, window)
+		a.pacer.Sent(1 << 20)
+		paced := a.pacer.DelayFor(now, a.congestion, a.sent.RTT.Smoothed, 1200)
+		if paced <= 0 {
+			t.Fatal("pacer not in debt", paced)
+		}
 		oldChallenge := probe(old)
+		if a.sent.BytesInFlight != max(flight, window) {
+			t.Fatal("previous-path probe counted in the path's flight")
+		}
+		if got := a.pacer.DelayFor(now, a.congestion, a.sent.RTT.Smoothed, 1200); got != paced {
+			t.Fatal("previous-path probe debited the path's pacer", paced, got)
+		}
+		a.sent.BytesInFlight = flight
+		*a.pacer = recovery.Pacer{}
 		if mode == "cid-change" {
 			// The established CID changes between probes. The next probe
 			// to the old tuple takes a CID of its own rather than send the

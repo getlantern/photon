@@ -293,7 +293,7 @@ func (b *BBR) OnLoss(e LossEvent) {
 	b.inflight, b.delivered = e.Flight, e.TotalDelivered
 	var batch uint64
 	for _, p := range e.Lost {
-		if p.InFlight && !p.MTUProbe && !p.OffPath {
+		if p.InFlight && !p.MTUProbe {
 			batch += uint64(p.Bytes)
 			if !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt) {
 				b.lostSinceStartup = true
@@ -323,7 +323,7 @@ func (b *BBR) OnLoss(e LossEvent) {
 	// this batch, plus the packets up to and including it.
 	lost := e.TotalLost - batch
 	for _, p := range e.Lost {
-		if !p.InFlight || p.MTUProbe || p.OffPath {
+		if !p.InFlight || p.MTUProbe {
 			continue
 		}
 		lost += uint64(p.Bytes)

@@ -29,7 +29,10 @@ type Packet struct {
 	MTUProbe               bool // dedicated padded size probe; loss is not congestion evidence
 	// OffPath marks a probe sent on another network path sharing this
 	// packet-number space, such as the challenge to a path a peer left (RFC
-	// 9000 §9.3.3). Neither its loss nor its RTT counts for this path (§9.4).
+	// 9000 §9.3.3). It must be neither in flight nor ack-eliciting, so this
+	// path's flight, congestion, pacing and PTO never count it; only its
+	// number is kept, to validate ACKs. Its acknowledgment advances neither
+	// this path's RTT nor its loss detection (§9.4).
 	OffPath bool
 	// Delivery is set by Sent.OnSent for in-flight packets.
 	Delivery DeliveryState
@@ -150,7 +153,7 @@ func (r *Sent) OnSent(space Space, p Packet) error {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
 	}
-	if space > Application || p.ECN > ECT0 || p.Number > wire.MaxVarint || p.Bytes < 0 || p.Bytes > 65535 || (p.AckEliciting && !p.InFlight) || (p.MTUProbe && (space != Application || !p.AckEliciting || p.Bytes < 1200)) {
+	if space > Application || p.ECN > ECT0 || p.Number > wire.MaxVarint || p.Bytes < 0 || p.Bytes > 65535 || (p.AckEliciting && !p.InFlight) || (p.OffPath && (p.InFlight || p.MTUProbe)) || (p.MTUProbe && (space != Application || !p.AckEliciting || p.Bytes < 1200)) {
 		return errors.New("quic: invalid sent packet")
 	}
 	s := &r.spaces[space]
@@ -399,8 +402,20 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		}
 		r.RTT.Update(now.Sub(largestPacket.SentAt), delay, maxDelay, confirmed)
 	}
-	if !s.hasAck || largest > s.largestAcked {
-		s.largestAcked = largest
+	// An off-path probe's number is no evidence about this path's packets:
+	// sent after them, it can come back first. Loss detection here advances
+	// only to the largest of this path's packets acknowledged.
+	pathLargest, onPath := largest, true
+	if largestNew && largestPacket.OffPath {
+		onPath = false
+		for i := range events.Acked {
+			if p := &events.Acked[i]; !p.OffPath && (!onPath || p.Number > pathLargest) {
+				pathLargest, onPath = p.Number, true
+			}
+		}
+	}
+	if onPath && (!s.hasAck || pathLargest > s.largestAcked) {
+		s.largestAcked = pathLargest
 		s.hasAck = true
 	}
 	events.Lost = r.DetectLoss(space, now)
@@ -472,7 +487,7 @@ func (r *Sent) DetectLoss(space Space, now time.Time) []Packet {
 	for _, p := range lost {
 		r.ecnPath.Lost(space, p.Number)
 		// A lost MTU probe shows the path is smaller, not congested.
-		if p.InFlight && !p.MTUProbe && !p.OffPath {
+		if p.InFlight && !p.MTUProbe {
 			r.rate.lost += uint64(p.Bytes)
 		}
 	}
