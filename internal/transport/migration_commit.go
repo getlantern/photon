@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -48,13 +47,6 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	provisional := app.migration.provisional == candidate
 	if _, err := app.migration.commit(candidate); err != nil {
 		return false, err
-	}
-	// next is the validated tuple now, and has the current CID.
-	app.migration.unlinked = slices.DeleteFunc(app.migration.unlinked, func(t pathTuple) bool { return t == next })
-	if candidate.freshCID {
-		// old saw the CID the move leaves behind, not the one it makes
-		// current: answers there must not carry that (§9.5).
-		app.migration.markUnlinked(old)
 	}
 	// RFC 9000 §9.3.3: challenge the tuple the peer left, on the CID used
 	// there (migration_previous.go). The committing packet may already have

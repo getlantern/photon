@@ -289,22 +289,29 @@ is provisional on a fresh-CID move, the path's packets carry the CID
 reserved for the new address (`sendingID`), not the established one, which
 stays current: answers to challenges from the old address, its §9.3.3
 probe, and every packet once sending goes back carry it. The reservation is
-made when the move is nominated, and marked sent at the switch, so when the
-candidate goes it is retired, never freed for another address. Path zero's
+made when the move is nominated; once a packet carries it, it is retired
+when the candidate goes, never freed for another address. Path zero's
 connection CID, which the base engine's packets carry, follows the switch
 both ways.
 
-The switch also marks the new tuple as having seen a CID other than the
-validated tuple's, and a fresh-CID commit marks the old one likewise. The
-path remembers the latest four such tuples. Nothing created for one may
-carry the path's current CID, whichever that is by then: a later candidate a
-packet there makes (after the first expires, or after the peer retires its
-CID) is fresh, and keeps the CID the tuple has seen if it is still
-reserved; a responder answering there, including one going back hands the
-tuple's queued answers to, takes a CID of its own. With no spare CID, such
-an answer waits rather than link the tuples. When the peer retires the CID
-sending provisionally uses, sending takes another spare at once or goes
-back, so the path never holds its output on an empty CID. With no spare CID to reserve, the move waits for validation, as
+Which CID a later candidate or responder uses follows the peer's own
+choice, as on any migration: one on a tuple where the peer used a CID of
+ours it hadn't used on the validated tuple is fresh, and one where it
+reused a CID from the validated tuple may reuse the current one, since the
+peer linked them itself (§9.5). Two cases don't see the peer's CID, and
+are tied to the move instead:
+- **A candidate made on the provisional tuple** by the ordinary receive
+  route, after the first expires or loses its CID: it is fresh, and keeps
+  the CID the tuple has seen while that is still reserved.
+- **The responder going back hands the tuple's queued answers to:** it
+  answers on the CID that tuple has seen, taking over the departing
+  candidate's reservation, so no spare is needed.
+
+When the peer retires the CID sending provisionally uses, processing its
+NEW_CONNECTION_ID settles sending: another spare at once, or back, so the
+path never holds its output on an empty CID. A reservation is marked sent
+when a packet carries it, not at the switch, so one never sent is freed
+without a RETIRE. With no spare CID to reserve, the move waits for validation, as
 before, until the peer supplies one. The commit hands the established CID's
 retirement to the §9.3.3 probe the switch started, if it still runs. The
 probe marks the CID it sends to the old address sent too, so it is never
@@ -335,9 +342,10 @@ Evidence:
 - `TestFreshCIDProvisionalPathZero`: the connection CID follows the switch.
 - `TestFreshCIDTupleStaysUnlinked`: nothing to the new tuple carries the old
   tuple's CID after the candidate expires, after going back with an answer
-  owed there, or after the peer retires the reservation (with or without the
-  established CID); no answer to the old tuple after a commit carries the new
-  one.
+  owed there (which goes at once, on the CID the tuple has seen), or after
+  the peer retires the reservation (with or without the established CID); no
+  answer to the old tuple, challenged on the CID the peer used there, carries
+  the new one; a peer returning on the new tuple's CID is sent to at once.
 - `TestFreshCIDCandidateReplacementAndExpiry`: a released provisional
   reservation is retired; with no spare CID, a replacement waits.
 - `TestMigrationCandidateProbeExchange`: provisional for a port or IP change,

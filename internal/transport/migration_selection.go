@@ -2,7 +2,6 @@ package transport
 
 import (
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -37,30 +36,6 @@ type migrationSelection struct {
 	// ipSwitchHold is when sending may next move provisionally to another
 	// IP (migration_provisional.go).
 	ipSwitchHold time.Time
-	// unlinked holds the latest tuples, other than validated, that have seen
-	// a peer CID the validated one hasn't: a fresh-CID move's new tuple once
-	// sending goes there provisionally, or its old one once it commits.
-	// Nothing may send them the path's current CID (RFC 9000 §9.5).
-	unlinked []pathTuple
-}
-
-// maxUnlinked bounds the tuples a path remembers as unlinked. Beyond it the
-// oldest is forgotten: one a peer left several moves ago.
-const maxUnlinked = 4
-
-// separate reports whether tuple must not be sent the path's current CID.
-func (m *migrationSelection) separate(tuple pathTuple) bool {
-	return m != nil && slices.Contains(m.unlinked, tuple)
-}
-
-// markUnlinked records that tuple has seen a peer CID the validated tuple
-// hasn't.
-func (m *migrationSelection) markUnlinked(tuple pathTuple) {
-	m.unlinked = slices.DeleteFunc(m.unlinked, func(t pathTuple) bool { return t == tuple })
-	if len(m.unlinked) == maxUnlinked {
-		m.unlinked = m.unlinked[1:]
-	}
-	m.unlinked = append(m.unlinked, tuple)
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {

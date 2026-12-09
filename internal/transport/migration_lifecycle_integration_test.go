@@ -62,9 +62,8 @@ func TestFreshCIDCandidateReplacementAndExpiry(t *testing.T) {
 						t.Fatal("fresh nomination missing")
 					}
 					// Nominated, it is provisional at once (RFC 9000 §9.3): the
-					// path sends there on its reservation, which it marks used,
-					// since ordinary packets carry it.
-					if app.migration.provisional != old || !old.hasPeerSequence || !state.peer.active[old.peerSequence].used || app.network.remote != first {
+					// path sends there on its reservation.
+					if app.migration.provisional != old || !old.hasPeerSequence || app.network.remote != first {
 						t.Fatal("fresh nomination not provisional on its own CID")
 					}
 					// The switch also challenges the established tuple (§9.3.3),
@@ -87,6 +86,7 @@ func TestFreshCIDCandidateReplacementAndExpiry(t *testing.T) {
 					// Block replacement output so cleanup is observed separately from its first probe.
 					if !expire {
 						app.budget.credit = 0
+						app.migration.candidate.budget.credit = 0
 					}
 					app.migration.previous = nil
 					before := server.queuedBytes
@@ -99,17 +99,32 @@ func TestFreshCIDCandidateReplacementAndExpiry(t *testing.T) {
 					if !expire && (app.migration.candidate == old || app.migration.candidate.tuple.remote != second) {
 						t.Fatal("newer nomination did not replace old candidate")
 					}
-					// Sent provisionally, the reservation is retired, never
-					// reused (§9.5), whether or not a probe went out.
-					if _, ok := state.peer.active[seq]; ok || server.queuedBytes != before+32 {
-						t.Fatal("sent reservation not reliably retired")
+					id, ok := state.peer.active[seq]
+					if sent {
+						// Sent, the reservation is retired, never reused (§9.5).
+						if ok || server.queuedBytes != before+32 {
+							t.Fatal("sent reservation not reliably retired")
+						}
+					} else if !ok || id.used || id.reservation == old || server.queuedBytes != before {
+						t.Fatal("unsent reservation consumed or leaked")
 					}
 					if !expire {
-						// The replacement finds no spare CID until the peer
-						// replaces the retired one: without one of its own it
-						// can't be sent to, and waits for validation.
-						if next := app.migration.candidate; next.hasPeerSequence || app.migration.provisional != nil {
-							t.Fatal("replacement sent to without a CID of its own")
+						next := app.migration.candidate
+						if sent {
+							// No spare CID until the peer replaces the retired
+							// one: without one of its own the replacement can't
+							// be sent to, and waits for validation.
+							if next.hasPeerSequence || app.migration.provisional != nil {
+								t.Fatal("replacement sent to without a CID of its own")
+							}
+						} else {
+							// The unsent CID was free again: once sending next
+							// settles, it follows the replacement there, on it.
+							server.settlePeerAddress(1, app, now)
+							if app.migration.provisional != next || !next.hasPeerSequence || app.network.remote != second {
+								t.Fatal("replacement not provisional on the freed CID")
+							}
+							return
 						}
 					}
 					if app.network.remote != established {
