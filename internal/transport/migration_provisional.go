@@ -144,7 +144,10 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 		// without the check ever starting.
 		c.startPreviousProbe(id, app, m.validated, want, now)
 	}
-	c.handOffResponses(id, app, from, live, leaving, now)
+	if leaving != nil && leaving.freshCID {
+		m.leftFresh = leaving
+	}
+	c.handOffResponses(id, app, from, live, now)
 	c.publishPathAddress(id, tuple)
 	if id == 0 {
 		c.publishRemoteAddress(tuple.remote)
@@ -155,7 +158,7 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 // challenges that came in on from, to a responder answering on from: a
 // response MUST go out on the path its challenge arrived on (RFC 9000
 // §8.2.2), not follow sending to another address.
-func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, budget Amplification, leaving *migrationCandidate, now time.Time) {
+func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, budget Amplification, now time.Time) {
 	var pending []wire.PathResponseFrame
 	if app.migrationResponse != nil {
 		pending = append(pending, *app.migrationResponse)
@@ -175,19 +178,6 @@ func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple,
 	// another path still validates the peer's (RFC 9000 §8.2.3), and it
 	// beats none, since PATH_RESPONSE is never retransmitted.
 	r := c.tupleResponder(id, app, from, budget, now)
-	if r != nil && r != leaving && r.respondOnly && leaving != nil && leaving.freshCID && leaving.tuple == from && !r.hasPeerSequence {
-		// Sending leaves a fresh-CID move's tuple, which has seen only the
-		// move's CID: its answers go there on that, not the current one
-		// (§9.5). The responder takes over its reservation.
-		r.freshCID, r.hasReuseSequence = true, false
-		peers := c.multipath.path(id).peer
-		if held, ok := peers.migrationID(leaving, leaving.peerSequence); ok {
-			held.reservation = r
-			peers.setActive(leaving.peerSequence, held)
-			r.peerSequence, r.hasPeerSequence = leaving.peerSequence, true
-			leaving.hasPeerSequence = false
-		}
-	}
 	if r == nil {
 		return
 	}
@@ -245,7 +235,22 @@ func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, 
 		return nil
 	}
 	r.respondOnly, r.budget = true, budget
-	r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	if left := m.leftFresh; left != nil && left.tuple == tuple {
+		// Sending left a fresh-CID move's tuple, which has seen only the
+		// move's CID: answers go there on that, not the current one
+		// (§9.5). The responder takes over its reservation, so needs no
+		// spare; once that is gone it takes a spare of its own.
+		r.freshCID = true
+		peers := c.multipath.path(id).peer
+		if held, ok := peers.migrationID(left, left.peerSequence); ok && left.hasPeerSequence {
+			held.reservation = r
+			peers.setActive(left.peerSequence, held)
+			r.peerSequence, r.hasPeerSequence = left.peerSequence, true
+			left.hasPeerSequence = false
+		}
+	} else {
+		r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	}
 	m.responders = append(m.responders, r)
 	return r
 }

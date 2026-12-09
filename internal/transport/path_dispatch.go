@@ -32,6 +32,16 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	if decoded.receipt != NewPacket {
 		return nil
 	}
+	// A NEW_CONNECTION_ID that revokes a provisional reservation settles
+	// sending once the packet's frames are dispatched, so its later frames
+	// keep their arrival tuple; and before any error return, so a close
+	// finds the CID sending settles on.
+	revoked := false
+	defer func() {
+		if revoked {
+			c.settleRevoked(now)
+		}
+	}()
 	for _, frame := range decoded.frames {
 		switch f := frame.(type) {
 		case wire.StopSendingFrame, wire.StreamFrame, wire.ResetStreamFrame, wire.ResetStreamAtFrame, wire.StreamDataBlockedFrame, wire.MaxStreamDataFrame, wire.MaxDataFrame, wire.MaxStreamsFrame, wire.DataBlockedFrame, wire.StreamsBlockedFrame:
@@ -46,6 +56,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err != nil {
 				return c.fail(err)
 			}
+			revoked = true
 			if len(retire) > 0 {
 				if err := c.checkRetirements(retire[0].PathID, len(retire), f.Type()); err != nil {
 					return c.fail(err)
@@ -59,7 +70,6 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 					return c.fail(err)
 				}
 			}
-			c.settleRevoked(now)
 			if zero := c.multipath.path(0); zero != nil && c.multipath.abandonment(0) == nil {
 				c.syncPeerCID()
 			}

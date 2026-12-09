@@ -48,6 +48,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	if _, err := app.migration.commit(candidate); err != nil {
 		return false, err
 	}
+	app.migration.leftFresh = nil
 	// RFC 9000 §9.3.3: challenge the tuple the peer left, on the CID used
 	// there (migration_previous.go). The committing packet may already have
 	// rotated the path's current one, so a move on the established CID

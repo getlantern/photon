@@ -303,13 +303,18 @@ are tied to the move instead:
 - **A candidate made on the provisional tuple** by the ordinary receive
   route, after the first expires or loses its CID: it is fresh, and keeps
   the CID the tuple has seen while that is still reserved.
-- **The responder going back hands the tuple's queued answers to:** it
-  answers on the CID that tuple has seen, taking over the departing
-  candidate's reservation, so no spare is needed.
+- **A responder for the tuple sending left:** one that takes its queued
+  answers, or one a challenge arriving there makes (one that notices the
+  candidate's expiry, say): it answers on the CID that tuple has seen,
+  taking over the departing candidate's reservation, so no spare is needed;
+  once that is gone, on a spare of its own.
 
-When the peer retires the CID sending provisionally uses, processing its
-NEW_CONNECTION_ID settles sending: another spare at once, or back, so the
-path never holds its output on an empty CID. A reservation is marked sent
+When the peer retires the CID sending provisionally uses, sending settles
+once that packet's frames are dispatched, or before an error return: another
+spare at once, or back. The packet's later frames keep their arrival tuple,
+so a challenge after the NEW_CONNECTION_ID is answered where it arrived, and
+the path never holds its output on an empty CID. A path with no CID to send
+with is never chosen for a close or an evacuation (`survivingPath`). A reservation is marked sent
 when a packet carries it, not at the switch, so one never sent is freed
 without a RETIRE. With no spare CID to reserve, the move waits for validation, as
 before, until the peer supplies one. The commit hands the established CID's
@@ -343,7 +348,9 @@ Evidence:
 - `TestFreshCIDTupleStaysUnlinked`: nothing to the new tuple carries the old
   tuple's CID after the candidate expires, after going back with an answer
   owed there (which goes at once, on the CID the tuple has seen), or after
-  the peer retires the reservation (with or without the established CID); no
+  the peer retires the reservation (with or without the established CID, and
+  with a challenge in the same packet), or after a challenge notices the
+  candidate's expiry; no
   answer to the old tuple, challenged on the CID the peer used there, carries
   the new one; a peer returning on the new tuple's CID is sent to at once.
 - `TestFreshCIDCandidateReplacementAndExpiry`: a released provisional
