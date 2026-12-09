@@ -130,6 +130,12 @@ A late PATH_RESPONSE to an earlier round is dropped; the next round's
 challenges validate. Switch on a handle whose candidate was lost since its
 Probe returns ErrPathNotValidated. Cancellation, closure,
 repeated own-peer switching and bounded upstream sequences have race coverage.
+AddPath refuses a Transport on a wildcard socket with ErrWildcardPathAddress,
+where upstream takes one: photon names a handle's local address before probing,
+and a wildcard socket's depends on the route or on an interface binding
+(Android's Network.bindSocket, SO_BINDTODEVICE, IP_BOUND_IF) it can't learn
+reliably. Binding the socket to the network's own address selects the network
+(`TestPublicAddPathRefusesWildcard`).
 Cross-family migrations running alone (staged candidates coexist with one
 same-family Migrate or preferred-address migration, up to four per path),
 concrete same-family addresses and

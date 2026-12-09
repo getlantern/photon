@@ -491,3 +491,63 @@ func TestPublicAddPathSharedSource(t *testing.T) {
 		})
 	}
 }
+
+// AddPath refuses a wildcard Transport with ErrWildcardPathAddress before it
+// touches the socket: its address depends on routing or an interface binding.
+func TestPublicAddPathRefusesWildcard(t *testing.T) {
+	ct, st := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", st, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, listener.Addr(), ct, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	for _, network := range []string{"udp4", "udp"} {
+		socket, err := net.ListenUDP(network, &net.UDPAddr{})
+		if err != nil {
+			continue
+		}
+		tr := &Transport{Conn: socket}
+		if _, err := client.AddPath(tr); !errors.Is(err, ErrWildcardPathAddress) {
+			t.Fatal(network, "wildcard Transport", err)
+		}
+		tr.Close()
+		socket.Close()
+	}
+	// A socket that reports its address in a numeric form other than
+	// *net.UDPAddr is still recognized.
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	numeric := &Transport{Conn: stringAddrConn{socket}}
+	if _, err := client.AddPath(numeric); !errors.Is(err, ErrWildcardPathAddress) {
+		t.Fatal("wildcard Transport with a string address", err)
+	}
+	numeric.Close()
+	socket.Close()
+	// A typed-nil socket is refused without a panic.
+	var nilConn *net.UDPConn
+	if _, err := client.AddPath(&Transport{Conn: nilConn}); err == nil {
+		t.Fatal("typed-nil socket accepted")
+	}
+	if _, err := client.AddPath(migrationTransport(t)); err != nil {
+		t.Fatal("concrete Transport", err)
+	}
+}
+
+// stringAddrConn reports its local address as a plain net.Addr.
+type stringAddrConn struct{ *net.UDPConn }
+
+type stringAddr string
+
+func (a stringAddr) Network() string { return "udp" }
+func (a stringAddr) String() string  { return string(a) }
+
+func (c stringAddrConn) LocalAddr() net.Addr { return stringAddr(c.UDPConn.LocalAddr().String()) }

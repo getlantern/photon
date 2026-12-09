@@ -1367,3 +1367,7 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	}
 	return d.settle(n, len(out.Data), err)
 }
+
+// PrimaryAddress is the address of the server's first socket, as parsed when
+// the server was made.
+func (s *UDPServer) PrimaryAddress() netip.AddrPort { return s.primaryAddress }
