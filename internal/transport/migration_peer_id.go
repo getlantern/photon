@@ -74,7 +74,9 @@ func (p *peerIDs) cancelMigrationID(candidate *migrationCandidate, seq uint64) (
 	if !ok {
 		return false
 	}
-	if id.used {
+	// One kept below the floor (rotate) can't serve as a spare again: retire
+	// it too, though the peer never saw it used.
+	if id.used || p.isKept(seq) {
 		return true
 	}
 	id.reservation = nil

@@ -38,6 +38,11 @@ type peerIDs struct {
 	// reserved is set once any ID is reserved for a migration, and never
 	// cleared: until then there is no reservation to retire.
 	reserved bool
+	// kept holds the sequences below retireBefore that stay active because a
+	// migration reserved them when a rotation passed them (rotate). They are
+	// active, so active_connection_id_limit bounds them. Copy-on-write, like
+	// retired: callers stage shallow copies.
+	kept map[uint64]struct{}
 }
 
 const maxAnswered = 256
@@ -49,12 +54,29 @@ func (p *peerIDs) setActive(seq uint64, id peerID) {
 
 func (p *peerIDs) deleteActive(seq uint64) {
 	delete(p.active, seq)
+	p.unkeep(seq)
 	p.generation++
 }
 
 func (p *peerIDs) clearActive() {
 	clear(p.active)
+	p.kept = nil
 	p.generation++
+}
+
+// unkeep drops seq from kept, copying the set first.
+func (p *peerIDs) unkeep(seq uint64) {
+	if _, ok := p.kept[seq]; ok {
+		kept := maps.Clone(p.kept)
+		delete(kept, seq)
+		p.kept = kept
+	}
+}
+
+// isKept reports whether seq is a reserved ID kept below the floor.
+func (p *peerIDs) isKept(seq uint64) bool {
+	_, ok := p.kept[seq]
+	return ok
 }
 
 func newPeerIDs(cid []byte, limit uint64) *peerIDs {
@@ -96,17 +118,20 @@ func (p *peerIDs) addWithType(f wire.NewConnectionIDFrame, frameType uint64) ([]
 		}
 	}
 	floor := max(p.retireBefore, f.RetirePriorTo)
+	// A kept reservation survives our own floor, not the peer's
+	// retire_prior_to, which revokes it.
+	keep := func(seq uint64) bool { return p.isKept(seq) && seq >= f.RetirePriorTo }
 	next := make(map[uint64]peerID, len(p.active)+1)
 	var retire []uint64
 	for seq, id := range p.active {
-		if seq < floor {
+		if seq < floor && !keep(seq) {
 			retire = append(retire, seq)
 		} else {
 			next[seq] = id
 		}
 	}
 	_, selectivelyRetired := p.retired[f.Sequence]
-	if f.Sequence < floor || selectivelyRetired {
+	if (f.Sequence < floor && !keep(f.Sequence)) || selectivelyRetired {
 		if !slices.Contains(p.answered, f.Sequence) {
 			retire = append(retire, f.Sequence)
 		}
@@ -147,6 +172,16 @@ func (p *peerIDs) addWithType(f wire.NewConnectionIDFrame, frameType uint64) ([]
 		}
 	}
 	p.retired = retained
+	var kept map[uint64]struct{}
+	for seq := range p.kept {
+		if _, ok := next[seq]; ok {
+			if kept == nil {
+				kept = make(map[uint64]struct{})
+			}
+			kept[seq] = struct{}{}
+		}
+	}
+	p.kept = kept
 	p.active, p.current, p.retireBefore = next, current, floor
 	p.generation++
 	sort.Slice(retire, func(i, j int) bool { return retire[i] < retire[j] })
@@ -180,48 +215,43 @@ func (p *peerIDs) nextUnused() (uint64, bool) {
 
 // rotate switches to the next higher unused sequence and retires the earlier
 // IDs no migration has reserved: an AddPath handle's or Conn.Migrate's staged
-// candidate keeps its CID through a rotation. The floor rises to the lowest
-// reserved sequence kept, or past them all, so retransmissions can't
-// reactivate a retired ID; one retired above the floor is tombstoned, as a
-// spent reservation is (retireReserved). The caller stages p and commits the
-// RETIRE_CONNECTION_ID frames with it.
+// candidate keeps its CID through a rotation. The floor rises to the new
+// current sequence, so retransmissions can't reactivate a retired ID; a
+// reserved one below it is kept (kept) until its migration ends, and every
+// rotation prunes the tombstones below the floor. The caller stages p and
+// commits the RETIRE_CONNECTION_ID frames with it.
 func (p *peerIDs) rotate() ([]uint64, error) {
 	next, found := p.nextUnused()
 	if !found {
 		return nil, errors.New("quic: no unused peer connection ID")
 	}
-	floor := next
-	for seq, id := range p.active {
-		if seq < next && id.reservation != nil {
-			floor = min(floor, seq)
-		}
-	}
 	var retired []uint64
+	kept := maps.Clone(p.kept)
 	for seq, id := range p.active {
-		if seq < next && id.reservation == nil {
+		if seq >= next {
+			continue
+		}
+		if id.reservation == nil {
 			retired = append(retired, seq)
+		} else {
+			if kept == nil {
+				kept = make(map[uint64]struct{})
+			}
+			kept[seq] = struct{}{}
 		}
 	}
-	floor = max(p.retireBefore, floor)
+	for _, seq := range retired {
+		delete(p.active, seq)
+		delete(kept, seq)
+	}
+	p.generation++
+	p.kept = kept
+	floor := max(p.retireBefore, next)
 	tombstones := maps.Clone(p.retired)
 	for seq := range tombstones {
 		if seq < floor {
 			delete(tombstones, seq)
 		}
-	}
-	for _, seq := range retired {
-		if seq >= floor {
-			if tombstones == nil {
-				tombstones = make(map[uint64]struct{})
-			}
-			tombstones[seq] = struct{}{}
-		}
-	}
-	if len(tombstones) > maxPeerCIDHistory {
-		return nil, errPathCIDCapacity
-	}
-	for _, seq := range retired {
-		p.deleteActive(seq)
 	}
 	p.retired = tombstones
 	p.current = next
@@ -236,18 +266,22 @@ func (p *peerIDs) rotate() ([]uint64, error) {
 // The caller must commit its reliable retirement frame in the same transaction.
 func (p *peerIDs) retireReserved(candidate *migrationCandidate, seq uint64) error {
 	id, ok := p.migrationID(candidate, seq)
-	if !ok || !id.used || seq == p.current {
+	kept := p.isKept(seq)
+	if !ok || (!id.used && !kept) || seq == p.current {
 		return errMigrationState
 	}
-	if len(p.retired) >= maxPeerCIDHistory {
-		return errPathCIDCapacity
+	// Below the floor, which already refuses it, it needs no tombstone.
+	if seq >= p.retireBefore {
+		if len(p.retired) >= maxPeerCIDHistory {
+			return errPathCIDCapacity
+		}
+		retired := maps.Clone(p.retired)
+		if retired == nil {
+			retired = make(map[uint64]struct{})
+		}
+		retired[seq] = struct{}{}
+		p.retired = retired
 	}
-	retired := maps.Clone(p.retired)
-	if retired == nil {
-		retired = make(map[uint64]struct{})
-	}
-	retired[seq] = struct{}{}
-	p.retired = retired
 	p.deleteActive(seq)
 	p.answer([]uint64{seq})
 	return nil
