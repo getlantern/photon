@@ -297,15 +297,17 @@ When sending first leaves the validated tuple, photon challenges it
 the commit, which neither restarts the check nor revives an answered one: otherwise a nomination that
 never completes validation, renewed after each expiry, would keep sending
 away without the check ever starting. For other moves it is the commit.
-- **The probe:** full-size, on the CID the peer used there, which the committing
-  candidate reused. If the committing packet rotated the path's current CID,
-  the probe keeps the old one; if the peer retires it, the probe is dropped.
+- **The probe:** full-size, on the CID the path used there: the one the
+  committing candidate reused, or, after a fresh-CID move, the one the move
+  leaves behind (below). If the committing packet rotated the path's current
+  CID, the probe keeps the old one; if the peer retires it, before or after
+  the commit, there is no probe.
 - **Lifetime:** it retries up to three times over three PTOs. A response on
   any path, under any path ID, ends it (§8.2.3). So does a write error to the
   old address, which doesn't affect the connection: with writes queued, the
   probe waits for them to settle, as other probes do, so its error is always
-  handled synchronously. A later move replaces it, or ends it if the move is
-  on a fresh CID.
+  handled synchronously. A later move replaces it with a probe of the tuple
+  that move left; a preferred-address move ends it.
 - **Off the path's books:** the probe goes to an address the path no longer
   sends to, so it takes a detached packet number (`recovery.Sent.Detach`).
   The peer may acknowledge it, but recovery keeps no record: it is neither
@@ -324,7 +326,10 @@ as §9.3.3 requires of any apparent migration. The probe goes to the old
 tuple on the CID the path used there, which §9.5 allows, since that address
 already saw it. The commit stages that CID's retirement; the probe takes
 over its reservation instead, so the retirement waits until the probe ends
-(`startFreshPreviousProbe`). It takes no spare CID. Holding the old one back
+(`startFreshPreviousProbe`), and it sends only while it holds that
+reservation. It takes no spare CID: if the committing packet's
+retire_prior_to already retired the old CID, there is nothing to probe
+(`fresh-cid-retired-in-commit`). Holding the old one back
 delays the peer's replacement for at most the probe's lifetime, so a
 migration that finds no spare CID makes the probe yield it at once
 (`yieldPrevious`): a migration under way matters more than the check.

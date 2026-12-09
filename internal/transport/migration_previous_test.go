@@ -336,6 +336,62 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 			t.Fatal("the old CID outlived its probe")
 		}
 	})
+	t.Run("fresh-cid-retired-in-commit", func(t *testing.T) {
+		// The committing packet's retire_prior_to retires the CID the old
+		// tuple used: the peer has left it for good, and no probe starts.
+		// Probing on the unused CID current moved to would send it to the
+		// old tuple and then free it for a new one (§9.5).
+		f := newProvisionalFixture(t)
+		f.commitRebinding()
+		peers := f.server.multipath.paths[1].peer
+		candidate, err := newMigrationCandidate(pathTuple{f.local, netip.MustParseAddrPort("192.0.2.1:446")}, 1200, f.now, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.freshCID = true
+		f.a.migration.candidate = candidate
+		f.a.migration.candidateNominated = true
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
+		seq, ok := peers.reserveMigrationID(candidate)
+		if !ok {
+			t.Fatal("no spare")
+		}
+		candidate.peerSequence, candidate.hasPeerSequence = seq, true
+		peers.sentMigrationID(candidate, seq)
+		usedOnOld := peers.current
+		var highest uint64
+		for s := range peers.active {
+			highest = max(highest, s)
+		}
+		if _, err := peers.addPath(wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: highest + 1, RetirePriorTo: usedOnOld + 1, ConnectionID: []byte{9, 9, 9, 9, 9, 9, 9, 9}, StatelessResetToken: [16]byte{9}}}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := f.server.commitPeerRebinding(1, candidate, f.now); !ok || err != nil {
+			t.Fatal("commit", ok, err)
+		}
+		if p := f.a.migration.previous; p != nil {
+			t.Fatal("probed on a CID the old tuple never used", p.reuseSequence, usedOnOld)
+		}
+	})
+	t.Run("fresh-cid-lost-reservation", func(t *testing.T) {
+		// A probe after a fresh-CID move that loses its CID's reservation
+		// stops: the CID may now be bound for another address.
+		f := newProvisionalFixture(t)
+		f.commitRebinding()
+		probe := f.a.migration.previous
+		probe.freshCID = true // claims a reservation it doesn't hold
+		for range 4 {
+			if _, tuple, err := f.server.nextMigrationProbe(1, f.now); err != nil {
+				t.Fatal(err)
+			} else if tuple.remote == f.old && f.a.migration.previous == probe {
+				t.Fatal("probe sent without holding its CID")
+			}
+		}
+		if f.a.migration.previous == probe {
+			t.Fatal("probe kept after losing its CID")
+		}
+	})
 	t.Run("fresh-cid-yields-to-candidate", func(t *testing.T) {
 		// Through the candidate's own probe: with every spare CID held by
 		// the previous-path probe, the candidate's reservation fails and the

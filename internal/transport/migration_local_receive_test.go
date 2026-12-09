@@ -58,7 +58,7 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 					}
 					// Once the move commits, the server challenges the
 					// address the client left (RFC 9000 §9.3.3).
-					if response != nil && tuple == (pathTuple{remote, old}) && server.multipath.path(0).application.migration.previous != nil {
+					if response != nil && tuple == (pathTuple{remote, old}) && server.outboundPrevious(0, tuple) != nil {
 						continue
 					}
 					if response != nil {

@@ -60,13 +60,17 @@ func (c *Conn) startPreviousProbe(id uint64, app *pathApplication, old pathTuple
 }
 
 // startFreshPreviousProbe starts the check of old after a move on a fresh
-// CID, on sequence, the CID the path used there, whose retirement the commit
-// just staged: the probe holds that reservation instead, and the sweep
-// retires it once the probe is over.
-func (c *Conn) startFreshPreviousProbe(id uint64, app *pathApplication, old pathTuple, sequence uint64, now time.Time) {
+// CID, on sequence, the CID the path used there, whose retirement committed's
+// commit just staged: the probe holds that reservation instead, and the sweep
+// retires it once the probe is over. If the commit staged no retirement of
+// it, it isn't the CID old used: the committing packet's retire_prior_to
+// retired that, so the peer has left old for good and there is nothing to
+// check, as when the peer retires it later (sealPreviousProbe). Probing on
+// another CID would send it to old and free it for a new address (§9.5).
+func (c *Conn) startFreshPreviousProbe(id uint64, app *pathApplication, old pathTuple, sequence uint64, committed *migrationCandidate, now time.Time) {
 	peers := c.multipath.path(id).peer
 	held, ok := peers.active[sequence]
-	if !ok || len(held.cid) == 0 {
+	if !ok || len(held.cid) == 0 || !held.used || held.reservation != committed {
 		app.migration.previous = nil
 		return
 	}
@@ -75,6 +79,7 @@ func (c *Conn) startFreshPreviousProbe(id uint64, app *pathApplication, old path
 		return
 	}
 	held.reservation = app.migration.previous
+	app.migration.previous.freshCID = true // it holds its CID's reservation
 	peers.setActive(sequence, held)
 	peers.reserved = true
 }
@@ -138,7 +143,9 @@ func (c *Conn) sealPreviousProbe(id uint64, now time.Time) ([]byte, pathTuple, e
 		return nil, pathTuple{}, nil
 	}
 	peer, ok := state.peer.active[probe.reuseSequence]
-	if !ok || len(peer.cid) == 0 {
+	// A probe after a fresh-CID move sends only the CID it holds: if it
+	// lost the reservation, the CID may now be bound for another address.
+	if !ok || len(peer.cid) == 0 || (probe.freshCID && peer.reservation != probe) {
 		// The peer retired the CID it used there, so it has left that
 		// tuple for good: nothing is left to check.
 		app.migration.previous = nil

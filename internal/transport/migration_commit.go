@@ -59,7 +59,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 		// The move retires the old CID, sent only to old (§9.5): the probe
 		// takes over its reservation, so the retirement waits until the
 		// probe ends, or yields it to a migration short of CIDs.
-		c.startFreshPreviousProbe(id, app, old, oldSequence, now)
+		c.startFreshPreviousProbe(id, app, old, oldSequence, candidate, now)
 	case candidate.hasReuseSequence:
 		// A provisional switch already started the check, when sending
 		// left old: it may even be answered, and sending moves no further.
