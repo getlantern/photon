@@ -3,6 +3,8 @@ package transport
 import (
 	"bytes"
 	"encoding/binary"
+	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -302,5 +304,273 @@ func TestCIDStreamRemaining(t *testing.T) {
 		if got := s.remaining(); got != want {
 			t.Fatal("remaining", length, got, want)
 		}
+	}
+}
+
+// holdingRouter is a router in which another connection holds each CID
+// held accepts.
+func holdingRouter(t *testing.T, held func(cid []byte) bool, length int) *Router {
+	t.Helper()
+	r, err := NewRouter(length, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &Conn{}
+	if length == 1 {
+		for v := range 256 {
+			if cid := []byte{byte(v)}; held(cid) {
+				r.ids[string(cid)] = other
+			}
+		}
+	}
+	return r
+}
+
+// A stream ID another connection on the endpoint holds is skipped: issuing
+// it would fail the router's sync and close this connection.
+func TestLocalIDStreamSkipsTakenCID(t *testing.T) {
+	stream, err := newCIDStream(8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	held := stream.permute(0)
+	r := holdingRouter(t, nil, 8)
+	r.ids[string(held)] = &Conn{}
+	l := newLocalIDs([]byte("initial0"))
+	l.ids.stream = stream
+	l.ids.addRouter(r, &Conn{})
+	frames, err := l.issue(2)
+	if err != nil || len(frames) != 1 || bytes.Equal(frames[0].ConnectionID, held) || !bytes.Equal(frames[0].ConnectionID, stream.permute(1)) {
+		t.Fatal("issued a CID another connection holds", frames, err)
+	}
+}
+
+// A connection registered with several routers, as a network owner with
+// several sockets is, skips a CID any of them holds: the first one too.
+func TestCIDTakenInAnyRouter(t *testing.T) {
+	first := holdingRouter(t, nil, 8)
+	second := holdingRouter(t, nil, 8)
+	first.ids["held0000"] = &Conn{}
+	r := newCIDRegistry([]byte("initial0"))
+	owner := &Conn{}
+	r.addRouter(first, owner)
+	r.addRouter(second, owner)
+	if !r.taken([]byte("held0000")) || r.taken([]byte("free0000")) {
+		t.Fatal("taken across routers")
+	}
+	r.removeRouter(first)
+	if r.taken([]byte("held0000")) {
+		t.Fatal("a deregistered router still answered")
+	}
+}
+
+// The router reports a CID another connection holds as taken, not one the
+// asking connection holds; it registers with a connection's registry only
+// once its sync succeeds, and deregisters on Remove.
+func TestRouterCIDTaken(t *testing.T) {
+	c1, s1 := testPair(t, wire.Version1)
+	r, _ := NewRouter(8, 10)
+	if err := r.Add(s1, netip.MustParseAddrPort("192.0.2.1:1234")); err != nil {
+		t.Fatal(err)
+	}
+	drivePair(t, c1, s1, false, false)
+	if err := r.Sync(s1); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(s1.localIDs.ids.routers, r) {
+		t.Fatal("router not registered")
+	}
+	// The handshake CID, fixed: a random stream CID could share the foreign
+	// prefix below.
+	held := s1.config.LocalCID
+	if !s1.localIDs.accept(held) {
+		t.Fatal("handshake CID not active")
+	}
+	other, _ := testPair(t, wire.Version1)
+	if !r.cidTaken(other, held) || r.cidTaken(s1, held) || r.cidTaken(other, []byte("unheld00")) {
+		t.Fatal("cidTaken", r.cidTaken(other, held), r.cidTaken(s1, held))
+	}
+	// Through the registry: a foreign route's prefix covers an ID, and the
+	// connection's own ID isn't taken.
+	r.foreignIDs = map[string]*handoffRoute{"zz": nil}
+	if !s1.localIDs.ids.taken([]byte("zz123456")) || s1.localIDs.ids.taken(held) || s1.localIDs.ids.taken([]byte("ab123456")) {
+		t.Fatal("registry check", s1.localIDs.ids.taken([]byte("zz123456")), s1.localIDs.ids.taken(held))
+	}
+	r.Remove(s1)
+	if slices.Contains(s1.localIDs.ids.routers, r) {
+		t.Fatal("Remove left the router registered")
+	}
+	// A failed Add leaves nothing registered: the caller still owns the
+	// connection and may drive it off the router's goroutine.
+	c2, s2 := testPair(t, wire.Version1)
+	_ = c2
+	r2, _ := NewRouter(8, 10)
+	r2.ids[string(s2.config.OriginalDCID)] = &Conn{}
+	s2.localIDs.ids.addRouter(r2, s2) // as admission registers it first
+	if err := r2.Add(s2, netip.MustParseAddrPort("192.0.2.1:1235")); err == nil {
+		t.Fatal("colliding Add accepted")
+	}
+	if slices.Contains(s2.localIDs.ids.routers, r2) {
+		t.Fatal("failed Add left the router registered")
+	}
+}
+
+// Admission registers the endpoint's router before the admitting Initial
+// can issue a CID: NewConn registers config.admissionRouter at once.
+func TestAdmissionRouterRegisteredAtCreation(t *testing.T) {
+	client, _ := testPair(t, wire.Version1)
+	r, _ := NewRouter(8, 10)
+	config := client.config
+	config.admissionRouter = r
+	c, err := NewConn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.localIDs.ids.routers, r) || c.localIDs.ids.owner != c {
+		t.Fatal("admission router not registered at creation")
+	}
+}
+
+// One-byte IDs, photon's own random ones without a stream, skip IDs another
+// connection holds too.
+func TestOneByteCIDsSkipTaken(t *testing.T) {
+	r := holdingRouter(t, func(cid []byte) bool { return cid[0]%2 == 1 }, 1)
+	l := newLocalIDs([]byte{2})
+	l.ids.addRouter(r, &Conn{})
+	for range 20 {
+		frames, err := l.issue(4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range frames {
+			if f.ConnectionID[0]%2 == 1 {
+				t.Fatal("issued a taken one-byte CID", f.ConnectionID)
+			}
+			l.markSent(f.Sequence)
+			if _, err := l.retire(f.Sequence, []byte{2}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// Near exhaustion, a stream issues every value it has left, even after
+// skipping one equal to a remembered CID: its own exhaustion stops it, not
+// a budget that subtracts the skipped value again.
+func TestStreamIssuesToExhaustionPastASkip(t *testing.T) {
+	stream, err := newCIDStream(2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	stream.next = 1<<16 - 3
+	handshake := stream.permute(stream.next) // the next value, remembered
+	l := newLocalIDs(handshake)
+	l.ids.stream = stream
+	frames, err := l.issue(4)
+	if err != nil || len(frames) != 2 {
+		t.Fatal("issued", len(frames), "of the 2 values left", err)
+	}
+}
+
+// The lifetime budget leaves out the remembered CIDs the stream may skip.
+func TestStreamLifetimeLeavesOutRemembered(t *testing.T) {
+	stream, err := newCIDStream(2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLocalIDs([]byte("ab"))
+	l.ids.stream = stream
+	l.ids.remember([]byte("cd"))
+	if got, want := l.remainingLifetime(), 1<<16-2; got != want {
+		t.Fatal("lifetime", got, want)
+	}
+}
+
+// A stream whose every candidate is taken gives up after a bounded search,
+// issuing nothing this round, rather than running on.
+func TestStreamSkipSearchBounded(t *testing.T) {
+	stream, err := newCIDStream(8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := holdingRouter(t, nil, 8)
+	r.foreignIDs = map[string]*handoffRoute{}
+	for b := range 256 {
+		r.foreignIDs[string([]byte{byte(b)})] = &handoffRoute{} // every first byte
+	}
+	l := newLocalIDs([]byte("initial0"))
+	l.ids.stream = stream
+	l.ids.addRouter(r, &Conn{})
+	frames, err := l.issue(4)
+	if err != nil || len(frames) != 0 || stream.next != cidStreamDraws {
+		t.Fatal("unbounded or wrong", len(frames), stream.next, err)
+	}
+}
+
+// A revoked foreign route's prefixes don't hold IDs: Sync prunes the route
+// before checking, so issuance doesn't discard values Sync would accept.
+func TestRevokedForeignRouteNotTaken(t *testing.T) {
+	r := holdingRouter(t, nil, 8)
+	route := &handoffRoute{}
+	r.foreignIDs = map[string]*handoffRoute{"zz": route}
+	if !r.cidTaken(&Conn{}, []byte("zz123456")) {
+		t.Fatal("live foreign prefix not taken")
+	}
+	route.revoked.Store(true)
+	if r.cidTaken(&Conn{}, []byte("zz123456")) {
+		t.Fatal("revoked foreign prefix still taken")
+	}
+}
+
+// Skipping a revoked route marks the router for pruning, so the next Sync
+// drops the prefix rather than fail on it: revoke marks the route before the
+// router.
+func TestRevokedForeignRouteMarksPrune(t *testing.T) {
+	r := holdingRouter(t, nil, 8)
+	route := &handoffRoute{}
+	route.revoked.Store(true)
+	r.foreignIDs = map[string]*handoffRoute{"zz": route}
+	r.forwardDirty.Store(false)
+	if r.cidTaken(&Conn{}, []byte("zz123456")) || !r.forwardDirty.Load() {
+		t.Fatal("revoked route skipped without marking the prune", r.forwardDirty.Load())
+	}
+}
+
+// A path advertisement whose round skipped only taken IDs keeps the stream's
+// progress, so the retry moves on to usable ones.
+func TestAdvertisementKeepsSkipProgress(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	p := c.multipath
+	stream := p.localTemplate.ids.stream
+	if stream == nil {
+		t.Fatal("no stream")
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	r := holdingRouter(t, nil, stream.length)
+	other := &Conn{}
+	for i := range uint64(cidStreamDraws) {
+		r.ids[string(stream.permute(stream.next+i))] = other
+	}
+	p.localTemplate.ids.addRouter(r, c)
+	start := stream.next
+	if err := c.advertisePathCIDs(2); err != nil {
+		t.Fatal(err)
+	}
+	if stream.next != start+cidStreamDraws {
+		t.Fatal("the round's skips were rolled back", stream.next-start)
+	}
+	if err := c.advertisePathCIDs(2); err != nil {
+		t.Fatal(err)
+	}
+	if p.paths[2] == nil || len(p.paths[2].local.active) == 0 {
+		t.Fatal("retry didn't move past the skipped IDs")
 	}
 }

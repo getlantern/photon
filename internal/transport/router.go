@@ -97,7 +97,13 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
 		r.limits.releaseRoute()
+		if c.localIDs != nil && c.localIDs.ids != nil {
+			c.localIDs.ids.removeRouter(r) // admission's, before Add
+		}
 		return err
+	}
+	if c.localIDs != nil && c.localIDs.ids != nil {
+		c.localIDs.ids.addRouter(r, c)
 	}
 	if r.peers[peer] == nil {
 		r.peers[peer] = make(map[*Conn]struct{})
@@ -251,6 +257,9 @@ func (r *Router) Remove(c *Conn) {
 	}
 	delete(r.entries, c)
 	r.limits.releaseRoute()
+	if c.localIDs != nil && c.localIDs.ids != nil {
+		c.localIDs.ids.removeRouter(r)
+	}
 }
 
 // Route returns a connection and whether the datagram belongs to a reserved
@@ -379,4 +388,27 @@ func (r *Router) routeIdentity(data []byte, tuple pathTuple, network bool) (*Con
 		}
 	}
 	return nil, false
+}
+
+// cidTaken reports whether issuing cid would make c's next Sync fail: another
+// connection holds it, or a foreign route's prefix covers it.
+func (r *Router) cidTaken(c *Conn, cid []byte) bool {
+	id := string(cid)
+	if owner := r.ids[id]; owner != nil && owner != c {
+		return true
+	}
+	for foreign, route := range r.foreignIDs {
+		// A revoked route's prefixes go at the next prune, before Sync
+		// checks them: they don't hold the ID. revoke marks the router
+		// for that prune only after marking the route, so mark it here
+		// too, or a Sync in between would still see the prefix.
+		if route != nil && route.revoked.Load() {
+			r.forwardDirty.Store(true)
+			continue
+		}
+		if cidPrefixesOverlap(id, foreign) {
+			return true
+		}
+	}
+	return false
 }

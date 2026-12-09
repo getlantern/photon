@@ -47,6 +47,10 @@ type Config struct {
 	// then issues its later CIDs from its stream (cid_stream.go), filtered
 	// by it, rather than from GenerateConnectionID.
 	shardCID func([]byte) bool
+	// admissionRouter is the endpoint router admission registers the new
+	// connection with: the admitting Initial can issue CIDs before
+	// Router.Add, and they must skip those other connections hold.
+	admissionRouter *Router
 	// VerifySourceAddress requests Retry for an unvalidated source. Nil requires
 	// Retry. Admission invokes this only after Initial integrity verification.
 	VerifySourceAddress func(netip.AddrPort) bool
@@ -616,6 +620,9 @@ func NewConn(config Config) (*Conn, error) {
 	c.localIDs = newLocalIDs(config.LocalCID)
 	c.localIDs.resetKey = config.ResetKey
 	c.localIDs.generate = config.GenerateConnectionID
+	if config.admissionRouter != nil {
+		c.localIDs.ids.addRouter(config.admissionRouter, c)
+	}
 	// Photon's own CIDs come from a stream that never repeats one; an
 	// application's generator keeps its CIDs remembered (local_ids.go).
 	if (config.GenerateConnectionID == nil || config.shardCID != nil) && len(config.LocalCID) >= 2 {

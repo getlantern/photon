@@ -233,6 +233,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 	if e.VerifySourceAddress != nil {
 		config.VerifySourceAddress = e.VerifySourceAddress
 	}
+	config.admissionRouter = e.router
 	c, response, err := AdmitInitialECN(ctx, config, e.tokens, data, peer, now, marking)
 	if c != nil {
 		if addErr := e.router.Add(c, peer); addErr != nil {
