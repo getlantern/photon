@@ -341,9 +341,32 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		// tuple used: the peer has left it for good, and no probe starts.
 		// Probing on the unused CID current moved to would send it to the
 		// old tuple and then free it for a new one (§9.5).
-		f := newProvisionalFixture(t)
-		f.commitRebinding()
-		peers := f.server.multipath.paths[1].peer
+		// The candidate's CID must outlive the retire_prior_to below, so it
+		// takes a spare above the old one. The fixture's earlier move picks
+		// CIDs in map order, so build fixtures until one has such a spare.
+		var (
+			f              *provisionalFixture
+			peers          *peerIDs
+			usedOnOld, seq uint64
+			found          bool
+		)
+		for range 50 {
+			f = newProvisionalFixture(t)
+			f.commitRebinding()
+			peers = f.server.multipath.paths[1].peer
+			usedOnOld = peers.current
+			for s, id := range peers.active {
+				if s > usedOnOld && !id.used && id.reservation == nil && (!found || s < seq) {
+					seq, found = s, true
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			t.Fatal("no spare above the old CID")
+		}
 		candidate, err := newMigrationCandidate(pathTuple{f.local, netip.MustParseAddrPort("192.0.2.1:446")}, 1200, f.now, time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -353,13 +376,13 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		f.a.migration.candidateNominated = true
 		candidate.validation.state = PathValidated
 		candidate.budget.Validate()
-		seq, ok := peers.reserveMigrationID(candidate)
-		if !ok {
-			t.Fatal("no spare")
-		}
+
+		id := peers.active[seq]
+		id.reservation = candidate
+		peers.setActive(seq, id)
+		peers.reserved = true
 		candidate.peerSequence, candidate.hasPeerSequence = seq, true
 		peers.sentMigrationID(candidate, seq)
-		usedOnOld := peers.current
 		var highest uint64
 		for s := range peers.active {
 			highest = max(highest, s)
