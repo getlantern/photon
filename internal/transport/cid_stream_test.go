@@ -527,3 +527,50 @@ func TestRevokedForeignRouteNotTaken(t *testing.T) {
 		t.Fatal("revoked foreign prefix still taken")
 	}
 }
+
+// Skipping a revoked route marks the router for pruning, so the next Sync
+// drops the prefix rather than fail on it: revoke marks the route before the
+// router.
+func TestRevokedForeignRouteMarksPrune(t *testing.T) {
+	r := holdingRouter(t, nil, 8)
+	route := &handoffRoute{}
+	route.revoked.Store(true)
+	r.foreignIDs = map[string]*handoffRoute{"zz": route}
+	r.forwardDirty.Store(false)
+	if r.cidTaken(&Conn{}, []byte("zz123456")) || !r.forwardDirty.Load() {
+		t.Fatal("revoked route skipped without marking the prune", r.forwardDirty.Load())
+	}
+}
+
+// A path advertisement whose round skipped only taken IDs keeps the stream's
+// progress, so the retry moves on to usable ones.
+func TestAdvertisementKeepsSkipProgress(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	p := c.multipath
+	stream := p.localTemplate.ids.stream
+	if stream == nil {
+		t.Fatal("no stream")
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	r := holdingRouter(t, nil, stream.length)
+	other := &Conn{}
+	for i := range uint64(cidStreamDraws) {
+		r.ids[string(stream.permute(stream.next+i))] = other
+	}
+	p.localTemplate.ids.addRouter(r, c)
+	start := stream.next
+	if err := c.advertisePathCIDs(2); err != nil {
+		t.Fatal(err)
+	}
+	if stream.next != start+cidStreamDraws {
+		t.Fatal("the round's skips were rolled back", stream.next-start)
+	}
+	if err := c.advertisePathCIDs(2); err != nil {
+		t.Fatal(err)
+	}
+	if p.paths[2] == nil || len(p.paths[2].local.active) == 0 {
+		t.Fatal("retry didn't move past the skipped IDs")
+	}
+}

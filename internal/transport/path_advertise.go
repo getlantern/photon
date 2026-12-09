@@ -52,6 +52,9 @@ func (c *Conn) advertisePathCIDs(id uint64) error {
 		items = append(items, &sendItem{frame: f, bytes: size, queued: true})
 	}
 	if len(items) == 0 {
+		// Nothing to send, so nothing to roll back: keep the stream's
+		// progress past IDs it skipped, or every retry searches them again.
+		state.local.ids.adopt(staged.ids)
 		return nil
 	}
 	// Preserve the shared lifetime registry object used by every path.

@@ -399,8 +399,11 @@ func (r *Router) cidTaken(c *Conn, cid []byte) bool {
 	}
 	for foreign, route := range r.foreignIDs {
 		// A revoked route's prefixes go at the next prune, before Sync
-		// checks them: they don't hold the ID.
+		// checks them: they don't hold the ID. revoke marks the router
+		// for that prune only after marking the route, so mark it here
+		// too, or a Sync in between would still see the prefix.
 		if route != nil && route.revoked.Load() {
+			r.forwardDirty.Store(true)
 			continue
 		}
 		if cidPrefixesOverlap(id, foreign) {
