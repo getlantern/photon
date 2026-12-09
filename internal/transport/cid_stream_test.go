@@ -383,10 +383,11 @@ func TestRouterCIDTaken(t *testing.T) {
 	if !slices.Contains(s1.localIDs.ids.routers, r) {
 		t.Fatal("router not registered")
 	}
-	var held []byte
-	for _, id := range s1.localIDs.active {
-		held = id.cid
-		break
+	// The handshake CID, fixed: a random stream CID could share the foreign
+	// prefix below.
+	held := s1.config.LocalCID
+	if !s1.localIDs.accept(held) {
+		t.Fatal("handshake CID not active")
 	}
 	other, _ := testPair(t, wire.Version1)
 	if !r.cidTaken(other, held) || r.cidTaken(s1, held) || r.cidTaken(other, []byte("unheld00")) {
