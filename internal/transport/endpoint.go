@@ -202,6 +202,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 		config.GenerateConnectionID = e.GenerateConnectionID
 	} else if e.shard != nil {
 		config.GenerateConnectionID = e.shard.generator(e.router.cidLength)
+		config.shardCID = e.shard.accepts
 	}
 	if e.ResetKey != nil {
 		config.ResetKey = e.ResetKey

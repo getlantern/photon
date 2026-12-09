@@ -31,7 +31,7 @@ func (c *Conn) advertisePathCIDs(id uint64) error {
 	staged := *state.local
 	staged.active = maps.Clone(staged.active)
 	staged.sent = maps.Clone(staged.sent)
-	staged.used = maps.Clone(staged.used)
+	staged.ids = staged.ids.clone()
 	frames, err := staged.issue(p.peerLimit)
 	if err != nil {
 		return err
@@ -55,8 +55,8 @@ func (c *Conn) advertisePathCIDs(id uint64) error {
 		return nil
 	}
 	// Preserve the shared lifetime registry object used by every path.
-	maps.Copy(state.local.used, staged.used)
-	staged.used = state.local.used
+	state.local.ids.adopt(staged.ids)
+	staged.ids = state.local.ids
 	*state.local = staged
 	p.setPath(id, state)
 	s := p.path(dest).application.space

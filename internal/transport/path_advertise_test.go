@@ -84,12 +84,19 @@ func TestMultipathEncryptedCIDExchangeAndEstablishment(t *testing.T) {
 
 func TestMultipathCIDAdvertisementQueueRollback(t *testing.T) {
 	c, _ := sendingPathPair(t, wire.Version1)
-	before := len(c.multipath.localTemplate.used)
+	before := c.multipath.localTemplate.remainingLifetime()
+	var counter uint64
+	if s := c.multipath.localTemplate.ids.stream; s != nil {
+		counter = s.next
+	}
 	c.queuedBytes = maxSendBytes
 	if err := c.advertisePathCIDs(2); !errors.Is(err, ErrSendBuffer) {
 		t.Fatal(err)
 	}
-	if c.multipath.paths[2] != nil || len(c.multipath.localTemplate.used) != before {
+	if s := c.multipath.localTemplate.ids.stream; s != nil && s.next != counter {
+		t.Fatal("failed queue advanced the CID stream")
+	}
+	if c.multipath.paths[2] != nil || c.multipath.localTemplate.remainingLifetime() != before {
 		t.Fatal("failed queue consumed CID state")
 	}
 	c.queuedBytes = 0

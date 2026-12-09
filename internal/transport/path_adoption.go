@@ -38,7 +38,7 @@ func adoptPathZero(c *Conn, localMax, peerMax uint64, capacity int) (*pathCIDs, 
 		p.peerHistory[binding] = peerID{cid: clone(id.cid), token: id.token, hasToken: id.hasToken}
 		p.peerByCID[string(id.cid)] = binding
 	}
-	p.localTemplate = &localIDs{length: c.localIDs.length, used: c.localIDs.used, resetKey: c.localIDs.resetKey, generate: c.localIDs.generate}
+	p.localTemplate = &localIDs{length: c.localIDs.length, ids: c.localIDs.ids, resetKey: c.localIDs.resetKey, generate: c.localIDs.generate}
 	p.setPath(0, &pathCIDState{local: c.localIDs, peer: c.peerIDs, application: &pathApplication{
 		probePending: c.probeAllowance[applicationSpace], pacingAt: c.pacingAt,
 		mtuNeedsValidation: c.baseMTUNeedsValidation && c.validation.state != PathValidated,

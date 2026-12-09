@@ -98,10 +98,10 @@ func TestPathLocalIDs(t *testing.T) {
 		if l.accept(frames[0].ConnectionID) {
 			t.Fatal("retired CID routed")
 		}
-		if _, ok := initial.used[string(frames[0].ConnectionID)]; !ok {
+		if !initial.ids.contains(frames[0].ConnectionID) {
 			t.Fatal("retired CID lost from shared history")
 		}
-		if _, ok := two.used[string(frames[0].ConnectionID)]; !ok {
+		if two.ids != initial.ids {
 			t.Fatal("uniqueness registry not shared")
 		}
 		next, err := l.issue(2)
@@ -117,13 +117,13 @@ func TestPathLocalIDs(t *testing.T) {
 	if initial.highest != 0 || len(initial.active) != 1 || !initial.accept([]byte("initial0")) {
 		t.Fatal("additional paths changed path zero")
 	}
-	if len(initial.used) != 7 {
-		t.Fatalf("shared lifetime history: %d", len(initial.used))
+	if len(initial.ids.issued) != 7 {
+		t.Fatalf("shared lifetime history: %d", len(initial.ids.issued))
 	}
 	// The lifetime allocation bound is connection-wide, not multiplied per path.
-	for len(initial.used) < 4096 {
-		n := len(initial.used)
-		initial.used[string([]byte{0, byte(n >> 8), byte(n)})] = struct{}{}
+	for len(initial.ids.issued) < rememberedIDs {
+		n := len(initial.ids.issued)
+		initial.ids.remember([]byte{0, byte(n >> 8), byte(n)})
 	}
 	one.retire(1, []byte("othercid"))
 	if frames, err := one.issue(4); err != nil || len(frames) != 0 {

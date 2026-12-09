@@ -75,7 +75,7 @@ func TestEngineCIDRotation(t *testing.T) {
 func TestLocalIDLifetimeBound(t *testing.T) {
 	l := newLocalIDs([]byte("initial0"))
 	for i := 0; i < 4096; i++ {
-		l.used[string([]byte{byte(i >> 8), byte(i)})] = struct{}{}
+		l.ids.remember([]byte{byte(i >> 8), byte(i)})
 	}
 	frames, err := l.issue(4)
 	if err != nil || len(frames) != 0 || !l.accept([]byte("initial0")) {

@@ -42,7 +42,7 @@ func TestLocalPreferredCIDIssuanceAndRetirement(t *testing.T) {
 	if err != nil || len(replacement) != 1 || replacement[0].Sequence != 4 {
 		t.Fatal("replacement sequence", replacement, err)
 	}
-	if _, retained := ids.used["prefer01"]; !retained {
+	if !ids.ids.contains([]byte("prefer01")) {
 		t.Fatal("retirement removed uniqueness history")
 	}
 }
@@ -73,11 +73,11 @@ func TestLocalPreferredCIDRejectionIsAtomic(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			active, sent, used, highest := len(ids.active), len(ids.sent), len(ids.used), ids.highest
+			active, sent, used, highest := len(ids.active), len(ids.sent), len(ids.ids.issued), ids.highest
 			if err := ids.reservePreferred(&address); err == nil {
 				t.Fatal("invalid reservation accepted")
 			}
-			if len(ids.active) != active || len(ids.sent) != sent || len(ids.used) != used || ids.highest != highest {
+			if len(ids.active) != active || len(ids.sent) != sent || len(ids.ids.issued) != used || ids.highest != highest {
 				t.Fatal("rejection mutated CID state")
 			}
 		})
