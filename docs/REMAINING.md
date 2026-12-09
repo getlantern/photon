@@ -41,7 +41,7 @@ The open items are evidence and breadth, not missing core behaviour.
 | Public/API feature parity | Root Config/Conn/stream APIs, HTTP server/client/RoundTripper, DATAGRAM/capsules and QPACK; generated inventories in [API_PARITY.md](API_PARITY.md) | 4 root and 2 HTTP/3 missing entries, including the HTTP/3 qlog accessors; a complete signature and behaviour audit; `AddPath` refuses a wildcard `Transport` (`ErrWildcardPathAddress`) by design |
 | Performance objective | macOS: photon at about 1.1× quic-go's RPC CPU and at parity on bulk ([LINUX_IO.md](LINUX_IO.md), 2026-11-30). Linux (DigitalOcean c-4, four Ps): Bulk at about 0.73× quic-go's throughput ([OPEN_ON_READER.md](OPEN_ON_READER.md), 2026-12-03); throughput parity in Docker on a fast host. RPC work since (#131, #132) not yet re-measured against these | A fresh comparison after the migration work; WAN, tail latency, many connections, peak memory and fairness comparisons; other platforms |
 | Release-quality verification | Root and interop race/vet; bounded fuzz campaigns; opt-in external fixtures | Sustained fuzzing; other-platform runtime gates; an external audit; the full independent matrix |
-| Deferred by the owner | [CUSTOMIZATION.md](CUSTOMIZATION.md) (#47), set aside on 2026-11-28 for core work first | Everything in it |
+| Deferred by the owner | [CUSTOMIZATION.md](CUSTOMIZATION.md) (#47), an agreed design set aside on 2026-11-28 for core work first; its TLS seam (§9.1) is already in main (#48) | The rest of the customization layer: Initial-flight shaping, anomalous Initials, per-censor profiles, datagram shaping, server-side controls and runtime profiles |
 
 ## Earlier checkpoints
 
