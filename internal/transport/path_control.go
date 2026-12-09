@@ -20,7 +20,7 @@ func noCIDLeftError(frameType uint64) error {
 func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 	usable := func(id uint64) bool {
 		s := c.multipath.path(id)
-		return s != nil && s.application != nil && c.multipath.abandonment(id) == nil && len(s.peer.active[s.peer.current].cid) > 0
+		return s != nil && s.application != nil && c.multipath.abandonment(id) == nil && s.usable()
 	}
 	selected := preferred
 	if !usable(selected) {

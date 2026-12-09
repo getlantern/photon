@@ -146,6 +146,10 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	}
 	if leaving != nil && leaving.freshCID {
 		m.leftFresh = leaving
+	} else if left := m.leftFresh; leaving != nil && left != nil && left.tuple == leaving.tuple {
+		// A later move to that tuple on a CID it shares with the validated
+		// one: the peer linked them itself (§9.5), so it isn't separate now.
+		m.leftFresh = nil
 	}
 	c.handOffResponses(id, app, from, live, now)
 	c.publishPathAddress(id, tuple)
@@ -310,4 +314,30 @@ func (c *Conn) settleRevoked(now time.Time) {
 			c.settlePeerAddress(id, app, now)
 		}
 	}
+}
+
+// usable reports whether the path has a CID to send with, or will once
+// sending settles: a provisional reservation the peer has just retired settles
+// on another spare or back on the current CID (settleRevoked, which a packet's
+// dispatch defers to its end). Gates that judge whether a path can carry
+// traffic use this; what a packet carries is always sendingID.
+func (s *pathCIDState) usable() bool {
+	if _, id := s.sendingID(); len(id.cid) != 0 {
+		return true
+	}
+	if s.application == nil {
+		return false
+	}
+	if m := s.application.migration; m == nil || m.provisional == nil || !m.provisional.freshCID {
+		return false
+	}
+	if len(s.peer.active[s.peer.current].cid) != 0 {
+		return true
+	}
+	for _, id := range s.peer.active {
+		if id.reservation == nil && !id.used && len(id.cid) != 0 {
+			return true
+		}
+	}
+	return false
 }

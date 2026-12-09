@@ -39,6 +39,11 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	}
 	state := c.multipath.path(id)
 	sequence, peer := state.sendingID()
+	if len(peer.cid) == 0 {
+		// Sending hasn't settled after the peer retired the CID it used
+		// (usable): a zero-length DCID couldn't be routed.
+		return 0, nil, &TransportError{Code: 0x10, Reason: "no viable path for connection close"}
+	}
 	first := c.greaseQUICBit(0x43)
 	if c.applicationKeys.phase {
 		first |= 4

@@ -313,8 +313,15 @@ When the peer retires the CID sending provisionally uses, sending settles
 once that packet's frames are dispatched, or before an error return: another
 spare at once, or back. The packet's later frames keep their arrival tuple,
 so a challenge after the NEW_CONNECTION_ID is answered where it arrived, and
-the path never holds its output on an empty CID. A path with no CID to send
-with is never chosen for a close or an evacuation (`survivingPath`). A reservation is marked sent
+the path never holds its output on an empty CID. Whether a path can carry
+traffic (control, scheduling, enqueueing, keepalive, a close or an
+evacuation) is judged by `usable`: a CID to send with now, or one sending
+will settle on. So a provisional path keeps working when the peer retires the
+established CID, and a path whose reservation was just revoked isn't counted
+dead before its packet's dispatch ends. A close is never sealed with a
+zero-length DCID. A later move to the tuple a fresh-CID move left, on a CID
+it shares with the validated tuple, ends that tuple's separate treatment:
+the peer linked them itself. A reservation is marked sent
 when a packet carries it, not at the switch, so one never sent is freed
 without a RETIRE. With no spare CID to reserve, the move waits for validation, as
 before, until the peer supplies one. The commit hands the established CID's
