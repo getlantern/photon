@@ -3,7 +3,6 @@ package quic
 import (
 	"context"
 	"errors"
-	"net"
 
 	"github.com/getlantern/photon/internal/transport"
 )
@@ -42,14 +41,14 @@ func (c *Conn) AddPath(t *Transport) (*Path, error) {
 	if c == nil || c.server == nil || c.raw == nil || t == nil {
 		return nil, errors.New("quic: connection and Transport are required")
 	}
-	if t.Conn != nil {
-		if local, ok := t.Conn.LocalAddr().(*net.UDPAddr); ok && local.IP.IsUnspecified() {
-			return nil, ErrWildcardPathAddress
-		}
-	}
 	source, err := t.init(1024)
 	if err != nil {
 		return nil, err
+	}
+	// The address as the runtime parsed it, after its validation of the
+	// socket, whatever net.Addr form the socket reports.
+	if source.PrimaryAddress().Addr().IsUnspecified() {
+		return nil, ErrWildcardPathAddress
 	}
 	migration, err := c.server.AddMigrationPath(context.Background(), c.raw, source)
 	if err != nil {
