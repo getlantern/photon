@@ -397,7 +397,12 @@ func (r *Router) cidTaken(c *Conn, cid []byte) bool {
 	if owner := r.ids[id]; owner != nil && owner != c {
 		return true
 	}
-	for foreign := range r.foreignIDs {
+	for foreign, route := range r.foreignIDs {
+		// A revoked route's prefixes go at the next prune, before Sync
+		// checks them: they don't hold the ID.
+		if route != nil && route.revoked.Load() {
+			continue
+		}
 		if cidPrefixesOverlap(id, foreign) {
 			return true
 		}

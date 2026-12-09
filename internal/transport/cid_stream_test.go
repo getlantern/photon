@@ -490,3 +490,39 @@ func TestStreamLifetimeLeavesOutRemembered(t *testing.T) {
 		t.Fatal("lifetime", got, want)
 	}
 }
+
+// A stream whose every candidate is taken gives up after a bounded search,
+// issuing nothing this round, rather than running on.
+func TestStreamSkipSearchBounded(t *testing.T) {
+	stream, err := newCIDStream(8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := holdingRouter(t, nil, 8)
+	r.foreignIDs = map[string]*handoffRoute{}
+	for b := range 256 {
+		r.foreignIDs[string([]byte{byte(b)})] = &handoffRoute{} // every first byte
+	}
+	l := newLocalIDs([]byte("initial0"))
+	l.ids.stream = stream
+	l.ids.addRouter(r, &Conn{})
+	frames, err := l.issue(4)
+	if err != nil || len(frames) != 0 || stream.next != cidStreamDraws {
+		t.Fatal("unbounded or wrong", len(frames), stream.next, err)
+	}
+}
+
+// A revoked foreign route's prefixes don't hold IDs: Sync prunes the route
+// before checking, so issuance doesn't discard values Sync would accept.
+func TestRevokedForeignRouteNotTaken(t *testing.T) {
+	r := holdingRouter(t, nil, 8)
+	route := &handoffRoute{}
+	r.foreignIDs = map[string]*handoffRoute{"zz": route}
+	if !r.cidTaken(&Conn{}, []byte("zz123456")) {
+		t.Fatal("live foreign prefix not taken")
+	}
+	route.revoked.Store(true)
+	if r.cidTaken(&Conn{}, []byte("zz123456")) {
+		t.Fatal("revoked foreign prefix still taken")
+	}
+}

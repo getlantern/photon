@@ -166,8 +166,14 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		id.hasToken = true
 		if stream := l.ids.stream; stream != nil {
 			// A stream ID can repeat none of the stream's; skip one that
-			// equals a CID issued outside it.
-			for {
+			// equals a CID issued outside it, or one another connection
+			// holds. Bounded: routes covering nearly every ID could make
+			// the search run on, so past the bound this round issues no
+			// more, as the random search does after 16 tries.
+			for skipped := 0; ; skipped++ {
+				if skipped == cidStreamDraws {
+					return frames, nil
+				}
 				cid, ok, err := stream.draw()
 				if err != nil {
 					return nil, err
