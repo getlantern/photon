@@ -112,3 +112,100 @@ func TestPublicProbeRetriesUntilContext(t *testing.T) {
 		t.Fatal("switch", err)
 	}
 }
+
+// A candidate lost while Probe waits, as one whose peer CID is revoked is,
+// is replaced, on a fresh CID, and probing goes on until validation.
+func TestPublicProbeReplacesLostCandidate(t *testing.T) {
+	ct, st := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", st, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, listener.Addr(), ct, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	if _, err := listener.Accept(ctx); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &downConn{PacketConn: socket}
+	conn.down.Store(true)
+	conn.watch.Store(true)
+	alternative := &Transport{Conn: conn}
+	defer func() { alternative.Close(); socket.Close() }()
+	path, err := client.AddPath(alternative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- path.Probe(ctx) }()
+	lost := 0
+	for lost < 3 && ctx.Err() == nil {
+		time.Sleep(100 * time.Millisecond)
+		if path.migration.LoseCandidate(ctx) == nil {
+			lost++
+		}
+	}
+	conn.down.Store(false)
+	if err := <-done; err != nil || lost != 3 {
+		t.Fatal("probe after lost candidates", lost, err)
+	}
+	conn.mu.Lock()
+	cids := len(conn.dcids)
+	conn.mu.Unlock()
+	if cids < 2 {
+		t.Fatal("replacement candidates reused the lost one's CID", cids)
+	}
+	if err := path.Switch(); err != nil {
+		t.Fatal("switch", err)
+	}
+}
+
+// Once the connection closes, Probe returns its error: the peer's close,
+// here, as an ApplicationError.
+func TestPublicProbeReturnsConnectionError(t *testing.T) {
+	ct, st := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", st, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, listener.Addr(), ct, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := listener.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &downConn{PacketConn: socket}
+	conn.down.Store(true)
+	alternative := &Transport{Conn: conn}
+	defer func() { alternative.Close(); socket.Close() }()
+	path, err := client.AddPath(alternative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		server.CloseWithError(7, "bye")
+	}()
+	var appErr *ApplicationError
+	if err := path.Probe(ctx); !errors.As(err, &appErr) || appErr.ErrorCode != 7 {
+		t.Fatal("probe after the peer closed", err)
+	}
+}

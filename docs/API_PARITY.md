@@ -120,10 +120,15 @@ Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
 have matching declarations. Handles bind a separate Transport, validate without
 switching ordinary traffic, and commit on explicit Switch. Probe retries, as
 upstream's does, until it succeeds or its context ends: a candidate's rounds of
-three challenges back off from the PTO to at most 30 seconds on one peer CID,
-and a candidate whose CID the peer revokes is replaced
-(`TestPublicProbeRetriesUntilContext`). It returns nil, the context's error or
-ErrPathClosed. Cancellation, closure,
+three challenges back off from the PTO to at most 30 seconds on one peer CID
+(`TestPublicProbeRetriesUntilContext`), and a candidate the connection loses,
+its CID revoked, is replaced (`TestPublicProbeReplacesLostCandidate`). It
+returns nil or context.Cause(ctx), as upstream's does, or ErrPathClosed once
+the handle closes. Unlike upstream's, it also returns once the connection
+closes, with the connection's error (`TestPublicProbeReturnsConnectionError`).
+A late PATH_RESPONSE to an earlier round is dropped; the next round's
+challenges validate. Switch on a handle whose candidate was lost since its
+Probe returns ErrPathNotValidated. Cancellation, closure,
 repeated own-peer switching and bounded upstream sequences have race coverage.
 Cross-family migrations running alone (staged candidates coexist with one
 same-family Migrate or preferred-address migration, up to four per path),

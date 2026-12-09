@@ -43,8 +43,12 @@ func (c *Conn) AddPath(t *Transport) (*Path, error) {
 // Probe validates an AddPath migration handle without switching ordinary traffic.
 // Like quic-go's, it keeps probing until validation succeeds or ctx ends: each
 // round of up to three challenges waits twice as long as the last, from the
-// PTO to at most 30 seconds, on one of the peer's connection IDs. It returns
-// nil, ctx's error, or ErrPathClosed once the handle or connection is closed.
+// PTO to at most 30 seconds, on one of the peer's connection IDs. A candidate
+// the connection loses, its connection ID revoked, is replaced, and a Probe
+// that finds no spare connection ID or candidate slot waits for one. It
+// returns nil; context.Cause(ctx) once ctx ends; ErrPathClosed once the handle
+// or its socket is closed; the connection's error once the connection is
+// closed; or the write error that failed the handle's socket.
 // Concurrent calls on one handle serialize with context cancellation. Successful
 // validation is reusable; canceling an unfinished probe releases its candidate.
 // OpenPath performs validation itself and does not use this migration operation.
