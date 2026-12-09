@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"net"
 
 	"github.com/getlantern/photon/internal/transport"
 )
@@ -13,9 +14,22 @@ var ErrPathClosed = transport.ErrPathClosed
 // ErrPathNotValidated reports an attempt to switch before Probe succeeds.
 var ErrPathNotValidated = transport.ErrPathNotValidated
 
+// ErrWildcardPathAddress reports an AddPath Transport bound to a wildcard
+// address: AddPath needs the concrete address of the network to probe.
+var ErrWildcardPathAddress = errors.New("quic: AddPath needs a Transport bound to a concrete address, not a wildcard")
+
 // AddPath associates a Transport with this client's primary path without probing
 // or switching. The Transport must have a concrete address of the current peer's
 // address family, and the connection must already have a concrete local binding.
+//
+// A wildcard socket (0.0.0.0 or [::]) is refused with ErrWildcardPathAddress,
+// unlike quic-go, which takes one: photon names a handle's local address before
+// it probes, and a wildcard socket's address depends on the route, or on the
+// network it is bound to (Android's Network.bindSocket, SO_BINDTODEVICE,
+// IP_BOUND_IF), which photon can't learn reliably. To probe a particular
+// network, bind the Transport's socket to that network's own IP address: the
+// interface address of the Wi-Fi or cellular network to use.
+//
 // Probe validates reachability; Switch later selects the socket.
 // The Transport retains ownership of its socket. Several handles can probe at
 // once, and Switch can select any validated one, including after another switch.
@@ -27,6 +41,11 @@ var ErrPathNotValidated = transport.ErrPathNotValidated
 func (c *Conn) AddPath(t *Transport) (*Path, error) {
 	if c == nil || c.server == nil || c.raw == nil || t == nil {
 		return nil, errors.New("quic: connection and Transport are required")
+	}
+	if t.Conn != nil {
+		if local, ok := t.Conn.LocalAddr().(*net.UDPAddr); ok && local.IP.IsUnspecified() {
+			return nil, ErrWildcardPathAddress
+		}
 	}
 	source, err := t.init(1024)
 	if err != nil {
