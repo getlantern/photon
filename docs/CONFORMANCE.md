@@ -264,7 +264,11 @@ now moves sending there at once (`migration_provisional.go`):
   provisional, answers to challenges from the old address went out on the
   path's recovery, so it isn't the new address's alone. The MTU search,
   which probes only the address the path sends to, keeps what it found
-  there. A port-only move keeps its state, as §9.4 allows.
+  there, but forgets its probes and any black-hole confirmation probe in
+  flight, which the recovery reset discarded. A black-hole fallback's
+  revalidation that the switch's MTU reset interrupts restarts on the
+  address sending moves to. A port-only move keeps its state, as §9.4
+  allows.
 - **Hold-down:** packets alternating between two IPs, a peer's or copies an
   attacker races in, would otherwise reset the path at every flip. After a
   switch to another IP, a candidate on yet another IP, or the same one
@@ -296,6 +300,8 @@ Evidence:
 - `TestIPChangeSendsBeforeValidation`: a move to another IP sends there at
   once, the old path's RTT and MTU discarded at the switch, the new path's
   RTT discarded again going back, and the hold-down.
+- `TestIPChangeRestartsFallbackValidation`: a black-hole fallback's
+  revalidation, started while sending to another IP, restarts going back.
 - `TestMigrationCandidateProbeExchange`: provisional for a port or IP change
   on the established CID, not a fresh one; recovery reset at an IP-change
   switch and again at its commit; the MTU search kept through a commit

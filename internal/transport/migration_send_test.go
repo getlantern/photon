@@ -128,6 +128,10 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					}
 					search.confirmed, search.fixed = 1300, true
 					app.mtu = &search
+					// A black-hole confirmation probe in flight, which the
+					// commit's recovery reset discards.
+					app.mtuBlackhole.confirming, app.mtuBlackhole.probing, app.mtuBlackhole.probe = true, true, pn
+					app.mtuBlackhole.floor = 0
 					var short, expanded bool
 					extraPackets := uint64(0)
 					if fresh {
@@ -209,6 +213,9 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					// the new address alone, and the commit keeps it.
 					if keep := provisional && ipChanged; (app.mtu.confirmed == 1300) != keep {
 						t.Fatal("commit MTU", app.mtu.confirmed, keep)
+					}
+					if app.mtuBlackhole.probing || app.mtuBlackhole.confirming {
+						t.Fatal("black-hole probe outlived the recovery reset")
 					}
 					if !resetAtCommit && !app.sent.RTT.Sampled {
 						t.Fatal("port-only rebinding discarded RTT")

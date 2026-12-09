@@ -364,6 +364,44 @@ func TestIPChangeSendsBeforeValidation(t *testing.T) {
 	}
 }
 
+// A black-hole fallback that starts revalidating the path while it sends to
+// another IP provisionally restarts when sending goes back: the switch's MTU
+// reset drops its challenge, which would otherwise leave validation pending
+// with nothing to send, and a path other than path zero blocked.
+func TestIPChangeRestartsFallbackValidation(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.server.config.allowIPMigration = true
+	f.send(f.old, wire.PingFrame{})
+	moved := netip.MustParseAddrPort("192.0.2.9:444")
+	f.send(moved, wire.PingFrame{})
+	if f.a.network.remote != moved {
+		t.Fatal("no switch")
+	}
+	f.a.mtuNeedsValidation = true
+	if err := f.server.validateMultipathPath(1); err != nil {
+		t.Fatal(err)
+	}
+	if f.a.validation.state != PathValidating || f.a.mtuChallenge == nil {
+		t.Fatal("no fallback revalidation")
+	}
+	f.send(f.old, wire.PingFrame{}) // sending goes back
+	if f.a.network.remote != f.old {
+		t.Fatal("no rollback")
+	}
+	if f.a.validation.state == PathValidating && f.a.mtuChallenge == nil {
+		t.Fatal("revalidation left pending with no challenge")
+	}
+	if !f.a.mtuNeedsValidation {
+		t.Fatal("fallback revalidation dropped")
+	}
+	if _, err := f.server.nextPacketOnPath(1, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if f.a.validation.state != PathValidating || f.a.mtuChallenge == nil {
+		t.Fatal("fallback revalidation not restarted")
+	}
+}
+
 // While the path sends to a rebinding peer's new port provisionally, each
 // tuple keeps its own state: budgets, validation evidence, the responses
 // owed on it, and CID records.

@@ -73,3 +73,14 @@ func (a *pathApplication) resetMTU() {
 	a.mtuTimeoutAt, a.mtuRaiseAt = time.Time{}, time.Time{}
 	// Retain rate limiting across tuple changes.
 }
+
+// dropMTUAttempts forgets the MTU search's and the black-hole check's probes
+// in flight, which a recovery reset discards unreported, keeping the sizes
+// confirmed: otherwise each would wait forever for its probe's fate.
+func (a *pathApplication) dropMTUAttempts() {
+	if a.mtu != nil {
+		a.mtu.clearAttempts()
+	}
+	a.mtuBlackhole = mtuBlackholeState{floor: a.space.nextPN}
+	a.mtuTimeoutAt = time.Time{}
+}

@@ -88,6 +88,10 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	if !provisional || !ipChanged {
 		app.resetMTU()
 		c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses
+	} else {
+		// The recovery reset above discarded its probes in flight.
+		app.dropMTUAttempts()
+		app.mtuChallenge = nil
 	}
 	var carried []wire.PathResponseFrame
 	if provisional {

@@ -86,8 +86,16 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 			m.ipSwitchHold = now.Add(3 * c.migrationPTO(app))
 		}
 		c.noteReinjectSurvivor(app.resetMigrationRecovery())
+		fallback := app.mtuNeedsValidation
 		app.resetMTU()
 		c.multipath.seedMTU(app)
+		if fallback {
+			// A black-hole fallback was revalidating the path, and resetMTU
+			// dropped its challenge: restart it, on tuple.
+			c.retireChallengesOnPath(id)
+			*app.validation = pathValidation{state: PathValidated}
+			app.mtuNeedsValidation = true
+		}
 	}
 	if want != nil && from == m.validated {
 		// Sending leaves the validated tuple before any commit: challenge it
