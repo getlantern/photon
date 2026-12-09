@@ -8,10 +8,14 @@ checkpoints, kept for their evidence; they may describe superseded code.
 The independent quic-go peer is pinned to v0.65.0.
 
 **Where things stand.** The migration and multipath audit of 2026-12-07
-(RFC 9000 §9, RFC 10069) has no open MUST once #166 merges:
+(RFC 9000 §9, RFC 10069) has no open MUST once #166 merges, apart from one
+documented departure (below):
 - **Connection IDs:**
   - CID history is evicted (#152).
-  - Our own CIDs come from a keyed stream, so there is no lifetime cap (#158, #163).
+  - Our own CIDs come from a keyed stream, so the old 4,096-entry history
+    cap is gone (#158, #163). A connection can issue every value of its CID
+    length: 65,536 at two bytes, 2^32 at the default four. An application
+    generator still stops at 4,096 ([CONFORMANCE.md](CONFORMANCE.md) §5.1).
   - Peer CIDs rotate automatically (#161, #162).
 - **Paths:**
   - Path IDs rotate through MAX_PATH_ID (#153).
@@ -19,6 +23,10 @@ The independent quic-go peer is pinned to v0.65.0.
 - **Peer migration:**
   - The previously active path is challenged after any move (§9.3.3: #157, #164).
   - Sending moves to the new address while validating it, for port, IP and fresh-CID moves (§9.3: #155, #165, #166).
+    **Departure:** after one switch to another IP, a further move to
+    another IP within three PTOs waits for validation instead, so
+    alternating packets can't keep resetting the path's congestion state
+    ([CONFORMANCE.md](CONFORMANCE.md) §9.3, hold-down).
 - **Mobile API parity:** #159–#161.
 
 The open items are evidence and breadth, not missing core behaviour.
@@ -28,8 +36,8 @@ The open items are evidence and breadth, not missing core behaviour.
 | Independent implementation | Root transport/crypto/recovery/HTTP packages; upstream peer isolated in interop/go.mod | Completed provenance, dependency and license audit for release |
 | RFC 9000/9001/9002 coverage | Requirement-to-code/test map in [CONFORMANCE.md](CONFORMANCE.md), including the §9 migration audit; public root race suite and independent gates | An exhaustive map of every requirement; multipath with 0-RTT (unsupported); closing-state and key-update combinations; stateless reset ambiguity; an independent security review |
 | QUIC v2 and compatible negotiation | v1/v2 vectors and own-peer tests; Picoquic compatible switching in both TLS roles; the former quic-go v2 key-update exclusions removed with the v0.65.0 pin | Independent v2-to-v1 switching |
-| Migration and multipath | RFC 10069 multipath with RTT-based scheduling (#140), tail reinjection (#149), per-path MTU and ICMP Packet Too Big (#150, #151); migration as summarised above; Picoquic loss, rebinding and bulk-transfer gates | Independent multipath interop on Linux; a scheduler fairness evaluation across heterogeneous paths; independent coverage of fresh-CID provisional sending (quic-go probes before it moves, so its moves commit without it); final RFC and code-point revalidation |
-| Independent interop | quic-go and Picoquic gates; exclusions in [interop/KNOWN_FAILURES.md](../interop/KNOWN_FAILURES.md) | The INVALID_TOKEN lead recorded there is unexamined; Linux independent interop is incomplete; some suite tests remain load-sensitive (e.g. `TestRebindingDeclaresNoLoss` on Linux) |
+| Migration and multipath | RFC 10069 multipath with RTT-based scheduling (#140), tail reinjection (#149), per-path MTU and ICMP Packet Too Big (#150, #151); migration as summarised above; Picoquic loss, rebinding and bulk-transfer gates; assigned code points checked against the RFC on 2026-11-22, and the RFC's text diffed against the draft implemented on 2026-12-04 (editorial and IANA changes only; see Standards freshness below) | Independent multipath interop on Linux; a scheduler fairness evaluation across heterogeneous paths; independent coverage of fresh-CID provisional sending (quic-go probes before it moves, so its moves commit without it) |
+| Independent interop | quic-go and Picoquic gates; exclusions in [interop/KNOWN_FAILURES.md](../interop/KNOWN_FAILURES.md) | The cause of the intermittent INVALID_TOKEN recorded there: shard handoff was ruled out on 2026-12-07, and an instrumented attempt (620 runs, 15,655 tokens) didn't reproduce it; a link to the earlier Retry-loop failure is unexamined. Linux independent interop is incomplete; some suite tests remain load-sensitive (e.g. `TestRebindingDeclaresNoLoss` on Linux) |
 | Public/API feature parity | Root Config/Conn/stream APIs, HTTP server/client/RoundTripper, DATAGRAM/capsules and QPACK; generated inventories in [API_PARITY.md](API_PARITY.md) | 4 root and 2 HTTP/3 missing entries, including the HTTP/3 qlog accessors; a complete signature and behaviour audit; `AddPath` refuses a wildcard `Transport` (`ErrWildcardPathAddress`) by design |
 | Performance objective | macOS: photon at about 1.1× quic-go's RPC CPU and at parity on bulk ([LINUX_IO.md](LINUX_IO.md), 2026-11-30). Linux (DigitalOcean c-4, four Ps): Bulk at about 0.73× quic-go's throughput ([OPEN_ON_READER.md](OPEN_ON_READER.md), 2026-12-03); throughput parity in Docker on a fast host. RPC work since (#131, #132) not yet re-measured against these | A fresh comparison after the migration work; WAN, tail latency, many connections, peak memory and fairness comparisons; other platforms |
 | Release-quality verification | Root and interop race/vet; bounded fuzz campaigns; opt-in external fixtures | Sustained fuzzing; other-platform runtime gates; an external audit; the full independent matrix |
