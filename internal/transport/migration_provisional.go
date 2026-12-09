@@ -15,8 +15,9 @@ import (
 //
 // Photon does this for a peer that moves on the CID it already used, to a
 // new port (a NAT rebinding) or a new IP. A switch to another IP resets
-// recovery and the path's MTU there and then (§9.4): the new address starts
-// from initial values, and the commit keeps what was learned there. A move
+// recovery and the path's MTU there and then (§9.4), and the commit resets
+// recovery again; another such switch soon after waits for validation
+// instead, so alternating packets can't keep resetting the path. A move
 // on a fresh CID still waits for validation, because sending there first
 // would give the new CID a past on the old address if the move were
 // reverted (§9.5).
@@ -51,6 +52,14 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	if !m.provisionable(want) {
 		want = nil
 	}
+	// Each switch to another IP resets the path's recovery (below), so
+	// packets alternating between two IPs, a peer's or an attacker's
+	// copies, could keep the window at its initial size. After one, another
+	// IP waits for validation for the candidate's lifetime; going back is
+	// never held.
+	if want != nil && want.tuple.remote.Addr() != m.validated.remote.Addr() && (m.provisional == nil || m.provisional.tuple.remote.Addr() != want.tuple.remote.Addr()) && now.Before(m.ipSwitchHold) {
+		want = nil
+	}
 	if want == m.provisional {
 		return
 	}
@@ -71,8 +80,11 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	m.provisional = want
 	if from.remote.Addr() != tuple.remote.Addr() {
 		// A new IP is a new network path (RFC 9000 §9.4): its congestion
-		// state, RTT and MTU start over, whichever way sending moves. The
-		// commit keeps what the path learned here, all of it from tuple.
+		// state, RTT and MTU start over, whichever way sending moves, and
+		// again at commit (migration_commit.go).
+		if want != nil {
+			m.ipSwitchHold = now.Add(3 * c.migrationPTO(app))
+		}
 		c.noteReinjectSurvivor(app.resetMigrationRecovery())
 		app.resetMTU()
 		c.multipath.seedMTU(app)

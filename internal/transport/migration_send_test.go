@@ -121,6 +121,13 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						app.budget.credit = oldCredit
 					}
 					app.sent.RTT.Update(25*time.Millisecond, 0, 0, true)
+					// What the MTU search has found since the switch, if any.
+					search, err := newMTUSearch(1452)
+					if err != nil {
+						t.Fatal(err)
+					}
+					search.confirmed, search.fixed = 1300, true
+					app.mtu = &search
 					var short, expanded bool
 					extraPackets := uint64(0)
 					if fresh {
@@ -191,15 +198,20 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if fresh && server.multipath.paths[1].peer.current != candidate.peerSequence {
 						t.Fatal("validated migration did not commit fresh CID")
 					}
-					// A commit after waiting resets recovery for another IP; after
-					// a provisional switch it keeps what the switch's reset
-					// learned, all of it from the new address (the sample above).
-					resetAtCommit := ipChanged && !provisional
+					// Confirming another IP resets recovery (§9.4), even after a
+					// provisional switch reset it: the path may have answered
+					// challenges from the old address meanwhile.
+					resetAtCommit := ipChanged
 					if resetAtCommit && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
 						t.Fatal("IP change retained old network recovery")
 					}
+					// After a provisional switch to another IP the search ran on
+					// the new address alone, and the commit keeps it.
+					if keep := provisional && ipChanged; (app.mtu.confirmed == 1300) != keep {
+						t.Fatal("commit MTU", app.mtu.confirmed, keep)
+					}
 					if !resetAtCommit && !app.sent.RTT.Sampled {
-						t.Fatal("commit discarded RTT learned on the new address")
+						t.Fatal("port-only rebinding discarded RTT")
 					}
 					if app.space != oldSpace || app.sent != oldSent || app.congestion != oldCongestion {
 						t.Fatal("port rebinding replaced packet/recovery history")

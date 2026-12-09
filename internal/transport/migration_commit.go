@@ -69,11 +69,10 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	default:
 		app.migration.previous = nil
 	}
-	// A provisional switch to another IP reset recovery already (§9.4),
-	// and what it has learned since came from next alone: resetting again
-	// would only retransmit what is in flight to next.
-	reset := (ipChanged && !provisional) || old.local != next.local
-	if reset {
+	// §9.4: reset on confirming another IP, even after a provisional switch
+	// reset it already: answers to challenges from old go there on the
+	// path's recovery, so it isn't next's alone.
+	if ipChanged || old.local != next.local {
 		c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	}
 	app.network = &next
@@ -84,6 +83,8 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	// Preserve path-zero aliases into the legacy Conn fields.
 	*app.budget = candidate.budget
 	*app.validation = pathValidation{state: PathValidated}
+	// After a provisional switch to another IP the MTU search ran on next
+	// alone, from the switch's reset: it keeps what it found.
 	if !provisional || !ipChanged {
 		app.resetMTU()
 		c.multipath.seedMTU(app) // a NAT rebinding keeps the addresses

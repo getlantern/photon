@@ -317,13 +317,19 @@ func TestIPChangeSendsBeforeValidation(t *testing.T) {
 	moved := netip.MustParseAddrPort("192.0.2.9:444")
 	f.send(f.old, wire.PingFrame{})
 	f.a.sent.RTT.Update(40*time.Millisecond, 0, 0, true) // the old path's
+	search, err := newMTUSearch(1452)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search.confirmed = 1400 // the old path's
+	f.a.mtu = &search
 	f.send(moved, wire.PingFrame{})
 	candidate := f.a.migration.candidate
 	if candidate == nil || f.a.migration.provisional != candidate || f.a.network.remote != moved || f.a.budget.Validated() {
 		t.Fatal("no provisional send to the new IP")
 	}
-	if f.a.sent.RTT.Sampled {
-		t.Fatal("the new IP inherited the old path's RTT")
+	if f.a.sent.RTT.Sampled || f.a.mtu.confirmed != minimumQUICMTU {
+		t.Fatal("the new IP inherited the old path's RTT or MTU")
 	}
 	if p := f.a.migration.previous; p == nil || p.tuple.remote != f.old {
 		t.Fatal("the old path isn't challenged (§9.3.3)")
@@ -343,6 +349,18 @@ func TestIPChangeSendsBeforeValidation(t *testing.T) {
 	}
 	if f.a.sent.RTT.Sampled {
 		t.Fatal("the old address kept the new IP's RTT")
+	}
+	// The peer, or copies of its packets, alternating between the two IPs
+	// can't reset the path at every flip: another switch to an IP waits
+	// for validation until the hold ends.
+	f.send(moved, wire.PingFrame{})
+	if f.a.migration.candidate == nil || f.a.migration.provisional != nil || f.a.network.remote != f.old {
+		t.Fatal("switched to another IP again within the hold")
+	}
+	f.now = f.a.migration.ipSwitchHold
+	f.send(moved, wire.PingFrame{})
+	if f.a.migration.provisional == nil || f.a.network.remote != moved {
+		t.Fatal("no switch once the hold ended")
 	}
 }
 

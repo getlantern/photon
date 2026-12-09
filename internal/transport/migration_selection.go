@@ -33,6 +33,9 @@ type migrationSelection struct {
 	previous *migrationCandidate
 	// previousPN is the packet number of previous's latest probe.
 	previousPN uint64
+	// ipSwitchHold is when sending may next move provisionally to another
+	// IP (migration_provisional.go).
+	ipSwitchHold time.Time
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {

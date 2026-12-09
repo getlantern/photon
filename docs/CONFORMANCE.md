@@ -259,17 +259,24 @@ now moves sending there at once (`migration_provisional.go`):
   starts the new network path's recovery afresh there and then: the
   congestion controller, RTT estimator and pacer go back to initial values,
   what was in flight is queued again, and the path's MTU search restarts,
-  seeded from the address pair's known size. §9.4 asks for the reset "on
-  confirming" the address. Resetting at the switch instead means everything
-  recovery holds at commit was learned from the new address, which is the
-  reset's purpose, so the commit doesn't reset again: that would only
-  retransmit what is in flight there. A port-only move keeps its state, as
-  §9.4 allows. A peer whose packets an attacker copies from another IP can
-  now cost the path two resets per apparent move, rather than one after
-  validation; the §9.3.3 probe below limits how long that lasts.
+  seeded from the address pair's known size. The commit resets recovery
+  again, as §9.4 asks "on confirming" the address: while sending was
+  provisional, answers to challenges from the old address went out on the
+  path's recovery, so it isn't the new address's alone. The MTU search,
+  which probes only the address the path sends to, keeps what it found
+  there. A port-only move keeps its state, as §9.4 allows.
+- **Hold-down:** packets alternating between two IPs, a peer's or copies an
+  attacker races in, would otherwise reset the path at every flip. After a
+  switch to another IP, a candidate on yet another IP, or the same one
+  nominated again, waits for validation for three PTOs, the candidate's
+  lifetime. Going back to the validated address is never held. Within the
+  hold this departs from §9.3's MUST, as a move did everywhere before: a
+  peer that really moves twice to new IPs in quick succession waits one
+  round trip, its validation, on the second.
 - **`RemoteAddr`:** it follows these moves at once, so it can briefly report
   an address not yet validated. Careful resume keys its saved congestion
-  state by the validated address.
+  state by the validated address, and saves none while sending to another
+  IP, whose reset controller holds nothing of the validated address's.
 
 A move on a fresh CID still waits for validation before sending there:
 sending first would put the new CID on the new address, and going back
@@ -287,13 +294,14 @@ Evidence:
   new; validation evidence; stale budgets; data with a response from the old
   tuple; and the committing packet's CID.
 - `TestIPChangeSendsBeforeValidation`: a move to another IP sends there at
-  once, the old path's RTT discarded at the switch, and the new path's
-  discarded again going back.
+  once, the old path's RTT and MTU discarded at the switch, the new path's
+  RTT discarded again going back, and the hold-down.
 - `TestMigrationCandidateProbeExchange`: provisional for a port or IP change
   on the established CID, not a fresh one; recovery reset at an IP-change
-  switch and kept through its commit, but reset at commit for a move that
-  waited.
-- `TestSaveCongestionState`: the snapshot key.
+  switch and again at its commit; the MTU search kept through a commit
+  after a provisional IP switch.
+- `TestSaveCongestionState`: the snapshot key, and no snapshot while
+  sending to another IP.
 - Also: `TestRebindingDeclaresNoLoss` (none lost, with the old mapping
 kept or gone; 65–93 before, with it kept), plus the
 updated admission tests: `TestAuthenticatedMigrationCandidateAdmission`,

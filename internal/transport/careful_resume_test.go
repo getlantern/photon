@@ -205,14 +205,25 @@ func TestSaveCongestionState(t *testing.T) {
 	// Sending provisionally to a rebinding peer's unvalidated address, the
 	// connection keys its state by the validated one.
 	validated := pathTuple{netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.7:4433")}
-	zero := &pathCIDState{application: &pathApplication{migration: &migrationSelection{validated: validated, provisional: &migrationCandidate{}}}}
-	states := &testStates{saved: map[string]recovery.ResumeState{}}
-	c := &Conn{config: Config{Server: true, CongestionStates: states}, congestion: &testResumer{snapshot: &snap}, complete: true, multipath: &pathCIDs{baseOnly: true, paths: map[uint64]*pathCIDState{0: zero}, zero: zero}}
-	c.publishRemoteAddress(netip.MustParseAddrPort("192.0.2.9:4433"))
-	c.carefulResume = carefulResumeState{key: "198.51.100.4"}
-	c.saveCongestionState()
-	if _, saved := states.saved["192.0.2.7"]; !saved || len(states.saved) != 1 {
-		t.Fatalf("provisional address keyed the state: %v", states.saved)
+	for _, tc := range []struct {
+		name, remote string
+		saved        bool
+	}{
+		{"port", "192.0.2.7:4434", true},
+		// Sending to another IP reset the controller there: nothing it
+		// holds is the validated address's.
+		{"ip", "192.0.2.9:4433", false},
+	} {
+		moved := netip.MustParseAddrPort(tc.remote)
+		zero := &pathCIDState{application: &pathApplication{migration: &migrationSelection{validated: validated, provisional: &migrationCandidate{tuple: pathTuple{validated.local, moved}}}}}
+		states := &testStates{saved: map[string]recovery.ResumeState{}}
+		c := &Conn{config: Config{Server: true, CongestionStates: states}, congestion: &testResumer{snapshot: &snap}, complete: true, multipath: &pathCIDs{baseOnly: true, paths: map[uint64]*pathCIDState{0: zero}, zero: zero}}
+		c.publishRemoteAddress(moved)
+		c.carefulResume = carefulResumeState{key: "198.51.100.4"}
+		c.saveCongestionState()
+		if _, saved := states.saved["192.0.2.7"]; saved != tc.saved || len(states.saved) > 1 || (!tc.saved && len(states.saved) != 0) {
+			t.Fatalf("%s: provisional address keyed the state: %v", tc.name, states.saved)
+		}
 	}
 	if !errors.As(connectionFailure(&TransportError{Code: 0xa}), new(*ConnectionTransportError)) {
 		t.Fatal("a local transport error isn't a ConnectionTransportError")
