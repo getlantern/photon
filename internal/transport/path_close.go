@@ -52,9 +52,7 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	c.sealed[applicationSpace]++
 	app.space.nextPN++
 	peer.used = true
-	if len(peer.cid) != 0 {
-		state.peer.setActive(sequence, peer)
-	}
+	state.peer.setActive(sequence, peer)
 	return id, b, nil
 }
 

@@ -726,6 +726,45 @@ func TestFreshCIDProvisionalPathZero(t *testing.T) {
 	}
 }
 
+// A path with no CID to send with, its fresh-CID reservation gone before
+// sending settles, survives no longer: a close or evacuation goes to another
+// path, never with a zero-length DCID.
+func TestFreshCIDPathWithoutCIDNotSurviving(t *testing.T) {
+	_, server := sendingPathPair(t, wire.Version1)
+	local := netip.MustParseAddrPort("192.0.2.2:443")
+	old := netip.MustParseAddrPort("192.0.2.1:444")
+	zero := server.multipath.paths[0]
+	app := zero.application
+	m, err := newMigrationSelection(pathTuple{local, old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.migration, app.network = m, &pathTuple{local, old}
+	now := time.Unix(101, 0)
+	candidate, err := newMigrationCandidate(pathTuple{local, netip.MustParseAddrPort("192.0.2.1:445")}, 1200, now, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.freshCID = true
+	m.candidate, m.candidateNominated = candidate, true
+	server.settlePeerAddress(0, app, now)
+	if m.provisional != candidate {
+		t.Fatal("fresh-CID move not provisional")
+	}
+	if id, ok := server.survivingPath(^uint64(0)); !ok || id != 0 {
+		t.Fatal("setup: path zero isn't the surviving path", id, ok)
+	}
+	held := zero.peer.active[candidate.peerSequence]
+	held.reservation = nil
+	zero.peer.setActive(candidate.peerSequence, held)
+	if id, ok := server.survivingPath(^uint64(0)); ok && id == 0 {
+		t.Fatal("a path with no CID to send with survives")
+	}
+	if path, raw, err := server.sealMultipathClose(wire.ConnectionCloseFrame{}); err == nil && (path == 0 || raw == nil) {
+		t.Fatal("close sealed on the path without a CID")
+	}
+}
+
 // The commit of a provisional fresh-CID move hands the established CID's
 // retirement to the check of the old address the switch started (§9.3.3),
 // rather than restarting it; once that check ends, or if it had, the CID is

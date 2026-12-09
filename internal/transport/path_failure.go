@@ -10,12 +10,18 @@ import (
 // Validation and credit are still enforced when its queued packets are sent.
 func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 	if state, ok := c.multipath.only(); ok {
-		return 0, exclude != 0 && state.application != nil && c.multipath.abandonment(0) == nil && len(state.peer.active[state.peer.current].cid) != 0
+		_, peer := state.sendingID()
+		return 0, exclude != 0 && state.application != nil && c.multipath.abandonment(0) == nil && len(peer.cid) != 0
 	}
 	var selected uint64
 	found := false
 	for id, state := range c.multipath.all() {
-		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
+		// A path sending provisionally on a CID the peer has just retired
+		// has none to send with until it settles (sendingID).
+		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil {
+			continue
+		}
+		if _, peer := state.sendingID(); len(peer.cid) == 0 {
 			continue
 		}
 		if !found || id < selected {
