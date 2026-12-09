@@ -116,6 +116,15 @@ ErrStreamClosed is the error Write, WriteWithLimit and TryWriteAll return after
 Close, and, as in the reference, the send Context's cancellation cause after a
 normal Close (previously context.Canceled; Context().Err() is unchanged).
 
+Connections rotate the primary path's peer connection ID automatically, as
+upstream's connIDManager does: once in the first send after the handshake is
+confirmed, so the connection stops using the CID its handshake exposed, then
+every 5,000 to 15,000 packets while at least two of the peer's CIDs stay spare
+for migration, and not while a migration is under way on that path
+(`peer_rotation.go`; `TestPeerIDRotatesAfterHandshake`,
+`TestPeerIDRotationKeepsASpare`, `TestPeerIDRotationWaitsForMigration`). Other
+multipath paths don't rotate.
+
 Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
 have matching declarations. Handles bind a separate Transport, validate without
 switching ordinary traffic, and commit on explicit Switch. Probe retries, as

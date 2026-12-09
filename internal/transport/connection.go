@@ -36,6 +36,9 @@ type Config struct {
 	// AdmissionCIDLength chooses generated server CIDs. Zero selects eight bytes
 	// with the default generator, or empty IDs with a custom generator.
 	AdmissionCIDLength int
+	// RotatePeerIDs changes the primary path's peer CID automatically, as
+	// quic-go does (peer_rotation.go). The public package always sets it.
+	RotatePeerIDs bool
 	// GenerateConnectionID supplies local IDs; output is copied and length-checked.
 	// It runs on the owner and must not block or reenter connection operations.
 	GenerateConnectionID func() ([]byte, error)
@@ -273,6 +276,7 @@ type Conn struct {
 	statistics                            statisticsPublication
 	receivedTotals                        receiveAccounting
 	sentTotals                            sendAccounting
+	peerRotationAt                        uint64 // sentTotals.packets at which the peer CID rotates next (peer_rotation.go)
 	loss                                  lossAccounting
 	basePacketLimit                       int
 	baseMTUFallbackAt                     time.Time
@@ -1416,6 +1420,7 @@ func (c *Conn) RTTStats() recovery.RTT { return c.recovery.RTT }
 // a write failure. Returned packets must never be edited or resealed.
 // Nil means no output, no write keys, or insufficient path credit.
 func (c *Conn) NextDatagram(now time.Time) ([]byte, error) {
+	c.maybeRotatePeerID()
 	b, err := c.nextBaseDatagram(now)
 	// A pending foreign write holds a packet in the host send path: the
 	// sender is limited by the socket then, not the application. A packet

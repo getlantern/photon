@@ -13,18 +13,23 @@ import (
 	"github.com/getlantern/photon/internal/transport"
 )
 
+// collidingCIDGenerator, while collide is set, repeats the latest ID it
+// generated, which the connection that got it still holds: automatic
+// rotation retires the first IDs a connection issues.
 type collidingCIDGenerator struct {
 	testCIDGenerator
-	first   atomic.Value
+	last    atomic.Value
 	collide atomic.Bool
 }
 
 func (g *collidingCIDGenerator) GenerateConnectionID() (ConnectionID, error) {
 	if g.collide.Load() {
-		return g.first.Load().(ConnectionID), nil
+		return g.last.Load().(ConnectionID), nil
 	}
 	id, err := g.testCIDGenerator.GenerateConnectionID()
-	g.first.CompareAndSwap(nil, id)
+	if err == nil {
+		g.last.Store(id)
+	}
 	return id, err
 }
 
@@ -55,6 +60,30 @@ func TestTransportCIDCollisionPreservesExistingConnection(t *testing.T) {
 				}
 				server, err := listener.Accept(ctx)
 				if err != nil {
+					t.Fatal(err)
+				}
+				// The server rotates its peer CID in its first packet after
+				// the handshake; the client issues the replacement from the
+				// generator in the send pass after. A round trip settles it
+				// before the generator starts repeating that replacement.
+				settle, err := client.OpenStreamSync(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := settle.Write([]byte("settle")); err != nil {
+					t.Fatal(err)
+				}
+				settle.Close()
+				peer, err := server.AcceptStream(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadAll(peer); err != nil {
+					t.Fatal(err)
+				}
+				peer.Write([]byte("ok"))
+				peer.Close()
+				if _, err := io.ReadAll(settle); err != nil {
 					t.Fatal(err)
 				}
 				generator.collide.Store(true)

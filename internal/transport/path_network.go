@@ -230,6 +230,7 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 		return 0, pathTuple{}, nil, nil
 	}
 
+	c.maybeRotatePeerID()
 	if c.Closing() {
 		s := c.closing
 		if s.network == nil {
