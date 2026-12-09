@@ -350,6 +350,34 @@ func TestRouterCIDTaken(t *testing.T) {
 	if !r.cidTaken(other, held) || r.cidTaken(s1, held) || r.cidTaken(other, []byte("unheld00")) {
 		t.Fatal("cidTaken", r.cidTaken(other, held), r.cidTaken(s1, held))
 	}
+	// Through the check the router installed: a foreign route's prefix
+	// covers an ID, and the connection's own ID isn't taken.
+	r.foreignIDs = map[string]*handoffRoute{"zz": nil}
+	if !s1.localIDs.ids.taken([]byte("zz123456")) || s1.localIDs.ids.taken(held) || s1.localIDs.ids.taken([]byte("ab123456")) {
+		t.Fatal("installed check", s1.localIDs.ids.taken([]byte("zz123456")), s1.localIDs.ids.taken(held))
+	}
+}
+
+// One-byte IDs, photon's own random ones without a stream, skip IDs another
+// connection holds too.
+func TestOneByteCIDsSkipTaken(t *testing.T) {
+	l := newLocalIDs([]byte{1})
+	l.ids.taken = func(cid []byte) bool { return cid[0]%2 == 1 }
+	for range 20 {
+		frames, err := l.issue(4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range frames {
+			if f.ConnectionID[0]%2 == 1 {
+				t.Fatal("issued a taken one-byte CID", f.ConnectionID)
+			}
+			l.markSent(f.Sequence)
+			if _, err := l.retire(f.Sequence, []byte{1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 // The lifetime budget leaves out the remembered CIDs the stream may skip.

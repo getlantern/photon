@@ -160,7 +160,10 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 				if err != nil {
 					return nil, err
 				}
-				if !l.ids.contains(id.cid) {
+				// Photon's own random IDs (one-byte ones, which have no
+				// stream) also skip IDs another connection holds; an
+				// application generator's contract covers its own.
+				if !l.ids.contains(id.cid) && (l.generate != nil || l.ids.taken == nil || !l.ids.taken(id.cid)) {
 					unique = true
 					break
 				}

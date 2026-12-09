@@ -378,12 +378,16 @@ connections on the endpoint hold. The stream skips those: the router the
 connection joins gives its registry a check (`Router.cidTaken`) for IDs
 another connection holds or a foreign route's prefix covers, the same tests
 `Router.Sync` fails on (`TestLocalIDStreamSkipsTakenCID`,
-`TestRouterCIDTaken`). Before, the endpoint removed and closed the issuing
-connection. An application generator's CIDs aren't checked: its contract is
-to return unique IDs. Two-byte IDs remain too few to be unlinkable however
-they're made. The lifetime budget, which bounds multipath path IDs, leaves
-out the remembered IDs the stream may skip
-(`TestStreamLifetimeLeavesOutRemembered`).
+`TestRouterCIDTaken`). One-byte IDs, photon's own random ones without a
+stream, skip them too (`TestOneByteCIDsSkipTaken`). Before, the endpoint
+removed and closed the issuing connection. An application generator's CIDs
+aren't checked: its contract is to return unique IDs. The lifetime budget,
+which bounds multipath path IDs, leaves out the remembered IDs the stream
+may skip (`TestStreamLifetimeLeavesOutRemembered`), but not those other
+connections hold, so a two-byte connection on a busy endpoint may advertise
+a path ID it then can't give every CID; skipping many held IDs there also
+costs time on the owner goroutine. Two-byte IDs remain too few to be
+unlinkable however they're made.
 
 - **Outside the stream:** the handshake's CID and a preferred address's are
   random. These few are remembered, and the stream skips an ID equal to one.
