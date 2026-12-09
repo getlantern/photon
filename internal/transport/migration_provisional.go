@@ -13,17 +13,18 @@ import (
 // fails the endpoint MUST go back to the last validated address (§9.3.2).
 // commitPeerRebinding completes the move once the address is validated.
 //
-// Photon does this for a peer that rebinds its port on the CID it already
-// used: a NAT rebinding. A move on a fresh CID still waits for validation,
-// because sending there first would give the new CID a past on the old
-// address if the move were reverted (§9.5). So does a move to another IP:
-// its commit resets recovery (§9.4), which would count the data sent there
-// provisionally as lost, and its path's size is unknown.
+// Photon does this for a peer that moves on the CID it already used, to a
+// new port (a NAT rebinding) or a new IP. A switch to another IP resets
+// recovery and the path's MTU there and then (§9.4): the new address starts
+// from initial values, and the commit keeps what was learned there. A move
+// on a fresh CID still waits for validation, because sending there first
+// would give the new CID a past on the old address if the move were
+// reverted (§9.5).
 
 // provisionable reports whether c is the nominated candidate sending can
 // move to before validation.
 func (m *migrationSelection) provisionable(c *migrationCandidate) bool {
-	return c != nil && c == m.candidate && !c.preferred && !c.freshCID && c.tuple.remote.Addr() == m.validated.remote.Addr() && c.tuple.local == m.validated.local && c.validation.state == PathValidating && (!c.requiresNomination || m.candidateNominated)
+	return c != nil && c == m.candidate && !c.preferred && !c.freshCID && c.tuple.local == m.validated.local && c.validation.state == PathValidating && (!c.requiresNomination || m.candidateNominated)
 }
 
 // liftProvisional carries a provisional candidate's lifted amplification
@@ -68,6 +69,14 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	*app.budget = budget
 	app.network = &tuple
 	m.provisional = want
+	if from.remote.Addr() != tuple.remote.Addr() {
+		// A new IP is a new network path (RFC 9000 §9.4): its congestion
+		// state, RTT and MTU start over, whichever way sending moves. The
+		// commit keeps what the path learned here, all of it from tuple.
+		c.noteReinjectSurvivor(app.resetMigrationRecovery())
+		app.resetMTU()
+		c.multipath.seedMTU(app)
+	}
 	if want != nil && from == m.validated {
 		// Sending leaves the validated tuple before any commit: challenge it
 		// now (RFC 9000 §9.3.3), or a nomination that never completes

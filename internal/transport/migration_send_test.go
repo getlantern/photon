@@ -73,16 +73,19 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if err != nil || ping == nil {
 						t.Fatal(err)
 					}
+					// History of the old network path, for a switch to another IP
+					// to discard.
+					app.sent.RTT.Update(40*time.Millisecond, 0, 0, true)
 					if err := server.handleBoundMultipathPacket(ping, sa, rebound, now); err != nil {
 						t.Fatal(err)
 					}
 					candidate := app.migration.candidate
-					// A port rebinding on the established CID moves sending to the
-					// new address at once, within its own amplification budget;
-					// a move on a fresh CID or to another IP waits for
+					// A move on the established CID, to a new port or IP, moves
+					// sending to the new address at once, within its own
+					// amplification budget; a move on a fresh CID waits for
 					// validation (RFC 9000 §9.3).
 					provisional := app.migration.provisional == candidate
-					if provisional != (!fresh && !ipChanged) || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
+					if provisional != !fresh || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
 						t.Fatal("sending address before validation", provisional, app.network.remote)
 					}
 					// Sending provisionally left the validated address, whose
@@ -91,6 +94,11 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					previous := app.migration.previous
 					if (previous != nil) != provisional || (provisional && previous.tuple.remote != ca) {
 						t.Fatal("previous-path check", previous != nil, provisional)
+					}
+					// Sending to another IP is a new network path: its recovery
+					// and MTU start over at the switch (RFC 9000 §9.4).
+					if provisional && ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
+						t.Fatal("IP-change switch kept old network recovery")
 					}
 					app.migration.previous = nil
 					pn, seals, oldCredit := app.space.nextPN, server.sealed[applicationSpace], app.budget.credit
@@ -183,11 +191,15 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if fresh && server.multipath.paths[1].peer.current != candidate.peerSequence {
 						t.Fatal("validated migration did not commit fresh CID")
 					}
-					if ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
+					// A commit after waiting resets recovery for another IP; after
+					// a provisional switch it keeps what the switch's reset
+					// learned, all of it from the new address (the sample above).
+					resetAtCommit := ipChanged && !provisional
+					if resetAtCommit && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
 						t.Fatal("IP change retained old network recovery")
 					}
-					if !ipChanged && !app.sent.RTT.Sampled {
-						t.Fatal("port-only rebinding discarded RTT")
+					if !resetAtCommit && !app.sent.RTT.Sampled {
+						t.Fatal("commit discarded RTT learned on the new address")
 					}
 					if app.space != oldSpace || app.sent != oldSent || app.congestion != oldCongestion {
 						t.Fatal("port rebinding replaced packet/recovery history")

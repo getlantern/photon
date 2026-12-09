@@ -307,6 +307,45 @@ func (f *provisionalFixture) answeredOn(remote netip.AddrPort, token [8]byte) bo
 	return found
 }
 
+// A peer that moves to another IP on its established CID gets packets there
+// at once (RFC 9000 §9.3), within the new address's amplification budget,
+// and the switch starts that network path's recovery afresh (§9.4). Going
+// back, when the peer returns, crosses an IP again and starts over too.
+func TestIPChangeSendsBeforeValidation(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.server.config.allowIPMigration = true
+	moved := netip.MustParseAddrPort("192.0.2.9:444")
+	f.send(f.old, wire.PingFrame{})
+	f.a.sent.RTT.Update(40*time.Millisecond, 0, 0, true) // the old path's
+	f.send(moved, wire.PingFrame{})
+	candidate := f.a.migration.candidate
+	if candidate == nil || f.a.migration.provisional != candidate || f.a.network.remote != moved || f.a.budget.Validated() {
+		t.Fatal("no provisional send to the new IP")
+	}
+	if f.a.sent.RTT.Sampled {
+		t.Fatal("the new IP inherited the old path's RTT")
+	}
+	if p := f.a.migration.previous; p == nil || p.tuple.remote != f.old {
+		t.Fatal("the old path isn't challenged (§9.3.3)")
+	}
+	if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+		t.Fatal("nothing sent to the new IP", err)
+	}
+	f.a.sent.RTT.Update(10*time.Millisecond, 0, 0, true) // the new path's
+	// A newer packet from the old address un-nominates the candidate:
+	// sending goes back, to another IP again.
+	f.send(f.old, wire.PingFrame{})
+	if f.a.migration.provisional != nil || f.a.network.remote != f.old {
+		t.Fatal("sending didn't go back to the old address")
+	}
+	if f.a.sent.RTT.Sampled {
+		t.Fatal("the old address kept the new IP's RTT")
+	}
+}
+
 // While the path sends to a rebinding peer's new port provisionally, each
 // tuple keeps its own state: budgets, validation evidence, the responses
 // owed on it, and CID records.
