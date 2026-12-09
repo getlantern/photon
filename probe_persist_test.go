@@ -209,3 +209,55 @@ func TestPublicProbeReturnsConnectionError(t *testing.T) {
 		t.Fatal("probe after the peer closed", err)
 	}
 }
+
+// Probe returns context.Cause(ctx), including for a context canceled
+// before it starts and while another Probe holds the handle.
+func TestPublicProbeReturnsContextCause(t *testing.T) {
+	ct, st := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", st, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, listener.Addr(), ct, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	if _, err := listener.Accept(ctx); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &downConn{PacketConn: socket}
+	conn.down.Store(true)
+	alternative := &Transport{Conn: conn}
+	defer func() { alternative.Close(); socket.Close() }()
+	path, err := client.AddPath(alternative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("network changed again")
+	canceled, stop := context.WithCancelCause(ctx)
+	stop(cause)
+	if err := path.Probe(canceled); !errors.Is(err, cause) {
+		t.Fatal("already canceled", err)
+	}
+	// One Probe holds the handle; another waits for it and is canceled.
+	holding, release := context.WithCancel(ctx)
+	defer release()
+	go path.Probe(holding)
+	time.Sleep(100 * time.Millisecond)
+	waiting, stopWaiting := context.WithCancelCause(ctx)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		stopWaiting(cause)
+	}()
+	if err := path.Probe(waiting); !errors.Is(err, cause) {
+		t.Fatal("canceled while waiting for the handle", err)
+	}
+}

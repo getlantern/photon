@@ -152,12 +152,12 @@ func (p *MigrationPath) active() bool {
 }
 
 func (p *MigrationPath) Probe(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return context.Cause(ctx)
 	case <-p.owner.Done():
 		return ErrPathClosed
 	case <-p.gate:
@@ -218,8 +218,8 @@ func (p *MigrationPath) probeOnce(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		zero := p.conn.multipath.path(0)
-		if zero == nil || zero.application == nil {
-			return true, ErrPathClosed
+		if zero == nil || zero.application == nil || p.conn.multipath.abandonment(0) != nil {
+			return true, ErrPathClosed // the path the handle would migrate is gone
 		}
 		// A canceled attempt can retain its slot until reliable CID retirement
 		// fits in the send queue. Let normal output finish that cleanup first.
