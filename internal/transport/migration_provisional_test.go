@@ -740,18 +740,19 @@ func TestFreshCIDTupleStaysUnlinked(t *testing.T) {
 			if raw == nil {
 				break
 			}
+			// Before decoding: the client can't decode a packet on the
+			// current CID, which isn't one of its own here, so a forbidden
+			// one would otherwise slip past as undecodable.
+			if tuple.remote == f.newer && carries(raw, currentCID) {
+				t.Fatal("datagram to the new tuple carried the current CID")
+			}
 			decoded, err := f.client.decodeMultipathPacket(raw, f.now)
 			if err != nil || decoded == nil {
 				continue
 			}
 			for _, fr := range decoded.frames {
-				if r, ok := fr.(wire.PathResponseFrame); ok && r.Data == token {
-					if tuple.remote != f.newer {
-						t.Fatal("challenge answered away from its arrival tuple", tuple.remote)
-					}
-					if carries(raw, currentCID) {
-						t.Fatal("answer to the new tuple carried the current CID")
-					}
+				if r, ok := fr.(wire.PathResponseFrame); ok && r.Data == token && tuple.remote != f.newer {
+					t.Fatal("challenge answered away from its arrival tuple", tuple.remote)
 				}
 			}
 		}
@@ -770,8 +771,24 @@ func TestFreshCIDTupleStaysUnlinked(t *testing.T) {
 		// retire_prior_to at it, retiring the established CID: the path still
 		// sends on the reservation, and the RETIRE it owes doesn't fail the
 		// connection for want of a current CID.
-		f := newProvisionalFixture(t)
-		candidate, _ := f.freshProvisional()
+		// retire_prior_to at the reservation retires the established CID only
+		// if it is the lower sequence; map order picks which, so build
+		// fixtures until it is.
+		var (
+			f         *provisionalFixture
+			candidate *migrationCandidate
+			home      uint64
+		)
+		for range 50 {
+			f = newProvisionalFixture(t)
+			candidate, home = f.freshProvisional()
+			if home < candidate.peerSequence {
+				break
+			}
+		}
+		if home >= candidate.peerSequence {
+			t.Fatal("setup: no fixture with the established CID below the reservation")
+		}
 		f.sendProvisional()
 		peers := f.server.multipath.paths[1].peer
 		seq := candidate.peerSequence

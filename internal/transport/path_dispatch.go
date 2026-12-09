@@ -34,8 +34,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	}
 	// A NEW_CONNECTION_ID that revokes a provisional reservation settles
 	// sending once the packet's frames are dispatched, so its later frames
-	// keep their arrival tuple; and before any error return, so a close
-	// finds the CID sending settles on.
+	// keep their arrival tuple, and on any error return too. A close a frame
+	// attempts before then (a last path's PATH_ABANDON, say) can fail for
+	// want of a CID; closeReceiveFailure retries it after this settlement.
 	revoked := false
 	defer func() {
 		if revoked {
