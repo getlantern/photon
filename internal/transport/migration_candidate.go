@@ -22,22 +22,26 @@ type migrationCandidate struct {
 	preferred          bool  // Authenticated preferred-address destination authorization.
 	sparePreferredID   bool  // Leave the preferred_address CID for a migration still to come.
 	respondOnly        bool  // Answer PATH_CHALLENGEs on the tuple; never probe or commit it.
-	committed          bool
-	freshCID           bool
-	peerSequence       uint64
-	hasPeerSequence    bool
-	reuseSequence      uint64 // The established peer CID a reused DCID authorized on the tuple.
-	hasReuseSequence   bool
-	pacingAt           time.Time
-	respondedAt        time.Time // When a PATH_RESPONSE last went out on the tuple,
-	respondedPN        uint64    // the packet carrying it,
-	responseLanded     bool      // and whether the peer acknowledged that packet.
-	tuple              pathTuple
-	budget             Amplification
-	validation         pathValidation
-	pending            wire.PathChallengeFrame
-	responsePending    *wire.PathResponseFrame
-	responseTail       pathResponseQueue
+	// persistent keeps validating past the deadline, backing off, while a
+	// Path.Probe waits on the candidate (migration_path_api.go), as
+	// quic-go's Probe retries until its context ends.
+	persistent       bool
+	committed        bool
+	freshCID         bool
+	peerSequence     uint64
+	hasPeerSequence  bool
+	reuseSequence    uint64 // The established peer CID a reused DCID authorized on the tuple.
+	hasReuseSequence bool
+	pacingAt         time.Time
+	respondedAt      time.Time // When a PATH_RESPONSE last went out on the tuple,
+	respondedPN      uint64    // the packet carrying it,
+	responseLanded   bool      // and whether the peer acknowledged that packet.
+	tuple            pathTuple
+	budget           Amplification
+	validation       pathValidation
+	pending          wire.PathChallengeFrame
+	responsePending  *wire.PathResponseFrame
+	responseTail     pathResponseQueue
 }
 
 // repoint moves a staged candidate to a new peer address on the same local
@@ -78,9 +82,22 @@ func newUncreditedMigrationCandidate(tuple pathTuple, now time.Time, pto time.Du
 	return &migrationCandidate{tuple: canonical, validation: pathValidation{state: PathValidating, interval: pto, expires: now.Add(3 * pto)}}, nil
 }
 
+// maxPersistentProbeInterval caps a persistent candidate's backoff: a
+// network that comes back is noticed within half a minute.
+const maxPersistentProbeInterval = 30 * time.Second
+
 // expire applies an absolute deadline, including when amplification credit
-// prevents the first probe. New input/retries must not extend that deadline.
+// prevents the first probe. New input/retries must not extend that deadline,
+// except for a persistent candidate, which at its deadline starts another
+// round of up to three challenges at twice the interval, keeping its CID.
+// Earlier challenges are dropped: a round holds three.
 func (c *migrationCandidate) expire(now time.Time) bool {
+	if c.persistent && c.validation.state == PathValidating && !now.Before(c.validation.expires) && c.validation.interval > 0 {
+		interval := min(2*c.validation.interval, maxPersistentProbeInterval)
+		c.validation = pathValidation{state: PathValidating, interval: interval, expires: now.Add(3 * interval)}
+		c.pending = wire.PathChallengeFrame{}
+		return false
+	}
 	if c.validation.state == PathValidating && !now.Before(c.validation.expires) {
 		c.validation.state = PathValidationFailed
 		c.validation.probes = nil

@@ -118,7 +118,12 @@ normal Close (previously context.Canceled; Context().Err() is unchanged).
 
 Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
 have matching declarations. Handles bind a separate Transport, validate without
-switching ordinary traffic, and commit on explicit Switch. Cancellation, closure,
+switching ordinary traffic, and commit on explicit Switch. Probe retries, as
+upstream's does, until it succeeds or its context ends: a candidate's rounds of
+three challenges back off from the PTO to at most 30 seconds on one peer CID,
+and a candidate whose CID the peer revokes is replaced
+(`TestPublicProbeRetriesUntilContext`). It returns nil, the context's error or
+ErrPathClosed. Cancellation, closure,
 repeated own-peer switching and bounded upstream sequences have race coverage.
 Cross-family migrations running alone (staged candidates coexist with one
 same-family Migrate or preferred-address migration, up to four per path),

@@ -163,7 +163,35 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 	case <-p.gate:
 	}
 	defer func() { p.gate <- struct{}{} }()
+	// A candidate retries until validated, backing off (persistent); one
+	// that fails anyway, its CID revoked, is replaced, and probing goes on
+	// until ctx ends, as quic-go's Probe does.
+	var err error
+	proved := false
+	for {
+		proved, err = p.probeOnce(ctx)
+		if !errors.Is(err, errProbeRestart) {
+			break
+		}
+	}
+	if err == nil && proved {
+		return nil
+	}
+	return p.finishProbe(err)
+}
+
+// errProbeRestart asks Probe for a fresh candidate: the last one failed.
+var errProbeRestart = errors.New("quic: migration probe restarts")
+
+// probeOnce prepares a candidate if the handle has none, or replaces a
+// failed one, then waits for its validation.
+func (p *MigrationPath) probeOnce(ctx context.Context) (bool, error) {
 	err := p.owner.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
+		if p.candidateLost() {
+			if err := p.releaseCandidate(); err != nil {
+				return true, err
+			}
+		}
 		if err := p.available(e); err != nil {
 			return true, err
 		}
@@ -173,12 +201,6 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 					return true, nil
 				}
 				return true, ErrPathClosed
-			}
-			if p.candidate.validation.state == PathValidated {
-				return true, nil
-			}
-			if p.candidate.validation.state == PathValidationFailed {
-				return true, errMigrationState
 			}
 			return true, nil
 		}
@@ -198,6 +220,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			return false, nil
 		}
 		if err == nil {
+			p.candidate.persistent = true
 			tuple := p.candidate.tuple
 			p.addresses.Store(&tuple)
 		}
@@ -209,6 +232,9 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 	proved := false
 	if err == nil {
 		err = p.owner.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
+			if p.candidateLost() {
+				return true, errProbeRestart
+			}
 			if err := p.available(e); err != nil {
 				return true, err
 			}
@@ -224,17 +250,19 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 				return true, ErrPathClosed
 			}
 			if candidate.validation.state == PathValidationFailed {
-				return true, errMigrationState
+				return true, errProbeRestart
 			}
 			proved = candidate.validation.state == PathValidated
 			return proved, nil
 		})
 	}
-	if err == nil && proved {
-		return nil
-	}
-	// Resolve cancellation versus successful proof on the owner. A validated path
-	// survives caller cancellation; otherwise release the candidate for later use.
+	return proved, err
+}
+
+// finishProbe resolves cancellation versus successful proof on the owner. A
+// validated path survives caller cancellation; otherwise the candidate is
+// released for later use.
+func (p *MigrationPath) finishProbe(err error) error {
 	validated := false
 	cleanupErr := p.owner.Do(context.Background(), func(e *ServerEndpoint) error {
 		candidate := p.candidate
@@ -245,18 +273,7 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 			validated = true
 			return nil
 		}
-		if candidate != nil && !candidate.committed && p.conn.check() == nil && p.conn.multipath != nil {
-			state := p.conn.multipath.path(0)
-			if state != nil && state.application != nil && state.application.ownsLocalMigration(candidate) {
-				candidate.validation.state = PathValidationFailed
-				candidate.responsePending = nil
-				if cancelErr := p.conn.cancelLocalMigration(0, candidate); cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
-					return cancelErr
-				}
-			}
-		}
-		p.candidate = nil
-		return nil
+		return p.releaseCandidate()
 	})
 	if validated {
 		return nil
@@ -265,6 +282,42 @@ func (p *MigrationPath) Probe(ctx context.Context) error {
 		return migrationPathError(err)
 	}
 	return migrationPathError(cleanupErr)
+}
+
+// candidateLost reports whether the handle's uncommitted candidate can no
+// longer validate: it failed, the connection dropped it, or the peer revoked
+// its CID. Probe replaces such a candidate rather than give up. Owner only.
+func (p *MigrationPath) candidateLost() bool {
+	candidate := p.candidate
+	if candidate == nil || candidate.committed || p.conn.check() != nil || p.conn.multipath == nil {
+		return false
+	}
+	if candidate.failure != nil || candidate.validation.state == PathValidationFailed {
+		return true
+	}
+	state := p.conn.multipath.path(0)
+	if state == nil || state.application == nil || p.conn.multipath.abandonment(0) != nil {
+		return false // available reports the path's own failure
+	}
+	return !state.application.ownsLocalMigration(candidate) || state.peer.migrationRevoked(candidate)
+}
+
+// releaseCandidate cancels the handle's uncommitted candidate, if the
+// connection still owns it, and forgets it. Owner only.
+func (p *MigrationPath) releaseCandidate() error {
+	candidate := p.candidate
+	if candidate != nil && !candidate.committed && p.conn.check() == nil && p.conn.multipath != nil {
+		state := p.conn.multipath.path(0)
+		if state != nil && state.application != nil && state.application.ownsLocalMigration(candidate) {
+			candidate.validation.state = PathValidationFailed
+			candidate.responsePending = nil
+			if err := p.conn.cancelLocalMigration(0, candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+				return err
+			}
+		}
+	}
+	p.candidate = nil
+	return nil
 }
 
 func (p *MigrationPath) Switch() error {
