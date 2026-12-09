@@ -73,16 +73,19 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if err != nil || ping == nil {
 						t.Fatal(err)
 					}
+					// History of the old network path, for a switch to another IP
+					// to discard.
+					app.sent.RTT.Update(40*time.Millisecond, 0, 0, true)
 					if err := server.handleBoundMultipathPacket(ping, sa, rebound, now); err != nil {
 						t.Fatal(err)
 					}
 					candidate := app.migration.candidate
-					// A port rebinding on the established CID moves sending to the
-					// new address at once, within its own amplification budget;
-					// a move on a fresh CID or to another IP waits for
+					// A move on the established CID, to a new port or IP, moves
+					// sending to the new address at once, within its own
+					// amplification budget; a move on a fresh CID waits for
 					// validation (RFC 9000 §9.3).
 					provisional := app.migration.provisional == candidate
-					if provisional != (!fresh && !ipChanged) || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
+					if provisional != !fresh || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
 						t.Fatal("sending address before validation", provisional, app.network.remote)
 					}
 					// Sending provisionally left the validated address, whose
@@ -91,6 +94,11 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					previous := app.migration.previous
 					if (previous != nil) != provisional || (provisional && previous.tuple.remote != ca) {
 						t.Fatal("previous-path check", previous != nil, provisional)
+					}
+					// Sending to another IP is a new network path: its recovery
+					// and MTU start over at the switch (RFC 9000 §9.4).
+					if provisional && ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
+						t.Fatal("IP-change switch kept old network recovery")
 					}
 					app.migration.previous = nil
 					pn, seals, oldCredit := app.space.nextPN, server.sealed[applicationSpace], app.budget.credit
@@ -113,6 +121,17 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						app.budget.credit = oldCredit
 					}
 					app.sent.RTT.Update(25*time.Millisecond, 0, 0, true)
+					// What the MTU search has found since the switch, if any.
+					search, err := newMTUSearch(1452)
+					if err != nil {
+						t.Fatal(err)
+					}
+					search.confirmed, search.fixed = 1300, true
+					app.mtu = &search
+					// A black-hole confirmation probe in flight, which the
+					// commit's recovery reset discards.
+					app.mtuBlackhole.confirming, app.mtuBlackhole.probing, app.mtuBlackhole.probe = true, true, pn
+					app.mtuBlackhole.floor = 0
 					var short, expanded bool
 					extraPackets := uint64(0)
 					if fresh {
@@ -183,10 +202,22 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 					if fresh && server.multipath.paths[1].peer.current != candidate.peerSequence {
 						t.Fatal("validated migration did not commit fresh CID")
 					}
-					if ipChanged && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
+					// Confirming another IP resets recovery (§9.4), even after a
+					// provisional switch reset it: the path may have answered
+					// challenges from the old address meanwhile.
+					resetAtCommit := ipChanged
+					if resetAtCommit && (app.sent.RTT.Sampled || app.sent.BytesInFlight != 0 || app.congestion.Window() != recovery.InitialWindow(1200)) {
 						t.Fatal("IP change retained old network recovery")
 					}
-					if !ipChanged && !app.sent.RTT.Sampled {
+					// After a provisional switch to another IP the search ran on
+					// the new address alone, and the commit keeps it.
+					if keep := provisional && ipChanged; (app.mtu.confirmed == 1300) != keep {
+						t.Fatal("commit MTU", app.mtu.confirmed, keep)
+					}
+					if app.mtuBlackhole.probing || app.mtuBlackhole.confirming {
+						t.Fatal("black-hole probe outlived the recovery reset")
+					}
+					if !resetAtCommit && !app.sent.RTT.Sampled {
 						t.Fatal("port-only rebinding discarded RTT")
 					}
 					if app.space != oldSpace || app.sent != oldSent || app.congestion != oldCongestion {

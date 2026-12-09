@@ -146,7 +146,13 @@ func (c *Conn) saveSnapshot(states CongestionStates, r recovery.Resumer) bool {
 	// path sends to provisionally.
 	if p := c.multipath; p != nil {
 		if zero := p.path(0); zero != nil && zero.application != nil && zero.application.migration != nil && zero.application.migration.provisional != nil {
-			remote = zero.application.migration.validated.remote
+			m := zero.application.migration
+			// Sending to another IP reset the controller there: what it
+			// holds isn't the validated address's (migration_provisional.go).
+			if m.provisional.tuple.remote.Addr() != m.validated.remote.Addr() {
+				return false
+			}
+			remote = m.validated.remote
 		}
 	}
 	if !remote.IsValid() {

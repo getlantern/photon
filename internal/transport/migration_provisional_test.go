@@ -307,6 +307,101 @@ func (f *provisionalFixture) answeredOn(remote netip.AddrPort, token [8]byte) bo
 	return found
 }
 
+// A peer that moves to another IP on its established CID gets packets there
+// at once (RFC 9000 §9.3), within the new address's amplification budget,
+// and the switch starts that network path's recovery afresh (§9.4). Going
+// back, when the peer returns, crosses an IP again and starts over too.
+func TestIPChangeSendsBeforeValidation(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.server.config.allowIPMigration = true
+	moved := netip.MustParseAddrPort("192.0.2.9:444")
+	f.send(f.old, wire.PingFrame{})
+	f.a.sent.RTT.Update(40*time.Millisecond, 0, 0, true) // the old path's
+	search, err := newMTUSearch(1452)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search.confirmed = 1400 // the old path's
+	f.a.mtu = &search
+	f.send(moved, wire.PingFrame{})
+	candidate := f.a.migration.candidate
+	if candidate == nil || f.a.migration.provisional != candidate || f.a.network.remote != moved || f.a.budget.Validated() {
+		t.Fatal("no provisional send to the new IP")
+	}
+	if f.a.sent.RTT.Sampled || f.a.mtu.confirmed != minimumQUICMTU {
+		t.Fatal("the new IP inherited the old path's RTT or MTU")
+	}
+	if p := f.a.migration.previous; p == nil || p.tuple.remote != f.old {
+		t.Fatal("the old path isn't challenged (§9.3.3)")
+	}
+	if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+		t.Fatal("nothing sent to the new IP", err)
+	}
+	f.a.sent.RTT.Update(10*time.Millisecond, 0, 0, true) // the new path's
+	// A newer packet from the old address un-nominates the candidate:
+	// sending goes back, to another IP again.
+	f.send(f.old, wire.PingFrame{})
+	if f.a.migration.provisional != nil || f.a.network.remote != f.old {
+		t.Fatal("sending didn't go back to the old address")
+	}
+	if f.a.sent.RTT.Sampled {
+		t.Fatal("the old address kept the new IP's RTT")
+	}
+	// The peer, or copies of its packets, alternating between the two IPs
+	// can't reset the path at every flip: another switch to an IP waits
+	// for validation until the hold ends.
+	f.send(moved, wire.PingFrame{})
+	if f.a.migration.candidate == nil || f.a.migration.provisional != nil || f.a.network.remote != f.old {
+		t.Fatal("switched to another IP again within the hold")
+	}
+	f.now = f.a.migration.ipSwitchHold
+	f.send(moved, wire.PingFrame{})
+	if f.a.migration.provisional == nil || f.a.network.remote != moved {
+		t.Fatal("no switch once the hold ended")
+	}
+}
+
+// A black-hole fallback that starts revalidating the path while it sends to
+// another IP provisionally restarts when sending goes back: the switch's MTU
+// reset drops its challenge, which would otherwise leave validation pending
+// with nothing to send, and a path other than path zero blocked.
+func TestIPChangeRestartsFallbackValidation(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.server.config.allowIPMigration = true
+	f.send(f.old, wire.PingFrame{})
+	moved := netip.MustParseAddrPort("192.0.2.9:444")
+	f.send(moved, wire.PingFrame{})
+	if f.a.network.remote != moved {
+		t.Fatal("no switch")
+	}
+	f.a.mtuNeedsValidation = true
+	if err := f.server.validateMultipathPath(1); err != nil {
+		t.Fatal(err)
+	}
+	if f.a.validation.state != PathValidating || f.a.mtuChallenge == nil {
+		t.Fatal("no fallback revalidation")
+	}
+	f.send(f.old, wire.PingFrame{}) // sending goes back
+	if f.a.network.remote != f.old {
+		t.Fatal("no rollback")
+	}
+	if f.a.validation.state == PathValidating && f.a.mtuChallenge == nil {
+		t.Fatal("revalidation left pending with no challenge")
+	}
+	if !f.a.mtuNeedsValidation {
+		t.Fatal("fallback revalidation dropped")
+	}
+	if _, err := f.server.nextPacketOnPath(1, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if f.a.validation.state != PathValidating || f.a.mtuChallenge == nil {
+		t.Fatal("fallback revalidation not restarted")
+	}
+}
+
 // While the path sends to a rebinding peer's new port provisionally, each
 // tuple keeps its own state: budgets, validation evidence, the responses
 // owed on it, and CID records.
