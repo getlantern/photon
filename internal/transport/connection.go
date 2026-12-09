@@ -36,6 +36,9 @@ type Config struct {
 	// AdmissionCIDLength chooses generated server CIDs. Zero selects eight bytes
 	// with the default generator, or empty IDs with a custom generator.
 	AdmissionCIDLength int
+	// RotatePeerIDs changes the primary path's peer CID automatically, as
+	// quic-go does (peer_rotation.go). The public package always sets it.
+	RotatePeerIDs bool
 	// GenerateConnectionID supplies local IDs; output is copied and length-checked.
 	// It runs on the owner and must not block or reenter connection operations.
 	GenerateConnectionID func() ([]byte, error)
@@ -262,17 +265,22 @@ type deferredPacket struct {
 // Conn is the serialized transport engine. Except for explicit atomic snapshot
 // accessors, its methods and fields require the endpoint owner's goroutine.
 type Conn struct {
-	drain                                 DrainFunc         // owner only: moves staged application writes in (SetDrain)
-	drainParked                           bool              // owner only: staged writes wait on credit or queue room
-	drainWake                             time.Time         // owner only: when the drain must run again although parked (SetDrainWake)
-	ackScratch                            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
-	carefulResume                         carefulResumeState
-	forwardingBlocked                     bool // CID advertisements await foreign reservations.
-	lifetimeContext                       context.Context
-	cancelLifetimeContext                 context.CancelCauseFunc
-	statistics                            statisticsPublication
-	receivedTotals                        receiveAccounting
-	sentTotals                            sendAccounting
+	drain                 DrainFunc         // owner only: moves staged application writes in (SetDrain)
+	drainParked           bool              // owner only: staged writes wait on credit or queue room
+	drainWake             time.Time         // owner only: when the drain must run again although parked (SetDrainWake)
+	ackScratch            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
+	carefulResume         carefulResumeState
+	forwardingBlocked     bool // CID advertisements await foreign reservations.
+	lifetimeContext       context.Context
+	cancelLifetimeContext context.CancelCauseFunc
+	statistics            statisticsPublication
+	receivedTotals        receiveAccounting
+	sentTotals            sendAccounting
+	peerRotationAt        uint64 // sentTotals.packets at which the peer CID rotates next (peer_rotation.go)
+	// ownerPending is set from a network owner's creation to its activation,
+	// which hands path zero to the path engine and refuses once a peer CID
+	// has been retired: rotation waits.
+	ownerPending                          bool
 	loss                                  lossAccounting
 	basePacketLimit                       int
 	baseMTUFallbackAt                     time.Time
@@ -1416,6 +1424,7 @@ func (c *Conn) RTTStats() recovery.RTT { return c.recovery.RTT }
 // a write failure. Returned packets must never be edited or resealed.
 // Nil means no output, no write keys, or insufficient path credit.
 func (c *Conn) NextDatagram(now time.Time) ([]byte, error) {
+	c.maybeRotatePeerID()
 	b, err := c.nextBaseDatagram(now)
 	// A pending foreign write holds a packet in the host send path: the
 	// sender is limited by the socket then, not the application. A packet

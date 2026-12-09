@@ -33,6 +33,7 @@ func newNetworkOwner(c *Conn, local, remote netip.AddrPort) (*networkOwner, erro
 	}
 	c.handshakeRemote = tuple.remote
 	c.publishRemoteAddress(tuple.remote)
+	c.ownerPending = true // rotation waits for activation (peer_rotation.go)
 	return &networkOwner{conn: c, primary: tuple}, nil
 }
 
@@ -56,6 +57,7 @@ func (o *networkOwner) activate(now time.Time) error {
 		}
 	}
 	o.activationChecked = true
+	c.ownerPending = false
 	return nil
 }
 
