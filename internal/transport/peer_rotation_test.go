@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -92,5 +93,82 @@ func TestPeerIDRotationWaitsForMigration(t *testing.T) {
 	c.maybeRotatePeerID()
 	if c.peerIDs.current == before {
 		t.Fatal("didn't rotate once the migration ended")
+	}
+}
+
+// Until the first rotation, a rotation that can't happen yet is tried again
+// on the next packet, not 64 later: a peer such as quic-go may send its CIDs
+// only after confirmation. Once one is spare, the next check rotates.
+func TestPeerIDFirstRotationTriesEveryPacket(t *testing.T) {
+	client, server := testPair(t, 1)
+	drivePair(t, client, server, false, false)
+	server.config.RotatePeerIDs = true
+	if server.peerIDs.current != 0 {
+		t.Fatal("already rotated")
+	}
+	// Hide the spares, as when the peer's CIDs haven't arrived yet.
+	saved := server.peerIDs.active
+	server.peerIDs.active = map[uint64]peerID{0: saved[0]}
+	server.peerRotationAt = 0
+	server.maybeRotatePeerID()
+	if server.peerRotationAt != server.sentTotals.packets || server.peerIDs.current != 0 {
+		t.Fatal("first rotation deferred past the next packet", server.peerRotationAt, server.sentTotals.packets)
+	}
+	server.peerIDs.active = saved
+	server.maybeRotatePeerID()
+	if server.peerIDs.current == 0 {
+		t.Fatal("no rotation once a spare arrived")
+	}
+}
+
+// Each kind of migration on the primary path holds a due rotation back: a
+// peer's candidate, provisional sending, the previous-path probe, a
+// responder; so does a network owner not yet activated.
+func TestPeerIDRotationWaitsForPeerMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(c *Conn, m *migrationSelection)
+	}{
+		{"candidate", func(_ *Conn, m *migrationSelection) { m.candidate = &migrationCandidate{} }},
+		{"provisional", func(_ *Conn, m *migrationSelection) { m.provisional = &migrationCandidate{} }},
+		{"previous", func(_ *Conn, m *migrationSelection) { m.previous = &migrationCandidate{} }},
+		{"responder", func(_ *Conn, m *migrationSelection) { m.responders = []*migrationCandidate{{}} }},
+		{"owner-pending", func(c *Conn, _ *migrationSelection) { c.ownerPending = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := sendingPathPair(t, 1)
+			c.config.RotatePeerIDs = true
+			app := c.multipath.path(0).application
+			m, err := newMigrationSelection(pathTuple{netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("192.0.2.2:2")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.migration = m
+			tc.set(c, m)
+			if c.peerIDs.current != 0 || c.peerIDs.spare() < 1 {
+				t.Fatal("no first rotation to test")
+			}
+			c.peerRotationAt = c.sentTotals.packets
+			c.maybeRotatePeerID()
+			if c.peerIDs.current != 0 {
+				t.Fatal("rotated during", tc.name)
+			}
+		})
+	}
+}
+
+// A connection whose peer CIDs are zero-length can never rotate: it stops
+// checking.
+func TestPeerIDRotationGivesUpWithoutCIDs(t *testing.T) {
+	client, server := testPair(t, 1)
+	client.config.RotatePeerIDs = true
+	drivePair(t, client, server, false, false)
+	id := client.peerIDs.active[client.peerIDs.current]
+	id.cid = nil
+	client.peerIDs.active[client.peerIDs.current] = id
+	client.peerRotationAt = 0
+	client.maybeRotatePeerID()
+	if client.peerRotationAt != ^uint64(0) {
+		t.Fatal("kept checking without CIDs", client.peerRotationAt)
 	}
 }

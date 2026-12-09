@@ -5,12 +5,16 @@ import (
 	"math/rand/v2"
 )
 
-// Automatic peer CID rotation, as quic-go's connIDManager does: once just
-// after the handshake is confirmed, so the connection stops using the CID
-// its handshake exposed, then every 5,000 to 15,000 packets, while at least
-// two of the peer's CIDs remain spare, so a migration probe still has one.
-// Only the primary path's CIDs rotate; RFC 9000 §5.1.2 lets an endpoint
-// change to another available CID at any time.
+// Automatic peer CID rotation, as quic-go's connIDManager does: once as soon
+// as the handshake is confirmed and the peer has given a spare CID, so the
+// connection stops using the CID its handshake exposed, then every 5,000 to
+// 15,000 packets, when two of the peer's CIDs are spare, so a migration
+// probe still has one after. Only the primary path's CIDs rotate; RFC 9000
+// §5.1.2 lets an endpoint change to another available CID at any time.
+//
+// Rotation waits while a migration is under way on the primary path,
+// including while an AddPath handle holds a staged candidate: rotation
+// retires every sequence below the one it moves to, reserved ones too.
 const (
 	peerRotationPackets = 10000
 	// peerRotationRetry is how many packets pass before a rotation that
@@ -19,10 +23,23 @@ const (
 	peerRotationRetry = 64
 )
 
-// maybeRotatePeerID rotates the primary path's peer CID if one is due. Its
-// failures are retried later, never the connection's.
+// maybeRotatePeerID rotates the primary path's peer CID if one is due. The
+// due check is inlined into every packet build; the rest isn't.
 func (c *Conn) maybeRotatePeerID() {
-	if !c.config.RotatePeerIDs || !c.confirmed || c.peerIDs == nil || c.sentTotals.packets < c.peerRotationAt || c.Closing() || c.Draining() || c.closed {
+	if c.config.RotatePeerIDs && c.sentTotals.packets >= c.peerRotationAt {
+		c.rotatePeerIDIfReady()
+	}
+}
+
+// rotatePeerIDIfReady rotates, or schedules the next try. Its failures are
+// retried later, never the connection's.
+func (c *Conn) rotatePeerIDIfReady() {
+	if !c.confirmed || c.peerIDs == nil || c.Closing() || c.Draining() || c.closed {
+		return
+	}
+	current, ok := c.peerIDs.active[c.peerIDs.current]
+	if !ok || len(current.cid) == 0 || (c.multipath != nil && c.multipath.abandonment(0) != nil) {
+		c.peerRotationAt = ^uint64(0) // zero-length CIDs, or no primary path: never
 		return
 	}
 	first := c.peerIDs.current == 0
@@ -30,8 +47,16 @@ func (c *Conn) maybeRotatePeerID() {
 	if first {
 		need = 1
 	}
-	if c.peerIDs.spare() < need || c.migratingPrimary() {
-		c.peerRotationAt = c.sentTotals.packets + peerRotationRetry
+	if c.peerIDs.spare() < need || c.migratingPrimary() || c.ownerPending {
+		if first {
+			// Until the handshake's CID is gone, try on every packet: a
+			// peer such as quic-go may send its CIDs only after
+			// confirmation, and a short connection may never send 64
+			// more packets.
+			c.peerRotationAt = c.sentTotals.packets
+		} else {
+			c.peerRotationAt = c.sentTotals.packets + peerRotationRetry
+		}
 		return
 	}
 	if err := c.RotatePeerID(); err != nil {

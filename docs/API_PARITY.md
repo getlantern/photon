@@ -117,13 +117,18 @@ Close, and, as in the reference, the send Context's cancellation cause after a
 normal Close (previously context.Canceled; Context().Err() is unchanged).
 
 Connections rotate the primary path's peer connection ID automatically, as
-upstream's connIDManager does: once in the first send after the handshake is
-confirmed, so the connection stops using the CID its handshake exposed, then
-every 5,000 to 15,000 packets while at least two of the peer's CIDs stay spare
-for migration, and not while a migration is under way on that path
+upstream's connIDManager does: once as soon as the handshake is confirmed and
+the peer has given a spare CID (checked on every packet until then, since a
+peer such as quic-go sends its CIDs after confirmation), so the connection
+stops using the CID its handshake exposed; then every 5,000 to 15,000 packets
+when two of the peer's CIDs are spare, so a migration probe still has one
+after. Rotation waits while a migration is under way on that path, including
+while an open AddPath handle holds a staged candidate, since rotation retires
+the sequences below it, and until the network owner has activated
 (`peer_rotation.go`; `TestPeerIDRotatesAfterHandshake`,
-`TestPeerIDRotationKeepsASpare`, `TestPeerIDRotationWaitsForMigration`). Other
-multipath paths don't rotate.
+`TestPeerIDFirstRotationTriesEveryPacket`, `TestPeerIDRotationKeepsASpare`,
+`TestPeerIDRotationWaitsForMigration`, `TestPeerIDRotationWaitsForPeerMigration`).
+Other multipath paths don't rotate.
 
 Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
 have matching declarations. Handles bind a separate Transport, validate without
