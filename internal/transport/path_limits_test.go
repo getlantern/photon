@@ -466,10 +466,12 @@ func TestDeferredAdvertisementFlagged(t *testing.T) {
 func leaveLifetime(t *testing.T, l *localIDs, n int) {
 	t.Helper()
 	if s := l.ids.stream; s != nil {
+		// The budget also leaves out the remembered IDs the stream skips.
+		left := uint64(n + len(l.ids.issued))
 		if bits := 8 * s.length; bits < 63 {
-			s.next = uint64(1)<<bits - uint64(n)
+			s.next = uint64(1)<<bits - left
 		} else {
-			s.next = ^uint64(0) - uint64(n)
+			s.next = ^uint64(0) - left
 		}
 	} else {
 		for i := 0; l.remainingLifetime() > n; i++ {

@@ -94,6 +94,9 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 	}
 	peer = canonicalPeer(peer)
 	r.entries[c] = connectionRoute{peer: peer}
+	if c.localIDs != nil && c.localIDs.ids != nil {
+		c.localIDs.ids.taken = func(cid []byte) bool { return r.cidTaken(c, cid) }
+	}
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
 		r.limits.releaseRoute()
@@ -379,4 +382,19 @@ func (r *Router) routeIdentity(data []byte, tuple pathTuple, network bool) (*Con
 		}
 	}
 	return nil, false
+}
+
+// cidTaken reports whether issuing cid would make c's next Sync fail: another
+// connection holds it, or a foreign route's prefix covers it.
+func (r *Router) cidTaken(c *Conn, cid []byte) bool {
+	id := string(cid)
+	if owner := r.ids[id]; owner != nil && owner != c {
+		return true
+	}
+	for foreign := range r.foreignIDs {
+		if cidPrefixesOverlap(id, foreign) {
+			return true
+		}
+	}
+	return false
 }

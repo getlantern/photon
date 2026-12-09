@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/binary"
+	"net/netip"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -302,5 +303,65 @@ func TestCIDStreamRemaining(t *testing.T) {
 		if got := s.remaining(); got != want {
 			t.Fatal("remaining", length, got, want)
 		}
+	}
+}
+
+// A stream ID another connection on the endpoint holds is skipped: issuing
+// it would fail the router's sync and close this connection.
+func TestLocalIDStreamSkipsTakenCID(t *testing.T) {
+	stream, err := newCIDStream(8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	held := stream.permute(0)
+	l := newLocalIDs([]byte("initial0"))
+	l.ids.stream = stream
+	l.ids.taken = func(cid []byte) bool { return bytes.Equal(cid, held) }
+	frames, err := l.issue(2)
+	if err != nil || len(frames) != 1 || bytes.Equal(frames[0].ConnectionID, held) || !bytes.Equal(frames[0].ConnectionID, stream.permute(1)) {
+		t.Fatal("issued a CID another connection holds", frames, err)
+	}
+}
+
+// The router reports a CID another connection holds as taken, not one the
+// asking connection holds, and installs the check when a connection joins.
+func TestRouterCIDTaken(t *testing.T) {
+	c1, s1 := testPair(t, wire.Version1)
+	r, _ := NewRouter(8, 10)
+	if err := r.Add(s1, netip.MustParseAddrPort("192.0.2.1:1234")); err != nil {
+		t.Fatal(err)
+	}
+	drivePair(t, c1, s1, false, false)
+	if err := r.Sync(s1); err != nil {
+		t.Fatal(err)
+	}
+	if s1.localIDs.ids.taken == nil {
+		t.Fatal("no taken check installed")
+	}
+	var held []byte
+	for _, id := range s1.localIDs.active {
+		held = id.cid
+		break
+	}
+	other, _ := testPair(t, wire.Version1)
+	if !r.cidTaken(other, held) || r.cidTaken(s1, held) || r.cidTaken(other, []byte("unheld00")) {
+		t.Fatal("cidTaken", r.cidTaken(other, held), r.cidTaken(s1, held))
+	}
+}
+
+// The lifetime budget leaves out the remembered CIDs the stream may skip.
+func TestStreamLifetimeLeavesOutRemembered(t *testing.T) {
+	stream, err := newCIDStream(2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLocalIDs([]byte("ab"))
+	l.ids.stream = stream
+	l.ids.remember([]byte("cd"))
+	if got, want := l.remainingLifetime(), 1<<16-2; got != want {
+		t.Fatal("lifetime", got, want)
 	}
 }

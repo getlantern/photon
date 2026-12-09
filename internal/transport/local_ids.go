@@ -39,6 +39,11 @@ type localIDs struct {
 type cidRegistry struct {
 	issued map[string]struct{}
 	stream *cidStream
+	// taken, set by the router the connection registers with, reports a
+	// CID another connection on the endpoint holds: the stream skips it,
+	// where issuing it would fail the router's sync and close the
+	// connection. Owner only.
+	taken func([]byte) bool
 }
 
 // rememberedIDs bounds the CIDs a registry without a stream remembers.
@@ -54,7 +59,7 @@ func newCIDRegistry(initial []byte) *cidRegistry {
 
 // clone copies the registry for issuance that may yet be rolled back.
 func (r *cidRegistry) clone() *cidRegistry {
-	c := &cidRegistry{issued: maps.Clone(r.issued)}
+	c := &cidRegistry{issued: maps.Clone(r.issued), taken: r.taken}
 	if r.stream != nil {
 		stream := *r.stream
 		c.stream = &stream
@@ -68,6 +73,7 @@ func (r *cidRegistry) adopt(staged *cidRegistry) {
 	if staged.stream != nil {
 		*r.stream = *staged.stream
 	}
+	r.taken = staged.taken
 }
 
 func (r *cidRegistry) contains(cid []byte) bool {
@@ -80,8 +86,10 @@ func (r *cidRegistry) remember(cid []byte) { r.issued[string(cid)] = struct{}{} 
 
 // remainingLifetime is how many more CIDs the connection can ever issue.
 func (l *localIDs) remainingLifetime() int {
-	if l.ids.stream != nil {
-		return l.ids.stream.remaining()
+	if s := l.ids.stream; s != nil {
+		// The stream skips IDs equal to remembered ones, so those many of
+		// its values may never be issued.
+		return max(s.remaining()-len(l.ids.issued), 0)
 	}
 	maxIDs := rememberedIDs
 	if l.length == 1 {
@@ -139,7 +147,7 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 				if !ok {
 					return frames, nil // spent, or no ID accept takes
 				}
-				if !l.ids.contains(cid) {
+				if !l.ids.contains(cid) && (l.ids.taken == nil || !l.ids.taken(cid)) {
 					id.cid = cid
 					break
 				}

@@ -374,15 +374,16 @@ nothing for it.
 A connection can now issue every value of its CID length: 65,536 at two
 bytes, 2^32 at a `Transport`'s default four, effectively unbounded at eight.
 Over a long life, a short connection's IDs can therefore reach values other
-connections on the endpoint hold. When one does, `Router.Sync` returns
-`ErrRouteCollision` and the endpoint removes and closes the issuing
-connection (`endpoint.go`). That was always so for a colliding random ID;
-the longer lifetime only gives more chances. Each new ID collides with
-probability about the number of IDs the endpoint's other connections hold
-over the ID space: negligible at the default four bytes and up, but real
-for two-byte IDs on a busy endpoint, which are too few to be unlinkable
-however they're made in any case. Skipping IDs the router already holds,
-rather than closing, is left for later.
+connections on the endpoint hold. The stream skips those: the router the
+connection joins gives its registry a check (`Router.cidTaken`) for IDs
+another connection holds or a foreign route's prefix covers, the same tests
+`Router.Sync` fails on (`TestLocalIDStreamSkipsTakenCID`,
+`TestRouterCIDTaken`). Before, the endpoint removed and closed the issuing
+connection. An application generator's CIDs aren't checked: its contract is
+to return unique IDs. Two-byte IDs remain too few to be unlinkable however
+they're made. The lifetime budget, which bounds multipath path IDs, leaves
+out the remembered IDs the stream may skip
+(`TestStreamLifetimeLeavesOutRemembered`).
 
 - **Outside the stream:** the handshake's CID and a preferred address's are
   random. These few are remembered, and the stream skips an ID equal to one.
