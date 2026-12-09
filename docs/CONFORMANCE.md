@@ -362,8 +362,9 @@ mobile connection could no longer migrate.
 
 Now photon's own CIDs come from a stream that can't repeat one
 (`cid_stream.go`). Each is a keyed pseudorandom permutation of a counter:
-an eight-round Feistel network on the ID's bytes with AES as its round
-function, under a random key per connection. Distinct counter values give
+a ten-round Feistel network on the ID's bytes (as many rounds as NIST's
+FF1), with AES as its round function, under a random key per connection.
+Distinct counter values give
 distinct IDs, and the IDs look random to anyone without the key. Memory is
 constant, however many IDs the connection issues, and staging a path's
 advertisement copies a counter rather than the whole history. The key is

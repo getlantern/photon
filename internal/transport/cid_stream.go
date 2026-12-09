@@ -18,8 +18,10 @@ import (
 // random, so they stay unlinkable (Section 9.5). Memory is constant however
 // many IDs the connection issues.
 //
-// The permutation is an eight-round Feistel network on the ID's bytes, with
-// AES as its round function. It needs IDs of at least two bytes; a one-byte
+// The permutation is a ten-round Feistel network on the ID's bytes, with
+// AES as its round function: the round count of NIST's FF1 (SP 800-38G),
+// for margin on short IDs, where a Feistel network's generic bounds are
+// weakest. It needs IDs of at least two bytes; a one-byte
 // ID has only 256 values, and its connection keeps every one it issues.
 type cidStream struct {
 	// block is made on the first draw: a connection that never issues a
@@ -36,7 +38,7 @@ type cidStream struct {
 	accept func([]byte) bool
 }
 
-const cidStreamRounds = 8
+const cidStreamRounds = 10
 
 // cidStreamDraws bounds how many IDs one draw skips for accept: as many as
 // generateShardCID draws for a listener of the most shards, so a shard's ID
