@@ -29,10 +29,9 @@ import (
 // probe already under way, of an older tuple, is replaced: each migration
 // restarts the check.
 //
-// A migration on a CID the peer hadn't used on the established tuple isn't
-// probed. The attack forwards copies of genuine packets, which carry the
-// established CID. And such a probe would need a spare peer CID of its own,
-// which a peer issuing few needs for the probes of its next migration.
+// A move on a fresh CID is probed on the CID the path used on old, which the
+// probe holds back from retirement (startFreshPreviousProbe), taking no
+// spare.
 func (c *Conn) probePreviousPath(app *pathApplication, old pathTuple, sequence uint64, now time.Time) error {
 	probe, err := newUncreditedMigrationCandidate(old, now, c.migrationPTO(app))
 	if err != nil {
@@ -58,6 +57,43 @@ func (c *Conn) startPreviousProbe(id uint64, app *pathApplication, old pathTuple
 	}
 	// It fails only on an invalid time or PTO, which leaves no probe.
 	_ = c.probePreviousPath(app, old, sequence, now)
+}
+
+// startFreshPreviousProbe starts the check of old after a move on a fresh
+// CID, on sequence, the CID the path used there, whose retirement the commit
+// just staged: the probe holds that reservation instead, and the sweep
+// retires it once the probe is over.
+func (c *Conn) startFreshPreviousProbe(id uint64, app *pathApplication, old pathTuple, sequence uint64, now time.Time) {
+	peers := c.multipath.path(id).peer
+	held, ok := peers.active[sequence]
+	if !ok || len(held.cid) == 0 {
+		app.migration.previous = nil
+		return
+	}
+	if err := c.probePreviousPath(app, old, sequence, now); err != nil {
+		app.migration.previous = nil
+		return
+	}
+	held.reservation = app.migration.previous
+	peers.setActive(sequence, held)
+	peers.reserved = true
+}
+
+// yieldPrevious ends the previous-path probe if it holds a CID reservation, so
+// a migration short of CIDs can have the peer replace it: a migration under
+// way matters more than the check of the path the peer left. It reports
+// whether it ended one.
+func (m *migrationSelection) yieldPrevious(peers *peerIDs) bool {
+	if m == nil || m.previous == nil {
+		return false
+	}
+	for _, id := range peers.active {
+		if id.reservation == m.previous {
+			m.previous = nil
+			return true
+		}
+	}
+	return false
 }
 
 // previousDue reports whether the previous-path probe has a challenge to send

@@ -319,21 +319,27 @@ away without the check ever starting. For other moves it is the commit.
 - **No batching:** a GSO batch ends before a due probe. The check uses the
   time the next packet is built at, so it can't go stale.
 
-A move on a CID the peer hadn't used on the established tuple isn't probed.
-The attack forwards copies of genuine packets, which carry the established
-CID. And such a probe would need a spare peer CID of its own, which a peer
-issuing few needs for its next migration. The first attempt held one, which
-left the peer's later probes unanswered.
+A move on a CID the peer hadn't used on the established tuple is probed too,
+as §9.3.3 requires of any apparent migration. The probe goes to the old
+tuple on the CID the path used there, which §9.5 allows, since that address
+already saw it. The commit stages that CID's retirement; the probe takes
+over its reservation instead, so the retirement waits until the probe ends
+(`startFreshPreviousProbe`). It takes no spare CID. Holding the old one back
+delays the peer's replacement for at most the probe's lifetime, so a
+migration that finds no spare CID makes the probe yield it at once
+(`yieldPrevious`): a migration under way matters more than the check.
 
 Evidence:
-- `TestRebindingChallengesPreviousPath`: the check starting at a
+- `TestRebindingChallengesPreviousPath`: a fresh-CID move probed on the
+  old CID, which the probe holds back from retirement and the sweep retires
+  once it ends; yielding it to a migration short of CIDs; the check starting at a
   provisional switch, kept by the commit, and not restarted once answered;
   an answer while the path revalidates; probe size, CID and timer; off the
   window, flight and ledger; an ACK of it; an answer on the old tuple, on
   another path, and with a non-probing packet that moves the connection back;
   expiry; a retired CID, or one rotated by the committing packet; a write
-  error; not mistaking a later packet for it; a fresh-CID move, which ends an
-  earlier probe and starts none; replacement.
+  error; not mistaking a later packet for it; a later move replacing
+  the probe.
 - `TestDrainBarrierHoldsPreviousProbe`: held behind queued writes, sent once
   they settle.
 - `TestBatchEndsBeforePreviousProbe`: without the check, the batch fails the

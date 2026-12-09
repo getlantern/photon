@@ -141,6 +141,13 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 				// its ID is free at once.
 				candidate.peerSequence, ok = state.peer.reserveMigrationID(candidate)
 			}
+			if !ok && app.migration != nil && app.migration.yieldPrevious(state.peer) {
+				// The probe's CID goes to the sweep, and the peer replaces
+				// it once the RETIRE arrives: later passes reserve that.
+				if err := c.retireMigrationReservations(id, app.migration.candidate); err != nil && !errors.Is(err, ErrSendBuffer) {
+					return nil, pathTuple{}, err
+				}
+			}
 			if !ok {
 				return nil, pathTuple{}, nil
 			}

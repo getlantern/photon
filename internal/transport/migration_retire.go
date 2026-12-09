@@ -17,7 +17,7 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 	}
 	var sequences []uint64
 	for seq, peer := range state.peer.active {
-		if peer.reservation != nil && peer.reservation != keep && (state.application == nil || (!state.application.ownsLocalMigration(peer.reservation) && !state.application.ownsProbeResponder(peer.reservation))) {
+		if peer.reservation != nil && peer.reservation != keep && (state.application == nil || (!state.application.ownsLocalMigration(peer.reservation) && !state.application.ownsProbeResponder(peer.reservation) && !state.application.ownsPreviousProbe(peer.reservation))) {
 			sequences = append(sequences, seq)
 		}
 	}
@@ -72,4 +72,10 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 	}
 	c.queuedBytes += 32 * len(items)
 	return nil
+}
+
+// ownsPreviousProbe reports whether candidate is the path's previous-path
+// probe, which holds the CID a fresh-CID move left on the old tuple.
+func (a *pathApplication) ownsPreviousProbe(candidate *migrationCandidate) bool {
+	return a.migration != nil && a.migration.previous == candidate
 }

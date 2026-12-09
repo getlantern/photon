@@ -31,6 +31,8 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	if next.local.Addr().Is4() != next.remote.Addr().Is4() || (old.local != next.local && !preferred) || (ipChanged && !c.config.allowIPMigration && !preferred) {
 		return false, nil
 	}
+	// The CID the path used on old, which a fresh-CID move leaves there.
+	oldSequence := state.peer.current
 	if candidate.freshCID {
 		if !candidate.hasPeerSequence || !state.peer.commitMigrationID(candidate, candidate.peerSequence) {
 			app.migration.candidate = nil
@@ -46,18 +48,25 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	if _, err := app.migration.commit(candidate); err != nil {
 		return false, err
 	}
-	// RFC 9000 §9.3.3: challenge the tuple the peer left, on the CID it used
-	// there, which the candidate reused (migration_previous.go). The
-	// committing packet may already have rotated the path's current one.
-	// A fresh-CID move isn't probed, but it still restarts the check: an
-	// earlier probe, of an older tuple, would hold a CID this move retires.
-	if !candidate.freshCID && !preferred && candidate.hasReuseSequence {
+	// RFC 9000 §9.3.3: challenge the tuple the peer left, on the CID used
+	// there (migration_previous.go). The committing packet may already have
+	// rotated the path's current one, so a move on the established CID
+	// probes on the one the candidate reused.
+	switch {
+	case preferred:
+		app.migration.previous = nil
+	case candidate.freshCID:
+		// The move retires the old CID, sent only to old (§9.5): the probe
+		// takes over its reservation, so the retirement waits until the
+		// probe ends, or yields it to a migration short of CIDs.
+		c.startFreshPreviousProbe(id, app, old, oldSequence, now)
+	case candidate.hasReuseSequence:
 		// A provisional switch already started the check, when sending
 		// left old: it may even be answered, and sending moves no further.
 		if !provisional {
 			c.startPreviousProbe(id, app, old, candidate, now)
 		}
-	} else {
+	default:
 		app.migration.previous = nil
 	}
 	if ipChanged || old.local != next.local {

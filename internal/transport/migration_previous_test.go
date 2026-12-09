@@ -275,8 +275,9 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 	})
 	t.Run("fresh-cid", func(t *testing.T) {
-		// A move on a CID the peer hadn't used isn't probed, and ends the
-		// probe of an earlier move: each move restarts the check.
+		// A move on a CID the peer hadn't used is probed too (§9.3.3): on
+		// the CID the path used on the tuple it left, whose retirement the
+		// probe holds back. Each move restarts the check.
 		f := newProvisionalFixture(t)
 		if f.commitRebinding() == nil {
 			t.Fatal("no probe after the first move")
@@ -303,12 +304,97 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 		candidate.peerSequence, candidate.hasPeerSequence = seq, true
 		peers.sentMigrationID(candidate, seq)
+		oldSequence := peers.current
+		oldCID := peers.active[oldSequence].cid
+		earlier := f.a.migration.previous
 		committed, err := f.server.commitPeerRebinding(1, candidate, f.now)
 		if err != nil || !committed {
 			t.Fatal("fresh-CID move", committed, err)
 		}
-		if f.a.migration.previous != nil {
-			t.Fatal("the earlier move's probe outlived a fresh-CID move")
+		probe := f.a.migration.previous
+		if probe == nil || probe == earlier || probe.tuple.remote != f.newer || probe.reuseSequence != oldSequence {
+			t.Fatal("no probe of the tuple a fresh-CID move left, on its CID")
+		}
+		if id, ok := peers.active[oldSequence]; !ok || id.reservation != probe {
+			t.Fatal("the probe doesn't hold the old CID's reservation")
+		}
+		// The sweep leaves it while the probe runs...
+		if err := f.server.retireMigrationReservations(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := peers.active[oldSequence]; !ok {
+			t.Fatal("the probe's CID retired under it")
+		}
+		f.old = f.newer
+		f.previousProbe(oldCID)
+		// ...and retires it once the probe is answered.
+		f.a.migration.previous = nil
+		if err := f.server.retireMigrationReservations(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := peers.active[oldSequence]; ok {
+			t.Fatal("the old CID outlived its probe")
+		}
+	})
+	t.Run("fresh-cid-yields-to-candidate", func(t *testing.T) {
+		// Through the candidate's own probe: with every spare CID held by
+		// the previous-path probe, the candidate's reservation fails and the
+		// probe yields.
+		f := newProvisionalFixture(t)
+		f.commitRebinding()
+		peers := f.server.multipath.paths[1].peer
+		probe := &migrationCandidate{}
+		f.a.migration.previous = probe
+		for seq, id := range peers.active {
+			if seq != peers.current && id.reservation == nil {
+				id.reservation, id.used = probe, true
+				peers.setActive(seq, id)
+			}
+		}
+		peers.reserved = true
+		// A fresh-CID candidate, installed directly: a packet from a new
+		// port would switch sending provisionally and restart the check.
+		candidate, err := newMigrationCandidate(pathTuple{f.local, netip.MustParseAddrPort("192.0.2.1:446")}, 1200, f.now, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.freshCID = true
+		f.a.migration.candidate = candidate
+		for range 4 {
+			if _, _, err := f.server.nextMigrationProbe(1, f.now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if f.a.migration.previous == probe {
+			t.Fatal("the probe kept every CID from a migration short of one")
+		}
+	})
+	t.Run("fresh-cid-yields", func(t *testing.T) {
+		// A migration short of CIDs takes precedence: the probe yields the
+		// old CID to the sweep, so the peer can replace it.
+		f := newProvisionalFixture(t)
+		f.commitRebinding()
+		peers := f.server.multipath.paths[1].peer
+		probe := &migrationCandidate{}
+		f.a.migration.previous = probe
+		var held uint64
+		for seq, id := range peers.active {
+			if seq != peers.current {
+				id.reservation, id.used = probe, true // sent on the old path
+				peers.setActive(seq, id)
+				peers.reserved = true
+				held = seq
+				break
+			}
+		}
+		if !f.a.migration.yieldPrevious(peers) || f.a.migration.previous != nil {
+			t.Fatal("probe holding a CID didn't yield")
+		}
+		if err := f.server.retireMigrationReservations(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := peers.active[held]; ok {
+			t.Fatal("yielded CID not retired")
 		}
 	})
 	t.Run("migrate-back", func(t *testing.T) {

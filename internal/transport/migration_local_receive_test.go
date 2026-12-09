@@ -56,6 +56,11 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					// Once the move commits, the server challenges the
+					// address the client left (RFC 9000 §9.3.3).
+					if response != nil && tuple == (pathTuple{remote, old}) && server.multipath.path(0).application.migration.previous != nil {
+						continue
+					}
 					if response != nil {
 						if tuple != (pathTuple{remote, next}) {
 							t.Fatal("server response used established address")
