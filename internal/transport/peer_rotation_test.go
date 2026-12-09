@@ -72,27 +72,33 @@ func TestPeerIDRotationKeepsASpare(t *testing.T) {
 	}
 }
 
-// While a migration is under way on the primary path, a due rotation waits.
-func TestPeerIDRotationWaitsForMigration(t *testing.T) {
-	c, _ := sendingPathPair(t, 1)
+// A local migration's staged candidate doesn't hold rotation back: its
+// reserved CID survives the rotation, unretired.
+func TestPeerIDRotationKeepsLocalReservation(t *testing.T) {
+	params := wire.DefaultTransportParameters()
+	params.ActiveConnectionIDLimit = 8
+	c, server := testPair(t, 1, params)
+	drivePair(t, c, server, false, false)
+	drivePair(t, c, server, true, false)
 	c.config.RotatePeerIDs = true
-	app := c.multipath.path(0).application
-	app.localMigrations = append(app.localMigrations, &migrationCandidate{})
+	candidate := &migrationCandidate{}
+	seq, ok := c.peerIDs.reserveMigrationID(candidate)
+	if !ok {
+		t.Fatal("no CID to reserve")
+	}
+	reserved := c.peerIDs.active[seq].cid
+	// Another spare for the rotation itself, after the reserved one.
+	if c.peerIDs.spare() < 1 {
+		t.Fatal("no spare left after the reservation")
+	}
 	before := c.peerIDs.current
-	// The first rotation, off the handshake's CID, needs one spare.
-	if c.peerIDs.current != 0 || c.peerIDs.spare() < 1 {
-		t.Fatal("no first rotation to test", c.peerIDs.current, c.peerIDs.spare())
-	}
-	c.peerRotationAt = c.sentTotals.packets
-	c.maybeRotatePeerID()
-	if c.peerIDs.current != before {
-		t.Fatal("rotated during a migration")
-	}
-	app.localMigrations = nil
 	c.peerRotationAt = c.sentTotals.packets
 	c.maybeRotatePeerID()
 	if c.peerIDs.current == before {
-		t.Fatal("didn't rotate once the migration ended")
+		t.Fatal("a staged local candidate held rotation back")
+	}
+	if id, ok := c.peerIDs.active[seq]; !ok || id.reservation != candidate || string(id.cid) != string(reserved) {
+		t.Fatal("rotation retired the staged candidate's CID")
 	}
 }
 

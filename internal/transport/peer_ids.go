@@ -178,22 +178,54 @@ func (p *peerIDs) nextUnused() (uint64, bool) {
 	return next, found
 }
 
-// rotate switches to the next higher unused sequence and retires earlier IDs.
-// The monotonic floor prevents retransmissions from reactivating retired IDs.
+// rotate switches to the next higher unused sequence and retires the earlier
+// IDs no migration has reserved: an AddPath handle's or Conn.Migrate's staged
+// candidate keeps its CID through a rotation. The floor rises to the lowest
+// reserved sequence kept, or past them all, so retransmissions can't
+// reactivate a retired ID; one retired above the floor is tombstoned, as a
+// spent reservation is (retireReserved). The caller stages p and commits the
+// RETIRE_CONNECTION_ID frames with it.
 func (p *peerIDs) rotate() ([]uint64, error) {
 	next, found := p.nextUnused()
 	if !found {
 		return nil, errors.New("quic: no unused peer connection ID")
 	}
-	var retired []uint64
-	for seq := range p.active {
-		if seq < next {
-			retired = append(retired, seq)
-			p.deleteActive(seq)
+	floor := next
+	for seq, id := range p.active {
+		if seq < next && id.reservation != nil {
+			floor = min(floor, seq)
 		}
 	}
+	var retired []uint64
+	for seq, id := range p.active {
+		if seq < next && id.reservation == nil {
+			retired = append(retired, seq)
+		}
+	}
+	floor = max(p.retireBefore, floor)
+	tombstones := maps.Clone(p.retired)
+	for seq := range tombstones {
+		if seq < floor {
+			delete(tombstones, seq)
+		}
+	}
+	for _, seq := range retired {
+		if seq >= floor {
+			if tombstones == nil {
+				tombstones = make(map[uint64]struct{})
+			}
+			tombstones[seq] = struct{}{}
+		}
+	}
+	if len(tombstones) > maxPeerCIDHistory {
+		return nil, errPathCIDCapacity
+	}
+	for _, seq := range retired {
+		p.deleteActive(seq)
+	}
+	p.retired = tombstones
 	p.current = next
-	p.retireBefore = max(p.retireBefore, next)
+	p.retireBefore = floor
 	sort.Slice(retired, func(i, j int) bool { return retired[i] < retired[j] })
 	p.answer(retired)
 	return retired, nil

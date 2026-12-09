@@ -122,12 +122,13 @@ the peer has given a spare CID (checked on every packet until then, since a
 peer such as quic-go sends its CIDs after confirmation), so the connection
 stops using the CID its handshake exposed; then every 5,000 to 15,000 packets
 when two of the peer's CIDs are spare, so a migration probe still has one
-after. Rotation waits while a migration is under way on that path, including
-while an open AddPath handle holds a staged candidate, since rotation retires
-the sequences below it, and until the network owner has activated
-(`peer_rotation.go`; `TestPeerIDRotatesAfterHandshake`,
-`TestPeerIDFirstRotationTriesEveryPacket`, `TestPeerIDRotationKeepsASpare`,
-`TestPeerIDRotationWaitsForMigration`, `TestPeerIDRotationWaitsForPeerMigration`).
+after. Rotation keeps the CIDs migrations have reserved, so an open AddPath
+handle or a pending Conn.Migrate keeps its CID through it
+(`TestPeerIDRotationKeepsLocalReservation`). It waits while the peer is
+migrating on that path, whose candidates and probes rely on the current CID,
+and until the network owner has activated (`peer_rotation.go`;
+`TestPeerIDRotatesAfterHandshake`, `TestPeerIDFirstRotationTriesEveryPacket`,
+`TestPeerIDRotationKeepsASpare`, `TestPeerIDRotationWaitsForPeerMigration`).
 Other multipath paths don't rotate.
 
 Conn.AddPath, Path.Probe, Path.Switch, ErrPathClosed and ErrPathNotValidated now
