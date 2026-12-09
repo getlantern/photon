@@ -12,9 +12,10 @@ import (
 // probe still has one after. Only the primary path's CIDs rotate; RFC 9000
 // §5.1.2 lets an endpoint change to another available CID at any time.
 //
-// Rotation waits while a migration is under way on the primary path,
-// including while an AddPath handle holds a staged candidate: rotation
-// retires every sequence below the one it moves to, reserved ones too.
+// Rotation waits while the peer is migrating on the primary path, whose
+// candidates, responders and probes rely on the path's current CID. A local
+// migration (Conn.Migrate, an AddPath handle) doesn't hold it back: its
+// candidate's CID is reserved, and rotation keeps reserved CIDs (rotate).
 const (
 	peerRotationPackets = 10000
 	// peerRotationRetry is how many packets pass before a rotation that
@@ -81,8 +82,9 @@ func (p *peerIDs) spare() int {
 	return n
 }
 
-// migratingPrimary reports a migration under way on the primary path, whose
-// candidates and probes rely on the path's current CID: rotation waits.
+// migratingPrimary reports a peer's migration under way on the primary path,
+// whose candidates, responders and probes rely on the path's current CID:
+// rotation waits. Local candidates hold reserved CIDs, which rotation keeps.
 func (c *Conn) migratingPrimary() bool {
 	if c.multipath == nil {
 		return false
@@ -92,5 +94,5 @@ func (c *Conn) migratingPrimary() bool {
 		return false
 	}
 	app := state.application
-	return len(app.localMigrations) != 0 || (app.migration != nil && (app.migration.candidate != nil || app.migration.provisional != nil || app.migration.previous != nil || len(app.migration.responders) != 0))
+	return app.migration != nil && (app.migration.candidate != nil || app.migration.provisional != nil || app.migration.previous != nil || len(app.migration.responders) != 0)
 }
