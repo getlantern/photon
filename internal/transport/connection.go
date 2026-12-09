@@ -1282,6 +1282,7 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 			if err != nil {
 				return true, c.fail(err)
 			}
+			c.settleRevoked(now)
 			c.syncPeerCID()
 			if len(c.peerIDs.active[c.peerIDs.current].cid) == 0 {
 				return true, c.fail(noCIDLeftError(f.Type()))

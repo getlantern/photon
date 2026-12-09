@@ -292,7 +292,19 @@ probe, and every packet once sending goes back carry it. The reservation is
 made when the move is nominated, and marked sent at the switch, so when the
 candidate goes it is retired, never freed for another address. Path zero's
 connection CID, which the base engine's packets carry, follows the switch
-both ways. With no spare CID to reserve, the move waits for validation, as
+both ways.
+
+The switch also marks the new tuple as having seen a CID other than the
+validated tuple's, and a fresh-CID commit marks the old one likewise. The
+path remembers the latest four such tuples. Nothing created for one may
+carry the path's current CID, whichever that is by then: a later candidate a
+packet there makes (after the first expires, or after the peer retires its
+CID) is fresh, and keeps the CID the tuple has seen if it is still
+reserved; a responder answering there, including one going back hands the
+tuple's queued answers to, takes a CID of its own. With no spare CID, such
+an answer waits rather than link the tuples. When the peer retires the CID
+sending provisionally uses, sending takes another spare at once or goes
+back, so the path never holds its output on an empty CID. With no spare CID to reserve, the move waits for validation, as
 before, until the peer supplies one. The commit hands the established CID's
 retirement to the §9.3.3 probe the switch started, if it still runs. The
 probe marks the CID it sends to the old address sent too, so it is never
@@ -321,6 +333,11 @@ Evidence:
 - `TestFreshCIDProvisionalCommit`: the commit hands the old CID's retirement
   to a running probe, or leaves it to the sweep once answered.
 - `TestFreshCIDProvisionalPathZero`: the connection CID follows the switch.
+- `TestFreshCIDTupleStaysUnlinked`: nothing to the new tuple carries the old
+  tuple's CID after the candidate expires, after going back with an answer
+  owed there, or after the peer retires the reservation (with or without the
+  established CID); no answer to the old tuple after a commit carries the new
+  one.
 - `TestFreshCIDCandidateReplacementAndExpiry`: a released provisional
   reservation is retired; with no spare CID, a replacement waits.
 - `TestMigrationCandidateProbeExchange`: provisional for a port or IP change,

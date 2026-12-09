@@ -137,7 +137,11 @@ func (c *Conn) answerProbe(app *pathApplication, packet *pathPacket, tuple pathT
 		return err
 	}
 	if !r.freshCID && !r.hasReuseSequence {
-		r.reuseSequence, r.hasReuseSequence = c.multipath.path(packet.pathID).peer.current, true
+		if app.migration.separate(tuple) {
+			r.freshCID = true // it answers on a CID of its own (§9.5)
+		} else {
+			r.reuseSequence, r.hasReuseSequence = c.multipath.path(packet.pathID).peer.current, true
+		}
 	}
 	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
 		return err

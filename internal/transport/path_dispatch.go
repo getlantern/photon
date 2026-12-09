@@ -59,6 +59,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 					return c.fail(err)
 				}
 			}
+			c.settleRevoked(now)
 			if zero := c.multipath.path(0); zero != nil && c.multipath.abandonment(0) == nil {
 				c.syncPeerCID()
 			}

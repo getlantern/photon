@@ -478,6 +478,146 @@ func (f *provisionalFixture) freshProvisional() (*migrationCandidate, uint64) {
 	return candidate, home
 }
 
+// After a fresh-CID move's switch, nothing sent to its new tuple carries the
+// established CID, or any CID the old tuple may see (RFC 9000 §9.5): not a
+// candidate a later packet there makes, not a responder going back hands
+// that tuple's answers to, and not after the peer revokes the reservation.
+func TestFreshCIDTupleStaysUnlinked(t *testing.T) {
+	carries := func(raw, cid []byte) bool { return len(raw) > len(cid) && bytes.Equal(raw[1:1+len(cid)], cid) }
+	// drain sends whatever the path and its probes have, failing if any
+	// datagram to the new tuple carries cid.
+	drain := func(t *testing.T, f *provisionalFixture, cid []byte) {
+		t.Helper()
+		if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil {
+			t.Fatal(err)
+		} else if raw != nil && f.a.network.remote == f.newer && carries(raw, cid) {
+			t.Fatal("packet to the new tuple carried the old tuple's CID")
+		}
+		for range 8 {
+			raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw == nil {
+				break
+			}
+			if tuple.remote == f.newer && carries(raw, cid) {
+				t.Fatal("probe to the new tuple carried the old tuple's CID")
+			}
+		}
+	}
+	revoke := func(t *testing.T, f *provisionalFixture, retirePriorTo uint64) {
+		t.Helper()
+		// Above every sequence the path has seen, retired ones included:
+		// reusing one with another CID is a protocol violation.
+		var highest uint64
+		for binding := range f.server.multipath.peerHistory {
+			if binding.path == 1 {
+				highest = max(highest, binding.sequence)
+			}
+		}
+		seq := highest + 1
+		f.send(f.newer, wire.PingFrame{}, wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: retirePriorTo, ConnectionID: []byte{9, 9, 9, 9, 9, 9, 9, byte(seq)}, StatelessResetToken: [16]byte{1, 2, byte(seq)}}})
+	}
+	t.Run("expiry", func(t *testing.T) {
+		// The candidate expires while the peer keeps sending there: the
+		// candidate its next packet makes is fresh too.
+		f := newProvisionalFixture(t)
+		candidate, home := f.freshProvisional()
+		homeCID := f.server.multipath.paths[1].peer.active[home].cid
+		f.now = candidate.validation.expires
+		f.send(f.newer, wire.PingFrame{})
+		if next := f.a.migration.candidate; next == nil || next == candidate || !next.freshCID {
+			t.Fatal("the next candidate there isn't fresh")
+		} else if !next.hasPeerSequence || next.peerSequence != candidate.peerSequence {
+			t.Fatal("the next candidate didn't keep the CID the tuple has seen")
+		}
+		drain(t, f, homeCID)
+	})
+	t.Run("hand-off-back", func(t *testing.T) {
+		// A challenge on the new tuple, then sending goes back: its answer
+		// goes there on a CID of its own.
+		f := newProvisionalFixture(t)
+		_, home := f.freshProvisional()
+		homeCID := f.server.multipath.paths[1].peer.active[home].cid
+		f.send(f.newer, wire.PingFrame{}, wire.PathChallengeFrame{Data: [8]byte{7}})
+		f.send(f.old, wire.PingFrame{})
+		if f.a.migration.provisional != nil || f.a.network.remote != f.old {
+			t.Fatal("didn't go back")
+		}
+		drain(t, f, homeCID)
+	})
+	t.Run("revoked", func(t *testing.T) {
+		// The peer retires the reservation: sending takes another or goes
+		// back at once, never holding the path on an empty CID.
+		f := newProvisionalFixture(t)
+		candidate, home := f.freshProvisional()
+		homeCID := f.server.multipath.paths[1].peer.active[home].cid
+		revoke(t, f, candidate.peerSequence+1)
+		if _, id := f.server.multipath.paths[1].sendingID(); len(id.cid) == 0 {
+			t.Fatal("the path holds its output on an empty CID")
+		}
+		drain(t, f, homeCID)
+	})
+	t.Run("old-after-commit", func(t *testing.T) {
+		// After the commit the new tuple's CID is current: a challenge from
+		// the old tuple is answered there on a CID other than it.
+		f := newProvisionalFixture(t)
+		candidate, _ := f.freshProvisional()
+		peers := f.server.multipath.paths[1].peer
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
+		if ok, err := f.server.commitPeerRebinding(1, candidate, f.now); !ok || err != nil {
+			t.Fatal("commit", ok, err)
+		}
+		f.a.migration.previous = nil // its CID is the old one: tested elsewhere
+		if err := f.server.retireMigrationReservations(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		newCID := peers.active[peers.current].cid
+		// The peer replaces the retired CID, leaving a spare to answer on;
+		// without one, the answer waits rather than link the tuples.
+		f.send(f.newer, wire.PingFrame{})
+		revoke(t, f, 0)
+		f.send(f.old, wire.PathChallengeFrame{Data: [8]byte{5}})
+		answered := false
+		for range 8 {
+			raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw == nil {
+				break
+			}
+			if tuple.remote == f.old {
+				answered = true
+				if carries(raw, newCID) {
+					t.Fatal("answer to the old tuple carried the new tuple's CID")
+				}
+			}
+		}
+		if !answered {
+			t.Fatal("challenge from the old tuple unanswered")
+		}
+	})
+	t.Run("revoked-then-packet", func(t *testing.T) {
+		// The revocation also retires the established CID, so current moves
+		// to one the old tuple may now see: the new tuple must not.
+		f := newProvisionalFixture(t)
+		candidate, _ := f.freshProvisional()
+		peers := f.server.multipath.paths[1].peer
+		revoke(t, f, candidate.peerSequence+1)
+		if _, _, err := f.server.nextMigrationProbe(1, f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.send(f.newer, wire.PingFrame{})
+		drain(t, f, peers.active[peers.current].cid)
+	})
+}
+
 // On path zero the connection's CID, which the base engine's packets carry,
 // follows the switch to a fresh-CID move's address and back.
 func TestFreshCIDProvisionalPathZero(t *testing.T) {

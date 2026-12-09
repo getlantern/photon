@@ -53,11 +53,31 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	if m == nil || app.network == nil {
 		return
 	}
+	peers := c.multipath.path(id).peer
 	want := m.candidate
+	if want != nil && !want.freshCID && m.separate(want.tuple) {
+		// A later candidate on a tuple that has seen another CID, made by
+		// a packet arriving there: it can't be sent the current one.
+		want.freshCID, want.hasReuseSequence = true, false
+	}
+	if p := m.provisional; want != nil && p != nil && p != want && p.freshCID && want.freshCID && !want.hasPeerSequence && p.tuple == want.tuple {
+		// It replaces the candidate sending goes to: it takes over the CID
+		// that tuple already has.
+		if id, ok := peers.migrationID(p, p.peerSequence); ok {
+			id.reservation = want
+			peers.setActive(p.peerSequence, id)
+			want.peerSequence, want.hasPeerSequence = p.peerSequence, true
+			p.hasPeerSequence = false
+		}
+	}
+	revoked := want != nil && want.freshCID && peers.migrationRevoked(want)
+	if revoked {
+		want.hasPeerSequence = false
+	}
 	// A move on a fresh CID sends there on a CID of its own (sendingID):
 	// it needs its reservation first.
 	if m.eligible(want) && want.freshCID && !want.hasPeerSequence {
-		if seq, ok := c.multipath.path(id).peer.reserveMigrationID(want); ok {
+		if seq, ok := peers.reserveMigrationID(want); ok {
 			want.peerSequence, want.hasPeerSequence = seq, true
 		}
 	}
@@ -73,6 +93,13 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 		want = nil
 	}
 	if want == m.provisional {
+		if want != nil && revoked {
+			// The peer retired its CID: another, if any, carries on.
+			peers.sentMigrationID(want, want.peerSequence)
+			if id == 0 {
+				c.syncPeerCID()
+			}
+		}
 		return
 	}
 	from, live := *app.network, *app.budget
@@ -93,7 +120,8 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	if want != nil && want.freshCID {
 		// Ordinary packets carry it from now: when it is released, it
 		// must be retired, never reused (§9.5).
-		c.multipath.path(id).peer.sentMigrationID(want, want.peerSequence)
+		peers.sentMigrationID(want, want.peerSequence)
+		m.markUnlinked(want.tuple)
 	}
 	if id == 0 {
 		c.syncPeerCID()
@@ -212,7 +240,11 @@ func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, 
 		return nil
 	}
 	r.respondOnly, r.budget = true, budget
-	r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	if m.separate(tuple) {
+		r.freshCID = true // it answers on a CID of its own (§9.5)
+	} else {
+		r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
+	}
 	m.responders = append(m.responders, r)
 	return r
 }
@@ -254,4 +286,22 @@ func (c *Conn) syncPeerCID() {
 		}
 	}
 	c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
+}
+
+// settleRevoked settles sending on each path that sends provisionally on a
+// fresh-CID reservation the peer has just retired, so the path takes another
+// or goes back at once, rather than holding its output on an empty CID.
+func (c *Conn) settleRevoked(now time.Time) {
+	if c.multipath == nil {
+		return
+	}
+	for id, state := range c.multipath.paths {
+		app := state.application
+		if app == nil || app.migration == nil {
+			continue
+		}
+		if p := app.migration.provisional; p != nil && p.freshCID && state.peer.migrationRevoked(p) {
+			c.settlePeerAddress(id, app, now)
+		}
+	}
 }
