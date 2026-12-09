@@ -12,7 +12,7 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 	if state == nil || state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
 		return
 	}
-	peer := state.peer.active[state.peer.current]
+	_, peer := state.sendingID()
 	blocked := len(peer.cid) == 0 || !state.application.budget.CanSend(1+len(peer.cid)+4+16+1)
 	state.application.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked)
 }
@@ -114,7 +114,8 @@ func (c *Conn) queuePathProbe(id uint64) error {
 			}
 		}
 		b, err := item.frame.Append(nil)
-		size := 1 + len(state.peer.active[state.peer.current].cid) + 4 + len(b) + 16
+		_, peer := state.sendingID()
+		size := 1 + len(peer.cid) + 4 + len(b) + 16
 		return err == nil && size <= 1200 && app.budget.CanSend(size)
 	}
 	var chosen *sendItem

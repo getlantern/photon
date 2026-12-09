@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"bytes"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -241,17 +243,23 @@ type provisionalFixture struct {
 	local, old, newer netip.AddrPort
 	now               time.Time
 	pn                uint64
+	id                uint64 // the path, 1 unless newProvisionalFixtureOn says
 }
 
 func newProvisionalFixture(t *testing.T) *provisionalFixture {
 	t.Helper()
+	return newProvisionalFixtureOn(t, 1)
+}
+
+func newProvisionalFixtureOn(t *testing.T, id uint64) *provisionalFixture {
+	t.Helper()
 	client, server := sendingPathPair(t, wire.Version1)
-	f := &provisionalFixture{t: t, client: client, server: server, now: time.Unix(101, 0),
+	f := &provisionalFixture{t: t, client: client, server: server, now: time.Unix(101, 0), id: id,
 		local: netip.MustParseAddrPort("192.0.2.2:443"), old: netip.MustParseAddrPort("192.0.2.1:444"), newer: netip.MustParseAddrPort("192.0.2.1:445")}
-	if err := server.bindPreparedPath(1, f.local, f.old); err != nil {
+	if err := server.bindPreparedPath(id, f.local, f.old); err != nil {
 		t.Fatal(err)
 	}
-	f.a = server.multipath.paths[1].application
+	f.a = server.multipath.paths[id].application
 	f.a.validation.state = PathValidated
 	f.a.budget.Validate()
 	server.config.allowCandidateMigration = true
@@ -268,8 +276,8 @@ func (f *provisionalFixture) send(remote netip.AddrPort, frames ...wire.Frame) {
 		}
 	}
 	payload = append(payload, make([]byte, 100)...)
-	state := f.client.multipath.paths[1]
-	raw := sealPathPayload(f.t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, f.pn, payload)
+	state := f.client.multipath.paths[f.id]
+	raw := sealPathPayload(f.t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, uint32(f.id), f.pn, payload)
 	f.pn++
 	if err := f.server.handleBoundMultipathPacket(raw, f.local, remote, f.now); err != nil {
 		f.t.Fatal(err)
@@ -361,6 +369,196 @@ func TestIPChangeSendsBeforeValidation(t *testing.T) {
 	f.send(moved, wire.PingFrame{})
 	if f.a.migration.provisional == nil || f.a.network.remote != moved {
 		t.Fatal("no switch once the hold ended")
+	}
+}
+
+// A peer that moves on a fresh CID gets packets at its new address at once
+// too (RFC 9000 §9.3), on a CID reserved for that address: the established
+// CID went to the old address only, and neither may reach the other's
+// address (§9.5). Answers to challenges from the old address still carry
+// the established CID, and sending back there does too.
+func TestFreshCIDSendsBeforeValidation(t *testing.T) {
+	f := newProvisionalFixture(t)
+	candidate, home := f.freshProvisional()
+	peers := f.server.multipath.paths[1].peer
+	homeCID := peers.active[home].cid
+	if f.a.network.remote != f.newer {
+		t.Fatal("sending didn't move")
+	}
+	freshCID := peers.active[candidate.peerSequence].cid
+	if peers.current != home || candidate.peerSequence == home || !peers.active[candidate.peerSequence].used {
+		t.Fatal("the move changed the established CID, or its own isn't marked sent")
+	}
+	carries := func(raw, cid []byte) bool { return len(raw) > len(cid) && bytes.Equal(raw[1:1+len(cid)], cid) }
+	if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := f.server.nextPacketOnPath(1, f.now)
+	if err != nil || raw == nil || !carries(raw, freshCID) || carries(raw, homeCID) {
+		t.Fatal("ordinary packet to the new address didn't carry its CID", err)
+	}
+	// The old address is challenged (§9.3.3), and answered, on its CID.
+	f.send(f.old, wire.PathChallengeFrame{Data: [8]byte{9}})
+	toOld := 0
+	for range 8 {
+		raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw == nil {
+			break
+		}
+		if tuple.remote == f.old {
+			toOld++
+			if !carries(raw, homeCID) || carries(raw, freshCID) {
+				t.Fatal("datagram to the old address didn't carry its CID")
+			}
+		} else if carries(raw, homeCID) {
+			t.Fatal("the established CID went to another address")
+		}
+	}
+	if toOld == 0 {
+		t.Fatal("nothing sent to the old address")
+	}
+	// A newer packet from the old address: sending goes back, on its CID.
+	f.send(f.old, wire.PingFrame{})
+	if f.a.migration.provisional != nil || f.a.network.remote != f.old {
+		t.Fatal("sending didn't go back")
+	}
+	if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = f.server.nextPacketOnPath(1, f.now)
+	if err != nil || raw == nil || !carries(raw, homeCID) || carries(raw, freshCID) {
+		t.Fatal("packet back on the old address didn't carry its CID", err)
+	}
+	// The candidate's CID, sent to the new address, is never freed for
+	// reuse: it is retired when the candidate goes.
+	f.now = candidate.validation.expires
+	if _, _, err := f.server.nextMigrationProbe(1, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := peers.active[candidate.peerSequence]; ok && id.reservation == nil {
+		t.Fatal("the new address's CID was freed for reuse")
+	}
+}
+
+// freshProvisional moves f's client to a CID of the server's it hadn't used
+// and nominates newer from it, leaving the server sending there
+// provisionally on a reserved CID. It returns the candidate and the
+// established CID's sequence.
+func (f *provisionalFixture) freshProvisional() (*migrationCandidate, uint64) {
+	f.t.Helper()
+	f.server.config.allowFreshCIDMigration = true
+	f.send(f.old, wire.PingFrame{})
+	// The server has sent on its established CID, as any connection has.
+	if err := f.server.queueFrameOnPath(f.id, wire.PingFrame{}); err != nil {
+		f.t.Fatal(err)
+	}
+	if raw, err := f.server.nextPacketOnPath(f.id, f.now); err != nil || raw == nil {
+		f.t.Fatal("no packet on the established CID", err)
+	}
+	home := f.server.multipath.paths[f.id].peer.current
+	clientPeers := f.client.multipath.paths[f.id].peer
+	moved := false
+	for seq, id := range clientPeers.active {
+		if seq != clientPeers.current && !id.used {
+			clientPeers.current, moved = seq, true
+			break
+		}
+	}
+	if !moved {
+		f.t.Fatal("no unused CID to move on")
+	}
+	f.send(f.newer, wire.PingFrame{})
+	candidate := f.a.migration.candidate
+	if candidate == nil || !candidate.freshCID || f.a.migration.provisional != candidate {
+		f.t.Fatal("fresh-CID move not provisional")
+	}
+	return candidate, home
+}
+
+// On path zero the connection's CID, which the base engine's packets carry,
+// follows the switch to a fresh-CID move's address and back.
+func TestFreshCIDProvisionalPathZero(t *testing.T) {
+	_, server := sendingPathPair(t, wire.Version1)
+	local := netip.MustParseAddrPort("192.0.2.2:443")
+	old := netip.MustParseAddrPort("192.0.2.1:444")
+	zero := server.multipath.paths[0]
+	app := zero.application
+	m, err := newMigrationSelection(pathTuple{local, old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.migration, app.network = m, &pathTuple{local, old}
+	now := time.Unix(101, 0)
+	candidate, err := newMigrationCandidate(pathTuple{local, netip.MustParseAddrPort("192.0.2.1:445")}, 1200, now, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.freshCID = true
+	m.candidate, m.candidateNominated = candidate, true
+	home := zero.peer.current
+	server.settlePeerAddress(0, app, now)
+	if m.provisional != candidate || !candidate.hasPeerSequence {
+		t.Fatal("fresh-CID move not provisional")
+	}
+	if !bytes.Equal(server.peerCID, zero.peer.active[candidate.peerSequence].cid) {
+		t.Fatal("the connection's CID didn't follow the switch")
+	}
+	m.candidate = nil
+	server.settlePeerAddress(0, app, now)
+	if m.provisional != nil || !bytes.Equal(server.peerCID, zero.peer.active[home].cid) {
+		t.Fatal("the connection's CID didn't follow sending back")
+	}
+}
+
+// The commit of a provisional fresh-CID move hands the established CID's
+// retirement to the check of the old address the switch started (§9.3.3),
+// rather than restarting it; once that check ends, or if it had, the CID is
+// retired.
+func TestFreshCIDProvisionalCommit(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answered=%v", answered), func(t *testing.T) {
+			f := newProvisionalFixture(t)
+			candidate, home := f.freshProvisional()
+			peers := f.server.multipath.paths[1].peer
+			probe := f.a.migration.previous
+			if probe == nil || probe.tuple.remote != f.old || probe.reuseSequence != home {
+				t.Fatal("the switch didn't challenge the old address on its CID")
+			}
+			if answered {
+				f.a.migration.previous = nil
+			}
+			candidate.validation.state = PathValidated
+			candidate.budget.Validate()
+			if ok, err := f.server.commitPeerRebinding(1, candidate, f.now); !ok || err != nil {
+				t.Fatal("commit", ok, err)
+			}
+			if peers.current != candidate.peerSequence || f.a.network.remote != f.newer {
+				t.Fatal("commit didn't adopt the move's CID")
+			}
+			if answered {
+				if f.a.migration.previous != nil {
+					t.Fatal("an answered check restarted")
+				}
+			} else if f.a.migration.previous != probe || peers.active[home].reservation != probe {
+				t.Fatal("the running check didn't take over the old CID's retirement")
+			}
+			if err := f.server.retireMigrationReservations(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := peers.active[home]; ok == answered {
+				t.Fatal("old CID retired while the check runs, or kept after it", ok)
+			}
+			f.a.migration.previous = nil
+			if err := f.server.retireMigrationReservations(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := peers.active[home]; ok {
+				t.Fatal("old CID outlived the check")
+			}
+		})
 	}
 }
 

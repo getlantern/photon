@@ -98,8 +98,8 @@ func (c *Conn) borrowable(item *sendItem, dest uint64) bool {
 		return true
 	case wire.DatagramFrame:
 		state := c.multipath.path(dest)
-		peer := state.peer
-		return datagramFitsPath(f, state.application.packetPayloadLimit(), len(peer.active[peer.current].cid))
+		_, peer := state.sendingID()
+		return datagramFitsPath(f, state.application.packetPayloadLimit(), len(peer.cid))
 	}
 	return false
 }

@@ -84,6 +84,27 @@ func (c *Conn) startFreshPreviousProbe(id uint64, app *pathApplication, old path
 	peers.reserved = true
 }
 
+// adoptFreshPreviousProbe hands the retirement of the old CID, sequence, which
+// committed's commit just staged, to the previous-path probe a provisional
+// switch started on it, if that probe still runs. Once answered or expired,
+// the sweep retires the CID as committed's commit left it.
+func (c *Conn) adoptFreshPreviousProbe(id uint64, app *pathApplication, old pathTuple, sequence uint64, committed *migrationCandidate) {
+	probe := app.migration.previous
+	if probe == nil || probe.tuple != old || !probe.hasReuseSequence || probe.reuseSequence != sequence {
+		return
+	}
+	peers := c.multipath.path(id).peer
+	held, ok := peers.active[sequence]
+	if !ok || held.reservation != committed {
+		app.migration.previous = nil
+		return
+	}
+	held.reservation = probe
+	probe.freshCID = true
+	peers.setActive(sequence, held)
+	peers.reserved = true
+}
+
 // yieldPrevious ends the previous-path probe if it holds a CID reservation, so
 // a migration short of CIDs can have the peer replace it: a migration under
 // way matters more than the check of the path the peer left. It reports
@@ -173,6 +194,12 @@ func (c *Conn) sealPreviousProbe(id uint64, now time.Time) ([]byte, pathTuple, e
 		return nil, pathTuple{}, c.fail(err)
 	}
 	app.migration.previousPN = pn
+	// Sent to old, the CID is linked to it: never to be freed for another
+	// address (§9.5).
+	if !peer.used {
+		peer.used = true
+		state.peer.setActive(probe.reuseSequence, peer)
+	}
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()
 	return out, probe.tuple, nil

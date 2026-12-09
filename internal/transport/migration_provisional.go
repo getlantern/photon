@@ -13,19 +13,24 @@ import (
 // fails the endpoint MUST go back to the last validated address (§9.3.2).
 // commitPeerRebinding completes the move once the address is validated.
 //
-// Photon does this for a peer that moves on the CID it already used, to a
-// new port (a NAT rebinding) or a new IP. A switch to another IP resets
-// recovery and the path's MTU there and then (§9.4), and the commit resets
-// recovery again; another such switch soon after waits for validation
-// instead, so alternating packets can't keep resetting the path. A move
-// on a fresh CID still waits for validation, because sending there first
-// would give the new CID a past on the old address if the move were
-// reverted (§9.5).
+// Photon does this for a peer that moves to a new port (a NAT rebinding) or
+// a new IP, on the CID it already used or a fresh one. A switch to another
+// IP resets recovery and the path's MTU there and then (§9.4), and the
+// commit resets recovery again; another such switch soon after waits for
+// validation instead, so alternating packets can't keep resetting the path.
+// On a fresh CID the path sends there with the CID reserved for that
+// address, never the established one (sendingID, §9.5).
 
 // provisionable reports whether c is the nominated candidate sending can
 // move to before validation.
 func (m *migrationSelection) provisionable(c *migrationCandidate) bool {
-	return c != nil && c == m.candidate && !c.preferred && !c.freshCID && c.tuple.local == m.validated.local && c.validation.state == PathValidating && (!c.requiresNomination || m.candidateNominated)
+	return m.eligible(c) && (!c.freshCID || c.hasPeerSequence)
+}
+
+// eligible reports whether c could become provisional, given a CID to send
+// there with.
+func (m *migrationSelection) eligible(c *migrationCandidate) bool {
+	return c != nil && c == m.candidate && !c.preferred && c.tuple.local == m.validated.local && c.validation.state == PathValidating && (!c.requiresNomination || m.candidateNominated)
 }
 
 // liftProvisional carries a provisional candidate's lifted amplification
@@ -49,6 +54,13 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 		return
 	}
 	want := m.candidate
+	// A move on a fresh CID sends there on a CID of its own (sendingID):
+	// it needs its reservation first.
+	if m.eligible(want) && want.freshCID && !want.hasPeerSequence {
+		if seq, ok := c.multipath.path(id).peer.reserveMigrationID(want); ok {
+			want.peerSequence, want.hasPeerSequence = seq, true
+		}
+	}
 	if !m.provisionable(want) {
 		want = nil
 	}
@@ -78,6 +90,14 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 	*app.budget = budget
 	app.network = &tuple
 	m.provisional = want
+	if want != nil && want.freshCID {
+		// Ordinary packets carry it from now: when it is released, it
+		// must be retired, never reused (§9.5).
+		c.multipath.path(id).peer.sentMigrationID(want, want.peerSequence)
+	}
+	if id == 0 {
+		c.syncPeerCID()
+	}
 	if from.remote.Addr() != tuple.remote.Addr() {
 		// A new IP is a new network path (RFC 9000 §9.4): its congestion
 		// state, RTT and MTU start over, whichever way sending moves, and
@@ -195,4 +215,43 @@ func (c *Conn) tupleResponder(id uint64, app *pathApplication, tuple pathTuple, 
 	r.reuseSequence, r.hasReuseSequence = c.multipath.path(id).peer.current, true
 	m.responders = append(m.responders, r)
 	return r
+}
+
+// sendingID returns the peer CID, and its sequence, that the path's ordinary
+// packets carry: its current one, except while it sends provisionally to a
+// peer that moved on a fresh CID. Then it is the one reserved for that
+// address, since the current one went to the validated address only and
+// mustn't reach another (RFC 9000 §9.5). If the peer has retired the
+// reserved one, the CID is empty and the path sends nothing until sending
+// settles back.
+func (s *pathCIDState) sendingID() (uint64, peerID) {
+	if s.application != nil {
+		// A commit makes the candidate's CID current before the candidate
+		// stops being provisional.
+		if m := s.application.migration; m != nil && m.provisional != nil && m.provisional.freshCID && !(m.provisional.hasPeerSequence && m.provisional.peerSequence == s.peer.current) {
+			p := m.provisional
+			if !p.hasPeerSequence {
+				return 0, peerID{}
+			}
+			id, ok := s.peer.migrationID(p, p.peerSequence)
+			if !ok {
+				return p.peerSequence, peerID{}
+			}
+			return p.peerSequence, id
+		}
+	}
+	return s.peer.current, s.peer.active[s.peer.current]
+}
+
+// syncPeerCID points the connection's path-zero CID, which the base engine's
+// packets carry, at what path zero sends with (sendingID).
+func (c *Conn) syncPeerCID() {
+	if c.multipath != nil {
+		if zero := c.multipath.path(0); zero != nil && c.multipath.abandonment(0) == nil {
+			_, id := zero.sendingID()
+			c.peerCID = clone(id.cid)
+			return
+		}
+	}
+	c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
 }

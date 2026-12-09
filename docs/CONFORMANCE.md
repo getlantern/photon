@@ -227,9 +227,10 @@ tuple until commit, and later ACKs still cover it.
 **Sending moves to the new address at once (2026-12-08).** §9.3 says a
 recipient that permits the migration MUST send subsequent packets to the new
 address while validating it, and MUST return to the last validated address if
-validation fails (§9.3.2). For a move on the CID the peer already used, to a
-new port (the NAT case) or, since 2026-12-09, a new IP, the nominating packet
-now moves sending there at once (`migration_provisional.go`):
+validation fails (§9.3.2). For any move the endpoint permits, to a new port
+(the NAT case) or, since 2026-12-09, a new IP, on the CID the peer already
+used or a fresh one, the nominating packet now moves sending there at once
+(`migration_provisional.go`):
 - **Allowance:** until validation, sending is held to the new address's
   anti-amplification allowance (§9.3.1). The path's budget is that
   address's, and the candidate's challenges draw on the same allowance. An
@@ -282,9 +283,20 @@ now moves sending there at once (`migration_provisional.go`):
   state by the validated address, and saves none while sending to another
   IP, whose reset controller holds nothing of the validated address's.
 
-A move on a fresh CID still waits for validation before sending there:
-sending first would put the new CID on the new address, and going back
-would leave it linked to the old one (§9.5).
+**A move on a fresh CID (§9.5).** The established CID went to the old
+address only, and neither address may see the other's CID. So while sending
+is provisional on a fresh-CID move, the path's packets carry the CID
+reserved for the new address (`sendingID`), not the established one, which
+stays current: answers to challenges from the old address, its §9.3.3
+probe, and every packet once sending goes back carry it. The reservation is
+made when the move is nominated, and marked sent at the switch, so when the
+candidate goes it is retired, never freed for another address. Path zero's
+connection CID, which the base engine's packets carry, follows the switch
+both ways. With no spare CID to reserve, the move waits for validation, as
+before, until the peer supplies one. The commit hands the established CID's
+retirement to the §9.3.3 probe the switch started, if it still runs. The
+probe marks the CID it sends to the old address sent too, so it is never
+freed for another.
 
 Against an off-path attacker forwarding a peer's packets, the §9.3.3 probe
 below draws the peer's next packet on its real path.
@@ -302,8 +314,17 @@ Evidence:
   RTT discarded again going back, and the hold-down.
 - `TestIPChangeRestartsFallbackValidation`: a black-hole fallback's
   revalidation, started while sending to another IP, restarts going back.
-- `TestMigrationCandidateProbeExchange`: provisional for a port or IP change
-  on the established CID, not a fresh one; recovery reset at an IP-change
+- `TestFreshCIDSendsBeforeValidation`: a fresh-CID move sends there at once
+  on its own CID; the old address's answers and probe, and packets after
+  going back, carry the established one; the new address's is retired when
+  its candidate goes.
+- `TestFreshCIDProvisionalCommit`: the commit hands the old CID's retirement
+  to a running probe, or leaves it to the sweep once answered.
+- `TestFreshCIDProvisionalPathZero`: the connection CID follows the switch.
+- `TestFreshCIDCandidateReplacementAndExpiry`: a released provisional
+  reservation is retired; with no spare CID, a replacement waits.
+- `TestMigrationCandidateProbeExchange`: provisional for a port or IP change,
+  on the established CID or a fresh one; recovery reset at an IP-change
   switch and again at its commit; the MTU search kept through a commit
   after a provisional IP switch.
 - `TestSaveCongestionState`: the snapshot key, and no snapshot while

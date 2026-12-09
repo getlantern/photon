@@ -39,7 +39,7 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 			return false, nil
 		}
 		if id == 0 {
-			c.peerCID = clone(state.peer.active[state.peer.current].cid)
+			c.syncPeerCID()
 		}
 	}
 	// Sending already went to next, provisionally: what the path queued was
@@ -55,6 +55,10 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 	switch {
 	case preferred:
 		app.migration.previous = nil
+	case candidate.freshCID && provisional:
+		// The switch started the check, on the old CID: it takes over that
+		// CID's retirement now, if it is still running.
+		c.adoptFreshPreviousProbe(id, app, old, oldSequence, candidate)
 	case candidate.freshCID:
 		// The move retires the old CID, sent only to old (§9.5): the probe
 		// takes over its reservation, so the retirement waits until the

@@ -80,12 +80,11 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						t.Fatal(err)
 					}
 					candidate := app.migration.candidate
-					// A move on the established CID, to a new port or IP, moves
-					// sending to the new address at once, within its own
-					// amplification budget; a move on a fresh CID waits for
-					// validation (RFC 9000 §9.3).
+					// A move, to a new port or IP, on the established CID or a
+					// fresh one, moves sending to the new address at once, within
+					// its own amplification budget (RFC 9000 §9.3).
 					provisional := app.migration.provisional == candidate
-					if provisional != !fresh || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
+					if !provisional || (provisional && (app.network.remote != rebound || app.budget.Validated())) || (!provisional && app.network.remote != ca) {
 						t.Fatal("sending address before validation", provisional, app.network.remote)
 					}
 					// Sending provisionally left the validated address, whose
@@ -139,7 +138,8 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						if !candidate.hasPeerSequence || peers.current != oldPeerSequence || candidate.peerSequence == peers.current {
 							t.Fatal("reservation changed established sending CID")
 						}
-						app.budget.Validate()
+						// The path's budget is the new address's now: the packet
+						// draws on its allowance, which must stay unvalidated.
 						if err := server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
 							t.Fatal(err)
 						}
@@ -147,11 +147,14 @@ func TestMigrationCandidateProbeExchange(t *testing.T) {
 						if err != nil || ordinary == nil {
 							t.Fatal("ordinary output blocked by reservation", err)
 						}
-						oldCID := peers.active[oldPeerSequence].cid
-						if !bytes.Equal(ordinary[1:1+len(oldCID)], oldCID) {
-							t.Fatal("ordinary packet used candidate CID")
+						// Sent to the new address provisionally, it carries the
+						// candidate's CID: the established one went only to the
+						// old address (§9.5).
+						fresh := peers.active[candidate.peerSequence].cid
+						if !bytes.Equal(ordinary[1:1+len(fresh)], fresh) || bytes.Equal(ordinary[1:1+len(peers.active[oldPeerSequence].cid)], peers.active[oldPeerSequence].cid) {
+							t.Fatal("ordinary packet to the new address didn't use the candidate's CID")
 						}
-						extraPackets++ // Simulate loss on the old tuple; retain its reliable PING.
+						extraPackets++ // Simulate its loss; retain its reliable PING.
 					}
 					for i := 0; i < 20 && candidate.validation.state != PathValidated; i++ {
 						now = now.Add(10 * time.Millisecond)

@@ -108,7 +108,7 @@ func (e *ServerEndpoint) closeFastBatch(c *Conn, now time.Time) error {
 
 func (e *ServerEndpoint) closeFastSetup(c *Conn, app *pathApplication, now time.Time) {
 	state := c.batch.fastState
-	peer := state.peer.active[state.peer.current]
+	_, peer := state.sendingID()
 	maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	app.arm(now, maxDelay, !app.budget.CanSend(1+len(peer.cid)+4+16+1))
 	c.publishStatistics()

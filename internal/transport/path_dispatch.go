@@ -60,7 +60,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				}
 			}
 			if zero := c.multipath.path(0); zero != nil && c.multipath.abandonment(0) == nil {
-				c.peerCID = clone(zero.peer.active[zero.peer.current].cid)
+				c.syncPeerCID()
 			}
 		case wire.RetireConnectionIDFrame, wire.PathRetireConnectionIDFrame:
 			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {

@@ -289,14 +289,15 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		if candidate == nil || candidate.tuple.remote != third {
 			t.Fatal("no candidate for the second move")
 		}
-		// On a fresh CID the move isn't provisional: sending goes back.
+		// A fresh-CID move validated before sending moved there: the commit
+		// isn't of a provisional move, and sending goes back meanwhile.
 		candidate.freshCID = true
+		candidate.validation.state = PathValidated
+		candidate.budget.Validate()
 		f.server.settlePeerAddress(1, f.a, f.now)
 		if f.a.migration.provisional != nil || f.a.network.remote != f.newer {
 			t.Fatal("still provisional")
 		}
-		candidate.validation.state = PathValidated
-		candidate.budget.Validate()
 		peers := f.server.multipath.paths[1].peer
 		seq, ok := peers.reserveMigrationID(candidate)
 		if !ok {
@@ -334,6 +335,28 @@ func TestRebindingChallengesPreviousPath(t *testing.T) {
 		}
 		if _, ok := peers.active[oldSequence]; ok {
 			t.Fatal("the old CID outlived its probe")
+		}
+	})
+	t.Run("marks-cid-sent", func(t *testing.T) {
+		// The probe's CID, sent to the old address, is linked to it: marked
+		// sent, so it is retired, never freed for another address (§9.5).
+		f := newProvisionalFixture(t)
+		probe := f.commitRebinding()
+		peers := f.server.multipath.paths[1].peer
+		id := peers.active[probe.reuseSequence]
+		id.used = false
+		peers.setActive(probe.reuseSequence, id)
+		for range 4 {
+			raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil && tuple == probe.tuple {
+				break
+			}
+		}
+		if !peers.active[probe.reuseSequence].used {
+			t.Fatal("the probe's CID isn't marked sent")
 		}
 	})
 	t.Run("fresh-cid-retired-in-commit", func(t *testing.T) {

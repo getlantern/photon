@@ -38,7 +38,7 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 		return 0, nil, err
 	}
 	state := c.multipath.path(id)
-	peer := state.peer.active[state.peer.current]
+	sequence, peer := state.sendingID()
 	first := c.greaseQUICBit(0x43)
 	if c.applicationKeys.phase {
 		first |= 4
@@ -52,7 +52,9 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	c.sealed[applicationSpace]++
 	app.space.nextPN++
 	peer.used = true
-	state.peer.setActive(state.peer.current, peer)
+	if len(peer.cid) != 0 {
+		state.peer.setActive(sequence, peer)
+	}
 	return id, b, nil
 }
 
