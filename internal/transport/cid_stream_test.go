@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -306,6 +307,25 @@ func TestCIDStreamRemaining(t *testing.T) {
 	}
 }
 
+// holdingRouter is a router in which another connection holds each CID
+// held accepts.
+func holdingRouter(t *testing.T, held func(cid []byte) bool, length int) *Router {
+	t.Helper()
+	r, err := NewRouter(length, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &Conn{}
+	if length == 1 {
+		for v := range 256 {
+			if cid := []byte{byte(v)}; held(cid) {
+				r.ids[string(cid)] = other
+			}
+		}
+	}
+	return r
+}
+
 // A stream ID another connection on the endpoint holds is skipped: issuing
 // it would fail the router's sync and close this connection.
 func TestLocalIDStreamSkipsTakenCID(t *testing.T) {
@@ -317,17 +337,39 @@ func TestLocalIDStreamSkipsTakenCID(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := stream.permute(0)
+	r := holdingRouter(t, nil, 8)
+	r.ids[string(held)] = &Conn{}
 	l := newLocalIDs([]byte("initial0"))
 	l.ids.stream = stream
-	l.ids.taken = func(cid []byte) bool { return bytes.Equal(cid, held) }
+	l.ids.addRouter(r, &Conn{})
 	frames, err := l.issue(2)
 	if err != nil || len(frames) != 1 || bytes.Equal(frames[0].ConnectionID, held) || !bytes.Equal(frames[0].ConnectionID, stream.permute(1)) {
 		t.Fatal("issued a CID another connection holds", frames, err)
 	}
 }
 
+// A connection registered with several routers, as a network owner with
+// several sockets is, skips a CID any of them holds: the first one too.
+func TestCIDTakenInAnyRouter(t *testing.T) {
+	first := holdingRouter(t, nil, 8)
+	second := holdingRouter(t, nil, 8)
+	first.ids["held0000"] = &Conn{}
+	r := newCIDRegistry([]byte("initial0"))
+	owner := &Conn{}
+	r.addRouter(first, owner)
+	r.addRouter(second, owner)
+	if !r.taken([]byte("held0000")) || r.taken([]byte("free0000")) {
+		t.Fatal("taken across routers")
+	}
+	r.removeRouter(first)
+	if r.taken([]byte("held0000")) {
+		t.Fatal("a deregistered router still answered")
+	}
+}
+
 // The router reports a CID another connection holds as taken, not one the
-// asking connection holds, and installs the check when a connection joins.
+// asking connection holds; it registers with a connection's registry only
+// once its sync succeeds, and deregisters on Remove.
 func TestRouterCIDTaken(t *testing.T) {
 	c1, s1 := testPair(t, wire.Version1)
 	r, _ := NewRouter(8, 10)
@@ -338,8 +380,8 @@ func TestRouterCIDTaken(t *testing.T) {
 	if err := r.Sync(s1); err != nil {
 		t.Fatal(err)
 	}
-	if s1.localIDs.ids.taken == nil {
-		t.Fatal("no taken check installed")
+	if !slices.Contains(s1.localIDs.ids.routers, r) {
+		t.Fatal("router not registered")
 	}
 	var held []byte
 	for _, id := range s1.localIDs.active {
@@ -350,19 +392,53 @@ func TestRouterCIDTaken(t *testing.T) {
 	if !r.cidTaken(other, held) || r.cidTaken(s1, held) || r.cidTaken(other, []byte("unheld00")) {
 		t.Fatal("cidTaken", r.cidTaken(other, held), r.cidTaken(s1, held))
 	}
-	// Through the check the router installed: a foreign route's prefix
-	// covers an ID, and the connection's own ID isn't taken.
+	// Through the registry: a foreign route's prefix covers an ID, and the
+	// connection's own ID isn't taken.
 	r.foreignIDs = map[string]*handoffRoute{"zz": nil}
 	if !s1.localIDs.ids.taken([]byte("zz123456")) || s1.localIDs.ids.taken(held) || s1.localIDs.ids.taken([]byte("ab123456")) {
-		t.Fatal("installed check", s1.localIDs.ids.taken([]byte("zz123456")), s1.localIDs.ids.taken(held))
+		t.Fatal("registry check", s1.localIDs.ids.taken([]byte("zz123456")), s1.localIDs.ids.taken(held))
+	}
+	r.Remove(s1)
+	if slices.Contains(s1.localIDs.ids.routers, r) {
+		t.Fatal("Remove left the router registered")
+	}
+	// A failed Add leaves nothing registered: the caller still owns the
+	// connection and may drive it off the router's goroutine.
+	c2, s2 := testPair(t, wire.Version1)
+	_ = c2
+	r2, _ := NewRouter(8, 10)
+	r2.ids[string(s2.config.OriginalDCID)] = &Conn{}
+	s2.localIDs.ids.addRouter(r2, s2) // as admission registers it first
+	if err := r2.Add(s2, netip.MustParseAddrPort("192.0.2.1:1235")); err == nil {
+		t.Fatal("colliding Add accepted")
+	}
+	if slices.Contains(s2.localIDs.ids.routers, r2) {
+		t.Fatal("failed Add left the router registered")
+	}
+}
+
+// Admission registers the endpoint's router before the admitting Initial
+// can issue a CID: NewConn registers config.admissionRouter at once.
+func TestAdmissionRouterRegisteredAtCreation(t *testing.T) {
+	client, _ := testPair(t, wire.Version1)
+	r, _ := NewRouter(8, 10)
+	config := client.config
+	config.admissionRouter = r
+	c, err := NewConn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.localIDs.ids.routers, r) || c.localIDs.ids.owner != c {
+		t.Fatal("admission router not registered at creation")
 	}
 }
 
 // One-byte IDs, photon's own random ones without a stream, skip IDs another
 // connection holds too.
 func TestOneByteCIDsSkipTaken(t *testing.T) {
-	l := newLocalIDs([]byte{1})
-	l.ids.taken = func(cid []byte) bool { return cid[0]%2 == 1 }
+	r := holdingRouter(t, func(cid []byte) bool { return cid[0]%2 == 1 }, 1)
+	l := newLocalIDs([]byte{2})
+	l.ids.addRouter(r, &Conn{})
 	for range 20 {
 		frames, err := l.issue(4)
 		if err != nil {
@@ -373,10 +449,31 @@ func TestOneByteCIDsSkipTaken(t *testing.T) {
 				t.Fatal("issued a taken one-byte CID", f.ConnectionID)
 			}
 			l.markSent(f.Sequence)
-			if _, err := l.retire(f.Sequence, []byte{1}); err != nil {
+			if _, err := l.retire(f.Sequence, []byte{2}); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// Near exhaustion, a stream issues every value it has left, even after
+// skipping one equal to a remembered CID: its own exhaustion stops it, not
+// a budget that subtracts the skipped value again.
+func TestStreamIssuesToExhaustionPastASkip(t *testing.T) {
+	stream, err := newCIDStream(2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.key(); err != nil {
+		t.Fatal(err)
+	}
+	stream.next = 1<<16 - 3
+	handshake := stream.permute(stream.next) // the next value, remembered
+	l := newLocalIDs(handshake)
+	l.ids.stream = stream
+	frames, err := l.issue(4)
+	if err != nil || len(frames) != 2 {
+		t.Fatal("issued", len(frames), "of the 2 values left", err)
 	}
 }
 

@@ -94,13 +94,16 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 	}
 	peer = canonicalPeer(peer)
 	r.entries[c] = connectionRoute{peer: peer}
-	if c.localIDs != nil && c.localIDs.ids != nil {
-		c.localIDs.ids.taken = func(cid []byte) bool { return r.cidTaken(c, cid) }
-	}
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
 		r.limits.releaseRoute()
+		if c.localIDs != nil && c.localIDs.ids != nil {
+			c.localIDs.ids.removeRouter(r) // admission's, before Add
+		}
 		return err
+	}
+	if c.localIDs != nil && c.localIDs.ids != nil {
+		c.localIDs.ids.addRouter(r, c)
 	}
 	if r.peers[peer] == nil {
 		r.peers[peer] = make(map[*Conn]struct{})
@@ -254,6 +257,9 @@ func (r *Router) Remove(c *Conn) {
 	}
 	delete(r.entries, c)
 	r.limits.releaseRoute()
+	if c.localIDs != nil && c.localIDs.ids != nil {
+		c.localIDs.ids.removeRouter(r)
+	}
 }
 
 // Route returns a connection and whether the datagram belongs to a reserved

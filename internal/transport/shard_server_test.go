@@ -76,6 +76,11 @@ func testShardEndpointIssuesOwnIDs(t *testing.T, selected bool) {
 	if server == nil || !server.confirmed {
 		t.Fatal("handshake through the shard endpoint did not complete")
 	}
+	// Admission registered the endpoint's router before the admitting
+	// Initial could issue a CID.
+	if server.config.admissionRouter != e.router {
+		t.Fatal("admission didn't register the endpoint's router")
+	}
 	if got := router.shardOf(server.config.LocalCID); got != index {
 		t.Fatal("admission ID routes to another shard", got)
 	}

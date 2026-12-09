@@ -378,7 +378,12 @@ func TestPathLimitWithinCIDBudget(t *testing.T) {
 	if p.advertisedThrough != 4 || p.localTemplate.remainingLifetime() != 0 {
 		t.Fatal("budgeted path not advertised", p.advertisedThrough)
 	}
-	// With the budget spent, a further ID gets no CIDs and isn't advertised.
+	// With the stream spent, a further ID gets no CIDs and isn't advertised.
+	// (The budget subtracts the remembered CIDs the stream may skip; the
+	// stream may still hold that many values, which it issues.)
+	if s := p.localTemplate.ids.stream; s != nil {
+		s.next = ^uint64(0)
+	}
 	p.localMax, p.peerMax = 5, 5
 	if err := c.advertiseNewPaths(); err != nil {
 		t.Fatal(err)

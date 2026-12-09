@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -39,11 +40,36 @@ type localIDs struct {
 type cidRegistry struct {
 	issued map[string]struct{}
 	stream *cidStream
-	// taken, set by the router the connection registers with, reports a
-	// CID another connection on the endpoint holds: the stream skips it,
-	// where issuing it would fail the router's sync and close the
-	// connection. Owner only.
-	taken func([]byte) bool
+	// routers are those owner is registered with: a CID one of them holds
+	// for another connection would fail its sync and close owner, so
+	// issuance skips it (taken). Admission registers the endpoint's router
+	// before the admitting Initial issues any CID. Owner goroutine only.
+	owner   *Conn
+	routers []*Router
+}
+
+// taken reports a CID that a router owner is registered with holds for
+// another connection, or a foreign route's prefix covers.
+func (r *cidRegistry) taken(cid []byte) bool {
+	for _, router := range r.routers {
+		if router.cidTaken(r.owner, cid) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *cidRegistry) addRouter(router *Router, owner *Conn) {
+	if !slices.Contains(r.routers, router) {
+		r.owner = owner
+		r.routers = append(slices.Clip(r.routers), router)
+	}
+}
+
+func (r *cidRegistry) removeRouter(router *Router) {
+	if i := slices.Index(r.routers, router); i >= 0 {
+		r.routers = slices.Delete(slices.Clone(r.routers), i, i+1)
+	}
 }
 
 // rememberedIDs bounds the CIDs a registry without a stream remembers.
@@ -59,7 +85,7 @@ func newCIDRegistry(initial []byte) *cidRegistry {
 
 // clone copies the registry for issuance that may yet be rolled back.
 func (r *cidRegistry) clone() *cidRegistry {
-	c := &cidRegistry{issued: maps.Clone(r.issued), taken: r.taken}
+	c := &cidRegistry{issued: maps.Clone(r.issued), owner: r.owner, routers: r.routers}
 	if r.stream != nil {
 		stream := *r.stream
 		c.stream = &stream
@@ -73,7 +99,7 @@ func (r *cidRegistry) adopt(staged *cidRegistry) {
 	if staged.stream != nil {
 		*r.stream = *staged.stream
 	}
-	r.taken = staged.taken
+	r.owner, r.routers = staged.owner, staged.routers
 }
 
 func (r *cidRegistry) contains(cid []byte) bool {
@@ -128,7 +154,9 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		// Bound lifetime uniqueness history. Issuance is optional; preserve
 		// existing active IDs rather than reusing a retired ID or growing
 		// memory without limit.
-		if l.remainingLifetime() <= 0 {
+		// A stream's own exhaustion stops it (draw): its budget leaves
+		// out remembered IDs it may already have skipped.
+		if l.ids.stream == nil && l.remainingLifetime() <= 0 {
 			return frames, nil
 		}
 		if l.issued && l.highest == wire.MaxVarint {
@@ -147,7 +175,7 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 				if !ok {
 					return frames, nil // spent, or no ID accept takes
 				}
-				if !l.ids.contains(cid) && (l.ids.taken == nil || !l.ids.taken(cid)) {
+				if !l.ids.contains(cid) && !l.ids.taken(cid) {
 					id.cid = cid
 					break
 				}
@@ -163,7 +191,7 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 				// Photon's own random IDs (one-byte ones, which have no
 				// stream) also skip IDs another connection holds; an
 				// application generator's contract covers its own.
-				if !l.ids.contains(id.cid) && (l.generate != nil || l.ids.taken == nil || !l.ids.taken(id.cid)) {
+				if !l.ids.contains(id.cid) && (l.generate != nil || !l.ids.taken(id.cid)) {
 					unique = true
 					break
 				}
