@@ -1,15 +1,15 @@
 # Remaining requirements and evidence map
 
-Summary refreshed 2026-12-09 at main `01daf75`, with #166 (sending at once
-on a fresh-CID move) in review. This is a gap map, not a completion
+Summary refreshed 2026-12-09 at main `01daf75`; #166 (sending at once on a
+fresh-CID move) merged after it, as `1cf0943`. This is a gap map, not a completion
 certificate: implementing a feature, passing a local gate and proving
 conformance are separate claims. Sections below this summary are older
 checkpoints, kept for their evidence; they may describe superseded code.
 The independent quic-go peer is pinned to v0.65.0.
 
 **Where things stand.** The migration and multipath audit of 2026-12-07
-(RFC 9000 §9, RFC 10069) has no open MUST once #166 merges, apart from one
-documented departure (below):
+(RFC 9000 §9, RFC 10069) has no open MUST, apart from one
+documented departure and one limit §9.5 allows (both below):
 - **Connection IDs:**
   - CID history is evicted (#152).
   - Our own CIDs come from a keyed stream, so the old 4,096-entry history
@@ -27,6 +27,11 @@ documented departure (below):
     another IP within three PTOs waits for validation instead, so
     alternating packets can't keep resetting the path's congestion state
     ([CONFORMANCE.md](CONFORMANCE.md) §9.3, hold-down).
+    **Limit:** a fresh-CID move can only be sent to on a peer CID of its
+    own. With no unused one left, it waits for validation, and sending
+    stays on the established tuple until the peer supplies another (§9.5
+    allows this: an endpoint without unused CIDs may be unable to follow a
+    migration at once).
 - **Mobile API parity:** #159–#161.
 
 The open items are evidence and breadth, not missing core behaviour.
