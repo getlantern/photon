@@ -1,14 +1,14 @@
 # Remaining requirements and evidence map
 
-Summary refreshed 2026-12-09 at main `01daf75`, with #166 (sending at once
-on a fresh-CID move) in review. This is a gap map, not a completion
+Summary refreshed 2026-12-09 at main `01daf75`; #166 (sending at once on a
+fresh-CID move) merged after it, as `1cf0943`. This is a gap map, not a completion
 certificate: implementing a feature, passing a local gate and proving
 conformance are separate claims. Sections below this summary are older
 checkpoints, kept for their evidence; they may describe superseded code.
 The independent quic-go peer is pinned to v0.65.0.
 
 **Where things stand.** The migration and multipath audit of 2026-12-07
-(RFC 9000 §9, RFC 10069) has no open MUST once #166 merges, apart from one
+(RFC 9000 §9, RFC 10069) has no open MUST, apart from one
 documented departure (below):
 - **Connection IDs:**
   - CID history is evicted (#152).
