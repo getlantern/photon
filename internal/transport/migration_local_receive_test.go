@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -109,6 +110,11 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 				}
 				if !testedProof || !testedBlockedResponse || candidate.validation.state != PathValidated || server.multipath.paths[0].application.network.remote != next {
 					t.Fatal("mutual proof exchange did not validate")
+				}
+				// The base engine's packets carry the connection's CID, which
+				// follows path zero's sending (§9.5).
+				if _, id := server.multipath.paths[0].sendingID(); !bytes.Equal(server.peerCID, id.cid) {
+					t.Fatal("connection CID doesn't follow path zero's sending")
 				}
 				if app.network.local != old || !app.ownsLocalMigration(candidate) || app.space.received.Expected() != expected || app.space.ackPending {
 					t.Fatal("candidate receive crossed local admission boundary")

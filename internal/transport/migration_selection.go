@@ -36,6 +36,10 @@ type migrationSelection struct {
 	// ipSwitchHold is when sending may next move provisionally to another
 	// IP (migration_provisional.go).
 	ipSwitchHold time.Time
+	// leftFresh is the fresh-CID move sending last left without committing:
+	// its tuple has seen only that move's CID, so a responder made for it
+	// answers on that, never the current one (RFC 9000 §9.5; tupleResponder).
+	leftFresh *migrationCandidate
 }
 
 func newMigrationSelection(validated pathTuple) (*migrationSelection, error) {

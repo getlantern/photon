@@ -31,7 +31,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 	found := false
 	for candidate, state := range p.all() {
 		app := state.application
-		if candidate == id || p.abandonment(candidate) != nil || app == nil || app.network == nil || len(state.peer.active[state.peer.current].cid) == 0 {
+		if candidate == id || p.abandonment(candidate) != nil || app == nil || app.network == nil || !state.usable() {
 			continue
 		}
 		// Confirmation establishes the primary path. Additional paths require

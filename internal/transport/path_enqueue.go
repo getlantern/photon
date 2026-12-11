@@ -16,7 +16,7 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 	p := c.multipath
 	if state, ok := p.only(); ok {
 		app := state.application
-		usable := app != nil && p.abandonment(0) == nil && len(state.peer.active[state.peer.current].cid) != 0 && !app.mtuNeedsValidation
+		usable := app != nil && p.abandonment(0) == nil && state.usable() && !app.mtuNeedsValidation
 		return 0, usable
 	}
 	for _, backup := range []bool{false, true} {
@@ -25,7 +25,7 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 		haveBest := false
 		for id, state := range p.all() {
 			app := state.application
-			if app == nil || p.abandonment(id) != nil || state.backup != backup || len(state.peer.active[state.peer.current].cid) == 0 {
+			if app == nil || p.abandonment(id) != nil || state.backup != backup || !state.usable() {
 				continue
 			}
 			if app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {

@@ -90,7 +90,7 @@ func (c *Conn) keepAlivePath(maxDelay time.Duration) (selected uint64, pto time.
 		if app == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		if len(state.peer.active[state.peer.current].cid) == 0 || app.mtuNeedsValidation || (id != 0 && app.validation.state != PathValidated) {
+		if !state.usable() || app.mtuNeedsValidation || (id != 0 && app.validation.state != PathValidated) {
 			continue
 		}
 		// Match the ordinary sender: only an automatic migration holds this

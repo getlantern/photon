@@ -39,8 +39,8 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
 		return nil, errNoPathForControl
 	}
-	peer, ok := state.peer.active[state.peer.current]
-	if !ok || len(peer.cid) == 0 {
+	sequence, peer := state.sendingID()
+	if len(peer.cid) == 0 {
 		return nil, nil
 	}
 	app := state.application
@@ -321,7 +321,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	// made that scan run on nearly every send.
 	if !peer.used {
 		peer.used = true
-		state.peer.setActive(state.peer.current, peer)
+		state.peer.setActive(sequence, peer)
 	}
 	ackSent := c.applicationKeys.ackSent // before an ACK-only packet marks it
 	c.noteKeyPhaseACK(f)

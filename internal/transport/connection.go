@@ -1282,8 +1282,9 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 			if err != nil {
 				return true, c.fail(err)
 			}
-			c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
-			if len(c.peerCID) == 0 {
+			c.settleRevoked(now)
+			c.syncPeerCID()
+			if len(c.peerIDs.active[c.peerIDs.current].cid) == 0 {
 				return true, c.fail(noCIDLeftError(f.Type()))
 			}
 			if err := c.checkRetirements(0, len(retired), f.Type()); err != nil {
@@ -1920,7 +1921,7 @@ func (c *Conn) RotatePeerID() error {
 		items = append(items, &sendItem{frame: wire.RetireConnectionIDFrame{Sequence: seq}, bytes: 16, queued: true})
 	}
 	*c.peerIDs = staged
-	c.peerCID = clone(c.peerIDs.active[c.peerIDs.current].cid)
+	c.syncPeerCID()
 	destination.appendQueue(items...)
 	for _, item := range items {
 		c.countRetire(item)

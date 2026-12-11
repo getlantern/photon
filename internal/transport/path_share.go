@@ -72,7 +72,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 func (c *Conn) mayBorrow(dest uint64) bool {
 	p := c.multipath
 	state := p.path(dest)
-	if state == nil || state.application == nil || p.abandonment(dest) != nil || len(state.peer.active[state.peer.current].cid) == 0 {
+	if state == nil || state.application == nil || p.abandonment(dest) != nil || !state.usable() {
 		return false
 	}
 	target := state.application
@@ -98,8 +98,8 @@ func (c *Conn) borrowable(item *sendItem, dest uint64) bool {
 		return true
 	case wire.DatagramFrame:
 		state := c.multipath.path(dest)
-		peer := state.peer
-		return datagramFitsPath(f, state.application.packetPayloadLimit(), len(peer.active[peer.current].cid))
+		_, peer := state.sendingID()
+		return datagramFitsPath(f, state.application.packetPayloadLimit(), len(peer.cid))
 	}
 	return false
 }
