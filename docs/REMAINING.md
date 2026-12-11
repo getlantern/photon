@@ -9,7 +9,7 @@ The independent quic-go peer is pinned to v0.65.0.
 
 **Where things stand.** The migration and multipath audit of 2026-12-07
 (RFC 9000 §9, RFC 10069) has no open MUST, apart from one
-documented departure (below):
+documented departure and one limit §9.5 allows (both below):
 - **Connection IDs:**
   - CID history is evicted (#152).
   - Our own CIDs come from a keyed stream, so the old 4,096-entry history
@@ -27,6 +27,11 @@ documented departure (below):
     another IP within three PTOs waits for validation instead, so
     alternating packets can't keep resetting the path's congestion state
     ([CONFORMANCE.md](CONFORMANCE.md) §9.3, hold-down).
+    **Limit:** a fresh-CID move can only be sent to on a peer CID of its
+    own. With no unused one left, it waits for validation, and sending
+    stays on the established tuple until the peer supplies another (§9.5
+    allows this: an endpoint without unused CIDs may be unable to follow a
+    migration at once).
 - **Mobile API parity:** #159–#161.
 
 The open items are evidence and breadth, not missing core behaviour.
