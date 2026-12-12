@@ -98,13 +98,15 @@ rather than an identical internal/protocol type. Root totals are 3 missing, 58
 review differences and 192 identical declarations. Remaining missing entries are
 Config.Tracer, Transport.Tracer and Conn.QlogTrace, which need qlog.
 
-ConnectionState.GSO reports whether the socket a connection sends from when the
-handshake completes segments sends (UDP_SEGMENT, probed once per socket, off with
-PHOTON_DISABLE_GSO), as the reference reports its socket's capability. It turns
-false once the kernel rejects a segmented send on that socket and the transport
-falls back to one datagram per write, as the reference's does. When path 0
-moves to another local socket (Migrate, a preferred address, a switch to an
-added path), it reports that socket. It is false off Linux.
+ConnectionState.GSO reports whether the socket a connection's primary path
+currently sends from segments sends (UDP_SEGMENT, probed once per socket, off
+with PHOTON_DISABLE_GSO), as the reference reports its socket's capability. It
+follows path 0 to another local socket (Migrate, a preferred address, a switch
+to an added path). It turns false once the kernel rejects a segmented send on
+that socket, on any shard, and the transport falls back to one datagram per
+write, as the reference's does. It is also false on a connection that
+negotiated multipath, whose packets photon doesn't segment; the reference has
+no multipath. It is false off Linux.
 
 The seven root symbols v0.65.0 added are implemented. With
 Config.RequireStreamCreditRelease, a peer-initiated stream's MAX_STREAMS credit

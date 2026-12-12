@@ -407,11 +407,12 @@ type ConnectionState struct {
 	SupportsStreamResetPartialDelivery struct{ Remote, Local bool }
 	// RequireStreamCreditRelease is true if Config.RequireStreamCreditRelease was set.
 	RequireStreamCreditRelease bool
-	// GSO says if generic segmentation offload is used: the socket the
-	// connection's primary path sends from segments sends, and the kernel
-	// hasn't since rejected a segmented send on it. It follows the path to
-	// another local socket. PHOTON_DISABLE_GSO turns it off. It is never set
-	// off Linux.
+	// GSO says if generic segmentation offload is used. It is true when the
+	// socket the connection's primary path currently sends from segments
+	// sends (UDP_SEGMENT), the kernel hasn't since rejected a segmented send
+	// on it, and the connection didn't negotiate multipath, whose packets
+	// photon doesn't segment. PHOTON_DISABLE_GSO turns it off. It is never
+	// set off Linux.
 	GSO bool
 }
 
@@ -459,7 +460,9 @@ func (c *Conn) ConnectionState() ConnectionState {
 		return ConnectionState{}
 	}
 	result := *state
-	result.GSO = c.server != nil && c.server.StillSegmenting(c.gsoSocket.Load())
+	// The transport segments sends only on a connection that didn't
+	// negotiate multipath (batchPath), so a multipath one never uses GSO.
+	result.GSO = !result.SupportsMultipath && c.server != nil && c.server.StillSegmenting(c.gsoSocket.Load())
 	return result
 }
 

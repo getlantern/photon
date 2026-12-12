@@ -5,27 +5,36 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/transport"
 )
+
+// gsoPair dials a connection to a new listener with cfg on both sides.
+func gsoPair(t *testing.T, ctx context.Context, cfg *Config) (client, server *Conn) {
+	t.Helper()
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	client, err = DialAddr(ctx, l.Addr().String(), clientTLS, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.server.Close() })
+	server, err = l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, server
+}
 
 func TestConnectionStateGSO(t *testing.T) {
 	want := kernelSegments(t)
-	clientTLS, serverTLS := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.server.Close()
-	server, err := l.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, server := gsoPair(t, ctx, &Config{})
 	for _, c := range []struct {
 		name string
 		conn *Conn
@@ -36,32 +45,47 @@ func TestConnectionStateGSO(t *testing.T) {
 		if !want {
 			continue
 		}
-		// Without the socket it was found on, the state can't claim GSO.
-		c.conn.gsoSocket.Store(nil)
-		if c.conn.ConnectionState().GSO {
+		// Without the socket it was found on, the state can't claim GSO. On
+		// the owner, so a late path-0 publication can't restore it first.
+		var got bool
+		if err := c.conn.server.DoConn(ctx, c.conn.raw, func(*transport.ServerEndpoint) error {
+			c.conn.gsoSocket.Store(nil)
+			got = c.conn.ConnectionState().GSO
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got {
 			t.Errorf("%s: ConnectionState().GSO stays true without the segmenting socket", c.name)
+		}
+	}
+}
+
+func TestConnectionStateGSOOffWithMultipath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, server := gsoPair(t, ctx, &Config{EnableMultipath: true})
+	for _, c := range []struct {
+		name string
+		conn *Conn
+	}{{"client", client}, {"server", server}} {
+		for !c.conn.ConnectionState().SupportsMultipath {
+			if ctx.Err() != nil {
+				t.Fatalf("%s: multipath not negotiated", c.name)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if c.conn.ConnectionState().GSO {
+			t.Errorf("%s: ConnectionState().GSO = true on a multipath connection, whose packets aren't segmented", c.name)
 		}
 	}
 }
 
 func TestConnectionStateGSOFollowsMigration(t *testing.T) {
 	want := kernelSegments(t)
-	clientTLS, serverTLS := dialTLS(t)
-	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.server.Close()
-	if _, err := l.Accept(ctx); err != nil {
-		t.Fatal(err)
-	}
+	client, _ := gsoPair(t, ctx, &Config{})
 	before := client.gsoSocket.Load()
 	if err := client.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
 		t.Fatal(err)

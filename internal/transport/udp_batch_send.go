@@ -154,7 +154,14 @@ func (s *UDPServer) stopSegmenting(socket *net.UDPConn) {
 	if s.gso != nil {
 		s.gso[socket] = false
 	}
-	s.gsoFailed.Store(socket, struct{}{})
+	s.gsoFailures().Store(socket, struct{}{})
+}
+
+func (s *UDPServer) gsoFailures() *sync.Map {
+	if s.shards != nil {
+		return &s.shards.servers[0].gsoFailed
+	}
+	return &s.gsoFailed
 }
 
 // SegmentingSocket returns the socket that sends from local and whether it
@@ -171,7 +178,7 @@ func (s *UDPServer) StillSegmenting(socket *net.UDPConn) bool {
 	if socket == nil {
 		return false
 	}
-	_, failed := s.gsoFailed.Load(socket)
+	_, failed := s.gsoFailures().Load(socket)
 	return !failed
 }
 

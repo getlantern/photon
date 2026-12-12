@@ -37,7 +37,7 @@ func (c *Conn) beginDraining(err error, now time.Time) error {
 func (c *Conn) releaseTransportBuffers() {
 	c.allowConnectionWindowIncrease = nil
 	c.baseMTUChallenge = nil
-	c.onHandshakeComplete, c.onHandshakeConfirmed = nil, nil
+	c.onHandshakeComplete, c.onHandshakeConfirmed, c.onPrimaryLocal = nil, nil, nil
 	c.discardEarlyKeys()
 	if c.payloadScratch != nil {
 		clear(c.payloadScratch[:])

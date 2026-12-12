@@ -126,7 +126,8 @@ type UDPServer struct {
 	largeReads atomic.Bool
 	gso        map[*net.UDPConn]bool // owner only: whether each socket segments sends
 	// gsoFailed holds the sockets whose segmented sends the kernel rejected,
-	// so ConnectionState can report the fallback from any goroutine.
+	// so ConnectionState can report the fallback from any goroutine. Shards
+	// share sockets, so they share the first shard's (gsoFailures).
 	gsoFailed sync.Map // *net.UDPConn -> struct{}
 	// Packet Too Big messages this reader passed on in the current second,
 	// before fanning them out to every shard (deliverPacketTooBig).

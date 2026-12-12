@@ -2,8 +2,13 @@ package transport
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/token"
+	"github.com/getlantern/photon/internal/wire"
 )
 
 func TestSegmentingSocketReportsProbeAndFallback(t *testing.T) {
@@ -41,5 +46,36 @@ func TestSegmentingSocketReportsProbeAndFallback(t *testing.T) {
 	}
 	if s.StillSegmenting(s.socket) {
 		t.Fatal("StillSegmenting reports GSO after the kernel rejected a segmented send")
+	}
+}
+
+// Shards share their sockets, so a rejected segmented send on one shard
+// shows on every shard's StillSegmenting.
+func TestShardsShareSegmentationFailures(t *testing.T) {
+	_, unused := testPair(t, wire.Version1)
+	codec, _ := token.NewRetryTokens([32]byte{5}, nil, time.Minute)
+	socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewShardedUDPServer(socket, Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}, codec, 4, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	shards := s.group()
+	if !shards[0].StillSegmenting(socket) {
+		t.Fatal("StillSegmenting false before any failure")
+	}
+	if err := shards[2].Do(context.Background(), func(*ServerEndpoint) error {
+		shards[2].stopSegmenting(socket)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, shard := range shards {
+		if shard.StillSegmenting(socket) {
+			t.Errorf("shard %d: StillSegmenting true after shard 2's send was rejected", i)
+		}
 	}
 }
