@@ -19,6 +19,32 @@ go test -run xxx -bench 'Score(Handshake|RPC)/photon$' -count=3 .
 | IdleConns | 1000 open connections, each after one exchange, held by a server with no goroutines of its own, all checked alive before sampling: live heap and goroutines per connection (both ends) |
 | ManyConns | 100 connections each download 1 MiB at once: aggregate MB/s, CPU ns per byte, bytes allocated per byte |
 
+### Profiling one goroutine
+
+Built with the `photonlabels` tag, photon's own goroutines carry pprof labels (`internal/transport/pprof_labels.go`):
+- `role`: `owner` (a connection owner's run loop), `reader` (a socket reader) or `writer` (the socket writer);
+- `server`: a number per `UDPServer`, the same for its owner, reader and writer.
+
+Without the tag, nothing changes: the label calls are empty functions.
+
+```
+cd interop
+go test -c -tags photonlabels -o labels.test .
+./labels.test -test.run '^$' -test.bench 'ScoreBulk/photon$' -test.benchtime 30x -test.cpu 4 -test.cpuprofile bulk.prof
+go tool pprof -tags labels.test bulk.prof     # CPU per role and per server
+```
+
+Server numbers depend on how many servers the run made before (a sharded listener makes one per shard), so find them in the profile rather than assuming them. In Bulk, the two servers with the most CPU are the two ends. The sending owner is the one whose top functions include `sendBatch`, the receiving one's `openApplicationPathInto`:
+
+```
+for n in $(go tool pprof -tags labels.test bulk.prof 2>/dev/null | sed -n '/server:/,$p' | awk '/: [0-9]+$/ {print $NF}' | head -2); do
+  echo "== server $n"
+  go tool pprof -tagfocus "server=^$n\$" -tagignore 'role=^(reader|writer)$' -top -cum -nodecount 12 labels.test bulk.prof
+done
+```
+
+pprof reads a value that parses as a number as a range, so anchor it as a regexp, as above. Each `-tagfocus` or `-tagignore` takes one key, and a comma separates values of that key, not keys.
+
 CPU is the process's user plus system time from `getrusage`. Heap per connection is live heap after two collections. Every exchange closes both directions cleanly (the client sends its request and half-closes, the server reads through EOF before responding), so both implementations can reclaim each stream. quic-go on macOS occasionally times out a dial under a sustained dial rate, so Handshake reports a median and counts failures, and IdleConns retries a failed dial once and reports it.
 
 ## Baseline: macOS, 2026-11-28

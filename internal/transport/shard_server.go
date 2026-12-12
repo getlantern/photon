@@ -152,6 +152,9 @@ func NewShardedUDPServer(socket *net.UDPConn, config Config, tokens *token.Retry
 			s.readerDone = servers[0].readerDone
 		}
 	}
+	for _, s := range servers {
+		s.labelID = newLabelID()
+	}
 	reader := servers[0]
 	for local, sock := range reader.sockets {
 		go reader.readSocket(sock, local, reader.packets)

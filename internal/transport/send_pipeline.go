@@ -23,6 +23,7 @@ func (s *UDPServer) writerFor(socket *net.UDPConn) *socketWriter {
 		s.writerNotify = make(chan struct{}, 1)
 	}
 	w := newSocketWriter(socket, s.writerNotify)
+	w.labelID = s.labelID
 	s.writers = append(s.writers, w)
 	return w
 }
