@@ -82,6 +82,7 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // finish promptly and must not call back into UDPServer. This is an internal
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
+	labelID            string // pprof_labels.go
 	accepts            *acceptQueue
 	shards             *serverShards // nil unless one of several owners behind a reader
 	shardIndex         int
@@ -322,6 +323,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 
 // start launches the socket readers and the owner goroutine.
 func (s *UDPServer) start() {
+	s.labelID = newLabelID()
 	for local, sock := range s.sockets {
 		go s.readSocket(sock, local, s.packets)
 	}
@@ -372,6 +374,7 @@ func (s *UDPServer) Close() error {
 	return nil
 }
 func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, packets *receiveQueue) {
+	labelGoroutine("reader", s.labelID)
 	defer func() {
 		s.socketMu.Lock()
 		defer s.socketMu.Unlock()
@@ -555,6 +558,7 @@ func (s *UDPServer) deliver(target *receiveQueue, received receivedUDP, targetDo
 }
 
 func (s *UDPServer) run(packets *receiveQueue) {
+	labelGoroutine("owner", s.labelID)
 	defer close(s.done)
 	defer func() {
 		if s.resetReturns != nil {

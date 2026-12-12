@@ -63,8 +63,9 @@ type writeCompletion struct {
 }
 
 type socketWriter struct {
-	socket *net.UDPConn
-	notify chan<- struct{} // the owner's wake for completions
+	labelID string // pprof_labels.go
+	socket  *net.UDPConn
+	notify  chan<- struct{} // the owner's wake for completions
 	// writeFn, when set (by tests), writes in place of the socket: data in
 	// datagrams of segment bytes, as one segmented send if segment is less
 	// than its length.
@@ -120,6 +121,7 @@ func (w *socketWriter) enqueue(e *writeEntry) bool {
 }
 
 func (w *socketWriter) run() {
+	labelGoroutine("writer", w.labelID)
 	idle := time.NewTimer(w.idle)
 	defer idle.Stop()
 	for {

@@ -19,6 +19,24 @@ go test -run xxx -bench 'Score(Handshake|RPC)/photon$' -count=3 .
 | IdleConns | 1000 open connections, each after one exchange, held by a server with no goroutines of its own, all checked alive before sampling: live heap and goroutines per connection (both ends) |
 | ManyConns | 100 connections each download 1 MiB at once: aggregate MB/s, CPU ns per byte, bytes allocated per byte |
 
+### Profiling one goroutine
+
+Built with the `photonlabels` tag, photon's own goroutines carry pprof labels (`internal/transport/pprof_labels.go`):
+- `role`: `owner` (a connection owner's run loop), `reader` (a socket reader) or `writer` (the socket writer);
+- `server`: a number per `UDPServer`, the same for its owner, reader and writer.
+
+Without the tag, nothing changes: the label calls are empty functions.
+
+```
+cd interop
+go test -c -tags photonlabels -o labels.test .
+./labels.test -test.run '^$' -test.bench 'ScoreBulk/photon$' -test.benchtime 30x -test.cpuprofile bulk.prof
+go tool pprof -tags labels.test bulk.prof                        # CPU per role and per server
+go tool pprof -tagfocus 'server=^[6]$' -tagignore 'writer|reader' -top -cum labels.test bulk.prof
+```
+
+The second command shows one owner's work, here server 6's, so Bulk's sending owner can be read apart from its receiving one. pprof reads a numeric label value as a range, not a regexp, so write it as a character class as shown.
+
 CPU is the process's user plus system time from `getrusage`. Heap per connection is live heap after two collections. Every exchange closes both directions cleanly (the client sends its request and half-closes, the server reads through EOF before responding), so both implementations can reclaim each stream. quic-go on macOS occasionally times out a dial under a sustained dial rate, so Handshake reports a median and counts failures, and IdleConns retries a failed dial once and reports it.
 
 ## Baseline: macOS, 2026-11-28
