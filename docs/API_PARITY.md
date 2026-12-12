@@ -102,8 +102,9 @@ ConnectionState.GSO reports whether the socket a connection sends from when the
 handshake completes segments sends (UDP_SEGMENT, probed once per socket, off with
 PHOTON_DISABLE_GSO), as the reference reports its socket's capability. It turns
 false once the kernel rejects a segmented send on that socket and the transport
-falls back to one datagram per write, as the reference's does. A later path move
-to another local socket isn't reflected. It is false off Linux.
+falls back to one datagram per write, as the reference's does. When path 0
+moves to another local socket (Migrate, a preferred address, a switch to an
+added path), it reports that socket. It is false off Linux.
 
 The seven root symbols v0.65.0 added are implemented. With
 Config.RequireStreamCreditRelease, a peer-initiated stream's MAX_STREAMS credit

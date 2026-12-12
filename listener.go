@@ -392,7 +392,7 @@ type Conn struct {
 	ctx                   context.Context
 	local, remote         net.Addr
 	state                 atomic.Pointer[ConnectionState]
-	gsoSocket             atomic.Pointer[net.UDPConn] // the socket GSO was found on, if any
+	gsoSocket             atomic.Pointer[net.UDPConn] // path 0's socket, if it segments sends
 	handshakeComplete     chan struct{}
 	datagrams             bool
 	staging               connStaging   // staged stream writes (send_staging.go)
@@ -408,10 +408,18 @@ type ConnectionState struct {
 	// RequireStreamCreditRelease is true if Config.RequireStreamCreditRelease was set.
 	RequireStreamCreditRelease bool
 	// GSO says if generic segmentation offload is used: the socket the
-	// connection sends from when the handshake completes segments sends, and
-	// the kernel hasn't since rejected a segmented send on it.
-	// PHOTON_DISABLE_GSO turns it off. It is never set off Linux.
+	// connection's primary path sends from segments sends, and the kernel
+	// hasn't since rejected a segmented send on it. It follows the path to
+	// another local socket. PHOTON_DISABLE_GSO turns it off. It is never set
+	// off Linux.
 	GSO bool
+}
+
+// probeGSO records the socket path 0 sends from if it segments sends. Owner
+// only.
+func (c *Conn) probeGSO(local netip.AddrPort) {
+	socket, _ := c.server.SegmentingSocket(local)
+	c.gsoSocket.Store(socket)
 }
 
 func (c *Conn) Context() context.Context { return c.ctx }
@@ -451,9 +459,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 		return ConnectionState{}
 	}
 	result := *state
-	if result.GSO {
-		result.GSO = c.server.StillSegmenting(c.gsoSocket.Load())
-	}
+	result.GSO = c.server != nil && c.server.StillSegmenting(c.gsoSocket.Load())
 	return result
 }
 
@@ -465,6 +471,11 @@ func (c *Conn) HandshakeComplete() <-chan struct{} { return c.handshakeComplete 
 func (c *Conn) observeHandshake() error {
 	c.handshakeComplete = make(chan struct{})
 	c.publishConnectionState()
+	if c.server != nil {
+		if err := c.raw.WatchPrimaryLocal(c.probeGSO); err != nil {
+			return err
+		}
+	}
 	if err := c.raw.WatchHandshakeComplete(func() {
 		c.publishConnectionState()
 		close(c.handshakeComplete)
@@ -478,10 +489,9 @@ func (c *Conn) publishConnectionState() {
 	raw := c.raw
 	state := &ConnectionState{TLS: raw.ConnectionState(), Version: raw.Version(), SupportsDatagrams: raw.SupportsDatagrams(), SupportsMultipath: raw.SupportsMultipath(), Used0RTT: raw.EarlyDataAccepted(), RequireStreamCreditRelease: raw.RequireStreamCreditRelease()}
 	state.SupportsStreamResetPartialDelivery.Local, state.SupportsStreamResetPartialDelivery.Remote = raw.PartialResetCapabilities()
-	local, _, _ := raw.CurrentPathAddresses(0)
-	if socket, on := c.server.SegmentingSocket(local); on {
-		c.gsoSocket.Store(socket)
-		state.GSO = true
+	if c.server != nil {
+		local, _, _ := raw.CurrentPathAddresses(0)
+		c.probeGSO(local)
 	}
 	c.state.Store(state)
 }

@@ -1,6 +1,9 @@
 package transport
 
-import "net/netip"
+import (
+	"errors"
+	"net/netip"
+)
 
 // CurrentRemoteAddr is safe outside the owner goroutine. It reports the last
 // committed primary-path address. Additional multipath paths do not replace
@@ -50,4 +53,21 @@ func (c *Conn) publishPathAddress(id uint64, tuple pathTuple) {
 	}
 	next[id] = tuple
 	c.pathSnapshots.Store(&next)
+	if id == 0 && c.onPrimaryLocal != nil && (old == nil || (*old)[0].local != tuple.local) {
+		c.onPrimaryLocal(tuple.local)
+	}
+}
+
+// WatchPrimaryLocal registers one owner callback for each later change of
+// path 0's local address. Like the handshake observers, it must not block or
+// reenter the engine.
+func (c *Conn) WatchPrimaryLocal(notify func(local netip.AddrPort)) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	if notify == nil || c.onPrimaryLocal != nil {
+		return errors.New("quic: invalid primary address observer")
+	}
+	c.onPrimaryLocal = notify
+	return nil
 }
