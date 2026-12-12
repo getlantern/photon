@@ -27,9 +27,11 @@ func awaitRemoteAddr(t *testing.T, c *Conn, want string) {
 // A NAT rebinding mid-transfer loses nothing: the server records and
 // acknowledges packets from the client's new address while it validates
 // that address, so the client declares none of them lost. The relay drops
-// nothing on the new mapping, so any loss counted here is spurious. With the
-// old mapping kept, the server's ACKs before the commit still arrive; with it
-// gone, as is usual, they don't, and the later ACKs cover those packets.
+// nothing (see the window below), so any loss counted here is spurious. The
+// server sends to the new address as soon as it sees it (RFC 9000 §9.3); any
+// ACKs it sent the old mapping just before still arrive with that mapping
+// kept, and with it gone, as is usual, they don't, and later ACKs cover
+// those packets.
 // PacketsLost is net of losses a late ACK recovers; TestUDPActorPortRebinding
 // checks that none is declared at all.
 func TestRebindingDeclaresNoLoss(t *testing.T) {
