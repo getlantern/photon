@@ -33,6 +33,14 @@ func (s *UDPServer) gsoSocket(out *Outbound) *net.UDPConn {
 		on = gsoSupported(socket)
 		s.gso[socket] = on
 	}
+	if on {
+		// Another shard sharing the socket may have seen the kernel reject a
+		// segmented send on it.
+		if _, failed := s.gsoFailures().Load(socket); failed {
+			on = false
+			s.gso[socket] = false
+		}
+	}
 	if !on {
 		return nil
 	}

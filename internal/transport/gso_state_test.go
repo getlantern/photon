@@ -77,5 +77,15 @@ func TestShardsShareSegmentationFailures(t *testing.T) {
 		if shard.StillSegmenting(socket) {
 			t.Errorf("shard %d: StillSegmenting true after shard 2's send was rejected", i)
 		}
+		var selected *net.UDPConn
+		if err := shard.Do(context.Background(), func(*ServerEndpoint) error {
+			selected, _ = shard.SegmentingSocket(netip.AddrPort{})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if selected != nil {
+			t.Errorf("shard %d: SegmentingSocket still selects the socket after shard 2's send was rejected", i)
+		}
 	}
 }
