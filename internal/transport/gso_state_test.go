@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/netip"
@@ -87,5 +88,40 @@ func TestShardsShareSegmentationFailures(t *testing.T) {
 		if selected != nil {
 			t.Errorf("shard %d: SegmentingSocket still selects the socket after shard 2's send was rejected", i)
 		}
+	}
+}
+
+// The socket writer reports a rejected segmented send in its completion; the
+// owner settling it records the socket in the shared failure record, so
+// ConnectionState and every shard see it.
+func TestSettledWriterGSORejectionIsRecorded(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1)
+	openWindow(c)
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, bytes.Repeat([]byte{7}, 8*1400), false)
+	now := time.Unix(101, 0)
+	entry := queuedBatch(t, c, e, now)
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	s := pipelineTestServer(e)
+	s.gso = map[*net.UDPConn]bool{socket: true}
+	w := &socketWriter{socket: socket}
+	s.writers = []*socketWriter{w}
+	if !s.StillSegmenting(socket) {
+		t.Fatal("StillSegmenting false before any rejection")
+	}
+	w.post(writeCompletion{entry: entry, gsoOff: true, final: true}, false)
+	s.settleWrites(func(*Conn) {})
+	if s.gso[socket] {
+		t.Fatal("the owner still segments on the socket after the writer's rejection")
+	}
+	if s.StillSegmenting(socket) {
+		t.Fatal("StillSegmenting true after the writer reported the kernel rejecting a segmented send")
 	}
 }
