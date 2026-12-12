@@ -12,7 +12,7 @@ records contracts; production implementation remains independent.
 
 The export-data audits, regenerated against v0.65.0 on 2026-11-22, supply reproducible symbol-level baselines:
 [root package](API_ROOT_INVENTORY.md) and [HTTP/3](API_HTTP3_INVENTORY.md).
-The root has 4 missing entries out of 253 reference entries; HTTP/3 has 2 out
+The root has 3 missing entries out of 253 reference entries; HTTP/3 has 2 out
 of 163. Entries include types, fields, methods and functions, so these counts are
 not counts of independent features. Matching declarations do not establish
 behavior. Differences also include harmless parameter names, internal alias
@@ -94,10 +94,16 @@ and the 62-bit boundary. The isolated v0.63.0 comparison checks 1,031 input IDs,
 signed extremes, and valid/invalid reverse-conversion arguments. These conversions
 do not authorize invalid stream IDs on the wire. The return type is an independent
 internal/transport.StreamNum, so the inventory records a declaration difference
-rather than an identical internal/protocol type. Root totals are 4 missing, 58
-review differences and 191 identical declarations. Remaining missing entries are
-Config.Tracer, Transport.Tracer, Conn.QlogTrace and ConnectionState.GSO, which
-need qlog and GSO.
+rather than an identical internal/protocol type. Root totals are 3 missing, 58
+review differences and 192 identical declarations. Remaining missing entries are
+Config.Tracer, Transport.Tracer and Conn.QlogTrace, which need qlog.
+
+ConnectionState.GSO reports whether the socket a connection sends from when the
+handshake completes segments sends (UDP_SEGMENT, probed once per socket, off with
+PHOTON_DISABLE_GSO), as the reference reports its socket's capability. It turns
+false once the kernel rejects a segmented send on that socket and the transport
+falls back to one datagram per write, as the reference's does. A later path move
+to another local socket isn't reflected. It is false off Linux.
 
 The seven root symbols v0.65.0 added are implemented. With
 Config.RequireStreamCreditRelease, a peer-initiated stream's MAX_STREAMS credit

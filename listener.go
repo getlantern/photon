@@ -392,6 +392,7 @@ type Conn struct {
 	ctx                   context.Context
 	local, remote         net.Addr
 	state                 atomic.Pointer[ConnectionState]
+	gsoSocket             atomic.Pointer[net.UDPConn] // the socket GSO was found on, if any
 	handshakeComplete     chan struct{}
 	datagrams             bool
 	staging               connStaging   // staged stream writes (send_staging.go)
@@ -406,6 +407,11 @@ type ConnectionState struct {
 	SupportsStreamResetPartialDelivery struct{ Remote, Local bool }
 	// RequireStreamCreditRelease is true if Config.RequireStreamCreditRelease was set.
 	RequireStreamCreditRelease bool
+	// GSO says if generic segmentation offload is used: the socket the
+	// connection sends from when the handshake completes segments sends, and
+	// the kernel hasn't since rejected a segmented send on it.
+	// PHOTON_DISABLE_GSO turns it off. It is never set off Linux.
+	GSO bool
 }
 
 func (c *Conn) Context() context.Context { return c.ctx }
@@ -440,10 +446,15 @@ func copyAddress(address net.Addr) net.Addr {
 	return address
 }
 func (c *Conn) ConnectionState() ConnectionState {
-	if state := c.state.Load(); state != nil {
-		return *state
+	state := c.state.Load()
+	if state == nil {
+		return ConnectionState{}
 	}
-	return ConnectionState{}
+	result := *state
+	if result.GSO {
+		result.GSO = c.server.StillSegmenting(c.gsoSocket.Load())
+	}
+	return result
 }
 
 // HandshakeComplete is closed after successful TLS completion. Handshake failure
@@ -467,6 +478,11 @@ func (c *Conn) publishConnectionState() {
 	raw := c.raw
 	state := &ConnectionState{TLS: raw.ConnectionState(), Version: raw.Version(), SupportsDatagrams: raw.SupportsDatagrams(), SupportsMultipath: raw.SupportsMultipath(), Used0RTT: raw.EarlyDataAccepted(), RequireStreamCreditRelease: raw.RequireStreamCreditRelease()}
 	state.SupportsStreamResetPartialDelivery.Local, state.SupportsStreamResetPartialDelivery.Remote = raw.PartialResetCapabilities()
+	local, _, _ := raw.CurrentPathAddresses(0)
+	if socket, on := c.server.SegmentingSocket(local); on {
+		c.gsoSocket.Store(socket)
+		state.GSO = true
+	}
 	c.state.Store(state)
 }
 func (c *Conn) CloseWithError(code ApplicationErrorCode, reason string) error {
