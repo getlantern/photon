@@ -20,7 +20,7 @@ No single cause was found on Linux:
 
 What does hold, on every droplet and core count measured, is that **photon's throughput ratio is close to, though a little below, the inverse of its CPU-per-byte ratio**. photon uses 1.22–1.28× quic-go's CPU per byte (user and kernel), and its throughput ratio times that CPU ratio comes to 0.87–0.93. That is a correlation, not a demonstrated cause: no measurement isolated work whose removal raised throughput, apart from open-on-reader's +5%. Work off the critical path could also raise CPU per byte without lowering throughput.
 
-That fits a chain each packet passes through in order: sending owner, socket writer, kernel, socket reader, receiving owner, ACK. Extra work anywhere on that chain lengthens the cycle, and spare cores don't help.
+One explanation that would fit: each packet passes through a chain of stages (sending owner, socket writer, kernel, socket reader, receiving owner, ACK). The stages run concurrently, so extra work costs throughput only where a stage or the ACK loop is the bottleneck, or where stages compete for cores. This is a hypothesis: no measurement here shows which, and c-8's ratio matching c-4's argues against plain core competition.
 
 ## Method
 
