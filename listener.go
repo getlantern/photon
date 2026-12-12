@@ -393,6 +393,7 @@ type Conn struct {
 	local, remote         net.Addr
 	state                 atomic.Pointer[ConnectionState]
 	gsoSocket             atomic.Pointer[net.UDPConn] // path 0's socket, if it segments sends
+	multipath             atomic.Bool                 // multipath negotiated, which rules out GSO
 	handshakeComplete     chan struct{}
 	datagrams             bool
 	staging               connStaging   // staged stream writes (send_staging.go)
@@ -461,8 +462,9 @@ func (c *Conn) ConnectionState() ConnectionState {
 	}
 	result := *state
 	// The transport segments sends only on a connection that didn't
-	// negotiate multipath (batchPath), so a multipath one never uses GSO.
-	result.GSO = !result.SupportsMultipath && c.server != nil && c.server.StillSegmenting(c.gsoSocket.Load())
+	// negotiate multipath (batchPath), so a multipath one never uses GSO,
+	// including before confirmation makes SupportsMultipath true.
+	result.GSO = !c.multipath.Load() && c.server != nil && c.server.StillSegmenting(c.gsoSocket.Load())
 	return result
 }
 
@@ -495,6 +497,9 @@ func (c *Conn) publishConnectionState() {
 	if c.server != nil {
 		local, _, _ := raw.CurrentPathAddresses(0)
 		c.probeGSO(local)
+	}
+	if raw.MultipathNegotiated() {
+		c.multipath.Store(true)
 	}
 	c.state.Store(state)
 }
