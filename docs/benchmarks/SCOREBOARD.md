@@ -66,7 +66,7 @@ photon `main` at ff3a98b, quic-go v0.65.0. Each ratio is photon over quic-go, me
 | Heap per idle connection | 1.71× | 1.59× |
 | Goroutines per idle connection | **0.33×** | **0.33×** |
 
-Since the 2026-11-28 baseline, photon has moved ahead on macOS for bulk, RPC and many connections, but still trails on Linux. [BULK_LINUX.md](../BULK_LINUX.md) records what was tested to find out why for Bulk. Throughput there tracks the inverse of CPU per byte, with no single stage at fault.
+Since the 2026-11-28 baseline, photon has moved ahead on macOS for bulk, RPC and many connections, but still trails on Linux. [BULK_LINUX.md](../BULK_LINUX.md) records what was tested to find out why for Bulk. CPU per byte accounts for most of the gap, and no single stage was found to own it.
 
 ## Baseline: macOS, 2026-11-28
 

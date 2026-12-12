@@ -9,7 +9,7 @@ On DigitalOcean droplets (4 or 8 dedicated vCPUs, Ubuntu 24.04, kernel 6.8), pho
 No single cause was found on Linux:
 - **No gain from cutting work:**
   - cutting the sending owner's work by up to about 6%;
-  - cutting it alongside the receiving owner's.
+  - adding that cut to the receiving owner's: no further gain.
 - **Not the cause:**
   - the congestion controller;
   - ACK frequency;
@@ -113,7 +113,7 @@ This is Little's law at a fixed rate: a larger window lengthens a queue in front
 
 ### 6. Where the queue sits: in the kernel, in front of the receiving socket
 
-The receiving owner's own receive queue varied between runs, from a mean of 2 to means of 91–149 at its cap. The cap is 256 for a dialled client's socket and 1024 for a listener's (`udp_server.go`). The kernel's queue, sampled from `/proc/net/udp` during Bulk, was consistent:
+The receiving owner's own receive queue varied between runs, from a mean of 2 to means of 91–149, often reaching its cap. The cap is 256 for a dialled client's socket and 1024 for a listener's (`udp_server.go`). The kernel's queue, sampled from `/proc/net/udp` during Bulk, was consistent:
 
 | Busiest socket's kernel receive queue | Mean | Max |
 |---|---|---|
@@ -139,7 +139,7 @@ Kernel profiles of the same Bulk run (`cycles:k`, all CPUs, same bytes moved) sh
 
 These rows aren't exhaustive. Nearly all of the difference is on the sending CPU: in `sendmsg` and in the loopback delivery it triggers. The reader's own `recvmmsg` costs about the same.
 
-So the reader's longer time in `recvmmsg` isn't kernel receive work: about 3.3 µs per datagram, against about 2.2 for quic-go's reader in the 12-03 trace. It is time spent waiting or descheduled.
+So the reader's longer time in `recvmmsg` isn't kernel receive work. It's about 3.3 µs per datagram here. For comparison, quic-go's reader came to about 2.2: 0.25 running plus 0.42 in syscalls at about 310,000 packets a second, from a goroutine trace on another droplet the same day. Droplets differ by up to about 30%, so that comparison is approximate. The extra time is spent waiting or descheduled.
 
 Over a full transfer, the two implementations look alike on the wire:
 - **Batching:** about 11 segments per GSO send each.
