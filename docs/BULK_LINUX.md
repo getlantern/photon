@@ -120,7 +120,7 @@ The receiving owner's own receive queue varied between runs, from a mean of 2 to
 | photon (the dialled client's socket, the receiver) | **267 KiB** | 954 KiB |
 | quic-go | 1 KiB | 3 KiB |
 
-267 KiB is about 200 packets, about 0.9 ms at this rate: the RTT inflation of §5.
+`/proc/net/udp`'s `rx_queue` counts the memory charged to the socket, each queued packet's buffer overhead included, not payload bytes. A queued datagram of about 1,400 bytes is charged roughly 1.4–2.3 KB, depending on its buffer, so 267 KiB is roughly 115–200 datagrams. At this rate that is roughly 0.5–0.9 ms of queueing, the same order as the RTT inflation of §5 (about 1 ms), though not measured exactly. quic-go's queue is near empty by the same measure.
 
 The receiver's socket reader, timed in the scratch build, spent its time:
 - **in `recvmmsg`:** 68–78%, at 7.8 datagrams per call out of a possible 8 (`receiveBatch`), so the kernel always had data waiting;
