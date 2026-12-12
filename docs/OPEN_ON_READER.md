@@ -182,4 +182,6 @@ The receiving owner would then be about 0.72 busy. Bulk would then be bounded by
 
 **Why.** With opening off it, the receiving owner is no longer the busiest goroutine. The sending owner, at about 0.90 busy, bounds Bulk again, as the "Expected effect" section foresaw, so Bulk could gain only a few percent, within the droplet's noise. Meanwhile the reader's extra work costs CPU in the other rows. The pooled buffer, the speculative open, and the snapshot loads add to every packet, with no throughput to gain where the receiver isn't the limit.
 
+**Later measurement (2026-12-12).** The "sending owner bounds Bulk" reading above didn't hold up: cutting the sending owner's work gained nothing, with or without this prototype. See [BULK_LINUX.md](BULK_LINUX.md), which also measured that the prototype saves the owner only about half the opening cost it moves.
+
 **Decision.** By the validation rule above, it isn't adopted now, and the prototype stays unmerged. It is the same position sealing on the writer was in before #121: the work it removes is real, and it should pay once the stage that binds is faster. Here that stage is the sending owner. Before it's revisited, the RPC and many-connection overhead needs its own fix: skipping speculation for small datagrams, or when the owner isn't busy, would be the first things to try.

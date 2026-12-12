@@ -47,6 +47,27 @@ pprof reads a value that parses as a number as a range, so anchor it as a regexp
 
 CPU is the process's user plus system time from `getrusage`. Heap per connection is live heap after two collections. Every exchange closes both directions cleanly (the client sends its request and half-closes, the server reads through EOF before responding), so both implementations can reclaim each stream. quic-go on macOS occasionally times out a dial under a sustained dial rate, so Handshake reports a median and counts failures, and IdleConns retries a failed dial once and reports it.
 
+## 2026-12-12: macOS and Linux
+
+photon `main` at ff3a98b, quic-go v0.65.0. Each ratio is photon over quic-go, measured on one machine. Lower is better except for throughput.
+
+| Row | macOS (M4 Pro, 3 runs, medians) | Linux (DigitalOcean c-4, 5 interleaved rounds, medians) |
+|---|---|---|
+| Bulk throughput | **1.14×** (130 vs 114 MB/s) | 0.71× (292 vs 413 MB/s) |
+| Bulk CPU per byte | **0.70×** | 1.22× |
+| Bulk allocation per byte | **0.62×** | 2.1× |
+| RPC latency | **0.91×** (61 vs 67 µs) | 1.44× (151 vs 105 µs) |
+| RPC CPU | **0.73×** | 1.43× |
+| RPC allocations | **0.60×** (54 vs 90) | **0.82×** (54 vs 66) |
+| 100 connections, throughput | **1.14×** | 0.85× |
+| 100 connections, CPU per byte | **0.94×** | 1.30× |
+| Handshake, median | 1.46× | 1.43× |
+| Handshake CPU | 1.64× | 1.58× |
+| Heap per idle connection | 1.71× | 1.59× |
+| Goroutines per idle connection | **0.33×** | **0.33×** |
+
+Since the 2026-11-28 baseline, photon has moved ahead on macOS for bulk, RPC and many connections, but still trails on Linux. [BULK_LINUX.md](../BULK_LINUX.md) records what was tested to find out why for Bulk. Throughput there tracks the inverse of CPU per byte, with no single stage at fault.
+
 ## Baseline: macOS, 2026-11-28
 
 Apple M4 Pro, loopback, Go 1.26, photon main at 8cd7b79, quic-go v0.65.0. Medians of three runs, one process per implementation.
