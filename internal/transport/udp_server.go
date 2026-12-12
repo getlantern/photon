@@ -82,7 +82,7 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // finish promptly and must not call back into UDPServer. This is an internal
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
-	labelID            string // pprof_labels.go
+	labelID            labelID // pprof_labels.go
 	accepts            *acceptQueue
 	shards             *serverShards // nil unless one of several owners behind a reader
 	shardIndex         int

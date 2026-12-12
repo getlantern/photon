@@ -63,7 +63,7 @@ type writeCompletion struct {
 }
 
 type socketWriter struct {
-	labelID string // pprof_labels.go
+	labelID labelID // pprof_labels.go
 	socket  *net.UDPConn
 	notify  chan<- struct{} // the owner's wake for completions
 	// writeFn, when set (by tests), writes in place of the socket: data in

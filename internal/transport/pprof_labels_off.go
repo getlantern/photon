@@ -3,8 +3,10 @@
 package transport
 
 // Without the photonlabels build tag, goroutines carry no labels
-// (pprof_labels.go).
+// (pprof_labels.go), and labelID takes no room.
 
-func newLabelID() string { return "" }
+type labelID struct{}
 
-func labelGoroutine(role, server string) {}
+func newLabelID() labelID { return labelID{} }
+
+func labelGoroutine(string, labelID) {}

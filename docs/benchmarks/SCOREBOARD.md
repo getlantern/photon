@@ -30,12 +30,20 @@ Without the tag, nothing changes: the label calls are empty functions.
 ```
 cd interop
 go test -c -tags photonlabels -o labels.test .
-./labels.test -test.run '^$' -test.bench 'ScoreBulk/photon$' -test.benchtime 30x -test.cpuprofile bulk.prof
-go tool pprof -tags labels.test bulk.prof                        # CPU per role and per server
-go tool pprof -tagfocus 'server=^[6]$' -tagignore 'writer|reader' -top -cum labels.test bulk.prof
+./labels.test -test.run '^$' -test.bench 'ScoreBulk/photon$' -test.benchtime 30x -test.cpu 4 -test.cpuprofile bulk.prof
+go tool pprof -tags labels.test bulk.prof     # CPU per role and per server
 ```
 
-The second command shows one owner's work, here server 6's, so Bulk's sending owner can be read apart from its receiving one. pprof reads a numeric label value as a range, not a regexp, so write it as a character class as shown.
+Server numbers depend on how many servers the run made before (a sharded listener makes one per shard), so find them in the profile rather than assuming them. In Bulk, the two servers with the most CPU are the two ends. The sending owner is the one whose top functions include `sendBatch`, the receiving one's `openApplicationPathInto`:
+
+```
+for n in $(go tool pprof -tags labels.test bulk.prof 2>/dev/null | sed -n '/server:/,$p' | awk '/: [0-9]+$/ {print $NF}' | head -2); do
+  echo "== server $n"
+  go tool pprof -tagfocus "server=^$n\$" -tagignore 'role=^(reader|writer)$' -top -cum -nodecount 12 labels.test bulk.prof
+done
+```
+
+pprof reads a value that parses as a number as a range, so anchor it as a regexp, as above. Each `-tagfocus` or `-tagignore` takes one key, and a comma separates values of that key, not keys.
 
 CPU is the process's user plus system time from `getrusage`. Heap per connection is live heap after two collections. Every exchange closes both directions cleanly (the client sends its request and half-closes, the server reads through EOF before responding), so both implementations can reclaim each stream. quic-go on macOS occasionally times out a dial under a sustained dial rate, so Handshake reports a median and counts failures, and IdleConns retries a failed dial once and reports it.
 
