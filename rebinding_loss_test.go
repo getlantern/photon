@@ -42,7 +42,16 @@ func TestRebindingDeclaresNoLoss(t *testing.T) {
 
 func testRebindingDeclaresNoLoss(t *testing.T, keepOld bool) {
 	clientTLS, serverTLS := dialTLS(t)
-	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	// The relay's sockets keep the default receive buffer, about 90 of these
+	// datagrams on Linux, and a burst beyond it is dropped: real loss,
+	// declared rightly, which this test would blame on the rebinding. A
+	// 64 KiB window keeps the client's flight to about 50, still spanning
+	// the rebinding.
+	const window = 64 << 10
+	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{
+		InitialStreamReceiveWindow: window, MaxStreamReceiveWindow: window,
+		InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
