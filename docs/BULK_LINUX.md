@@ -18,7 +18,7 @@ No single cause was found on Linux:
   - competition for cores.
 - **The one exception:** taking decryption off the receiving owner (open-on-reader) gave a small, consistent gain, about +5%.
 
-What does hold, on every droplet and core count measured, is that **photon's throughput ratio is close to, though a little below, the inverse of its CPU-per-byte ratio**. photon uses 1.22–1.28× quic-go's CPU per byte (user and kernel), and its throughput ratio times that CPU ratio comes to 0.87–0.93. So total CPU per byte accounts for most of the gap, not all of it.
+What does hold, on every droplet and core count measured, is that **photon's throughput ratio is close to, though a little below, the inverse of its CPU-per-byte ratio**. photon uses 1.22–1.28× quic-go's CPU per byte (user and kernel), and its throughput ratio times that CPU ratio comes to 0.87–0.93. That is a correlation, not a demonstrated cause: no measurement isolated work whose removal raised throughput, apart from open-on-reader's +5%. Work off the critical path could also raise CPU per byte without lowering throughput.
 
 That fits a chain each packet passes through in order: sending owner, socket writer, kernel, socket reader, receiving owner, ACK. Extra work anywhere on that chain lengthens the cycle, and spare cores don't help.
 
@@ -82,9 +82,9 @@ Behind that gain, measured with the label and scratch builds on one droplet:
 
 For reference, the 12-03 trace in OPEN_ON_READER.md measured the receiving owner running about 0.81 of the time on main (0.69 with the prototype), and the sending owner about 0.89.
 
-### 3. The congestion controller: not the cause
+### 3. The congestion controller: swapping it didn't help
 
-Bulk with `CongestionControlNewReno` instead of BBR, interleaved over four rounds: NewReno about 292 MB/s, BBR about 306, quic-go about 420. BBR's model isn't what holds photon back.
+Bulk with `CongestionControlNewReno` instead of BBR, interleaved over four rounds: NewReno about 292 MB/s, BBR about 306, quic-go about 420. Replacing BBR with NewReno didn't improve Bulk, so BBR's model specifically isn't the gap. That doesn't show congestion control in general imposes no limit.
 
 ### 4. ACK frequency: not the cause
 
@@ -123,7 +123,7 @@ The receiving owner's own receive queue varied between runs, from a mean of 2 to
 `/proc/net/udp`'s `rx_queue` counts the memory charged to the socket, each queued packet's buffer overhead included, not payload bytes. A queued datagram of about 1,400 bytes is charged roughly 1.4–2.3 KB, depending on its buffer, so 267 KiB is roughly 115–200 datagrams. At this rate that is roughly 0.5–0.9 ms of queueing, the same order as the RTT inflation of §5 (about 1 ms), though not measured exactly. quic-go's queue is near empty by the same measure.
 
 The receiver's socket reader, timed in the scratch build, spent its time:
-- **in `recvmmsg`:** 68–78%, at 7.8 datagrams per call out of a possible 8 (`receiveBatch`), so the kernel always had data waiting;
+- **in `recvmmsg`:** 68–78%, at 7.8 datagrams per call out of a possible 8 (`receiveBatch`). Calls nearly always return full, and the sampled queue was rarely empty, but neither shows data was queued throughout each wait;
 - **blocked on the owner's full queue:** 15–25%;
 - **on its own work:** about 7%.
 
@@ -166,15 +166,15 @@ Single-profile per-packet figures vary by about 30% between droplets. So togethe
 
 ## What stands
 
-- **CPU per byte accounts for most of the gap.** Throughput relative to quic-go is about 0.87–0.93 of 1 / (CPU per byte relative to quic-go), on c-4 and c-8 and at GOMAXPROCS 4 and 8. The remainder is unexplained.
+- **CPU per byte correlates with most of the gap.** Throughput relative to quic-go is about 0.87–0.93 of 1 / (CPU per byte relative to quic-go), on c-4 and c-8 and at GOMAXPROCS 4 and 8. That is a correlation, not a measured cause, and the remainder is unexplained.
 - **No single stage was found to own the gap.** The cuts tried removed about 2–9% of one goroutine's work. Only open-on-reader gave a consistent Bulk gain (+5%), and the rest were within the noise of a five-round A/B. Small cuts can't separate "no single stage binds" from "a stage binds, but the cut was too small to show".
 - **Two open questions:**
   - why photon's sending CPU spends 28% more kernel time per byte (in `sendmsg` and loopback delivery) with the same batching;
-  - what the socket reader waits on inside `recvmmsg` when data is always queued.
+  - what the socket reader waits on inside `recvmmsg`, given that its calls nearly always return a full batch.
 
 ## Levers, for a later push
 
-Each needs to remove several percent of total CPU per byte to show up in Bulk:
+If the CPU-per-byte correlation reflects a cause, each needs to remove several percent of total CPU per byte to show up in Bulk:
 - **GRO on receive (`UDP_GRO`):** one copy and one syscall slot for many datagrams. quic-go v0.65 doesn't use it ([LINUX_IO.md](LINUX_IO.md)), so it could take photon past quic-go rather than only level with it.
 - **Open-on-reader, done properly:** the prototype moved about 0.68 µs of decryption to the reader but saved the owner only about 0.36 (§2). Its +5% is the one measured gain.
 - **Fewer receive layers:** about 0.6 µs per packet between taking a datagram and handling it, spread over five functions.
