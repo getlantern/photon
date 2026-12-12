@@ -9,9 +9,9 @@ On DigitalOcean droplets (4 or 8 dedicated vCPUs, Ubuntu 24.04, kernel 6.8), pho
 No single cause was found on Linux:
 - **No gain from cutting work:**
   - cutting the sending owner's work by up to about 6%;
-  - adding that cut to the receiving owner's: no further gain.
+  - adding that cut to the receiving owner's: no further gain;
+  - swapping BBR for NewReno.
 - **Not the cause:**
-  - the congestion controller;
   - ACK frequency;
   - flow control;
   - packet batching;
