@@ -27,9 +27,11 @@ func awaitRemoteAddr(t *testing.T, c *Conn, want string) {
 // A NAT rebinding mid-transfer loses nothing: the server records and
 // acknowledges packets from the client's new address while it validates
 // that address, so the client declares none of them lost. The relay drops
-// nothing on the new mapping, so any loss counted here is spurious. With the
-// old mapping kept, the server's ACKs before the commit still arrive; with it
-// gone, as is usual, they don't, and the later ACKs cover those packets.
+// nothing (see the window below), so any loss counted here is spurious. The
+// server sends to the new address as soon as it sees it (RFC 9000 §9.3); any
+// ACKs it sent the old mapping just before still arrive with that mapping
+// kept, and with it gone, as is usual, they don't, and later ACKs cover
+// those packets.
 // PacketsLost is net of losses a late ACK recovers; TestUDPActorPortRebinding
 // checks that none is declared at all.
 func TestRebindingDeclaresNoLoss(t *testing.T) {
@@ -42,7 +44,16 @@ func TestRebindingDeclaresNoLoss(t *testing.T) {
 
 func testRebindingDeclaresNoLoss(t *testing.T, keepOld bool) {
 	clientTLS, serverTLS := dialTLS(t)
-	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	// The relay's sockets keep the default receive buffer, about 90 of these
+	// datagrams on Linux, and a burst beyond it is dropped: real loss,
+	// declared rightly, which this test would blame on the rebinding. A
+	// 64 KiB window keeps the client's flight to about 50, still spanning
+	// the rebinding.
+	const window = 64 << 10
+	listener, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{
+		InitialStreamReceiveWindow: window, MaxStreamReceiveWindow: window,
+		InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
