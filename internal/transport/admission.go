@@ -128,16 +128,6 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 			cancelLifetime(err)
 			cancelBase(err)
 		}
-	} else if template.Tracer != nil {
-		// The tracer gets the connection's own context, which ends with the
-		// connection, not the socket loop's. Start would make the same one.
-		lifetime, cancelLifetime := context.WithCancelCause(context.WithoutCancel(ctx))
-		ctx, cancelLifetimeContext = lifetime, cancelLifetime
-		defer func() {
-			if !transferred {
-				cancelLifetime(admissionErr)
-			}
-		}()
 	}
 	template.AddressVerified = verified
 	template.VerifySourceAddress = nil
@@ -182,6 +172,18 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		// Like the other admission callbacks, it isn't retained by the
 		// connection.
 		template.Tracer = nil
+		if cancelLifetimeContext == nil {
+			// After config selection, which may be what supplies the tracer:
+			// it gets the connection's own context, which ends with the
+			// connection, not the socket loop's. Start would make the same.
+			lifetime, cancelLifetime := context.WithCancelCause(context.WithoutCancel(ctx))
+			ctx, cancelLifetimeContext = lifetime, cancelLifetime
+			defer func() {
+				if !transferred {
+					cancelLifetime(admissionErr)
+				}
+			}()
+		}
 		template.Trace = tracer(ctx, template.OriginalDCID)
 	}
 	c, err := NewConn(template)

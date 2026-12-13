@@ -41,8 +41,8 @@ var (
 // RegisterEventSchema adds a qlog event schema URI to every trace header
 // written afterwards. Packages that produce events call it from init; the
 // quic package registers the QUIC schema (qlog.EventSchema). qlog requires a
-// header to declare at least one. Registering a schema twice has no further
-// effect.
+// header to declare at least one, so with none registered a header declares
+// the QUIC schema. Registering a schema twice has no further effect.
 func RegisterEventSchema(schema string) {
 	schemasMu.Lock()
 	defer schemasMu.Unlock()
@@ -51,9 +51,18 @@ func RegisterEventSchema(schema string) {
 	}
 }
 
+// quicEventSchema is the QUIC event schema (qlog.EventSchema), which photon's
+// connections produce.
+const quicEventSchema = "urn:ietf:params:qlog:events:quic-14"
+
+// eventSchemas returns the registered schemas, or, with none registered, the
+// QUIC schema: qlog requires a header to declare at least one.
 func eventSchemas() []string {
 	schemasMu.Lock()
 	defer schemasMu.Unlock()
+	if len(schemas) == 0 {
+		return []string{quicEventSchema}
+	}
 	return slices.Clone(schemas)
 }
 

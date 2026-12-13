@@ -85,7 +85,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 }
 
 func TestConfigTracerLifecycle(t *testing.T) {
-	for _, mode := range []string{"listener", "selected", "selected-nil"} {
+	for _, mode := range []string{"listener", "selected", "selected-nil", "selected-only"} {
 		t.Run(mode, func(t *testing.T) {
 			clientTracer, clientTraces := fakeTracer()
 			serverTracer, serverTraces := fakeTracer()
@@ -99,6 +99,11 @@ func TestConfigTracerLifecycle(t *testing.T) {
 					selected = &Config{}
 				}
 				unused, unusedTraces := fakeTracer()
+				if mode == "selected-only" {
+					// Only selection supplies a Tracer: its context must still
+					// be the connection's.
+					unused = nil
+				}
 				serverCfg = &Config{Tracer: unused, GetConfigForClient: func(*ClientInfo) (*Config, error) { return selected, nil }}
 				defer func() {
 					if n := len(unusedTraces()); n != 0 {
@@ -140,7 +145,8 @@ func TestConfigTracerLifecycle(t *testing.T) {
 			if !c.id.Valid() || c.id.Len() == 0 || c.id != s.id {
 				t.Fatalf("client traced %v, server %v: both should name the client's original destination CID", c.id, s.id)
 			}
-			if c.ctx.Value(key{}) != "dial" {
+			dialDeadline, _ := ctx.Deadline()
+			if deadline, ok := c.ctx.Deadline(); c.ctx.Value(key{}) != "dial" || !ok || !deadline.Equal(dialDeadline) {
 				t.Fatal("the client's tracer didn't get the dial context")
 			}
 			if client.QlogTrace() != qlogwriter.Trace(c) || server.QlogTrace() != qlogwriter.Trace(s) {
@@ -399,5 +405,62 @@ func TestTracerProducerClosesAfterContextOnListenerClose(t *testing.T) {
 	defer s.mu.Unlock()
 	if s.liveAtClose != 0 {
 		t.Fatal("the producer closed before the connection's context ended")
+	}
+}
+
+// A dial that fails after its tracer ran still closes the trace: early data
+// with multipath passes config preparation but not connection creation.
+func TestTracerClosedOnFailedDial(t *testing.T) {
+	tracer, traces := fakeTracer()
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialAddrEarly(ctx, l.Addr().String(), clientTLS, &Config{EnableMultipath: true, Tracer: tracer})
+	if err == nil {
+		c.server.Close()
+		t.Fatal("early dial with multipath succeeded")
+	}
+	got := traces()
+	if len(got) != 1 {
+		t.Fatalf("%d traces, want the failed attempt's", len(got))
+	}
+	if opened, closed := got[0].counts(); opened != 1 || closed != 1 {
+		t.Fatalf("failed attempt's trace: %d producers opened, %d closed", opened, closed)
+	}
+}
+
+// DefaultConnectionTracer traces nothing, without failing the connection or
+// the process, when QLOGDIR is unset or unusable.
+func TestDefaultConnectionTracerFallbacks(t *testing.T) {
+	id := ConnectionIDFromBytes([]byte{9})
+	t.Setenv("QLOGDIR", "")
+	if qlog.DefaultConnectionTracer(context.Background(), true, id) != nil {
+		t.Fatal("a trace without QLOGDIR")
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QLOGDIR", filepath.Join(file, "sub")) // under a regular file
+	if qlog.DefaultConnectionTracer(context.Background(), true, id) != nil {
+		t.Fatal("a trace in a directory that can't be created")
+	}
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(readOnly, 0o700)
+	if f, err := os.Create(filepath.Join(readOnly, "probe")); err == nil {
+		f.Close()
+		t.Skip("running with permission to write a read-only directory")
+	}
+	t.Setenv("QLOGDIR", readOnly)
+	if qlog.DefaultConnectionTracer(context.Background(), true, id) != nil {
+		t.Fatal("a trace in a directory that can't take files")
 	}
 }

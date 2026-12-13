@@ -238,3 +238,25 @@ func TestFileSeqReturnsCloseError(t *testing.T) {
 		t.Fatalf("second Close: %v", err)
 	}
 }
+
+// With no schema registered, a header still declares one, as qlog requires:
+// the QUIC schema photon's connections produce.
+func TestHeaderDeclaresQUICSchemaByDefault(t *testing.T) {
+	schemasMu.Lock()
+	saved := schemas
+	schemas = nil
+	schemasMu.Unlock()
+	defer func() {
+		schemasMu.Lock()
+		schemas = saved
+		schemasMu.Unlock()
+	}()
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	trace.AddProducer().Close()
+	declared := s.records(t)[0]["trace"].(map[string]any)["event_schemas"].([]any)
+	if len(declared) != 1 || declared[0] != "urn:ietf:params:qlog:events:quic-14" {
+		t.Fatalf("event_schemas %v", declared)
+	}
+}
