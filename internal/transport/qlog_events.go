@@ -90,7 +90,10 @@ func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool, path ui
 	}
 	var pathID *uint64
 	if path != noPath && c.multipath != nil && !c.multipath.baseOnly {
-		pathID = &path
+		// A copy: taking path's own address would move the parameter to the
+		// heap on every call, traced or not.
+		id := path
+		pathID = &id
 	}
 	for _, p := range lost {
 		packetType := spacePacketTypes[space]

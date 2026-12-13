@@ -237,3 +237,20 @@ func TestDetectLossRecordsTimeThreshold(t *testing.T) {
 		t.Fatal("DetectLoss traced no time-threshold loss")
 	}
 }
+
+// On an untraced connection the recorders allocate nothing: they sit on the
+// ACK and loss paths of every connection.
+func TestUntracedRecordersDoNotAllocate(t *testing.T) {
+	c := &Conn{}
+	lost := []recovery.Packet{{Number: 1}}
+	rtt := recovery.RTT{Smoothed: time.Millisecond}
+	if n := testing.AllocsPerRun(100, func() {
+		c.recordLost(applicationSpace, lost, false, 3)
+		c.recordLost(applicationSpace, lost, true, noPath)
+		c.recordMetrics(rtt, 12000, 1200)
+		_ = c.metricsPath(0)
+		c.recordStarted(netip.AddrPort{}, netip.AddrPort{})
+	}); n != 0 {
+		t.Fatalf("%v allocations per call on an untraced connection", n)
+	}
+}
