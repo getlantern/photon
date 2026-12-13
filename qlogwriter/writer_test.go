@@ -411,3 +411,46 @@ func TestCodeVersion(t *testing.T) {
 		}
 	}
 }
+
+// A second Run returns at once while the first is still running.
+func TestFileSeqSecondRunReturns(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	r := trace.AddProducer()
+	done := make(chan struct{})
+	go func() { trace.Run(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a second Run waited for the first")
+	}
+	r.Close()
+}
+
+type formattedEvent struct{}
+
+func (formattedEvent) Name() string { return "test:formatted" }
+func (formattedEvent) Encode(enc *jsontext.Encoder, _ time.Time) error {
+	return enc.WriteValue(jsontext.Value("\n  {\n    \"n\": 3,\n    \"s\": \"a b\"\n  }\n"))
+}
+
+// Data written with WriteValue may be formatted freely: it is kept, compacted.
+func TestFileSeqAcceptsFormattedData(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	r := trace.AddProducer()
+	r.RecordEvent(formattedEvent{})
+	r.Close()
+	records := s.records(t)
+	if len(records) != 2 || records[1]["data"].(map[string]any)["n"] != float64(3) {
+		t.Fatalf("records %v", records)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last := bytes.LastIndexByte(s.buf.Bytes()[:s.buf.Len()-1], RecordSeparator)
+	if record := s.buf.Bytes()[last:]; bytes.Count(record, []byte("\n")) != 1 || !bytes.Contains(record, []byte(`"data":{"n":3,"s":"a b"}`)) {
+		t.Fatalf("record not compacted to one line: %q", record)
+	}
+}

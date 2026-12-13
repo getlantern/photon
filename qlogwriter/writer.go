@@ -6,6 +6,7 @@ package qlogwriter
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -64,13 +65,14 @@ type FileSeq struct {
 	enc           *jsontext.Encoder
 	dataBuf       bytes.Buffer // Run only: an event's data, encoded first
 	dataEnc       *jsontext.Encoder
+	compactBuf    bytes.Buffer // Run only: that data without whitespace
 	referenceTime time.Time
 	header        []byte // written first by Run
 	writeErr      error  // Run only, after construction
 
 	events     chan event
 	done       chan struct{} // closed when the last producer closes
-	runOnce    sync.Once
+	running    atomic.Bool   // set by the Run call that runs
 	runStopped chan struct{}
 
 	mu        sync.Mutex
@@ -147,7 +149,11 @@ func (t *FileSeq) record(e Event) {
 // any still queued and returns. Start it on its own goroutine; further calls
 // return at once. If it was never started, closing the last producer starts
 // it. A failed write stops output; Run logs the error when it returns.
-func (t *FileSeq) Run() { t.runOnce.Do(t.run) }
+func (t *FileSeq) Run() {
+	if t.running.CompareAndSwap(false, true) {
+		t.run()
+	}
+}
 
 func (t *FileSeq) run() {
 	defer close(t.runStopped)
@@ -185,9 +191,17 @@ func (t *FileSeq) write(e event) {
 	// JSON object (qlog main schema section 8.2).
 	t.dataBuf.Reset()
 	err := e.event.Encode(t.dataEnc, e.time)
-	data := bytes.TrimSuffix(t.dataBuf.Bytes(), []byte{'\n'})
-	if err == nil && (t.dataEnc.StackDepth() != 0 || len(data) == 0 || data[0] != '{' || bytes.IndexByte(data, '\n') >= 0) {
+	// json.Valid accepts exactly one value, whatever its whitespace, so data
+	// an Encode wrote with WriteValue may be formatted freely; it is compacted
+	// to keep each record on one line.
+	data := bytes.TrimSpace(t.dataBuf.Bytes())
+	if err == nil && (t.dataEnc.StackDepth() != 0 || len(data) == 0 || data[0] != '{' || !json.Valid(data)) {
 		err = fmt.Errorf("data isn't one complete JSON object")
+	}
+	if err == nil {
+		t.compactBuf.Reset()
+		err = json.Compact(&t.compactBuf, data)
+		data = t.compactBuf.Bytes()
 	}
 	if err != nil {
 		log.Printf("qlog: dropping event %s: %v", e.event.Name(), err)
