@@ -655,7 +655,11 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 	if err := e.router.Add(c, peer); err != nil {
 		return err
 	}
-	c.recordStarted(e.local, peer)
+	// Before a runtime attaches a socket the local address is unknown; the
+	// runtime records the start then (newUDPServerWithOwnership).
+	if e.local.IsValid() {
+		c.recordStarted(e.local, peer)
+	}
 	// On a wildcard socket the owner waits for the first reply, which names
 	// the local address (receiveRoutedDatagram).
 	if e.networks != nil && !e.local.Addr().IsUnspecified() {

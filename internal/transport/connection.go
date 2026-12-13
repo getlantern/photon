@@ -353,6 +353,7 @@ type Conn struct {
 	qlog                            qlogwriter.Recorder // owner only; nil when not tracing or once closed
 	qlogMetrics                     qlog.MetricsUpdated // owner only: the last metrics recorded
 	qlogMetricsSet                  bool
+	qlogStarted                     bool                 // owner only: connection_started recorded
 	onPrimaryLocal                  func(netip.AddrPort) // owner callback: path 0's local address changed
 	earlyRejectedPackets            uint64
 	earlyReadExpiry                 time.Time
@@ -1439,7 +1440,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	if c.congestion.ForcesAppLimited() {
 		c.recovery.MarkAppLimited()
 	}
-	c.recordLost(space, events.Lost, false)
+	c.recordLost(space, events.Lost, false, noPath)
 	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	if len(events.Acked) > 0 {
 		c.probeAllowance[space] = false
@@ -1476,7 +1477,7 @@ func (c *Conn) DetectLoss(now time.Time) error {
 		if !c.spaces[space].discarded {
 			lost := c.recovery.DetectLoss(recovery.Space(space), now)
 			c.onCongestionLoss(lost, now)
-			c.recordLost(space, lost, true)
+			c.recordLost(space, lost, true, noPath)
 			c.queueLost(space, lost)
 		}
 	}
@@ -1766,7 +1767,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 		marking := c.recovery.ECNMarkingAt(recovery.Space(space), now)
 		sent := recovery.SentEvent{Bytes: len(out), Flight: c.recovery.BytesInFlight, AppLimited: c.recovery.AppLimited(), Now: now}
-		if err := c.recovery.OnSent(recovery.Space(space), recovery.Packet{ECN: marking, Number: s.nextPN, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight}); err != nil {
+		if err := c.recovery.OnSent(recovery.Space(space), recovery.Packet{ECN: marking, Number: s.nextPN, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight, EarlyData: early}); err != nil {
 			return nil, c.fail(err)
 		}
 		if inFlight {

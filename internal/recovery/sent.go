@@ -27,6 +27,7 @@ type Packet struct {
 	Bytes                  int
 	AckEliciting, InFlight bool
 	MTUProbe               bool // dedicated padded size probe; loss is not congestion evidence
+	EarlyData              bool // a 0-RTT packet, for qlog: it shares the application space
 	// Delivery is set by Sent.OnSent for in-flight packets.
 	Delivery DeliveryState
 }

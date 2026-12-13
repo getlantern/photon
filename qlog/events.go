@@ -24,6 +24,7 @@ const (
 	ConnectionCloseTriggerApplication     ConnectionCloseTrigger = "application"
 	ConnectionCloseTriggerVersionMismatch ConnectionCloseTrigger = "version_mismatch"
 	ConnectionCloseTriggerStatelessReset  ConnectionCloseTrigger = "stateless_reset"
+	ConnectionCloseTriggerAborted         ConnectionCloseTrigger = "aborted"
 )
 
 // TransportErrorCode is a QUIC transport error code (RFC 9000 section 20.1).
@@ -92,13 +93,18 @@ func (p TupleEndpointInfo) encode(enc *jsontext.Encoder) error {
 	return h.err
 }
 
-// StartedConnection is transport:connection_started.
+// Event names follow draft-ietf-quic-qlog-quic-events-14, the schema traces
+// declare (EventSchema): every event is in the quic namespace. quic-go v0.65
+// declares the same schema but uses the older transport: and recovery:
+// names.
+
+// StartedConnection is quic:connection_started.
 type StartedConnection struct {
 	Local  TupleEndpointInfo
 	Remote TupleEndpointInfo
 }
 
-func (StartedConnection) Name() string { return "transport:connection_started" }
+func (StartedConnection) Name() string { return "quic:connection_started" }
 
 func (e StartedConnection) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	h := helper{enc: enc}
@@ -111,7 +117,7 @@ func (e StartedConnection) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	return h.err
 }
 
-// ConnectionClosed is transport:connection_closed. At most one of
+// ConnectionClosed is quic:connection_closed. At most one of
 // ConnectionError and ApplicationError is set; Reason accompanies either.
 type ConnectionClosed struct {
 	Initiator        Initiator
@@ -121,7 +127,7 @@ type ConnectionClosed struct {
 	Trigger          ConnectionCloseTrigger
 }
 
-func (ConnectionClosed) Name() string { return "transport:connection_closed" }
+func (ConnectionClosed) Name() string { return "quic:connection_closed" }
 
 func (e ConnectionClosed) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	h := helper{enc: enc}
@@ -200,7 +206,7 @@ func (c TransportErrorCode) String() string {
 	return ""
 }
 
-// MetricsUpdated is recovery:metrics_updated: a snapshot of a connection's
+// MetricsUpdated is quic:recovery_metrics_updated: a snapshot of a connection's
 // RTT and congestion state.
 type MetricsUpdated struct {
 	MinRTT           time.Duration
@@ -214,7 +220,7 @@ type MetricsUpdated struct {
 	PacketsInFlight int
 }
 
-func (MetricsUpdated) Name() string { return "recovery:metrics_updated" }
+func (MetricsUpdated) Name() string { return "quic:recovery_metrics_updated" }
 
 func (e MetricsUpdated) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	h := helper{enc: enc}
@@ -270,21 +276,28 @@ func (p PacketHeader) encode(enc *jsontext.Encoder) error {
 	return h.err
 }
 
-// PacketLost is recovery:packet_lost.
+// PacketLost is quic:packet_lost.
 type PacketLost struct {
-	Header           PacketHeader
+	Header PacketHeader
+	// PathID names the path on a multipath connection (RFC 10069), whose
+	// paths each number their packets: it is written as "path_id".
+	PathID           *uint64
 	IsMTUProbePacket bool
 	// Trigger is omitted when the rule isn't known.
 	Trigger PacketLossReason
 }
 
-func (PacketLost) Name() string { return "recovery:packet_lost" }
+func (PacketLost) Name() string { return "quic:packet_lost" }
 
 func (e PacketLost) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	h := helper{enc: enc}
 	h.token(jsontext.BeginObject)
 	h.token(jsontext.String("header"))
 	h.do(func() error { return e.Header.encode(enc) })
+	if e.PathID != nil {
+		h.token(jsontext.String("path_id"))
+		h.token(jsontext.Uint(*e.PathID))
+	}
 	if e.IsMTUProbePacket {
 		h.token(jsontext.String("is_mtu_probe_packet"))
 		h.token(jsontext.True)

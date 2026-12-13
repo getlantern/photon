@@ -356,6 +356,9 @@ func TestDefaultConnectionTracerWritesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: trace file mode %v, want owner-only: it names peers", vantage, info.Mode().Perm())
+		}
 		if len(data) == 0 || data[0] != qlogwriter.RecordSeparator {
 			t.Fatalf("%s: no record separator: %q", vantage, data)
 		}
@@ -371,7 +374,7 @@ func TestDefaultConnectionTracerWritesFiles(t *testing.T) {
 		for _, record := range records[1:] {
 			names[record["name"]] = true
 		}
-		if !names["transport:connection_started"] || !names["transport:connection_closed"] {
+		if !names["quic:connection_started"] || !names["quic:connection_closed"] {
 			t.Fatalf("%s: events %v, want at least connection_started and connection_closed", vantage, names)
 		}
 		header := records[0]

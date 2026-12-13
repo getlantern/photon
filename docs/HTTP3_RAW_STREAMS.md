@@ -243,5 +243,4 @@ needs (a partial frame header, HEADERS block, skipped frame or section).
 - `Server.Logger` nil logs nothing; upstream logs handler panics to
   `slog.Default()`.
 - `Stream.QlogTrace` and `RequestStream.QlogTrace` return the stream's QUIC
-  connection's trace (`quic.Config.Tracer`), or nil without one. Connections
-  don't record events into it yet.
+  connection's trace (`quic.Config.Tracer`), or nil without one.

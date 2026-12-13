@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"context"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 	"github.com/getlantern/photon/qlog"
 	"github.com/getlantern/photon/qlogwriter"
@@ -24,6 +27,7 @@ func TestClosedEventMapping(t *testing.T) {
 		app       int64 // -1: none
 		reason    string
 	}{
+		{"endpoint shutdown", ErrEndpointClosed, qlog.InitiatorLocal, qlog.ConnectionCloseTriggerAborted, -1, -1, ""},
 		{"idle timeout", ErrIdleTimeout, qlog.InitiatorLocal, qlog.ConnectionCloseTriggerIdleTimeout, -1, -1, ""},
 		{"handshake timeout", ErrHandshakeTimeout, qlog.InitiatorLocal, qlog.ConnectionCloseTriggerIdleTimeout, -1, -1, ""},
 		{"stateless reset", ErrStatelessReset, qlog.InitiatorRemote, qlog.ConnectionCloseTriggerStatelessReset, -1, -1, ""},
@@ -108,5 +112,128 @@ func TestRecordMetricsOnlyOnChange(t *testing.T) {
 	c.recordMetrics(recovery.RTT{Smoothed: recovery.InitialRTT}, 12000, 1200)
 	if m := log.events[2].(qlog.MetricsUpdated); m.MinRTT != 0 || m.LatestRTT != 0 {
 		t.Fatalf("unsampled RTT reported a minimum or latest: %+v", m)
+	}
+}
+
+type logTrace struct{ log *eventLog }
+
+func (t logTrace) AddProducer() qlogwriter.Recorder { return t.log }
+
+// connection_started is recorded once, and a close with no start yet gets
+// one first, so every trace begins with a start.
+func TestRecordStartedOnceAndBeforeClose(t *testing.T) {
+	c := &Conn{}
+	log := &eventLog{}
+	c.qlog = log
+	local, remote := netip.MustParseAddrPort("127.0.0.1:1"), netip.MustParseAddrPort("127.0.0.1:2")
+	c.recordStarted(local, remote)
+	c.recordStarted(netip.AddrPort{}, netip.AddrPort{})
+	c.recordClosed(ErrIdleTimeout)
+	if len(log.events) != 2 || log.events[0].(qlog.StartedConnection).Local.IPv4 != local {
+		t.Fatalf("events %+v", log.events)
+	}
+	unstarted := &Conn{}
+	log = &eventLog{}
+	unstarted.qlog = log
+	unstarted.recordClosed(ErrIdleTimeout)
+	if len(log.events) != 2 {
+		t.Fatalf("events %+v", log.events)
+	}
+	if _, ok := log.events[0].(qlog.StartedConnection); !ok {
+		t.Fatalf("a close without a start: %+v", log.events)
+	}
+}
+
+// A lost 0-RTT packet is traced as 0-RTT, though it shares the application
+// space; off multipath, no path is named.
+func TestRecordLostTypes(t *testing.T) {
+	c := &Conn{}
+	log := &eventLog{}
+	c.qlog = log
+	c.recordLost(applicationSpace, []recovery.Packet{{Number: 3, EarlyData: true}, {Number: 4}}, false, 0)
+	if len(log.events) != 2 {
+		t.Fatalf("events %+v", log.events)
+	}
+	early, late := log.events[0].(qlog.PacketLost), log.events[1].(qlog.PacketLost)
+	if early.Header.PacketType != qlog.PacketType0RTT || late.Header.PacketType != qlog.PacketType1RTT || early.PathID != nil || early.Trigger != "" {
+		t.Fatalf("packet_lost %+v %+v", early, late)
+	}
+}
+
+// Admission names the socket in connection_started even when config
+// selection returns a fresh Config.
+func TestAdmissionStartedKeepsLocalAcrossSelection(t *testing.T) {
+	client, unused := testPair(t, wire.Version1)
+	unused.Close()
+	log := &eventLog{}
+	template := Config{Version: wire.Version1, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters()}
+	template.Tracer = func(context.Context, []byte) qlogwriter.Trace { return logTrace{log} }
+	template.qlogLocal = netip.MustParseAddrPort("192.0.2.10:443")
+	template.ConfigureClient = func(config Config, _ netip.AddrPort) (Config, error) {
+		return Config{Version: config.Version, TLS: config.TLS, Parameters: config.Parameters, Tracer: config.Tracer}, nil
+	}
+	template.VerifySourceAddress = func(netip.AddrPort) bool { return false } // no Retry
+	codec, _ := token.NewRetryTokens([32]byte{9}, nil, time.Minute)
+	now := time.Unix(100, 0)
+	peer := netip.MustParseAddrPort("192.0.2.1:1234")
+	c, response, err := AdmitInitial(context.Background(), template, codec, drain(t, client, now)[0], peer, now)
+	if err != nil || c == nil {
+		t.Fatal(err, len(response))
+	}
+	defer c.Close()
+	started, ok := log.events[0].(qlog.StartedConnection)
+	if !ok || started.Local.IPv4 != template.qlogLocal || started.Remote.IPv4 != peer {
+		t.Fatalf("first event %+v", log.events[0])
+	}
+}
+
+// DetectLoss declares time-threshold loss for packets an ACK of later ones
+// left outstanding, and records it with the time_threshold trigger.
+func TestDetectLossRecordsTimeThreshold(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	log := &eventLog{}
+	client.qlog = log
+	now := time.Unix(200, 0)
+	// Three PING-only packets: no stream data to reassemble out of order.
+	var packets [][]byte
+	for range 3 {
+		if err := client.enqueue(applicationSpace, wire.PingFrame{}, 1); err != nil {
+			t.Fatal(err)
+		}
+		b, err := client.NextDatagram(now)
+		if err != nil || b == nil {
+			t.Fatal("no PING packet", err)
+		}
+		packets = append(packets, append([]byte(nil), b...))
+	}
+	// Only the last arrives: the others stay short of the packet threshold.
+	if err := server.HandleDatagram(packets[len(packets)-1], now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(30 * time.Millisecond)
+	if err := server.HandleTimeout(later); err != nil {
+		t.Fatal(err)
+	}
+	for _, ack := range drain(t, server, later) {
+		if err := client.HandleDatagram(ack, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(log.events)
+	if err := client.DetectLoss(later.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var lost int
+	for _, e := range log.events[before:] {
+		if e, ok := e.(qlog.PacketLost); ok {
+			if e.Trigger != qlog.PacketLossTimeThreshold {
+				t.Fatalf("packet_lost %+v", e)
+			}
+			lost++
+		}
+	}
+	if lost == 0 {
+		t.Fatal("DetectLoss traced no time-threshold loss")
 	}
 }

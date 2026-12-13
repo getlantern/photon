@@ -98,7 +98,8 @@ func createUnique(dir, base string) (*os.File, error) {
 			name = fmt.Sprintf("%s.%d.sqlog", base, n)
 		}
 		path := filepath.Join(dir, name)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		// Owner-only: a trace names peers and their close reasons.
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			return f, nil
 		}

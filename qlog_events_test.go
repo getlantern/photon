@@ -79,7 +79,9 @@ func TestQlogConnectionEvents(t *testing.T) {
 	defer l.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{Tracer: recordingTracer(clientTrace)})
+	// A concrete client address: the server sees one, and without packet
+	// info a wildcard socket can't name it.
+	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{Tracer: recordingTracer(clientTrace), LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,9 @@ func TestQlogConnectionEvents(t *testing.T) {
 		remote    func(qlog.StartedConnection) bool
 		initiator qlog.Initiator
 	}{
-		"client": {clientTrace, func(e qlog.StartedConnection) bool { return e.Remote.IPv4 == serverAddr }, qlog.InitiatorLocal},
+		"client": {clientTrace, func(e qlog.StartedConnection) bool {
+			return e.Local.IPv4 == client.LocalAddr().(*net.UDPAddr).AddrPort() && e.Remote.IPv4 == serverAddr
+		}, qlog.InitiatorLocal},
 		"server": {serverTrace, func(e qlog.StartedConnection) bool {
 			return e.Local.IPv4 == serverAddr && e.Remote.IPv4 == client.LocalAddr().(*net.UDPAddr).AddrPort()
 		}, qlog.InitiatorRemote},
@@ -243,4 +247,37 @@ func TestQlogStartedFirstOnSharedTransport(t *testing.T) {
 	if !ok || started.Remote.IPv4 != l.Addr().(*net.UDPAddr).AddrPort() || started.Local.IPv4 != socket.LocalAddr().(*net.UDPAddr).AddrPort() {
 		t.Fatalf("first event %#v, want connection_started with the connection's addresses", events[0])
 	}
+}
+
+// A connection its endpoint shuts down is closed as aborted, with no
+// protocol error.
+func TestQlogEndpointShutdownIsAborted(t *testing.T) {
+	trace := &recordingTrace{}
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{Tracer: recordingTracer(trace)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.server.Close()
+	if _, err := l.Accept(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.server.Close() // the endpoint, without a graceful close
+	eventually(t, "the trace closing", func() bool { _, closed := trace.snapshot(); return closed })
+	events, _ := trace.snapshot()
+	for _, e := range events {
+		if e, ok := e.(qlog.ConnectionClosed); ok {
+			if e.ConnectionError != nil || e.ApplicationError != nil || e.Trigger != qlog.ConnectionCloseTriggerAborted {
+				t.Fatalf("connection_closed %+v, want aborted without an error code", e)
+			}
+			return
+		}
+	}
+	t.Fatal("no connection_closed")
 }

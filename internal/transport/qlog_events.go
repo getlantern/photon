@@ -11,20 +11,26 @@ import (
 // Each recorder runs on the owner and returns at once when the connection
 // isn't traced, before building anything.
 
-// recordStarted records transport:connection_started.
+// recordStarted records quic:connection_started.
+// It records once: a connection's first event names its addresses.
 func (c *Conn) recordStarted(local, remote netip.AddrPort) {
-	if c.qlog == nil {
+	if c.qlog == nil || c.qlogStarted {
 		return
 	}
+	c.qlogStarted = true
 	c.qlog.RecordEvent(qlog.StartedConnection{Local: qlog.EndpointInfo(local), Remote: qlog.EndpointInfo(remote)})
 }
 
-// recordClosed records transport:connection_closed for the connection's
+// recordClosed records quic:connection_closed for the connection's
 // terminal error, as quic-go does.
 func (c *Conn) recordClosed(err error) {
 	if c.qlog == nil {
 		return
 	}
+	// A connection that ends before it reaches a socket, such as a dial whose
+	// local port is taken, still has its trace begin with a start, though
+	// with its addresses unknown.
+	c.recordStarted(netip.AddrPort{}, netip.AddrPort{})
 	c.qlog.RecordEvent(closedEvent(err))
 }
 
@@ -34,6 +40,9 @@ func closedEvent(err error) qlog.ConnectionClosed {
 	var transport *ConnectionTransportError
 	var negotiation *VersionNegotiationError
 	switch {
+	case errors.Is(err, ErrEndpointClosed):
+		// Its endpoint shut down: no protocol error.
+		e.Trigger = qlog.ConnectionCloseTriggerAborted
 	case errors.Is(err, ErrIdleTimeout), errors.Is(err, ErrHandshakeTimeout):
 		e.Trigger = qlog.ConnectionCloseTriggerIdleTimeout
 	case errors.Is(err, ErrStatelessReset):
@@ -64,10 +73,14 @@ func closedEvent(err error) qlog.ConnectionClosed {
 
 var spacePacketTypes = [...]qlog.PacketType{initialSpace: qlog.PacketTypeInitial, handshakeSpace: qlog.PacketTypeHandshake, applicationSpace: qlog.PacketType1RTT}
 
-// recordLost records recovery:packet_lost for each packet in lost, from
-// space. timer says the loss timer, the time threshold, declared them; an
-// ACK can declare loss by either threshold, so then no trigger is given.
-func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool) {
+// noPath marks a loss outside the multipath engine's paths.
+const noPath = ^uint64(0)
+
+// recordLost records quic:packet_lost for each packet in lost, from space
+// and, on a connection that negotiated multipath, path. timer says the loss
+// timer, the time threshold, declared them; an ACK can declare loss by either
+// threshold, so then no trigger is given.
+func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool, path uint64) {
 	if c.qlog == nil || len(lost) == 0 {
 		return
 	}
@@ -75,12 +88,30 @@ func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool) {
 	if timer {
 		trigger = qlog.PacketLossTimeThreshold
 	}
+	var pathID *uint64
+	if path != noPath && c.multipath != nil && !c.multipath.baseOnly {
+		pathID = &path
+	}
 	for _, p := range lost {
-		c.qlog.RecordEvent(qlog.PacketLost{Header: qlog.PacketHeader{PacketType: spacePacketTypes[space], PacketNumber: p.Number}, IsMTUProbePacket: p.MTUProbe, Trigger: trigger})
+		packetType := spacePacketTypes[space]
+		if p.EarlyData {
+			packetType = qlog.PacketType0RTT
+		}
+		c.qlog.RecordEvent(qlog.PacketLost{Header: qlog.PacketHeader{PacketType: packetType, PacketNumber: p.Number}, PathID: pathID, IsMTUProbePacket: p.MTUProbe, Trigger: trigger})
 	}
 }
 
-// recordMetrics records recovery:metrics_updated when the RTT, the
+// metricsPath reports whether path is the one the path engine's metrics
+// follow: the one ConnectionStats reports (publishStatistics).
+func (c *Conn) metricsPath(path uint64) bool {
+	if c.qlog == nil {
+		return false
+	}
+	id, ok := c.survivingPath(^uint64(0))
+	return ok && id == path
+}
+
+// recordMetrics records quic:recovery_metrics_updated when the RTT, the
 // congestion window or bytes in flight changed since the last record.
 func (c *Conn) recordMetrics(rtt recovery.RTT, window, inFlight uint64) {
 	if c.qlog == nil {

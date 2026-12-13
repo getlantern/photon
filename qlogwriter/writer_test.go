@@ -193,8 +193,9 @@ func TestFileSeqConcurrentProducers(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := len(s.records(t)); got != 1+producers*each {
-		t.Fatalf("%d records, want %d", got, 1+producers*each)
+	// Each event is written, or counted dropped when the queue was full.
+	if got, dropped := len(s.records(t)), int(trace.dropped.Load()); got+dropped != 1+producers*each {
+		t.Fatalf("%d records and %d dropped, want %d events in all", got, dropped, 1+producers*each)
 	}
 }
 
@@ -340,38 +341,33 @@ func (s *stallingSink) Write(b []byte) (int, error) {
 	return s.sink.Write(b)
 }
 
-// A producer stuck on a full queue doesn't block another's AddProducer.
-func TestFileSeqFullQueueDoesNotBlockAddProducer(t *testing.T) {
+// RecordEvent never blocks: with the output stalled and the queue full, it
+// drops events, so a connection's owner goroutine is never held up.
+func TestFileSeqDropsWhenFull(t *testing.T) {
 	s := &stallingSink{release: make(chan struct{})}
 	trace := NewFileSeq(s)
-	go trace.Run()
+	go trace.Run() // stalls writing the header
 	r := trace.AddProducer()
-	recorded := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
-		defer close(recorded)
+		defer close(done)
 		for i := range eventQueue + 10 {
 			r.RecordEvent(testEvent{i})
 		}
 	}()
-	time.Sleep(50 * time.Millisecond) // let the queue fill and the sender block
-	added := make(chan Recorder, 1)
-	go func() { added <- trace.AddProducer() }()
-	var other Recorder
 	select {
-	case other = <-added:
+	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Error("AddProducer blocked behind a producer waiting on the full queue")
+		close(s.release)
+		t.Fatal("RecordEvent blocked on a full queue")
+	}
+	if got := trace.dropped.Load(); got != 10 {
+		t.Errorf("dropped %d events, want the 10 beyond the queue", got)
 	}
 	close(s.release)
-	// The recorder contract: Close only once its RecordEvent calls are done.
-	<-recorded
-	if other == nil {
-		other = <-added
-	}
-	other.Close()
 	r.Close()
-	if got := len(s.records(t)); got != 1+eventQueue+10 {
-		t.Fatalf("%d records, want the header and all %d events", got, eventQueue+10)
+	if got := len(s.records(t)); got != 1+eventQueue {
+		t.Fatalf("%d records, want the header and the %d queued events", got, eventQueue)
 	}
 }
 
