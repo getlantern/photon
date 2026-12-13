@@ -416,8 +416,12 @@ func TestCodeVersion(t *testing.T) {
 func TestFileSeqSecondRunReturns(t *testing.T) {
 	var s sink
 	trace := NewFileSeq(&s)
-	go trace.Run()
 	r := trace.AddProducer()
+	defer r.Close()
+	go trace.Run()
+	for !trace.running.Load() { // the first Run has won the election
+		time.Sleep(time.Millisecond)
+	}
 	done := make(chan struct{})
 	go func() { trace.Run(); close(done) }()
 	select {
@@ -425,7 +429,6 @@ func TestFileSeqSecondRunReturns(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a second Run waited for the first")
 	}
-	r.Close()
 }
 
 type formattedEvent struct{}
