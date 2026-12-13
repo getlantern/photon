@@ -328,7 +328,7 @@ func (c *servedConn) serve() (err error) {
 		MaxActive: requests, Drain: entry.drain, DrainCutoff: s.cutoff(), IdleTimeout: s.IdleTimeout, DrainGrace: s.drainGrace(), Report: s.requestReport(),
 		Request: http3conn.ServeRequestConfig{Priorities: priorities, HandlerError: httpError, HandlerPolicy: func(next http.Handler) http.Handler {
 			withSettings := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				next.ServeHTTP(&settingsResponseWriter{HTTPResponseWriter: w.(*http3conn.HTTPResponseWriter), settingsView: settingsFrom(sessionSettings{session})}, r)
+				next.ServeHTTP(&settingsResponseWriter{HTTPResponseWriter: w.(*http3conn.HTTPResponseWriter), settingsView: settingsFrom(sessionSettings{session}), conn: conn}, r)
 			})
 			return replayHandler(withSettings, s.AllowEarlyData, conn.HandshakeComplete(), func() tls.ConnectionState { return conn.ConnectionState().TLS })
 		}, CapsuleProtocols: s.CapsuleProtocols, DatagramHandlers: s.DatagramHandlers, ExtendedConnectHandlers: s.ExtendedConnectHandlers, Handler: handler, MaxEncodedHeaders: uint64(headers), PermitsTrailer: s.PermitsTrailer, RemoteAddr: conn.RemoteAddr().String(), TLSState: func() tls.ConnectionState { return conn.ConnectionState().TLS }},

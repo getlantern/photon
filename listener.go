@@ -15,6 +15,7 @@ import (
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/transport"
 	"github.com/getlantern/photon/internal/wire"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 type Version = wire.Version
@@ -187,6 +188,29 @@ type Config struct {
 	// ListenAddr requires a concrete primary address when this is set. DialAddr
 	// ignores this server-only option. Listener.Close closes all these sockets.
 	PreferredAddresses []netip.AddrPort
+	// Tracer, when set, returns a qlog trace for each new connection, or nil
+	// for none. It is called with isClient true and the destination CID of
+	// each dial attempt, or, for an accepted connection, with isClient false
+	// and the client's original destination CID, after Transport.ConnContext
+	// and GetConfigForClient (whose selected Config's Tracer applies). The
+	// context is the connection's. The connection adds a producer to the
+	// trace and closes it when the connection ends. For an accepted
+	// connection it runs on the endpoint owner, for a dial on the dialing
+	// goroutine; either way it must not block or reenter the Transport or
+	// Listener.
+	// qlog.DefaultConnectionTracer writes traces to QLOGDIR.
+	Tracer func(ctx context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace
+}
+
+// transportTracer adapts Tracer for an accepted connection's admission.
+func (c *Config) transportTracer() func(context.Context, []byte) qlogwriter.Trace {
+	tracer := c.Tracer
+	if tracer == nil {
+		return nil
+	}
+	return func(ctx context.Context, odcid []byte) qlogwriter.Trace {
+		return tracer(ctx, false, ConnectionIDFromBytes(odcid))
+	}
 }
 
 // ClientInfo describes the source of an incoming connection attempt.
@@ -312,7 +336,7 @@ func makeServerConfig(tlsConfig *tls.Config, cfg Config, params wire.TransportPa
 		return transport.Config{}, nil, err
 	}
 
-	engineConfig := transport.Config{MaxStreamReceiveWindow: cfg.MaxStreamReceiveWindow, MaxConnectionReceiveWindow: cfg.MaxConnectionReceiveWindow, AcceptEarly: early, EnableEarlyData: cfg.Allow0RTT, CompatibleVersions: compatibleVersions(cfg), PreferredAddresses: cfg.PreferredAddresses, AddressTokens: addressTokens, DisablePathMTUDiscovery: cfg.DisablePathMTUDiscovery, CongestionControl: cfg.congestionAlgorithm(), CongestionStates: cfg.congestionStates(), CarefulResumeMaxJump: cfg.carefulResumeMaxJump(), InitialPacketSize: cfg.InitialPacketSize, EnableMigration: true, RotatePeerIDs: true, EnableMultipath: cfg.EnableMultipath, RequireStreamCreditRelease: cfg.RequireStreamCreditRelease, Version: version, TLS: tlsConfig, Parameters: params, HandshakeTimeout: cfg.HandshakeTimeout, HandshakeIdleTimeout: cfg.HandshakeIdleTimeout, KeepAlivePeriod: cfg.KeepAlivePeriod}
+	engineConfig := transport.Config{MaxStreamReceiveWindow: cfg.MaxStreamReceiveWindow, MaxConnectionReceiveWindow: cfg.MaxConnectionReceiveWindow, AcceptEarly: early, EnableEarlyData: cfg.Allow0RTT, CompatibleVersions: compatibleVersions(cfg), PreferredAddresses: cfg.PreferredAddresses, AddressTokens: addressTokens, DisablePathMTUDiscovery: cfg.DisablePathMTUDiscovery, CongestionControl: cfg.congestionAlgorithm(), CongestionStates: cfg.congestionStates(), CarefulResumeMaxJump: cfg.carefulResumeMaxJump(), InitialPacketSize: cfg.InitialPacketSize, EnableMigration: true, RotatePeerIDs: true, EnableMultipath: cfg.EnableMultipath, RequireStreamCreditRelease: cfg.RequireStreamCreditRelease, Version: version, TLS: tlsConfig, Parameters: params, HandshakeTimeout: cfg.HandshakeTimeout, HandshakeIdleTimeout: cfg.HandshakeIdleTimeout, KeepAlivePeriod: cfg.KeepAlivePeriod, Tracer: cfg.transportTracer()}
 	engineConfig.AdapterData = acceptedConfig{cfg.EnableDatagrams, cfg.AllowConnectionWindowIncrease}
 	if cfg.GetConfigForClient != nil {
 		engineConfig.ConfigureClient = serverConfigSelector(cfg)
@@ -455,6 +479,15 @@ func copyAddress(address net.Addr) net.Addr {
 	}
 	return address
 }
+
+// QlogTrace returns the connection's qlog trace, from Config.Tracer, or nil.
+func (c *Conn) QlogTrace() qlogwriter.Trace {
+	if c.raw == nil {
+		return nil
+	}
+	return c.raw.QlogTrace()
+}
+
 func (c *Conn) ConnectionState() ConnectionState {
 	state := c.state.Load()
 	if state == nil {

@@ -1,0 +1,115 @@
+package qlogwriter
+
+import (
+	"runtime/debug"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/getlantern/photon/internal/connid"
+	"github.com/getlantern/photon/qlogwriter/jsontext"
+)
+
+// ConnectionID is the quic package's ConnectionID.
+type ConnectionID = connid.ConnectionID
+
+// codeVersion is photon's module version, for the trace header.
+var codeVersion = func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "(devel)"
+	}
+	if info.Main.Path == "github.com/getlantern/photon" {
+		return info.Main.Version
+	}
+	for _, d := range info.Deps {
+		if d.Path == "github.com/getlantern/photon" {
+			if d.Replace != nil && d.Replace.Version == "" {
+				return d.Version + " (replaced)"
+			}
+			return d.Version
+		}
+	}
+	return "(devel)"
+}()
+
+var (
+	schemasMu sync.Mutex
+	schemas   []string
+)
+
+// RegisterEventSchema adds a qlog event schema URI to every trace header
+// written afterwards. Packages that produce events call it from init.
+// Registering a schema twice has no further effect.
+func RegisterEventSchema(schema string) {
+	schemasMu.Lock()
+	defer schemasMu.Unlock()
+	if !slices.Contains(schemas, schema) {
+		schemas = append(schemas, schema)
+	}
+}
+
+func eventSchemas() []string {
+	schemasMu.Lock()
+	defer schemasMu.Unlock()
+	return slices.Clone(schemas)
+}
+
+type traceHeader struct {
+	vantage   string
+	group     ConnectionID
+	reference time.Time
+	schemas   []string
+}
+
+func (h traceHeader) encode(enc *jsontext.Encoder) error {
+	e := encoder{enc: enc}
+	e.token(jsontext.BeginObject)
+	e.token(jsontext.String("file_schema"))
+	e.token(jsontext.String("urn:ietf:params:qlog:file:sequential"))
+	e.token(jsontext.String("serialization_format"))
+	e.token(jsontext.String("application/qlog+json-seq"))
+	e.token(jsontext.String("title"))
+	e.token(jsontext.String("photon qlog"))
+	e.token(jsontext.String("code_version"))
+	e.token(jsontext.String(codeVersion))
+	e.token(jsontext.String("trace"))
+	e.token(jsontext.BeginObject)
+	if len(h.schemas) > 0 {
+		e.token(jsontext.String("event_schemas"))
+		e.token(jsontext.BeginArray)
+		for _, schema := range h.schemas {
+			e.token(jsontext.String(schema))
+		}
+		e.token(jsontext.EndArray)
+	}
+	e.token(jsontext.String("vantage_point"))
+	e.token(jsontext.BeginObject)
+	e.token(jsontext.String("type"))
+	e.token(jsontext.String(h.vantage))
+	e.token(jsontext.EndObject)
+	e.token(jsontext.String("common_fields"))
+	e.token(jsontext.BeginObject)
+	if h.group.Valid() {
+		e.token(jsontext.String("group_id"))
+		e.token(jsontext.String(h.group.String()))
+	}
+	e.token(jsontext.String("reference_time"))
+	e.token(jsontext.BeginObject)
+	e.token(jsontext.String("clock_type"))
+	e.token(jsontext.String("monotonic"))
+	e.token(jsontext.String("epoch"))
+	e.token(jsontext.String("unknown"))
+	e.token(jsontext.String("wall_clock_time"))
+	e.token(jsontext.String(h.reference.Format(time.RFC3339Nano)))
+	e.token(jsontext.EndObject)
+	e.token(jsontext.EndObject)
+	e.token(jsontext.EndObject)
+	// No longer required by the qlog drafts, but qvis reads them.
+	e.token(jsontext.String("qlog_format"))
+	e.token(jsontext.String("JSON-SEQ"))
+	e.token(jsontext.String("qlog_version"))
+	e.token(jsontext.String("0.3"))
+	e.token(jsontext.EndObject)
+	return e.err
+}

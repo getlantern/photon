@@ -132,6 +132,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		if !now.Before(c.drainUntil) {
 			c.saveCongestionState()
 			c.closed = true
+			c.closeQlog()
 			c.publishOpenable()
 			if c.pendingWrite != nil {
 				c.pendingWrite.release()

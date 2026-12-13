@@ -3,6 +3,7 @@ package http3
 import (
 	"net/http"
 
+	quic "github.com/getlantern/photon"
 	"github.com/getlantern/photon/internal/http3conn"
 )
 
@@ -11,6 +12,7 @@ import (
 type settingsResponseWriter struct {
 	*http3conn.HTTPResponseWriter
 	settingsView
+	conn   *quic.Conn
 	stream *Stream
 }
 
@@ -21,7 +23,7 @@ func (w *settingsResponseWriter) HTTPStream() (*Stream, error) {
 		if err != nil {
 			return nil, err
 		}
-		w.stream = &Stream{datagramStream: raw}
+		w.stream = &Stream{datagramStream: raw, conn: w.conn}
 	}
 	return w.stream, nil
 }

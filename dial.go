@@ -14,6 +14,7 @@ import (
 
 	"github.com/getlantern/photon/internal/transport"
 	"github.com/getlantern/photon/internal/wire"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 // DialAddr establishes a certificate-verified QUIC connection on its own UDP
@@ -161,8 +162,13 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 	if len(compatible) != 0 {
 		params.VersionInformation = &wire.VersionInformation{Chosen: version, Available: compatible}
 	}
-	raw, err := transport.NewConn(transport.Config{GenerateConnectionID: generate, ResetKey: resetKey, MaxStreamReceiveWindow: cfg.MaxStreamReceiveWindow, MaxConnectionReceiveWindow: cfg.MaxConnectionReceiveWindow, EnableEarlyData: cfg.earlyDial, CompatibleVersions: compatible, InitialToken: initialToken, OnToken: onToken, DisablePathMTUDiscovery: cfg.DisablePathMTUDiscovery, CongestionControl: cfg.congestionAlgorithm(), InitialPacketSize: cfg.InitialPacketSize, EnableMigration: true, RotatePeerIDs: true, EnableMultipath: cfg.EnableMultipath, RequireStreamCreditRelease: cfg.RequireStreamCreditRelease, Negotiation: history, Version: version, TLS: tlsConfig, LocalCID: localCID, PeerCID: dcid, OriginalDCID: dcid, Parameters: params, HandshakeTimeout: cfg.HandshakeTimeout, HandshakeIdleTimeout: cfg.HandshakeIdleTimeout, KeepAlivePeriod: cfg.KeepAlivePeriod})
+	var trace qlogwriter.Trace
+	if cfg.Tracer != nil {
+		trace = cfg.Tracer(ctx, true, ConnectionIDFromBytes(dcid))
+	}
+	raw, err := transport.NewConn(transport.Config{Trace: trace, GenerateConnectionID: generate, ResetKey: resetKey, MaxStreamReceiveWindow: cfg.MaxStreamReceiveWindow, MaxConnectionReceiveWindow: cfg.MaxConnectionReceiveWindow, EnableEarlyData: cfg.earlyDial, CompatibleVersions: compatible, InitialToken: initialToken, OnToken: onToken, DisablePathMTUDiscovery: cfg.DisablePathMTUDiscovery, CongestionControl: cfg.congestionAlgorithm(), InitialPacketSize: cfg.InitialPacketSize, EnableMigration: true, RotatePeerIDs: true, EnableMultipath: cfg.EnableMultipath, RequireStreamCreditRelease: cfg.RequireStreamCreditRelease, Negotiation: history, Version: version, TLS: tlsConfig, LocalCID: localCID, PeerCID: dcid, OriginalDCID: dcid, Parameters: params, HandshakeTimeout: cfg.HandshakeTimeout, HandshakeIdleTimeout: cfg.HandshakeIdleTimeout, KeepAlivePeriod: cfg.KeepAlivePeriod})
 	if err != nil {
+		transport.CloseUnusedTrace(trace)
 		return nil, err
 	}
 	handshakeContext := ctx

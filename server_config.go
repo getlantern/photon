@@ -53,6 +53,7 @@ func serverConfigSelector(listener Config) func(transport.Config, netip.AddrPort
 		base.HandshakeTimeout = cfg.HandshakeTimeout
 		base.HandshakeIdleTimeout = cfg.HandshakeIdleTimeout
 		base.KeepAlivePeriod = cfg.KeepAlivePeriod
+		base.Tracer = cfg.transportTracer()
 		base.AdapterData = acceptedConfig{cfg.EnableDatagrams, cfg.AllowConnectionWindowIncrease}
 		return base, nil
 	}

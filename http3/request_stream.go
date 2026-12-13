@@ -8,6 +8,7 @@ import (
 
 	quic "github.com/getlantern/photon"
 	"github.com/getlantern/photon/internal/http3conn"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 // A RequestStream is a low-level HTTP/3 request stream. It separates sending
@@ -22,7 +23,16 @@ import (
 // may run concurrently. Stream and connection errors are returned as *Error.
 type RequestStream struct {
 	stream *http3conn.ClientStream
-	origin string // the connection's pinned origin; empty if it has none
+	origin string     // the connection's pinned origin; empty if it has none
+	conn   *quic.Conn // nil when constructed without one
+}
+
+// QlogTrace returns the qlog trace of the stream's QUIC connection, or nil.
+func (s *RequestStream) QlogTrace() qlogwriter.Trace {
+	if s.conn == nil {
+		return nil
+	}
+	return s.conn.QlogTrace()
 }
 
 // OpenRequestStream opens a request stream without sending anything on it. It
@@ -34,7 +44,7 @@ func (c *ClientConn) OpenRequestStream(ctx context.Context) (*RequestStream, err
 	if err != nil {
 		return nil, httpError(err)
 	}
-	return &RequestStream{stream: stream, origin: c.origin}, nil
+	return &RequestStream{stream: stream, origin: c.origin, conn: c.conn}, nil
 }
 
 func (c *ClientConn) openRequestStream(ctx context.Context) (_ *http3conn.ClientStream, err error) {

@@ -31,7 +31,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `Config.MaxStreamReceiveWindow (field)` | same declaration | `uint64` | `uint64` |
 | `Config.RequireStreamCreditRelease (field)` | same declaration | `bool` | `bool` |
 | `Config.TokenStore (field)` | same declaration | `quic.TokenStore` | `quic.TokenStore` |
-| `Config.Tracer (field)` | missing | `func(ctx context.Context, isClient bool, connID quic.ConnectionID) qlogwriter.Trace` | `` |
+| `Config.Tracer (field)` | same declaration | `func(ctx context.Context, isClient bool, connID quic.ConnectionID) qlogwriter.Trace` | `func(ctx context.Context, isClient bool, connID quic.ConnectionID) qlogwriter.Trace` |
 | `Config.Versions (field)` | same declaration | `[]quic.Version` | `[]quic.Version` |
 | `Conn.AcceptStream (method)` | same declaration | `func(ctx context.Context) (*quic.Stream, error) [pointer]` | `func(ctx context.Context) (*quic.Stream, error) [pointer]` |
 | `Conn.AcceptUniStream (method)` | same declaration | `func(ctx context.Context) (*quic.ReceiveStream, error) [pointer]` | `func(ctx context.Context) (*quic.ReceiveStream, error) [pointer]` |
@@ -47,7 +47,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `Conn.OpenStreamSync (method)` | same declaration | `func(ctx context.Context) (*quic.Stream, error) [pointer]` | `func(ctx context.Context) (*quic.Stream, error) [pointer]` |
 | `Conn.OpenUniStream (method)` | same declaration | `func() (*quic.SendStream, error) [pointer]` | `func() (*quic.SendStream, error) [pointer]` |
 | `Conn.OpenUniStreamSync (method)` | same declaration | `func(ctx context.Context) (*quic.SendStream, error) [pointer]` | `func(ctx context.Context) (*quic.SendStream, error) [pointer]` |
-| `Conn.QlogTrace (method)` | missing | `func() qlogwriter.Trace [pointer]` | `` |
+| `Conn.QlogTrace (method)` | same declaration | `func() qlogwriter.Trace [pointer]` | `func() qlogwriter.Trace [pointer]` |
 | `Conn.ReceiveDatagram (method)` | same declaration | `func(ctx context.Context) ([]byte, error) [pointer]` | `func(ctx context.Context) ([]byte, error) [pointer]` |
 | `Conn.RemoteAddr (method)` | same declaration | `func() net.Addr [pointer]` | `func() net.Addr [pointer]` |
 | `Conn.SendDatagram (method)` | review difference | `func(p []byte) error [pointer]` | `func(data []byte) error [pointer]` |
@@ -167,7 +167,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `Transport.ReadNonQUICPacket (method)` | same declaration | `func(ctx context.Context, b []byte) (int, net.Addr, error) [pointer]` | `func(ctx context.Context, b []byte) (int, net.Addr, error) [pointer]` |
 | `Transport.StatelessResetKey (field)` | same declaration | `*quic.StatelessResetKey` | `*quic.StatelessResetKey` |
 | `Transport.TokenGeneratorKey (field)` | same declaration | `*quic.TokenGeneratorKey` | `*quic.TokenGeneratorKey` |
-| `Transport.Tracer (field)` | missing | `qlogwriter.Recorder` | `` |
+| `Transport.Tracer (field)` | same declaration | `qlogwriter.Recorder` | `qlogwriter.Recorder` |
 | `Transport.VerifySourceAddress (field)` | same declaration | `func(net.Addr) bool` | `func(net.Addr) bool` |
 | `Transport.WriteTo (method)` | same declaration | `func(b []byte, addr net.Addr) (int, error) [pointer]` | `func(b []byte, addr net.Addr) (int, error) [pointer]` |
 | `TransportError.Error (method)` | same declaration | `func() string [pointer]` | `func() string [pointer]` |
@@ -258,5 +258,5 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `var ErrWriteLimitReached` | same declaration | `error` | `error` |
 | `var QUICVersionContextKey` | same declaration | `*internal/handshake.quicVersionContextKey` | `*internal/handshake.quicVersionContextKey` |
 
-Reference entries: 253; missing: 3; declaration differences: 58; same declarations: 192.
+Reference entries: 253; missing: 0; declaration differences: 58; same declarations: 195.
 Local-only entries are excluded; their presence does not compensate for missing reference capabilities.

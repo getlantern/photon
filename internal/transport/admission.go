@@ -168,8 +168,15 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 	if err != nil {
 		return nil, nil, err
 	}
+	if tracer := template.Tracer; tracer != nil {
+		// Like the other admission callbacks, it isn't retained by the
+		// connection.
+		template.Tracer = nil
+		template.Trace = tracer(ctx, template.OriginalDCID)
+	}
 	c, err := NewConn(template)
 	if err != nil {
+		CloseUnusedTrace(template.Trace)
 		return nil, nil, err
 	}
 	if cancelLifetimeContext != nil {

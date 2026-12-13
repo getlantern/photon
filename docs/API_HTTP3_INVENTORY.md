@@ -47,7 +47,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=http
 | `RequestStream.CancelWrite (method)` | same declaration | `func(errorCode quic.StreamErrorCode) [pointer]` | `func(errorCode quic.StreamErrorCode) [pointer]` |
 | `RequestStream.Close (method)` | same declaration | `func() error [pointer]` | `func() error [pointer]` |
 | `RequestStream.Context (method)` | same declaration | `func() context.Context [pointer]` | `func() context.Context [pointer]` |
-| `RequestStream.QlogTrace (method)` | missing | `func() qlogwriter.Trace [pointer]` | `` |
+| `RequestStream.QlogTrace (method)` | same declaration | `func() qlogwriter.Trace [pointer]` | `func() qlogwriter.Trace [pointer]` |
 | `RequestStream.Read (method)` | same declaration | `func(b []byte) (int, error) [pointer]` | `func(b []byte) (int, error) [pointer]` |
 | `RequestStream.ReadResponse (method)` | same declaration | `func() (*net/http.Response, error) [pointer]` | `func() (*net/http.Response, error) [pointer]` |
 | `RequestStream.ReceiveDatagram (method)` | same declaration | `func(ctx context.Context) ([]byte, error) [pointer]` | `func(ctx context.Context) ([]byte, error) [pointer]` |
@@ -90,7 +90,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=http
 | `Stream.Close (method)` | same declaration | `func() error [value]` | `func() error [value]` |
 | `Stream.Context (method)` | same declaration | `func() context.Context [value]` | `func() context.Context [value]` |
 | `Stream.QUICStream (method)` | same declaration | `func() *quic.Stream [value]` | `func() *quic.Stream [value]` |
-| `Stream.QlogTrace (method)` | missing | `func() qlogwriter.Trace [pointer]` | `` |
+| `Stream.QlogTrace (method)` | same declaration | `func() qlogwriter.Trace [pointer]` | `func() qlogwriter.Trace [pointer]` |
 | `Stream.Read (method)` | same declaration | `func(b []byte) (int, error) [pointer]` | `func(b []byte) (int, error) [pointer]` |
 | `Stream.ReceiveDatagram (method)` | same declaration | `func(ctx context.Context) ([]byte, error) [pointer]` | `func(ctx context.Context) ([]byte, error) [pointer]` |
 | `Stream.SendDatagram (method)` | same declaration | `func(b []byte) error [pointer]` | `func(b []byte) error [pointer]` |
@@ -168,5 +168,5 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=http
 | `var RemoteAddrContextKey` | same declaration | `*http3.contextKey` | `*http3.contextKey` |
 | `var ServerContextKey` | same declaration | `*http3.contextKey` | `*http3.contextKey` |
 
-Reference entries: 163; missing: 2; declaration differences: 7; same declarations: 154.
+Reference entries: 163; missing: 0; declaration differences: 7; same declarations: 156.
 Local-only entries are excluded; their presence does not compensate for missing reference capabilities.

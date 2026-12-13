@@ -6,6 +6,7 @@ import (
 	"time"
 
 	quic "github.com/getlantern/photon"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 // FrameType is the type of an HTTP/3 frame.
@@ -59,6 +60,15 @@ type datagramStream interface {
 // stream's scheduling priority. QUICStream bypasses HTTP/3 framing.
 type Stream struct {
 	datagramStream
+	conn *quic.Conn // nil when constructed without one
+}
+
+// QlogTrace returns the qlog trace of the stream's QUIC connection, or nil.
+func (s *Stream) QlogTrace() qlogwriter.Trace {
+	if s.conn == nil {
+		return nil
+	}
+	return s.conn.QlogTrace()
 }
 
 // Read reads DATA payload. Request trailers populate Request.Trailer.
