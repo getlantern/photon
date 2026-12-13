@@ -186,6 +186,8 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	space := int(event.Space)
 	if !event.Probe {
 		c.onCongestionLoss(event.Lost, now)
+		c.recordLost(space, event.Lost, true)
+		c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 		c.queueLost(space, event.Lost)
 		c.armTimer(now)
 		return nil

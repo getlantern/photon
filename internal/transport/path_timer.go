@@ -76,6 +76,11 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 				app.congestion.OnPersistentCongestion()
 				app.sent.RTT.OnPersistentCongestion()
 			}
+			c.recordLost(applicationSpace, event.Lost, true)
+			if id == 0 {
+				// qlog metrics name no path: they follow path 0's.
+				c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+			}
 			c.requeuePathLoss(id, app, event.Lost)
 			c.armPathRecovery(id, now)
 			continue

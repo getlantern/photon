@@ -288,6 +288,15 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 		return nil, errors.New("quic: preferred addresses require concrete registered sockets")
 	}
 	endpoint.config.enablePathMTUDiscovery = endpoint.networks != nil && udpSupportsMTUDiscovery && allOOB
+	// A dialled connection's endpoint learns its socket here, before the
+	// loop runs and anything is sent: its connection_started comes first.
+	local := endpoint.local
+	if !local.IsValid() {
+		local = canonicalPeer(addresses[0])
+	}
+	for _, c := range endpoint.conns {
+		c.recordStarted(local, endpoint.router.entries[c].peer)
+	}
 	endpoint.config.enableECN = udpSupportsECN && allOOB
 	for _, c := range endpoint.conns {
 		c.config.enablePathMTUDiscovery = endpoint.config.enablePathMTUDiscovery
