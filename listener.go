@@ -189,11 +189,13 @@ type Config struct {
 	// ignores this server-only option. Listener.Close closes all these sockets.
 	PreferredAddresses []netip.AddrPort
 	// Tracer, when set, returns a qlog trace for each new connection, or nil
-	// for none. It is called with isClient true and the destination CID of
-	// each dial attempt, or, for an accepted connection, with isClient false
-	// and the client's original destination CID, after Transport.ConnContext
-	// and GetConfigForClient (whose selected Config's Tracer applies). The
-	// context is the connection's. The connection adds a producer to the
+	// for none. A dial calls it once per attempt (each version-negotiation
+	// retry is a new connection) with isClient true, the attempt's destination
+	// CID and the dial's context, as quic-go does: that context may end when
+	// the dial returns. A server calls it with isClient false and the client's
+	// original destination CID, after Transport.ConnContext and
+	// GetConfigForClient (whose selected Config's Tracer applies), with the
+	// connection's context, which ends with the connection. The connection adds a producer to the
 	// trace and closes it when the connection ends. For an accepted
 	// connection it runs on the endpoint owner, for a dial on the dialing
 	// goroutine; either way it must not block or reenter the Transport or

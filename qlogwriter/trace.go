@@ -39,8 +39,10 @@ var (
 )
 
 // RegisterEventSchema adds a qlog event schema URI to every trace header
-// written afterwards. Packages that produce events call it from init.
-// Registering a schema twice has no further effect.
+// written afterwards. Packages that produce events call it from init; the
+// quic package registers the QUIC schema (qlog.EventSchema). qlog requires a
+// header to declare at least one. Registering a schema twice has no further
+// effect.
 func RegisterEventSchema(schema string) {
 	schemasMu.Lock()
 	defer schemasMu.Unlock()
@@ -75,19 +77,19 @@ func (h traceHeader) encode(enc *jsontext.Encoder) error {
 	e.token(jsontext.String(codeVersion))
 	e.token(jsontext.String("trace"))
 	e.token(jsontext.BeginObject)
-	if len(h.schemas) > 0 {
-		e.token(jsontext.String("event_schemas"))
-		e.token(jsontext.BeginArray)
-		for _, schema := range h.schemas {
-			e.token(jsontext.String(schema))
-		}
-		e.token(jsontext.EndArray)
+	e.token(jsontext.String("event_schemas"))
+	e.token(jsontext.BeginArray)
+	for _, schema := range h.schemas {
+		e.token(jsontext.String(schema))
 	}
-	e.token(jsontext.String("vantage_point"))
-	e.token(jsontext.BeginObject)
-	e.token(jsontext.String("type"))
-	e.token(jsontext.String(h.vantage))
-	e.token(jsontext.EndObject)
+	e.token(jsontext.EndArray)
+	if h.vantage != "" {
+		e.token(jsontext.String("vantage_point"))
+		e.token(jsontext.BeginObject)
+		e.token(jsontext.String("type"))
+		e.token(jsontext.String(h.vantage))
+		e.token(jsontext.EndObject)
+	}
 	e.token(jsontext.String("common_fields"))
 	e.token(jsontext.BeginObject)
 	if h.group.Valid() {

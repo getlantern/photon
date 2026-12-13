@@ -31,7 +31,8 @@ type Recorder interface {
 }
 
 // Event is a qlog event. Name is the event's name as it appears in the trace;
-// Encode writes its data, one JSON value, to encoder.
+// Encode writes its data to encoder as one JSON object, which qlog requires
+// (draft-ietf-quic-qlog-main-schema section 8.2).
 type Event interface {
 	Name() string
 	Encode(encoder *jsontext.Encoder, eventTime time.Time) error
@@ -71,9 +72,10 @@ type FileSeq struct {
 var _ Trace = (*FileSeq)(nil)
 
 // NewFileSeq returns a trace for events that belong to no connection, such
-// as those of a Transport.
+// as those of a Transport. Its header names no vantage point: the qlog
+// vantage point types are client, server, network and unknown.
 func NewFileSeq(w io.WriteCloser) *FileSeq {
-	return newFileSeq(w, "transport", ConnectionID{})
+	return newFileSeq(w, "", ConnectionID{})
 }
 
 // NewConnectionFileSeq returns a trace for one connection, identified by its
@@ -172,7 +174,9 @@ func (t *FileSeq) write(e event) {
 	t.writeErr = enc.err
 }
 
-func (t *FileSeq) removeProducer() {
+// removeProducer reports the underlying writer's Close error when the last
+// producer leaves, logging it too: a buffered writer may fail only then.
+func (t *FileSeq) removeProducer() error {
 	t.mu.Lock()
 	t.producers--
 	last := t.producers == 0
@@ -180,27 +184,34 @@ func (t *FileSeq) removeProducer() {
 		t.closed = true
 	}
 	t.mu.Unlock()
-	if last {
-		close(t.done)
-		<-t.runStopped
-		_ = t.w.Close()
+	if !last {
+		return nil
 	}
+	close(t.done)
+	<-t.runStopped
+	err := t.w.Close()
+	if err != nil {
+		log.Printf("qlog: closing the trace failed: %v", err)
+	}
+	return err
 }
 
 // Writer is a FileSeq's Recorder.
 type Writer struct {
 	t      *FileSeq
 	closed sync.Once
+	err    error
 }
 
 // RecordEvent queues ev, stamped with the current time.
 func (w *Writer) RecordEvent(ev Event) { w.t.record(ev) }
 
 // Close ends this producer; closing the trace's last producer closes the
-// trace. A second Close does nothing.
+// trace and returns the underlying writer's Close error. A second Close
+// returns the first's result.
 func (w *Writer) Close() error {
-	w.closed.Do(w.t.removeProducer)
-	return nil
+	w.closed.Do(func() { w.err = w.t.removeProducer() })
+	return w.err
 }
 
 // encoder carries the first error across a run of tokens.

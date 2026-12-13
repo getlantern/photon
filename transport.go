@@ -59,10 +59,12 @@ type Transport struct {
 	// responses to unsupported versions. Set it before first use. It does not
 	// disable processing of Version Negotiation received by outgoing connections.
 	DisableVersionNegotiationPackets bool
-	// Tracer records qlog events that belong to no single connection. Close
-	// closes it. Configure before first use.
+	// Tracer receives qlog events that belong to no single connection; none
+	// are recorded yet. Close closes it, and every Close call returns only
+	// once it has closed. Configure before first use.
 	Tracer qlogwriter.Recorder
 
+	tracerClose   sync.Once
 	mu            sync.Mutex
 	runtime       *transport.UDPServer
 	closed        bool
@@ -202,7 +204,6 @@ func (t *Transport) listen(tlsConf *tls.Config, conf *Config, early bool) (*List
 // immediately; applications wanting a wire close should close them first.
 func (t *Transport) Close() error {
 	t.mu.Lock()
-	first := !t.closed
 	t.closed = true
 	runtime := t.runtime
 	t.mu.Unlock()
@@ -210,8 +211,9 @@ func (t *Transport) Close() error {
 	if runtime != nil {
 		err = runtime.Close()
 	}
-	if first && t.Tracer != nil {
-		_ = t.Tracer.Close()
+	if t.Tracer != nil {
+		// Concurrent callers wait here until the first one's Close returns.
+		t.tracerClose.Do(func() { _ = t.Tracer.Close() })
 	}
 	return err
 }

@@ -13,16 +13,20 @@ import (
 )
 
 type sink struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	closed int
-	fail   error
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	closed    int
+	failAfter int // fail writes after this many succeed, if fail is set
+	writes    int
+	fail      error
+	closeErr  error
 }
 
 func (s *sink) Write(b []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fail != nil {
+	s.writes++
+	if s.fail != nil && s.writes > s.failAfter {
 		return 0, s.fail
 	}
 	return s.buf.Write(b)
@@ -32,7 +36,7 @@ func (s *sink) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed++
-	return nil
+	return s.closeErr
 }
 
 func (s *sink) records(t *testing.T) []map[string]any {
@@ -116,6 +120,23 @@ func TestConnectionFileSeq(t *testing.T) {
 	}
 }
 
+// Event times are milliseconds since the trace's reference time.
+func TestFileSeqEventTimes(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	r := trace.AddProducer()
+	r.RecordEvent(testEvent{1})
+	time.Sleep(30 * time.Millisecond)
+	r.RecordEvent(testEvent{2})
+	r.Close()
+	records := s.records(t)
+	first, second := records[1]["time"].(float64), records[2]["time"].(float64)
+	if gap := second - first; gap < 30 || gap > 5000 {
+		t.Fatalf("events %v ms apart, want about 30 (times %v, %v)", gap, first, second)
+	}
+}
+
 func TestFileSeqClosesAfterLastProducer(t *testing.T) {
 	var s sink
 	trace := NewFileSeq(&s)
@@ -136,11 +157,19 @@ func TestFileSeqClosesAfterLastProducer(t *testing.T) {
 		t.Fatal("AddProducer on a closed trace")
 	}
 	records := s.records(t)
-	if len(records) != 3 || records[0]["trace"].(map[string]any)["vantage_point"].(map[string]any)["type"] != "transport" {
+	if len(records) != 3 {
 		t.Fatalf("records %v", records)
 	}
-	if _, grouped := records[0]["trace"].(map[string]any)["common_fields"].(map[string]any)["group_id"]; grouped {
+	tr := records[0]["trace"].(map[string]any)
+	// qlog's vantage point types are client, server, network and unknown.
+	if _, named := tr["vantage_point"]; named {
+		t.Fatalf("a transport trace names a vantage point: %v", tr["vantage_point"])
+	}
+	if _, grouped := tr["common_fields"].(map[string]any)["group_id"]; grouped {
 		t.Fatal("a transport trace names a group")
+	}
+	if _, declared := tr["event_schemas"].([]any); !declared {
+		t.Fatal("no event_schemas")
 	}
 }
 
@@ -168,16 +197,44 @@ func TestFileSeqConcurrentProducers(t *testing.T) {
 	}
 }
 
+// After a failed write, the trace writes nothing more but still closes.
 func TestFileSeqWriteErrorStopsOutput(t *testing.T) {
-	s := sink{fail: errors.New("disk full")}
+	// The header is one write; each event starts with its separator's write.
+	s := sink{fail: errors.New("disk full"), failAfter: 2}
 	trace := NewFileSeq(&s)
 	done := make(chan struct{})
 	go func() { trace.Run(); close(done) }()
 	r := trace.AddProducer()
-	r.RecordEvent(testEvent{1})
+	for i := range 5 {
+		r.RecordEvent(testEvent{i})
+	}
 	r.Close()
 	<-done
-	if s.closed != 1 || s.buf.Len() != 0 {
-		t.Fatalf("closed %d, wrote %q", s.closed, s.buf.Bytes())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed != 1 {
+		t.Fatalf("closed %d times", s.closed)
+	}
+	if s.writes != s.failAfter+1 {
+		t.Fatalf("%d writes, want %d: writing went on after a failure", s.writes, s.failAfter+1)
+	}
+}
+
+// The last producer's Close returns the output's Close error, which a
+// buffered file's final flush can produce.
+func TestFileSeqReturnsCloseError(t *testing.T) {
+	flushFailed := errors.New("flush failed")
+	s := sink{closeErr: flushFailed}
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	a, b := trace.AddProducer(), trace.AddProducer()
+	if err := a.Close(); err != nil {
+		t.Fatalf("a producer that isn't last: %v", err)
+	}
+	if err := b.Close(); !errors.Is(err, flushFailed) {
+		t.Fatalf("last producer's Close: %v", err)
+	}
+	if err := b.Close(); !errors.Is(err, flushFailed) {
+		t.Fatalf("second Close: %v", err)
 	}
 }

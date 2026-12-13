@@ -102,15 +102,24 @@ package, whose Trace, Recorder and Event interfaces, FileSeq JSON-SEQ writer
 and jsontext encoder follow the reference's declarations; ConnectionID is one
 type across quic and qlogwriter, as there. The client calls Config.Tracer once
 per dial attempt (each version-negotiation retry is its own connection) with
-the attempt's destination CID; a server calls it at admission, after
-ConnContext and GetConfigForClient, with the original destination CID, so the
+the attempt's destination CID and the dial's context, as the reference does;
+a server calls it at admission, after ConnContext and GetConfigForClient, with
+the original destination CID and the connection's own context, so the
 selected Config's Tracer applies. Each connection adds one producer and closes
 it when it ends, whether by Close, a closing period or a drain; a trace whose
 connection couldn't be created is closed unused. Transport.Close closes
-Transport.Tracer once. qlog.DefaultConnectionTracer writes
-<odcid>_<client|server>.sqlog files to QLOGDIR; unlike the reference's, it
-logs and traces nothing if the directory can't be created, rather than
-exiting the process. Connections record no events yet: event coverage is the
+Transport.Tracer once, and concurrent Close calls all wait for it. A
+connection closes its producer after its context ends, so a recorder's Close
+may wait on that context. qlog.DefaultConnectionTracer writes
+<odcid>_<client|server>.sqlog files to QLOGDIR. Unlike the reference's, it
+never truncates an existing trace (a server's original CID comes from the
+peer, so a taken name gets a numeric suffix), and it logs and traces nothing
+if the directory can't be created, rather than exiting the process. Trace
+headers always declare event_schemas (the quic package registers the QUIC
+schema) and give a vantage point only for a connection trace, since the
+reference's "transport" isn't a qlog vantage point type. FileSeq returns and
+logs its output's Close error, which a buffered file's final flush can
+produce. Connections record no events yet: event coverage is the
 next step, so traces currently hold only their header.
 
 ConnectionState.GSO reports whether the socket a connection's primary path

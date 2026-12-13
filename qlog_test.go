@@ -24,6 +24,8 @@ type fakeTrace struct {
 
 	mu             sync.Mutex
 	opened, closed int
+	// liveAtClose counts producers closed while ctx hadn't ended.
+	liveAtClose int
 }
 
 func (f *fakeTrace) AddProducer() qlogwriter.Recorder {
@@ -46,6 +48,9 @@ func (r fakeRecorder) Close() error {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	r.f.closed++
+	if r.f.ctx != nil && r.f.ctx.Err() == nil {
+		r.f.liveAtClose++
+	}
 	return nil
 }
 
@@ -80,16 +85,21 @@ func eventually(t *testing.T, what string, cond func() bool) {
 }
 
 func TestConfigTracerLifecycle(t *testing.T) {
-	for _, mode := range []string{"listener", "selected"} {
+	for _, mode := range []string{"listener", "selected", "selected-nil"} {
 		t.Run(mode, func(t *testing.T) {
 			clientTracer, clientTraces := fakeTracer()
 			serverTracer, serverTraces := fakeTracer()
 			clientTLS, serverTLS := dialTLS(t)
 			serverCfg := &Config{Tracer: serverTracer}
-			if mode == "selected" {
-				// The listener's own Tracer must give way to the selected Config's.
+			if mode != "listener" {
+				// The listener's own Tracer must give way to the selected
+				// Config's, including a selected Config without one.
+				selected := &Config{Tracer: serverTracer}
+				if mode == "selected-nil" {
+					selected = &Config{}
+				}
 				unused, unusedTraces := fakeTracer()
-				serverCfg = &Config{Tracer: unused, GetConfigForClient: func(*ClientInfo) (*Config, error) { return &Config{Tracer: serverTracer}, nil }}
+				serverCfg = &Config{Tracer: unused, GetConfigForClient: func(*ClientInfo) (*Config, error) { return selected, nil }}
 				defer func() {
 					if n := len(unusedTraces()); n != 0 {
 						t.Errorf("the listener's Tracer ran %d times despite GetConfigForClient", n)
@@ -114,6 +124,12 @@ func TestConfigTracerLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			ct, st := clientTraces(), serverTraces()
+			if mode == "selected-nil" {
+				if len(st) != 0 || server.QlogTrace() != nil {
+					t.Fatalf("%d server traces, QlogTrace %v, with no selected Tracer", len(st), server.QlogTrace())
+				}
+				return
+			}
 			if len(ct) != 1 || len(st) != 1 {
 				t.Fatalf("%d client and %d server traces, want one each", len(ct), len(st))
 			}
@@ -144,6 +160,17 @@ func TestConfigTracerLifecycle(t *testing.T) {
 					t.Fatalf("%s: %d producers opened, %d closed", name, opened, closed)
 				}
 			}
+			// The server's tracer gets the connection's context, which ends
+			// with it, before the producer closes (a recorder may wait on it).
+			if s.ctx.Err() == nil {
+				t.Fatal("the server tracer's context outlived its connection")
+			}
+			s.mu.Lock()
+			live := s.liveAtClose
+			s.mu.Unlock()
+			if live != 0 {
+				t.Fatal("the server's producer closed before its context ended")
+			}
 		})
 	}
 }
@@ -172,23 +199,109 @@ func TestTracerReturningNil(t *testing.T) {
 	}
 }
 
+// blockingRecorder's Close waits for release.
+type blockingRecorder struct {
+	entered chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	closes  int
+}
+
+func (*blockingRecorder) RecordEvent(qlogwriter.Event) {}
+func (r *blockingRecorder) Close() error {
+	r.mu.Lock()
+	r.closes++
+	r.mu.Unlock()
+	close(r.entered)
+	<-r.release
+	return nil
+}
+
+// Transport.Close closes Tracer once, and no Close call returns before it has.
 func TestTransportTracerClosedOnce(t *testing.T) {
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeTrace{}
-	tr := &Transport{Conn: socket, Tracer: f.AddProducer()}
+	r := &blockingRecorder{entered: make(chan struct{}), release: make(chan struct{})}
+	tr := &Transport{Conn: socket, Tracer: r}
 	_, serverTLS := dialTLS(t)
 	l, err := tr.Listen(serverTLS, &Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { tr.Close(); close(first) }()
+	<-r.entered
+	go func() { tr.Close(); close(second) }()
+	select {
+	case <-second:
+		t.Fatal("a concurrent Close returned while the Tracer was still closing")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(r.release)
+	<-first
+	<-second
 	tr.Close()
-	tr.Close()
-	if _, closed := f.counts(); closed != 1 {
-		t.Fatalf("Transport.Tracer closed %d times", closed)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closes != 1 {
+		t.Fatalf("Transport.Tracer closed %d times", r.closes)
+	}
+}
+
+// Each version-negotiation attempt is its own connection with its own trace,
+// and the abandoned attempt's producer closes.
+func TestTracerPerDialAttempt(t *testing.T) {
+	tracer, traces := fakeTracer()
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{Versions: []Version{Version1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{InitialVersion: Version2, Versions: []Version{Version2, Version1}, Tracer: tracer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.server.Close()
+	got := traces()
+	if len(got) != 2 || got[0].id == got[1].id {
+		t.Fatalf("%d traces, want one per attempt with distinct CIDs", len(got))
+	}
+	if c.QlogTrace() != qlogwriter.Trace(got[1]) {
+		t.Fatal("the connection doesn't report the final attempt's trace")
+	}
+	eventually(t, "the rejected attempt's producer closing", func() bool { opened, closed := got[0].counts(); return opened == 1 && closed == 1 })
+	if opened, closed := got[1].counts(); opened != 1 || closed != 0 {
+		t.Fatalf("live attempt: %d producers opened, %d closed", opened, closed)
+	}
+}
+
+// A trace name already taken, as a peer-chosen original CID can make it, gets
+// a suffix instead of being overwritten.
+func TestDefaultConnectionTracerKeepsExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("QLOGDIR", dir)
+	id := ConnectionIDFromBytes([]byte{1, 2, 3, 4})
+	for range 2 {
+		trace := qlog.DefaultConnectionTracer(context.Background(), false, id)
+		if trace == nil {
+			t.Fatal("no trace")
+		}
+		r := trace.AddProducer()
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"01020304_server.sqlog", "01020304_server.1.sqlog"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || len(data) == 0 || data[0] != qlogwriter.RecordSeparator {
+			t.Fatalf("%s: %q %v", name, data, err)
+		}
 	}
 }
 
@@ -253,5 +366,38 @@ func TestDefaultConnectionTracerWritesFiles(t *testing.T) {
 		if schemas := tr["event_schemas"].([]any); len(schemas) == 0 || schemas[0] != qlog.EventSchema {
 			t.Fatalf("%s: event_schemas %v", vantage, schemas)
 		}
+	}
+}
+
+// Closing the listener ends its connections through Close, which must end a
+// connection's context before closing its producer.
+func TestTracerProducerClosesAfterContextOnListenerClose(t *testing.T) {
+	tracer, traces := fakeTracer()
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{Tracer: tracer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.server.Close()
+	if _, err := l.Accept(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	got := traces()
+	if len(got) != 1 {
+		t.Fatalf("%d traces", len(got))
+	}
+	s := got[0]
+	eventually(t, "the server producer closing", func() bool { _, closed := s.counts(); return closed == 1 })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.liveAtClose != 0 {
+		t.Fatal("the producer closed before the connection's context ended")
 	}
 }

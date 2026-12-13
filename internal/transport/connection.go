@@ -777,7 +777,6 @@ func (c *Conn) Close() error {
 	c.publishStatistics()
 	c.saveCongestionState()
 	c.closed = true
-	c.closeQlog()
 	c.publishOpenable()
 	if c.pendingWrite != nil {
 		c.pendingWrite.release()
@@ -785,6 +784,8 @@ func (c *Conn) Close() error {
 	if c.cancelLifetimeContext != nil {
 		c.cancelLifetimeContext(ErrEndpointClosed)
 	}
+	// After the context ends: a recorder's Close may wait for it.
+	c.closeQlog()
 	c.onHandshakeComplete = nil
 	c.onHandshakeConfirmed = nil
 	c.onPrimaryLocal = nil
