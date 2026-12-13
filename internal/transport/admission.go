@@ -102,6 +102,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		return nil, response, nil
 	}
 	var cancelLifetimeContext context.CancelCauseFunc
+	var startCtx context.Context // for TLS, when it differs from the lifetime context
 	transferred := false
 	if hook := template.ConnContext; hook != nil {
 		template.ConnContext = nil
@@ -168,15 +169,43 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 	if err != nil {
 		return nil, nil, err
 	}
+	if tracer := template.Tracer; tracer != nil {
+		// Like the other admission callbacks, it isn't retained by the
+		// connection.
+		template.Tracer = nil
+		if cancelLifetimeContext == nil {
+			// After config selection, which may be what supplies the tracer:
+			// it gets the connection's own context, which ends with the
+			// connection, not the socket loop's. Start would make the same.
+			// TLS keeps the socket loop's, as without a tracer.
+			lifetime, cancelLifetime := context.WithCancelCause(context.WithoutCancel(ctx))
+			startCtx = ctx
+			ctx, cancelLifetimeContext = lifetime, cancelLifetime
+			defer func() {
+				if !transferred {
+					cancelLifetime(admissionErr)
+				}
+			}()
+		}
+		template.Trace = tracer(ctx, template.OriginalDCID)
+	}
 	c, err := NewConn(template)
 	if err != nil {
+		if cancelLifetimeContext != nil {
+			// Before the trace closes: a recorder's Close may wait for it.
+			cancelLifetimeContext(err)
+		}
+		CloseUnusedTrace(template.Trace)
 		return nil, nil, err
 	}
 	if cancelLifetimeContext != nil {
 		c.lifetimeContext, c.cancelLifetimeContext = ctx, cancelLifetimeContext
 		transferred = true
 	}
-	if err := c.Start(ctx); err != nil {
+	if startCtx == nil {
+		startCtx = ctx
+	}
+	if err := c.Start(startCtx); err != nil {
 		c.Close()
 		return nil, nil, err
 	}

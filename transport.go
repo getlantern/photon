@@ -11,6 +11,7 @@ import (
 
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/transport"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 // StatelessResetKey is a secret key for reproducible stateless-reset tokens.
@@ -58,7 +59,13 @@ type Transport struct {
 	// responses to unsupported versions. Set it before first use. It does not
 	// disable processing of Version Negotiation received by outgoing connections.
 	DisableVersionNegotiationPackets bool
+	// Tracer receives qlog events that belong to no single connection; none
+	// are recorded yet. Close closes it, and every Close call returns only
+	// once it has closed, with its Close error. Configure before first use.
+	Tracer qlogwriter.Recorder
 
+	tracerClose   sync.Once
+	tracerErr     error // Tracer.Close's result, set inside tracerClose
 	mu            sync.Mutex
 	runtime       *transport.UDPServer
 	closed        bool
@@ -201,10 +208,16 @@ func (t *Transport) Close() error {
 	t.closed = true
 	runtime := t.runtime
 	t.mu.Unlock()
+	var err error
 	if runtime != nil {
-		return runtime.Close()
+		err = runtime.Close()
 	}
-	return nil
+	if t.Tracer != nil {
+		// Concurrent callers wait here until the first one's Close returns.
+		t.tracerClose.Do(func() { t.tracerErr = t.Tracer.Close() })
+		err = errors.Join(err, t.tracerErr)
+	}
+	return err
 }
 
 // ErrTransportClosed reports an operation on a stopped Transport.

@@ -12,8 +12,8 @@ records contracts; production implementation remains independent.
 
 The export-data audits, regenerated against v0.65.0 on 2026-11-22, supply reproducible symbol-level baselines:
 [root package](API_ROOT_INVENTORY.md) and [HTTP/3](API_HTTP3_INVENTORY.md).
-The root has 3 missing entries out of 253 reference entries; HTTP/3 has 2 out
-of 163. Entries include types, fields, methods and functions, so these counts are
+The root has no missing entries out of 253 reference entries, and HTTP/3 none
+out of 163. Entries include types, fields, methods and functions, so these counts are
 not counts of independent features. Matching declarations do not establish
 behavior. Differences also include harmless parameter names, internal alias
 paths and the local Stream's promoted value-method availability.
@@ -28,9 +28,9 @@ Direct v0.63.0 contract checks cover nested selection, clone isolation and callb
 fallback/error behavior. Live upstream clients require the helper to fix a selected
 configuration's deliberately non-h3 ALPN in both v1/v2. Disabling that wrapping
 fails both handshakes; omitting ticket initialization fails cross-clone decryption.
-HTTP/3 inventory totals are 2 missing, 7 review differences and 154 identical
-entries out of 163. No full HTTP/3 feature parity is claimed. The two missing
-entries are Stream.QlogTrace and RequestStream.QlogTrace, which need qlog.
+HTTP/3 inventory totals are 0 missing, 7 review differences and 156 identical
+entries out of 163. No full HTTP/3 feature parity is claimed. Stream.QlogTrace
+and RequestStream.QlogTrace return the stream's QUIC connection's trace.
 
 The raw HTTP/3 cluster is implemented with matching declarations: Stream,
 RequestStream, HTTPStreamer, RawClientConn, RawServerConn, FrameType, StreamType,
@@ -94,9 +94,40 @@ and the 62-bit boundary. The isolated v0.63.0 comparison checks 1,031 input IDs,
 signed extremes, and valid/invalid reverse-conversion arguments. These conversions
 do not authorize invalid stream IDs on the wire. The return type is an independent
 internal/transport.StreamNum, so the inventory records a declaration difference
-rather than an identical internal/protocol type. Root totals are 3 missing, 58
-review differences and 192 identical declarations. Remaining missing entries are
-Config.Tracer, Transport.Tracer and Conn.QlogTrace, which need qlog.
+rather than an identical internal/protocol type. Root totals are 0 missing, 58
+review differences and 195 identical declarations.
+
+Config.Tracer, Transport.Tracer and Conn.QlogTrace use photon's own qlogwriter
+package, whose Trace, Recorder and Event interfaces, FileSeq JSON-SEQ writer
+and jsontext encoder follow the reference's declarations; ConnectionID is one
+type across quic and qlogwriter, as there. The client calls Config.Tracer once
+per dial attempt (each version-negotiation retry is its own connection) with
+the attempt's destination CID and the dial's context, as the reference does;
+a server calls it at admission, after ConnContext and GetConfigForClient, with
+the original destination CID and the connection's own context, so the
+selected Config's Tracer applies. Each connection adds one producer and closes
+it when it ends, whether by Close, a closing period or a drain; a trace whose
+connection couldn't be created is closed unused. Transport.Close closes
+Transport.Tracer once, concurrent Close calls all wait for it, and Close
+returns its error. A connection closes its producer on a goroutine of its own,
+since closing a trace's last producer waits for its output to flush, and, for
+an accepted connection, after the connection's context ends, so a server-side
+recorder's Close may wait on that context. FileSeq writes only from Run,
+header included, so qlog.DefaultConnectionTracer creates its directory and
+file there rather than on the endpoint owner. An event whose Encode doesn't
+write exactly one complete JSON object is dropped and logged; the records
+around it are unaffected. RecordEvent queues without holding the trace's lock,
+and closing the last producer starts Run if it was never started. qlog.DefaultConnectionTracer writes
+<odcid>_<client|server>.sqlog files to QLOGDIR. Unlike the reference's, it
+never truncates an existing trace (a server's original CID comes from the
+peer, so a taken name gets a numeric suffix), and it logs and traces nothing
+if the directory or file can't be created, rather than exiting the process. Trace
+headers always declare event_schemas (the quic package registers the QUIC
+schema) and give a vantage point only for a connection trace, since the
+reference's "transport" isn't a qlog vantage point type. FileSeq returns and
+logs its output's Close error, which a buffered file's final flush can
+produce. Connections record no events yet: event coverage is the
+next step, so traces currently hold only their header.
 
 ConnectionState.GSO reports whether the socket a connection's primary path
 currently sends from segments sends (UDP_SEGMENT, probed once per socket, off
@@ -196,7 +227,7 @@ canceled on rejection, setup failure or terminal connection events. The hook
 survives listener replacement and does not run for dialing. Rejection uses a
 fixed CONNECTION_REFUSED response without private callback error text. Callback
 execution is synchronous on the endpoint owner and must not block or reenter.
-Qlog context propagation awaits the missing qlog API. Outgoing lifetime contexts
+Config.Tracer receives that connection context. Outgoing lifetime contexts
 now retain dial context values while dropping its deadline and cancellation;
 normal and early dialing cover connection and stream propagation.
 
@@ -288,8 +319,8 @@ processing of received Version Negotiation stay active. V1/v2 live tests and an
 isolated reference-policy comparison pass. Contract checked against
 https://pkg.go.dev/github.com/quic-go/quic-go#Transport on 2026-09-29.
 
-The largest missing API groups are remaining Transport/socket capabilities, qlog,
-path operations and additional stream I/O. SetPriority now has STREAM scheduling
+The largest missing API groups are remaining Transport/socket capabilities, qlog
+events, path operations and additional stream I/O. SetPriority now has STREAM scheduling
 semantics and HTTP request/update integration; broader independent scheduling
 comparisons remain unfinished.
 
@@ -299,7 +330,8 @@ The tool loads the reference through interop/go.mod and resolves aliases,
 promoted fields/methods and pointer-only method sets using Go export data.
 Build tags/platform follow the environment; tags, generic constraints and
 behavioral contracts still require manual audit. Other reference packages,
-including qlog, qlogwriter and quicvarint, are not covered by these two baselines.
+including qlog, qlogwriter and quicvarint, are not covered by these two baselines;
+photon's qlog and qlogwriter cover the parts the root and HTTP/3 APIs use.
 
 | Reference Config field(s) | Current implementation | Remaining difference or evidence gap |
 | --- | --- | --- |
@@ -320,7 +352,7 @@ including qlog, qlogwriter and quicvarint, are not covered by these two baseline
 | Allow0RTT | Present | Independent accepted/rejected early tests exist; combined-extension and replay/lifecycle coverage incomplete |
 | EnableDatagrams | Present | Complete API/error behavior audit remains open |
 | EnableStreamResetPartialDelivery | Present, with asymmetric connection-state flags and public boundary/cancel methods | Sender/receiver interop passes v1/v2 and both TLS roles; selected receive policy covered. Both early roles, selected policy and one-packet loss covered; broader impairment/concurrency audit remains (see PARTIAL_STREAM_RESET.md) |
-| Tracer | Missing | Compatible observability hooks and qlog output |
+| Tracer | Present: per-connection trace lifecycle, qlogwriter FileSeq, qlog.DefaultConnectionTracer | No events recorded yet; event coverage is next |
 
 The reference interface comment says 512 KiB for the initial connection window,
 but its actual default is 1.5 × 512 KiB = 768 KiB; the table follows code.

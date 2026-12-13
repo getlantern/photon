@@ -19,6 +19,7 @@ import (
 	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
+	"github.com/getlantern/photon/qlogwriter"
 )
 
 // Config describes an established routing context on a single fixed path.
@@ -31,6 +32,13 @@ type Config struct {
 	AdapterData any
 	// ConnContext selects incoming connection lifetime metadata before TLS starts.
 	ConnContext func(context.Context, netip.AddrPort, bool) (context.Context, error)
+	// Trace, when set, is the connection's qlog trace: NewConn adds a producer
+	// to it, which the connection closes when it ends.
+	Trace qlogwriter.Trace
+	// Tracer, on a listener's admission template, returns an incoming
+	// connection's trace (or nil) from its lifetime context and original
+	// destination CID, once ConnContext and config selection have run.
+	Tracer func(ctx context.Context, odcid []byte) qlogwriter.Trace
 	// ResetKey is copied by NewConn and derives tokens for all locally issued CIDs.
 	ResetKey *ResetKey
 	// AdmissionCIDLength chooses generated server CIDs. Zero selects eight bytes
@@ -337,6 +345,8 @@ type Conn struct {
 	allowConnectionWindowIncrease   func(uint64) bool
 	onHandshakeConfirmed            func()
 	onHandshakeComplete             func()
+	qlogTrace                       qlogwriter.Trace     // immutable after NewConn
+	qlog                            qlogwriter.Recorder  // owner only; nil when not tracing or once closed
 	onPrimaryLocal                  func(netip.AddrPort) // owner callback: path 0's local address changed
 	earlyRejectedPackets            uint64
 	earlyReadExpiry                 time.Time
@@ -661,7 +671,38 @@ func NewConn(config Config) (*Conn, error) {
 		r, _ := NewReceived(32)
 		c.spaces[i] = numberSpace{received: r}
 	}
+	if config.Trace != nil {
+		c.qlogTrace = config.Trace
+		c.qlog = config.Trace.AddProducer()
+	}
 	return c, nil
+}
+
+// QlogTrace returns the connection's qlog trace, or nil. Safe from any
+// goroutine.
+func (c *Conn) QlogTrace() qlogwriter.Trace { return c.qlogTrace }
+
+// closeQlog closes the connection's qlog producer once it ends. It runs on
+// the owner, which serves other connections, so the Close happens on its own
+// goroutine: closing a trace's last producer waits for its output to flush.
+func (c *Conn) closeQlog() {
+	if r := c.qlog; r != nil {
+		c.qlog = nil
+		go func() { _ = r.Close() }()
+	}
+}
+
+// CloseUnusedTrace closes a trace that no connection took a producer from,
+// so it closes its output: a trace closes when its last producer does. The
+// Close runs on its own goroutine, as closeQlog's does, since it may wait for
+// the output to flush and the caller may be the endpoint owner.
+func CloseUnusedTrace(trace qlogwriter.Trace) {
+	if trace == nil {
+		return
+	}
+	if r := trace.AddProducer(); r != nil {
+		go func() { _ = r.Close() }()
+	}
 }
 func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return out }
 func (c *Conn) fail(err error) error {
@@ -747,6 +788,8 @@ func (c *Conn) Close() error {
 	if c.cancelLifetimeContext != nil {
 		c.cancelLifetimeContext(ErrEndpointClosed)
 	}
+	// After the context ends: a recorder's Close may wait for it.
+	c.closeQlog()
 	c.onHandshakeComplete = nil
 	c.onHandshakeConfirmed = nil
 	c.onPrimaryLocal = nil
