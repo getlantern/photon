@@ -346,7 +346,9 @@ func TestFileSeqFullQueueDoesNotBlockAddProducer(t *testing.T) {
 	trace := NewFileSeq(s)
 	go trace.Run()
 	r := trace.AddProducer()
+	recorded := make(chan struct{})
 	go func() {
+		defer close(recorded)
 		for i := range eventQueue + 10 {
 			r.RecordEvent(testEvent{i})
 		}
@@ -354,14 +356,22 @@ func TestFileSeqFullQueueDoesNotBlockAddProducer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // let the queue fill and the sender block
 	added := make(chan Recorder, 1)
 	go func() { added <- trace.AddProducer() }()
+	var other Recorder
 	select {
-	case other := <-added:
-		close(s.release)
-		other.Close()
-		r.Close()
+	case other = <-added:
 	case <-time.After(2 * time.Second):
-		close(s.release)
-		t.Fatal("AddProducer blocked behind a producer waiting on the full queue")
+		t.Error("AddProducer blocked behind a producer waiting on the full queue")
+	}
+	close(s.release)
+	// The recorder contract: Close only once its RecordEvent calls are done.
+	<-recorded
+	if other == nil {
+		other = <-added
+	}
+	other.Close()
+	r.Close()
+	if got := len(s.records(t)); got != 1+eventQueue+10 {
+		t.Fatalf("%d records, want the header and all %d events", got, eventQueue+10)
 	}
 }
 
