@@ -6,6 +6,7 @@ package qlogwriter
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"sync"
@@ -50,15 +51,19 @@ type event struct {
 const eventQueue = 256
 
 // FileSeq is a qlog trace in the JSON-SEQ serialization
-// (draft-ietf-quic-qlog-main-schema section 5). Run must be running for
-// events to be written: RecordEvent blocks once eventQueue events are waiting,
-// and closing the last producer waits for Run to write what remains. The
-// underlying io.WriteCloser is closed when the last producer closes.
+// (draft-ietf-quic-qlog-main-schema section 5). Only Run writes to the
+// underlying io.WriteCloser, starting with the header, so a writer may defer
+// slow work such as creating its file to its first Write. Run must be running
+// for events to be written: RecordEvent blocks once eventQueue events are
+// waiting, and closing the last producer waits for Run to write what remains.
+// The underlying io.WriteCloser is closed when the last producer closes.
 type FileSeq struct {
 	w             io.WriteCloser
+	recordBuf     bytes.Buffer // Run only: the record being encoded
 	enc           *jsontext.Encoder
 	referenceTime time.Time
-	writeErr      error // Run only, after construction
+	header        []byte // written first by Run
+	writeErr      error  // Run only, after construction
 
 	events     chan event
 	done       chan struct{}
@@ -93,18 +98,17 @@ func newFileSeq(w io.WriteCloser, vantage string, odcid ConnectionID) *FileSeq {
 	var header bytes.Buffer
 	header.WriteByte(RecordSeparator)
 	writeErr := traceHeader{vantage: vantage, group: odcid, reference: now, schemas: eventSchemas()}.encode(jsontext.NewEncoder(&header))
-	if writeErr == nil {
-		_, writeErr = w.Write(header.Bytes())
-	}
-	return &FileSeq{
+	t := &FileSeq{
 		w:             w,
-		enc:           jsontext.NewEncoder(w),
 		referenceTime: now,
+		header:        header.Bytes(),
 		writeErr:      writeErr,
 		events:        make(chan event, eventQueue),
 		done:          make(chan struct{}),
 		runStopped:    make(chan struct{}),
 	}
+	t.enc = jsontext.NewEncoder(&t.recordBuf)
+	return t
 }
 
 // AddProducer returns a new Recorder, or nil once the trace has closed.
@@ -119,6 +123,9 @@ func (t *FileSeq) AddProducer() Recorder {
 }
 
 func (t *FileSeq) record(e Event) {
+	if e == nil {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
@@ -132,6 +139,9 @@ func (t *FileSeq) record(e Event) {
 // A failed write stops output; Run logs the error when it returns.
 func (t *FileSeq) Run() {
 	defer close(t.runStopped)
+	if t.writeErr == nil {
+		_, t.writeErr = t.w.Write(t.header)
+	}
 	for {
 		select {
 		case e := <-t.events:
@@ -152,14 +162,15 @@ func (t *FileSeq) Run() {
 	}
 }
 
+// write encodes e into a record and writes it whole. An event that fails to
+// encode is dropped and logged, and the trace goes on; a failed write stops
+// the trace.
 func (t *FileSeq) write(e event) {
 	if t.writeErr != nil {
 		return
 	}
-	if _, err := t.w.Write([]byte{RecordSeparator}); err != nil {
-		t.writeErr = err
-		return
-	}
+	t.recordBuf.Reset()
+	t.recordBuf.WriteByte(RecordSeparator)
 	enc := encoder{enc: t.enc}
 	enc.token(jsontext.BeginObject)
 	enc.token(jsontext.String("time"))
@@ -170,8 +181,18 @@ func (t *FileSeq) write(e event) {
 	if enc.err == nil {
 		enc.err = e.event.Encode(t.enc, e.time)
 	}
+	// Encode must have written one complete value, leaving only this
+	// record's object open.
+	if enc.err == nil && t.enc.StackDepth() != 1 {
+		enc.err = fmt.Errorf("left its data incomplete (depth %d)", t.enc.StackDepth())
+	}
 	enc.token(jsontext.EndObject)
-	t.writeErr = enc.err
+	if enc.err != nil {
+		log.Printf("qlog: dropping event %s: %v", e.event.Name(), enc.err)
+		t.enc = jsontext.NewEncoder(&t.recordBuf) // its state is no longer usable
+		return
+	}
+	_, t.writeErr = t.w.Write(t.recordBuf.Bytes())
 }
 
 // removeProducer reports the underlying writer's Close error when the last
@@ -203,7 +224,7 @@ type Writer struct {
 	err    error
 }
 
-// RecordEvent queues ev, stamped with the current time.
+// RecordEvent queues ev, stamped with the current time. A nil ev is ignored.
 func (w *Writer) RecordEvent(ev Event) { w.t.record(ev) }
 
 // Close ends this producer; closing the trace's last producer closes the

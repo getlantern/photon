@@ -260,3 +260,51 @@ func TestHeaderDeclaresQUICSchemaByDefault(t *testing.T) {
 		t.Fatalf("event_schemas %v", declared)
 	}
 }
+
+type halfEvent struct{}
+
+func (halfEvent) Name() string { return "test:half" }
+func (halfEvent) Encode(enc *jsontext.Encoder, _ time.Time) error {
+	for _, tok := range []jsontext.Token{jsontext.BeginObject, jsontext.String("k"), jsontext.String("v")} {
+		if err := enc.WriteToken(tok); err != nil {
+			return err
+		}
+	}
+	return nil // without EndObject
+}
+
+// An event that leaves its data incomplete is dropped; the records before and
+// after it are intact.
+func TestFileSeqDropsIncompleteEvent(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	r := trace.AddProducer()
+	r.RecordEvent(testEvent{1})
+	r.RecordEvent(halfEvent{})
+	r.RecordEvent(testEvent{2})
+	r.Close()
+	records := s.records(t)
+	if len(records) != 3 || records[1]["data"].(map[string]any)["n"] != float64(1) || records[2]["data"].(map[string]any)["n"] != float64(2) {
+		t.Fatalf("records %v", records)
+	}
+}
+
+// Only Run writes, header included, so a constructor called on a connection's
+// endpoint never waits on the output: a writer may create its file lazily.
+func TestFileSeqWritesOnlyFromRun(t *testing.T) {
+	var s sink
+	trace := NewConnectionFileSeq(&s, false, connid.FromBytes([]byte{1}))
+	r := trace.AddProducer()
+	s.mu.Lock()
+	writes := s.writes
+	s.mu.Unlock()
+	if writes != 0 {
+		t.Fatalf("%d writes before Run", writes)
+	}
+	go trace.Run()
+	r.Close()
+	if records := s.records(t); len(records) != 1 {
+		t.Fatalf("records %v", records)
+	}
+}

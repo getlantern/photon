@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -435,7 +437,8 @@ func TestTracerClosedOnFailedDial(t *testing.T) {
 }
 
 // DefaultConnectionTracer traces nothing, without failing the connection or
-// the process, when QLOGDIR is unset or unusable.
+// the process, when QLOGDIR is unset or unusable. Its directory and file are
+// made by the trace's goroutine, so an unusable QLOGDIR shows only there.
 func TestDefaultConnectionTracerFallbacks(t *testing.T) {
 	id := ConnectionIDFromBytes([]byte{9})
 	t.Setenv("QLOGDIR", "")
@@ -446,21 +449,113 @@ func TestDefaultConnectionTracerFallbacks(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("QLOGDIR", filepath.Join(file, "sub")) // under a regular file
-	if qlog.DefaultConnectionTracer(context.Background(), true, id) != nil {
-		t.Fatal("a trace in a directory that can't be created")
-	}
 	readOnly := t.TempDir()
 	if err := os.Chmod(readOnly, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(readOnly, 0o700)
+	dirs := map[string]string{"under a regular file": filepath.Join(file, "sub"), "read-only": readOnly}
 	if f, err := os.Create(filepath.Join(readOnly, "probe")); err == nil {
+		// Running as root, which can write a read-only directory.
 		f.Close()
-		t.Skip("running with permission to write a read-only directory")
+		os.Remove(f.Name())
+		delete(dirs, "read-only")
 	}
-	t.Setenv("QLOGDIR", readOnly)
-	if qlog.DefaultConnectionTracer(context.Background(), true, id) != nil {
-		t.Fatal("a trace in a directory that can't take files")
+	for name, dir := range dirs {
+		t.Setenv("QLOGDIR", dir)
+		trace := qlog.DefaultConnectionTracer(context.Background(), true, id)
+		if trace == nil {
+			t.Fatalf("%s: no trace", name)
+		}
+		r := trace.AddProducer()
+		r.RecordEvent(nil)
+		if err := r.Close(); err != nil {
+			t.Fatalf("%s: Close: %v", name, err)
+		}
+	}
+	if _, tested := dirs["read-only"]; !tested {
+		return
+	}
+	if entries, _ := os.ReadDir(readOnly); len(entries) != 0 {
+		t.Fatalf("files in a read-only QLOGDIR: %v", entries)
 	}
 }
+
+// A connection's recorder closes on a goroutine of its own: a Close that
+// blocks, as one flushing a large trace can, doesn't stall the endpoint that
+// serves the listener's other connections.
+func TestSlowRecorderCloseDoesNotBlockEndpoint(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	var entered atomic.Int32
+	tracer := func(context.Context, bool, ConnectionID) qlogwriter.Trace {
+		return slowTrace{release: release, entered: &entered}
+	}
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{Tracer: tracer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dial := func() *Conn {
+		c, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.server.Close() })
+		if _, err := l.Accept(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first := dial()
+	if err := first.CloseWithError(0, ""); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the server recorder's Close", func() bool { return entered.Load() == 1 })
+	// The first connection's recorder is stuck in Close; the endpoint must
+	// still admit and serve another.
+	dial()
+}
+
+type slowTrace struct {
+	release <-chan struct{}
+	entered *atomic.Int32
+}
+
+func (s slowTrace) AddProducer() qlogwriter.Recorder { return s }
+func (slowTrace) RecordEvent(qlogwriter.Event)       {}
+func (s slowTrace) Close() error {
+	s.entered.Add(1)
+	<-s.release
+	return nil
+}
+
+// Transport.Close returns its Tracer's Close error, such as a failed flush.
+func TestTransportCloseReturnsTracerError(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flushFailed := errors.New("flush failed")
+	tr := &Transport{Conn: socket, Tracer: failingRecorder{flushFailed}}
+	_, serverTLS := dialTLS(t)
+	l, err := tr.Listen(serverTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := tr.Close(); !errors.Is(err, flushFailed) {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := tr.Close(); !errors.Is(err, flushFailed) {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+type failingRecorder struct{ err error }
+
+func (failingRecorder) RecordEvent(qlogwriter.Event) {}
+func (r failingRecorder) Close() error               { return r.err }

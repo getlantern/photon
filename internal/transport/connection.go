@@ -682,11 +682,13 @@ func NewConn(config Config) (*Conn, error) {
 // goroutine.
 func (c *Conn) QlogTrace() qlogwriter.Trace { return c.qlogTrace }
 
-// closeQlog closes the connection's qlog producer once it ends.
+// closeQlog closes the connection's qlog producer once it ends. It runs on
+// the owner, which serves other connections, so the Close happens on its own
+// goroutine: closing a trace's last producer waits for its output to flush.
 func (c *Conn) closeQlog() {
-	if c.qlog != nil {
-		_ = c.qlog.Close()
+	if r := c.qlog; r != nil {
 		c.qlog = nil
+		go func() { _ = r.Close() }()
 	}
 }
 

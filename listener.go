@@ -192,14 +192,16 @@ type Config struct {
 	// for none. A dial calls it once per attempt (each version-negotiation
 	// retry is a new connection) with isClient true, the attempt's destination
 	// CID and the dial's context, as quic-go does: that context may end when
-	// the dial returns. A server calls it with isClient false and the client's
-	// original destination CID, after Transport.ConnContext and
-	// GetConfigForClient (whose selected Config's Tracer applies), with the
-	// connection's context, which ends with the connection. The connection adds a producer to the
-	// trace and closes it when the connection ends. For an accepted
-	// connection it runs on the endpoint owner, for a dial on the dialing
-	// goroutine; either way it must not block or reenter the Transport or
-	// Listener.
+	// the dial returns, or outlive the connection. A server calls it with
+	// isClient false and the client's original destination CID, after
+	// Transport.ConnContext and GetConfigForClient (whose selected Config's
+	// Tracer applies), with the connection's context, which ends with the
+	// connection before its producer closes. The connection adds a producer to
+	// the trace and closes it when the connection ends, on a goroutine of its
+	// own. For an accepted connection Tracer runs on the endpoint owner, for a
+	// dial on the dialing goroutine; either way it must not block or reenter
+	// the Transport or Listener. A sharded listener and concurrent dials call
+	// it on several goroutines at once, so it must be safe for concurrent use.
 	// qlog.DefaultConnectionTracer writes traces to QLOGDIR.
 	Tracer func(ctx context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace
 }

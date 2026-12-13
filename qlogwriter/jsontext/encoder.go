@@ -95,6 +95,10 @@ type Encoder struct {
 // NewEncoder returns an Encoder writing to w.
 func NewEncoder(w io.Writer) *Encoder { return &Encoder{w: w} }
 
+// StackDepth reports how many objects and arrays are open: zero between
+// top-level values.
+func (e *Encoder) StackDepth() int { return len(e.stack) }
+
 // WriteToken writes the next token. It reports an error for a token that
 // can't follow the ones before it, such as a non-string object member name or
 // an unmatched end delimiter, and for a write to the underlying writer that

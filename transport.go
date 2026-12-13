@@ -61,10 +61,11 @@ type Transport struct {
 	DisableVersionNegotiationPackets bool
 	// Tracer receives qlog events that belong to no single connection; none
 	// are recorded yet. Close closes it, and every Close call returns only
-	// once it has closed. Configure before first use.
+	// once it has closed, with its Close error. Configure before first use.
 	Tracer qlogwriter.Recorder
 
 	tracerClose   sync.Once
+	tracerErr     error // Tracer.Close's result, set inside tracerClose
 	mu            sync.Mutex
 	runtime       *transport.UDPServer
 	closed        bool
@@ -213,7 +214,8 @@ func (t *Transport) Close() error {
 	}
 	if t.Tracer != nil {
 		// Concurrent callers wait here until the first one's Close returns.
-		t.tracerClose.Do(func() { _ = t.Tracer.Close() })
+		t.tracerClose.Do(func() { t.tracerErr = t.Tracer.Close() })
+		err = errors.Join(err, t.tracerErr)
 	}
 	return err
 }

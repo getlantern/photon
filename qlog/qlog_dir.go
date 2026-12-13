@@ -32,33 +32,62 @@ type ConnectionID = connid.ConnectionID
 // $QLOGDIR/<odcid>_<client|server>.sqlog, creating the directory if needed.
 // A server's original destination CID comes from the peer, so a name already
 // taken gets a numeric suffix (<odcid>_server.1.sqlog, ...) rather than
-// overwriting another trace. It returns nil, tracing nothing, when QLOGDIR is
-// unset or no file can be created; it logs the latter.
+// overwriting another trace. It returns nil when QLOGDIR is unset. The trace's
+// own goroutine creates the directory and file, so the tracer doesn't block
+// the endpoint; if that fails, it logs the error and the trace is discarded.
 func DefaultConnectionTracer(_ context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace {
 	dir := os.Getenv("QLOGDIR")
 	if dir == "" {
-		return nil
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("qlog: creating %s: %v", dir, err)
 		return nil
 	}
 	vantage := "server"
 	if isClient {
 		vantage = "client"
 	}
-	f, err := createUnique(dir, fmt.Sprintf("%s_%s", connID, vantage))
-	if err != nil {
-		log.Printf("qlog: %v", err)
-		return nil
-	}
-	trace := qlogwriter.NewConnectionFileSeq(&bufferedFile{Writer: bufio.NewWriter(f), f: f}, isClient, connID)
+	// The tracer runs on the endpoint's owner for accepted connections, so
+	// the file is created by the trace's own goroutine, at its first write.
+	out := &lazyFile{dir: dir, base: fmt.Sprintf("%s_%s", connID, vantage)}
+	trace := qlogwriter.NewConnectionFileSeq(out, isClient, connID)
 	go trace.Run()
 	return trace
 }
 
+// lazyFile creates its file on the first Write. If that fails, it logs once
+// and discards the trace.
+type lazyFile struct {
+	dir, base string
+	out       *bufferedFile
+	err       error
+}
+
+func (l *lazyFile) Write(b []byte) (int, error) {
+	if l.out == nil && l.err == nil {
+		l.err = os.MkdirAll(l.dir, 0o755)
+		var f *os.File
+		if l.err == nil {
+			f, l.err = createUnique(l.dir, l.base)
+		}
+		if l.err != nil {
+			log.Printf("qlog: %v", l.err)
+		} else {
+			l.out = &bufferedFile{Writer: bufio.NewWriter(f), f: f}
+		}
+	}
+	if l.err != nil {
+		return len(b), nil // discarded, already logged
+	}
+	return l.out.Write(b)
+}
+
+func (l *lazyFile) Close() error {
+	if l.out == nil {
+		return nil
+	}
+	return l.out.Close()
+}
+
 // maxSuffix bounds the names createUnique tries for one connection ID.
-const maxSuffix = 1000
+const maxSuffix = 100
 
 // createUnique creates dir/base.sqlog, or dir/base.N.sqlog for the first N
 // not taken, never truncating an existing file.

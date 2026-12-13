@@ -108,13 +108,18 @@ the original destination CID and the connection's own context, so the
 selected Config's Tracer applies. Each connection adds one producer and closes
 it when it ends, whether by Close, a closing period or a drain; a trace whose
 connection couldn't be created is closed unused. Transport.Close closes
-Transport.Tracer once, and concurrent Close calls all wait for it. A
-connection closes its producer after its context ends, so a recorder's Close
-may wait on that context. qlog.DefaultConnectionTracer writes
+Transport.Tracer once, concurrent Close calls all wait for it, and Close
+returns its error. A connection closes its producer on a goroutine of its own,
+since closing a trace's last producer waits for its output to flush, and, for
+an accepted connection, after the connection's context ends, so a server-side
+recorder's Close may wait on that context. FileSeq writes only from Run,
+header included, so qlog.DefaultConnectionTracer creates its directory and
+file there rather than on the endpoint owner, and an event whose Encode leaves
+its data incomplete fails the trace instead of corrupting later records. qlog.DefaultConnectionTracer writes
 <odcid>_<client|server>.sqlog files to QLOGDIR. Unlike the reference's, it
 never truncates an existing trace (a server's original CID comes from the
 peer, so a taken name gets a numeric suffix), and it logs and traces nothing
-if the directory can't be created, rather than exiting the process. Trace
+if the directory or file can't be created, rather than exiting the process. Trace
 headers always declare event_schemas (the quic package registers the QUIC
 schema) and give a vantage point only for a connection trace, since the
 reference's "transport" isn't a qlog vantage point type. FileSeq returns and
