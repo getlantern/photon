@@ -10,6 +10,11 @@ type pendingMultipathPacket struct {
 	at     time.Time
 }
 
+// MultipathNegotiated reports whether both sides' transport parameters
+// enabled multipath, which is known before the handshake is confirmed
+// (SupportsMultipath waits for confirmation). Owner only.
+func (c *Conn) MultipathNegotiated() bool { return c.multipathNegotiated() }
+
 func (c *Conn) multipathNegotiated() bool {
 	return c.config.multipathCapacity > 0 && c.config.Parameters.InitialMaxPathID != nil && c.peerParams != nil && c.peerParams.InitialMaxPathID != nil
 }

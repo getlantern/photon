@@ -57,7 +57,7 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `ConnectionID.Valid (method)` | same declaration | `func() bool [value]` | `func() bool [value]` |
 | `ConnectionIDGenerator.ConnectionIDLen (method)` | same declaration | `func() int [value]` | `func() int [value]` |
 | `ConnectionIDGenerator.GenerateConnectionID (method)` | same declaration | `func() (quic.ConnectionID, error) [value]` | `func() (quic.ConnectionID, error) [value]` |
-| `ConnectionState.GSO (field)` | missing | `bool` | `` |
+| `ConnectionState.GSO (field)` | same declaration | `bool` | `bool` |
 | `ConnectionState.RequireStreamCreditRelease (field)` | same declaration | `bool` | `bool` |
 | `ConnectionState.SupportsDatagrams (field)` | review difference | `struct{Remote bool; Local bool}` | `bool` |
 | `ConnectionState.SupportsStreamResetPartialDelivery (field)` | same declaration | `struct{Remote bool; Local bool}` | `struct{Remote bool; Local bool}` |
@@ -258,5 +258,5 @@ Generated from Go export data with `go run ./scripts/api-inventory -package=`. R
 | `var ErrWriteLimitReached` | same declaration | `error` | `error` |
 | `var QUICVersionContextKey` | same declaration | `*internal/handshake.quicVersionContextKey` | `*internal/handshake.quicVersionContextKey` |
 
-Reference entries: 253; missing: 4; declaration differences: 58; same declarations: 191.
+Reference entries: 253; missing: 3; declaration differences: 58; same declarations: 192.
 Local-only entries are excluded; their presence does not compensate for missing reference capabilities.

@@ -178,8 +178,8 @@ func (s *UDPServer) settleWrites(touch func(*Conn)) {
 		}
 		s.settled = w.take(s.settled[:0])
 		for _, done := range s.settled {
-			if done.gsoOff && s.gso != nil {
-				s.gso[w.socket] = false
+			if done.gsoOff {
+				s.stopSegmenting(w.socket)
 			}
 			var now time.Time // only an error's handling needs the time
 			if done.err != nil {

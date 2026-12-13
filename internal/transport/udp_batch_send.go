@@ -33,6 +33,14 @@ func (s *UDPServer) gsoSocket(out *Outbound) *net.UDPConn {
 		on = gsoSupported(socket)
 		s.gso[socket] = on
 	}
+	if on {
+		// Another shard sharing the socket may have seen the kernel reject a
+		// segmented send on it.
+		if _, failed := s.gsoFailures().Load(socket); failed {
+			on = false
+			s.gso[socket] = false
+		}
+	}
 	if !on {
 		return nil
 	}
@@ -146,7 +154,41 @@ func (w udpBatchWriter) writeDatagram(datagram []byte, marking recovery.ECNMark)
 	return writeDatagramTo(w.socket, datagram, w.peer, w.src, marking)
 }
 
-func (w udpBatchWriter) disableSegmentation() { w.server.gso[w.socket] = false }
+func (w udpBatchWriter) disableSegmentation() { w.server.stopSegmenting(w.socket) }
+
+// stopSegmenting turns GSO off for socket after the kernel rejected a
+// segmented send. Owner only.
+func (s *UDPServer) stopSegmenting(socket *net.UDPConn) {
+	if s.gso != nil {
+		s.gso[socket] = false
+	}
+	s.gsoFailures().Store(socket, struct{}{})
+}
+
+func (s *UDPServer) gsoFailures() *sync.Map {
+	if s.shards != nil {
+		return &s.shards.servers[0].gsoFailed
+	}
+	return &s.gsoFailed
+}
+
+// SegmentingSocket returns the socket that sends from local and whether it
+// segments sends (GSO), probing it once. Owner only.
+func (s *UDPServer) SegmentingSocket(local netip.AddrPort) (*net.UDPConn, bool) {
+	socket := s.gsoSocket(&Outbound{Local: local})
+	return socket, socket != nil
+}
+
+// StillSegmenting reports whether socket, which SegmentingSocket found
+// segmenting, still does: the kernel hasn't since rejected a segmented send
+// on it. Safe from any goroutine.
+func (s *UDPServer) StillSegmenting(socket *net.UDPConn) bool {
+	if socket == nil {
+		return false
+	}
+	_, failed := s.gsoFailures().Load(socket)
+	return !failed
+}
 
 // writeBatch writes a batch and handles its failure as each packet's own
 // write failing would have. It reports whether the write succeeded.
