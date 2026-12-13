@@ -193,6 +193,9 @@ func TestEncoderWriteValue(t *testing.T) {
 	if e.WriteValue(Value(`{"open":`)) == nil {
 		t.Fatal("invalid value accepted")
 	}
+	if e.WriteValue(Value("\"\xff\"")) == nil {
+		t.Fatal("a string with invalid UTF-8 accepted")
+	}
 	if err := e.WriteToken(BeginObject); err != nil {
 		t.Fatal(err)
 	}

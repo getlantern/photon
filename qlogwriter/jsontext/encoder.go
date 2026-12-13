@@ -105,12 +105,14 @@ type Value []byte
 
 var errInvalidValue = errors.New("jsontext: invalid JSON value")
 
-// WriteValue writes v, which must be one valid JSON value, as the next value.
+// WriteValue writes v, which must be one valid JSON value in UTF-8, as the
+// next value. (json.Valid alone accepts invalid UTF-8 inside strings, which
+// JSON text may not contain: RFC 8259 section 8.1.)
 func (e *Encoder) WriteValue(v Value) error {
 	if e.err != nil {
 		return e.err
 	}
-	if !json.Valid(v) {
+	if !json.Valid(v) || !utf8.Valid(v) {
 		return errInvalidValue
 	}
 	if n := len(e.stack); n > 0 {

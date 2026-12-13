@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/getlantern/photon/qlogwriter/jsontext"
 )
@@ -195,7 +196,7 @@ func (t *FileSeq) write(e event) {
 	// an Encode wrote with WriteValue may be formatted freely; it is compacted
 	// to keep each record on one line.
 	data := bytes.TrimSpace(t.dataBuf.Bytes())
-	if err == nil && (t.dataEnc.StackDepth() != 0 || len(data) == 0 || data[0] != '{' || !json.Valid(data)) {
+	if err == nil && (t.dataEnc.StackDepth() != 0 || len(data) == 0 || data[0] != '{' || !json.Valid(data) || !utf8.Valid(data)) {
 		err = fmt.Errorf("data isn't one complete JSON object")
 	}
 	if err == nil {
