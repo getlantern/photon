@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"runtime/debug"
 	"sync"
 	"testing"
 	"time"
@@ -306,5 +307,107 @@ func TestFileSeqWritesOnlyFromRun(t *testing.T) {
 	r.Close()
 	if records := s.records(t); len(records) != 1 {
 		t.Fatalf("records %v", records)
+	}
+}
+
+// Closing the last producer of a trace whose Run was never started starts it,
+// rather than waiting forever.
+func TestFileSeqCloseWithoutRun(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	r := trace.AddProducer()
+	r.RecordEvent(testEvent{1})
+	done := make(chan struct{})
+	go func() { r.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for a Run that was never started")
+	}
+	if len(s.records(t)) != 2 {
+		t.Fatal("header and event not written")
+	}
+	trace.Run() // returns at once
+}
+
+type stallingSink struct {
+	sink
+	release chan struct{}
+}
+
+func (s *stallingSink) Write(b []byte) (int, error) {
+	<-s.release
+	return s.sink.Write(b)
+}
+
+// A producer stuck on a full queue doesn't block another's AddProducer.
+func TestFileSeqFullQueueDoesNotBlockAddProducer(t *testing.T) {
+	s := &stallingSink{release: make(chan struct{})}
+	trace := NewFileSeq(s)
+	go trace.Run()
+	r := trace.AddProducer()
+	go func() {
+		for i := range eventQueue + 10 {
+			r.RecordEvent(testEvent{i})
+		}
+	}()
+	time.Sleep(50 * time.Millisecond) // let the queue fill and the sender block
+	added := make(chan Recorder, 1)
+	go func() { added <- trace.AddProducer() }()
+	select {
+	case other := <-added:
+		close(s.release)
+		other.Close()
+		r.Close()
+	case <-time.After(2 * time.Second):
+		close(s.release)
+		t.Fatal("AddProducer blocked behind a producer waiting on the full queue")
+	}
+}
+
+type badDataEvent struct{ tokens []jsontext.Token }
+
+func (badDataEvent) Name() string { return "test:bad" }
+func (e badDataEvent) Encode(enc *jsontext.Encoder, _ time.Time) error {
+	for _, tok := range e.tokens {
+		if err := enc.WriteToken(tok); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// An event's data must be exactly one JSON object; other data is dropped.
+func TestFileSeqDropsNonObjectData(t *testing.T) {
+	var s sink
+	trace := NewFileSeq(&s)
+	go trace.Run()
+	r := trace.AddProducer()
+	r.RecordEvent(badDataEvent{[]jsontext.Token{jsontext.String("x")}})
+	r.RecordEvent(badDataEvent{[]jsontext.Token{jsontext.BeginArray, jsontext.EndArray}})
+	r.RecordEvent(badDataEvent{[]jsontext.Token{jsontext.BeginObject, jsontext.EndObject, jsontext.BeginObject, jsontext.EndObject}})
+	r.RecordEvent(testEvent{7})
+	r.Close()
+	records := s.records(t)
+	if len(records) != 2 || records[1]["data"].(map[string]any)["n"] != float64(7) {
+		t.Fatalf("records %v", records)
+	}
+}
+
+func TestCodeVersion(t *testing.T) {
+	photon := "github.com/getlantern/photon"
+	for _, tc := range []struct {
+		info *debug.BuildInfo
+		want string
+	}{
+		{&debug.BuildInfo{Main: debug.Module{Path: photon, Version: "v1.2.3"}}, "v1.2.3"},
+		{&debug.BuildInfo{Deps: []*debug.Module{{Path: photon, Version: "v0.8.0"}}}, "v0.8.0"},
+		{&debug.BuildInfo{Deps: []*debug.Module{{Path: photon, Version: "v0.8.0", Replace: &debug.Module{Path: "../photon"}}}}, "v0.8.0 (replaced by ../photon)"},
+		{&debug.BuildInfo{Deps: []*debug.Module{{Path: photon, Version: "v0.8.0", Replace: &debug.Module{Path: "github.com/fork/photon", Version: "v0.9.1"}}}}, "github.com/fork/photon v0.9.1"},
+		{&debug.BuildInfo{}, "(devel)"},
+	} {
+		if got := versionFrom(tc.info); got != tc.want {
+			t.Errorf("versionFrom = %q, want %q", got, tc.want)
+		}
 	}
 }

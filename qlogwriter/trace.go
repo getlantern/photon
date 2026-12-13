@@ -19,19 +19,27 @@ var codeVersion = func() string {
 	if !ok {
 		return "(devel)"
 	}
+	return versionFrom(info)
+}()
+
+func versionFrom(info *debug.BuildInfo) string {
 	if info.Main.Path == "github.com/getlantern/photon" {
 		return info.Main.Version
 	}
 	for _, d := range info.Deps {
 		if d.Path == "github.com/getlantern/photon" {
-			if d.Replace != nil && d.Replace.Version == "" {
-				return d.Version + " (replaced)"
+			switch {
+			case d.Replace == nil:
+				return d.Version
+			case d.Replace.Version == "":
+				return d.Version + " (replaced by " + d.Replace.Path + ")"
+			default:
+				return d.Replace.Path + " " + d.Replace.Version
 			}
-			return d.Version
 		}
 	}
 	return "(devel)"
-}()
+}
 
 var (
 	schemasMu sync.Mutex

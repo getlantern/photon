@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/getlantern/photon/qlogwriter/jsontext"
@@ -61,17 +62,20 @@ type FileSeq struct {
 	w             io.WriteCloser
 	recordBuf     bytes.Buffer // Run only: the record being encoded
 	enc           *jsontext.Encoder
+	dataBuf       bytes.Buffer // Run only: an event's data, encoded first
+	dataEnc       *jsontext.Encoder
 	referenceTime time.Time
 	header        []byte // written first by Run
 	writeErr      error  // Run only, after construction
 
 	events     chan event
-	done       chan struct{}
+	done       chan struct{} // closed when the last producer closes
+	runOnce    sync.Once
 	runStopped chan struct{}
 
 	mu        sync.Mutex
 	producers int
-	closed    bool
+	closed    atomic.Bool // set under mu
 }
 
 var _ Trace = (*FileSeq)(nil)
@@ -108,6 +112,7 @@ func newFileSeq(w io.WriteCloser, vantage string, odcid ConnectionID) *FileSeq {
 		runStopped:    make(chan struct{}),
 	}
 	t.enc = jsontext.NewEncoder(&t.recordBuf)
+	t.dataEnc = jsontext.NewEncoder(&t.dataBuf)
 	return t
 }
 
@@ -115,29 +120,36 @@ func newFileSeq(w io.WriteCloser, vantage string, odcid ConnectionID) *FileSeq {
 func (t *FileSeq) AddProducer() Recorder {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
+	if t.closed.Load() {
 		return nil
 	}
 	t.producers++
 	return &Writer{t: t}
 }
 
+// record queues e without holding the trace's lock, so a producer waiting on
+// a full queue holds up no other producer's AddProducer or Close.
 func (t *FileSeq) record(e Event) {
 	if e == nil {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
+	now := time.Now()
+	if t.closed.Load() {
 		return
 	}
-	t.events <- event{time: time.Now(), event: e}
+	select {
+	case t.events <- event{time: now, event: e}:
+	case <-t.done:
+	}
 }
 
 // Run writes recorded events until the last producer closes, then writes
-// any still queued and returns. Call it once, usually on its own goroutine.
-// A failed write stops output; Run logs the error when it returns.
-func (t *FileSeq) Run() {
+// any still queued and returns. Start it on its own goroutine; further calls
+// return at once. If it was never started, closing the last producer starts
+// it. A failed write stops output; Run logs the error when it returns.
+func (t *FileSeq) Run() { t.runOnce.Do(t.run) }
+
+func (t *FileSeq) run() {
 	defer close(t.runStopped)
 	if t.writeErr == nil {
 		_, t.writeErr = t.w.Write(t.header)
@@ -169,6 +181,19 @@ func (t *FileSeq) write(e event) {
 	if t.writeErr != nil {
 		return
 	}
+	// The data is encoded on its own first: it must be exactly one complete
+	// JSON object (qlog main schema section 8.2).
+	t.dataBuf.Reset()
+	err := e.event.Encode(t.dataEnc, e.time)
+	data := bytes.TrimSuffix(t.dataBuf.Bytes(), []byte{'\n'})
+	if err == nil && (t.dataEnc.StackDepth() != 0 || len(data) == 0 || data[0] != '{' || bytes.IndexByte(data, '\n') >= 0) {
+		err = fmt.Errorf("data isn't one complete JSON object")
+	}
+	if err != nil {
+		log.Printf("qlog: dropping event %s: %v", e.event.Name(), err)
+		t.dataEnc = jsontext.NewEncoder(&t.dataBuf) // its state may be unusable
+		return
+	}
 	t.recordBuf.Reset()
 	t.recordBuf.WriteByte(RecordSeparator)
 	enc := encoder{enc: t.enc}
@@ -179,17 +204,12 @@ func (t *FileSeq) write(e event) {
 	enc.token(jsontext.String(e.event.Name()))
 	enc.token(jsontext.String("data"))
 	if enc.err == nil {
-		enc.err = e.event.Encode(t.enc, e.time)
-	}
-	// Encode must have written one complete value, leaving only this
-	// record's object open.
-	if enc.err == nil && t.enc.StackDepth() != 1 {
-		enc.err = fmt.Errorf("left its data incomplete (depth %d)", t.enc.StackDepth())
+		enc.err = t.enc.WriteValue(data)
 	}
 	enc.token(jsontext.EndObject)
 	if enc.err != nil {
 		log.Printf("qlog: dropping event %s: %v", e.event.Name(), enc.err)
-		t.enc = jsontext.NewEncoder(&t.recordBuf) // its state is no longer usable
+		t.enc = jsontext.NewEncoder(&t.recordBuf)
 		return
 	}
 	_, t.writeErr = t.w.Write(t.recordBuf.Bytes())
@@ -202,13 +222,14 @@ func (t *FileSeq) removeProducer() error {
 	t.producers--
 	last := t.producers == 0
 	if last {
-		t.closed = true
+		t.closed.Store(true)
 	}
 	t.mu.Unlock()
 	if !last {
 		return nil
 	}
 	close(t.done)
+	go t.Run() // in case it was never started; otherwise a no-op
 	<-t.runStopped
 	err := t.w.Close()
 	if err != nil {

@@ -114,8 +114,10 @@ since closing a trace's last producer waits for its output to flush, and, for
 an accepted connection, after the connection's context ends, so a server-side
 recorder's Close may wait on that context. FileSeq writes only from Run,
 header included, so qlog.DefaultConnectionTracer creates its directory and
-file there rather than on the endpoint owner, and an event whose Encode leaves
-its data incomplete fails the trace instead of corrupting later records. qlog.DefaultConnectionTracer writes
+file there rather than on the endpoint owner. An event whose Encode doesn't
+write exactly one complete JSON object is dropped and logged; the records
+around it are unaffected. RecordEvent queues without holding the trace's lock,
+and closing the last producer starts Run if it was never started. qlog.DefaultConnectionTracer writes
 <odcid>_<client|server>.sqlog files to QLOGDIR. Unlike the reference's, it
 never truncates an existing trace (a server's original CID comes from the
 peer, so a taken name gets a numeric suffix), and it logs and traces nothing

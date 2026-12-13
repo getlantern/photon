@@ -431,9 +431,7 @@ func TestTracerClosedOnFailedDial(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("%d traces, want the failed attempt's", len(got))
 	}
-	if opened, closed := got[0].counts(); opened != 1 || closed != 1 {
-		t.Fatalf("failed attempt's trace: %d producers opened, %d closed", opened, closed)
-	}
+	eventually(t, "the failed attempt's trace closing", func() bool { opened, closed := got[0].counts(); return opened == 1 && closed == 1 })
 }
 
 // DefaultConnectionTracer traces nothing, without failing the connection or

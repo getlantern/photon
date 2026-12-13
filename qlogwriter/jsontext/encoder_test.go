@@ -170,3 +170,33 @@ func FuzzEncoder(f *testing.F) {
 		}
 	})
 }
+
+func TestEncoderWriteValue(t *testing.T) {
+	var buf bytes.Buffer
+	e := NewEncoder(&buf)
+	for _, step := range []func() error{
+		func() error { return e.WriteToken(BeginObject) },
+		func() error { return e.WriteToken(String("a")) },
+		func() error { return e.WriteValue(Value(`{"b":[1,2]}`)) },
+		func() error { return e.WriteToken(String("c")) },
+		func() error { return e.WriteValue(Value(`3`)) },
+		func() error { return e.WriteToken(EndObject) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := buf.String(); got != `{"a":{"b":[1,2]},"c":3}`+"\n" {
+		t.Fatalf("got %s", got)
+	}
+	e = NewEncoder(&buf)
+	if e.WriteValue(Value(`{"open":`)) == nil {
+		t.Fatal("invalid value accepted")
+	}
+	if err := e.WriteToken(BeginObject); err != nil {
+		t.Fatal(err)
+	}
+	if e.WriteValue(Value(`1`)) == nil {
+		t.Fatal("value accepted as an object member name")
+	}
+}

@@ -5,6 +5,7 @@
 package jsontext
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -98,6 +99,35 @@ func NewEncoder(w io.Writer) *Encoder { return &Encoder{w: w} }
 // StackDepth reports how many objects and arrays are open: zero between
 // top-level values.
 func (e *Encoder) StackDepth() int { return len(e.stack) }
+
+// Value is the encoding of one JSON value.
+type Value []byte
+
+var errInvalidValue = errors.New("jsontext: invalid JSON value")
+
+// WriteValue writes v, which must be one valid JSON value, as the next value.
+func (e *Encoder) WriteValue(v Value) error {
+	if e.err != nil {
+		return e.err
+	}
+	if !json.Valid(v) {
+		return errInvalidValue
+	}
+	if n := len(e.stack); n > 0 {
+		top := &e.stack[n-1]
+		if top.object && top.count%2 == 0 {
+			return errNameNeeded
+		}
+		switch {
+		case top.object:
+			e.buf = append(e.buf, ':')
+		case top.count > 0:
+			e.buf = append(e.buf, ',')
+		}
+	}
+	e.buf = append(e.buf, v...)
+	return e.afterValue()
+}
 
 // WriteToken writes the next token. It reports an error for a token that
 // can't follow the ones before it, such as a non-string object member name or

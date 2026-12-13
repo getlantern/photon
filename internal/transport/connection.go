@@ -693,13 +693,15 @@ func (c *Conn) closeQlog() {
 }
 
 // CloseUnusedTrace closes a trace that no connection took a producer from,
-// so it closes its output: a trace closes when its last producer does.
+// so it closes its output: a trace closes when its last producer does. The
+// Close runs on its own goroutine, as closeQlog's does, since it may wait for
+// the output to flush and the caller may be the endpoint owner.
 func CloseUnusedTrace(trace qlogwriter.Trace) {
 	if trace == nil {
 		return
 	}
 	if r := trace.AddProducer(); r != nil {
-		_ = r.Close()
+		go func() { _ = r.Close() }()
 	}
 }
 func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return out }
