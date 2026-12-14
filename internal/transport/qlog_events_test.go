@@ -457,3 +457,15 @@ func TestRejectedWriteRefreshesMetrics(t *testing.T) {
 		})
 	}
 }
+
+// Discarding the Initial and Handshake spaces takes their packets out of
+// flight; the trace's metrics follow.
+func TestDiscardRefreshesMetrics(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	log := &eventLog{}
+	client.qlog = log
+	drivePair(t, client, server, false, false)
+	if got := lastMetrics(t, log); uint64(got.BytesInFlight) != client.recovery.BytesInFlight {
+		t.Fatalf("trace reports %d bytes in flight after the handshake, the ledger %d", got.BytesInFlight, client.recovery.BytesInFlight)
+	}
+}

@@ -357,7 +357,11 @@ func TestDefaultConnectionTracerWritesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info, err := os.Stat(path); runtime.GOOS != "windows" && (err != nil || info.Mode().Perm() != 0o600) {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s: trace file mode %v, want owner-only: it names peers", vantage, info.Mode().Perm())
 		}
 		if len(data) == 0 || data[0] != qlogwriter.RecordSeparator {

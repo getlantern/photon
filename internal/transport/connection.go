@@ -1011,6 +1011,8 @@ func (c *Conn) discard(space int) {
 	}
 	s.discarded = true
 	c.recovery.Discard(recovery.Space(space))
+	// The space's packets leave flight with it.
+	c.refreshMetrics()
 	c.timer.DiscardKeys()
 	c.probeAllowance[space] = false
 	s.clearACK()
