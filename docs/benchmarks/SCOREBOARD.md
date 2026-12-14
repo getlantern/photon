@@ -77,7 +77,7 @@ Apple M4 Pro, loopback, Go 1.26, photon main at 8cd7b79, quic-go v0.65.0. Median
 | Bulk throughput | 115 MB/s | 144 MB/s | −20% |
 | Bulk CPU | 21.5 ns/B | 20.6 ns/B | +4% |
 | Bulk allocation | 2.07 B/B | 0.39 B/B | 5.3× |
-| Handshake, median | 0.97 ms | 0.64 ms | +52% (photon's `ListenAddr` sends a Retry, a round trip quic-go doesn't) |
+| Handshake, median | 0.97 ms | 0.64 ms | +52% (photon's `ListenAddr` then sent a Retry, a round trip quic-go doesn't; it no longer does) |
 | Handshake CPU | 1.72 ms | 0.98 ms | 1.8× |
 | Handshake allocation | 1.04 MB, 3274 allocs | 0.26 MB, 2264 allocs | 4.0× bytes |
 | RPC (1 KiB each way) latency | 122 µs | 61 µs | 2.0× |

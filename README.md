@@ -241,7 +241,7 @@ explicit key rotation support. Authenticated but expired Retry tokens receive a
 stateless INVALID_TOKEN close; unreadable tokens carry no validation evidence.
 Transport.VerifySourceAddress controls Retry for unvalidated sources: nil/false
 skips Retry while retaining amplification limits, and true requests Retry.
-ListenAddr retains its legacy mandatory-Retry policy. Public listeners also issue one NEW_TOKEN after
+ListenAddr, like quic-go's, sends no Retry; a Transport with VerifySourceAddress requests one. Public listeners also issue one NEW_TOKEN after
 confirmation, protected by a separate token key. Transport.MaxTokenAge sets the lifetime
 (default 24 hours), with subsecond precision; legacy tokens remain readable.
 Transport.TokenGeneratorKey can preserve tokens across transport replacement;

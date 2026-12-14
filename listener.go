@@ -157,10 +157,9 @@ type Config struct {
 	// under its address, and a client presenting an ID with nothing saved
 	// under it, as on its next connection, resumes from its address's state,
 	// perhaps another client's, then saves under the ID. Only a connection
-	// admitted from a verified address resumes: ListenAddr and Listen send a
-	// Retry to verify each, but a Transport listener without
-	// VerifySourceAddress sends none, so there only clients presenting a
-	// NEW_TOKEN token resume. Multipath connections may resume, on their
+	// admitted from a verified address resumes. Listeners send no Retry
+	// unless a Transport's VerifySourceAddress requests one, so without it
+	// only clients presenting a NEW_TOKEN token, from a TokenStore, resume. Multipath connections may resume, on their
 	// first path, but save nothing; clients don't take part. Nil disables
 	// Careful Resume.
 	CongestionStateCache CongestionStateCache
@@ -283,6 +282,10 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 		}
 	}()
 	engineConfig.PreferredAddresses = preferred
+	// Like quic-go's, these listeners send no Retry: amplification limits
+	// protect unvalidated addresses, and a Transport with VerifySourceAddress
+	// opts in to Retry.
+	engineConfig.VerifySourceAddress = func(netip.AddrPort) bool { return false }
 
 	shards := 1
 	if len(sockets) == 1 && len(preferred) == 0 && !cfg.EnableMultipath {

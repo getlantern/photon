@@ -23,7 +23,7 @@ func resumeServer(tb testing.TB, ctx context.Context, serverTLS *tls.Config, cac
 func resumeServerAt(tb testing.TB, ctx context.Context, address string, serverTLS *tls.Config, cache quic.CongestionStateCache) string {
 	tb.Helper()
 	const window = 32 << 20
-	l, err := quic.ListenAddr(address, serverTLS, &quic.Config{Versions: []quic.Version{quic.Version1}, InitialStreamReceiveWindow: window / 2, MaxStreamReceiveWindow: window / 2, InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window, CongestionStateCache: cache})
+	l, _, err := listenRetry(tb, address, serverTLS, &quic.Config{Versions: []quic.Version{quic.Version1}, InitialStreamReceiveWindow: window / 2, MaxStreamReceiveWindow: window / 2, InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window, CongestionStateCache: cache})
 	if err != nil {
 		tb.Fatal(err)
 	}

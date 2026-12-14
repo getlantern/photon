@@ -35,7 +35,7 @@ func TestServerConfigIsolationIndependentPeer(t *testing.T) {
 				peers[i] = &upstream.Transport{Conn: socket}
 				defer peers[i].Close()
 			}
-			listener, err := quic.ListenAddr("127.0.0.1:0", st, &quic.Config{
+			listener, _, err := listenRetry(t, "127.0.0.1:0", st, &quic.Config{
 				Versions: []quic.Version{version}, MaxIncomingStreams: -1,
 				GetConfigForClient: func(info *quic.ClientInfo) (*quic.Config, error) {
 					index, ok := policies[info.RemoteAddr.(*net.UDPAddr).Port]

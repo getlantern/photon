@@ -56,7 +56,7 @@ func TestServerNewTokenUpstream(t *testing.T) {
 	for _, v := range []quic.Version{quic.Version1, quic.Version2} {
 		t.Run(fmt.Sprintf("%x", v), func(t *testing.T) {
 			ct, st := tlsConfigs(t)
-			listener, err := quic.ListenAddr("127.0.0.1:0", st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
+			listener, stop, err := listenRetry(t, "127.0.0.1:0", st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +71,8 @@ func TestServerNewTokenUpstream(t *testing.T) {
 					if err := listener.Close(); err != nil {
 						t.Fatal(err)
 					}
-					listener, err = quic.ListenAddr(address, st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
+					stop()
+					listener, stop, err = listenRetry(t, address, st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
 					if err != nil {
 						t.Fatal(err)
 					}

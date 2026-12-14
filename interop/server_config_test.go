@@ -21,7 +21,7 @@ func TestServerConfigSelectionIndependentPeer(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				calls := make(chan quic.ClientInfo, 8)
-				listener, err := quic.ListenAddr("127.0.0.1:0", st, &quic.Config{
+				listener, _, err := listenRetry(t, "127.0.0.1:0", st, &quic.Config{
 					Versions: []quic.Version{version}, EnableDatagrams: true, MaxIncomingStreams: -1,
 					GetConfigForClient: func(info *quic.ClientInfo) (*quic.Config, error) {
 						select {
