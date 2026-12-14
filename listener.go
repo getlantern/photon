@@ -157,10 +157,10 @@ type Config struct {
 	// it, as on its next connection, resumes from its address's state,
 	// perhaps another client's, then saves under the ID. Only a connection
 	// admitted from a verified address resumes, and without a token only a
-	// Retry verifies one: ListenAddr's listeners send Retry only while busy,
-	// and a Transport's when its VerifySourceAddress asks. So a client
-	// without a TokenStore resumes, from its address's state, only on a
-	// Transport whose VerifySourceAddress requests Retry. Multipath connections may resume, on their
+	// Retry verifies one: a Transport's listener sends Retry when its
+	// VerifySourceAddress asks, and ListenAddr's only once half its
+	// connections are in use. So a client without a TokenStore resumes, from
+	// its address's state, only after such a Retry. Multipath connections may resume, on their
 	// first path, but save nothing; clients don't take part. Nil disables
 	// Careful Resume.
 	CongestionStateCache CongestionStateCache

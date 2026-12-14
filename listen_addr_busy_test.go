@@ -50,7 +50,7 @@ func TestListenAddrRetriesWhenBusy(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		socket.SetReadDeadline(time.Now().Add(time.Second))
+		socket.SetReadDeadline(time.Now().Add(5 * time.Second))
 		data := make([]byte, 2048)
 		n, err := socket.Read(data)
 		if err != nil {

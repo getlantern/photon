@@ -68,3 +68,25 @@ func isRetry(b []byte) bool {
 	h, err := wire.ParseHeader(b, 8)
 	return err == nil && h.Type == wire.Retry
 }
+
+// A capacity of one admits nothing without Retry: the one slot would
+// otherwise go to the first spoofed Initial.
+func TestRetryWhenBusyCapacityOne(t *testing.T) {
+	limits := newListenerLimits(1)
+	if !limits.busy() {
+		t.Fatal("an empty one-slot listener admits without Retry")
+	}
+	for capacity, admitted := range map[int]int{2: 1, 3: 1, 4: 2, 1024: 512} {
+		limits := newListenerLimits(capacity)
+		n := 0
+		for !limits.busy() {
+			if !limits.reserveRoute() {
+				t.Fatal("capacity exhausted")
+			}
+			n++
+		}
+		if n != admitted {
+			t.Fatalf("capacity %d: %d admitted without Retry, want %d", capacity, n, admitted)
+		}
+	}
+}
