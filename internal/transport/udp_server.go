@@ -746,6 +746,8 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	var packetStorage [2048]byte
 	defer clear(packetStorage[:])
 	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	var armed time.Time // the deadline timer is set for; zero when stopped or fired
 	// An enlarged receive queue shrinks once traffic falls away. While
 	// datagrams flow, each burst checks it; when the owner would otherwise
 	// wait, a timer here does, since no connection's timer may come back.
@@ -823,14 +825,16 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if more {
 			deadline = time.Now()
 		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
+		// Re-arm only when the deadline moved: most turns leave it where it
+		// was. Since Go 1.23 a stopped timer delivers no stale tick.
+		if !deadline.Equal(armed) {
+			timer.Stop()
+			armed = deadline
+			if !deadline.IsZero() {
+				timer.Reset(max(time.Until(deadline), 0))
 			}
 		}
-		if !deadline.IsZero() {
-			timer.Reset(max(time.Until(deadline), 0))
+		if !armed.IsZero() {
 			wake = timer.C
 		}
 		select {
@@ -934,6 +938,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			shrinkArmed = false
 			enlarged = packets.maybeShrink(now)
 		case now := <-wake:
+			armed = time.Time{}
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
