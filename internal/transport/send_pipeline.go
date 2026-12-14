@@ -244,6 +244,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		s.endpoint.Remove(c)
 		return true
 	}
+	c.refreshMetrics()
 	requeueRejected(c, space, e.packets)
 	switch {
 	case !current || e.segment > limit:

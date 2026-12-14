@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 
@@ -81,23 +82,45 @@ func TestBaseEngineQlogEvents(t *testing.T) {
 	}
 }
 
-// Without loss, the base engine's metrics come from its ACKs alone.
+// An ACK records the metrics it changed: the bytes it took out of flight.
 func TestBaseEngineQlogMetricsFromACKs(t *testing.T) {
 	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
 	log := &eventLog{}
 	client.qlog = log
-	drivePair(t, client, server, false, false)
-	for _, e := range log.events {
-		if _, ok := e.(qlog.MetricsUpdated); ok {
+	now := time.Unix(200, 0)
+	if err := client.enqueue(applicationSpace, wire.PingFrame{}, 1); err != nil {
+		t.Fatal(err)
+	}
+	b, err := client.NextDatagram(now)
+	if err != nil || b == nil {
+		t.Fatal("no packet", err)
+	}
+	inFlight := client.recovery.BytesInFlight
+	if err := server.HandleDatagram(b, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(30 * time.Millisecond)
+	if err := server.HandleTimeout(later); err != nil {
+		t.Fatal(err)
+	}
+	before := len(log.events)
+	for _, ack := range drain(t, server, later) {
+		if err := client.HandleDatagram(ack, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range log.events[before:] {
+		if m, ok := e.(qlog.MetricsUpdated); ok && uint64(m.BytesInFlight) < inFlight {
 			return
 		}
 	}
-	t.Fatal("no metrics_updated from the base engine's ACKs")
+	t.Fatalf("no metrics_updated from the ACK that took %d bytes out of flight", inFlight)
 }
 
 // metrics_updated is recorded only when a value changed.
 func TestRecordMetricsOnlyOnChange(t *testing.T) {
-	c := &Conn{}
+	c := &Conn{qlogStarted: true}
 	log := &eventLog{}
 	c.qlog = log
 	rtt := recovery.RTT{Latest: time.Millisecond, Minimum: time.Millisecond, Smoothed: time.Millisecond, Variation: time.Millisecond / 2, Sampled: true}
@@ -110,9 +133,9 @@ func TestRecordMetricsOnlyOnChange(t *testing.T) {
 	if m := log.events[0].(qlog.MetricsUpdated); m.PacketsInFlight >= 0 || m.MinRTT != time.Millisecond {
 		t.Fatalf("metrics %+v", m)
 	}
-	c.recordMetrics(recovery.RTT{Smoothed: recovery.InitialRTT}, 12000, 1200)
-	if m := log.events[2].(qlog.MetricsUpdated); m.MinRTT != 0 || m.LatestRTT != 0 {
-		t.Fatalf("unsampled RTT reported a minimum or latest: %+v", m)
+	c.recordMetrics(recovery.RTT{Smoothed: recovery.InitialRTT, Variation: recovery.InitialRTT / 2}, 12000, 1200)
+	if m := log.events[2].(qlog.MetricsUpdated); m.MinRTT != 0 || m.LatestRTT != 0 || m.SmoothedRTT != 0 || m.RTTVariance != 0 {
+		t.Fatalf("an RTT reported before any sample: %+v", m)
 	}
 }
 
@@ -148,7 +171,7 @@ func TestRecordStartedOnceAndBeforeClose(t *testing.T) {
 // A lost 0-RTT packet is traced as 0-RTT, though it shares the application
 // space; off multipath, no path is named.
 func TestRecordLostTypes(t *testing.T) {
-	c := &Conn{}
+	c := &Conn{qlogStarted: true}
 	log := &eventLog{}
 	c.qlog = log
 	c.recordLost(applicationSpace, []recovery.Packet{{Number: 3, EarlyData: true}, {Number: 4}}, false, 0)
@@ -345,4 +368,92 @@ func TestSendRecordsMetrics(t *testing.T) {
 			t.Fatalf("bytes in flight after a send: %d", got)
 		}
 	})
+}
+
+// A connection driven without a socket still has its trace begin with a
+// start, with its addresses unknown, before its first metrics or loss.
+func TestEventsBeforeStartGetOne(t *testing.T) {
+	for name, record := range map[string]func(*Conn){
+		"metrics": func(c *Conn) { c.recordMetrics(recovery.RTT{}, 1200, 0) },
+		"loss":    func(c *Conn) { c.recordLost(applicationSpace, []recovery.Packet{{Number: 1}}, true, noPath) },
+	} {
+		c := &Conn{}
+		log := &eventLog{}
+		c.qlog = log
+		record(c)
+		if len(log.events) != 2 {
+			t.Fatalf("%s: events %+v", name, log.events)
+		}
+		if started, ok := log.events[0].(qlog.StartedConnection); !ok || started != (qlog.StartedConnection{}) {
+			t.Fatalf("%s: first event %+v, want a start with unknown addresses", name, log.events[0])
+		}
+	}
+}
+
+// lastMetrics returns the newest metrics_updated in log.
+func lastMetrics(t *testing.T, log *eventLog) qlog.MetricsUpdated {
+	t.Helper()
+	for i := len(log.events) - 1; i >= 0; i-- {
+		if m, ok := log.events[i].(qlog.MetricsUpdated); ok {
+			return m
+		}
+	}
+	t.Fatal("no metrics_updated")
+	return qlog.MetricsUpdated{}
+}
+
+// A migration probe on the path metrics follow records what it put in flight.
+func TestMigrationProbeRecordsMetrics(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	log := &eventLog{}
+	c.qlog = log
+	id, ok := c.survivingPath(^uint64(0))
+	if !ok {
+		t.Fatal("no path")
+	}
+	now := time.Unix(101, 0)
+	tuple := pathTuple{netip.MustParseAddrPort("192.0.2.1:445"), netip.MustParseAddrPort("192.0.2.2:443")}
+	candidate, err := newUncreditedMigrationCandidate(tuple, now, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.budget.Validate()
+	data, _, err := c.sealMigrationProbe(id, candidate, now, true)
+	if err != nil || len(data) == 0 {
+		t.Fatal("no probe", err)
+	}
+	app := c.multipath.path(id).application
+	if got := lastMetrics(t, log); got.BytesInFlight == 0 || uint64(got.BytesInFlight) != app.sent.BytesInFlight {
+		t.Fatalf("metrics %+v, ledger has %d bytes in flight", got, app.sent.BytesInFlight)
+	}
+}
+
+// After a write rejected with EMSGSIZE takes its batch back out of flight,
+// the trace's metrics match the ledger again.
+func TestRejectedWriteRefreshesMetrics(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "base", true: "path"}[owned], func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1, owned)
+			log := &eventLog{}
+			c.qlog = log
+			openWindow(c)
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, make([]byte, 20*1400), false)
+			now := time.Unix(101, 0)
+			batch := queuedBatch(t, c, e, now)
+			_, sent := batchSpace(c)
+			if sent.BytesInFlight == 0 {
+				t.Fatal("nothing in flight")
+			}
+			if !pipelineTestServer(e).settleWrite(writeCompletion{entry: batch, err: syscall.EMSGSIZE, final: true}, now) || c.closed {
+				t.Fatal("rejection not settled")
+			}
+			if got := lastMetrics(t, log); uint64(got.BytesInFlight) != sent.BytesInFlight {
+				t.Fatalf("metrics report %d bytes in flight, the ledger %d", got.BytesInFlight, sent.BytesInFlight)
+			}
+		})
+	}
 }

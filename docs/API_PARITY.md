@@ -136,8 +136,10 @@ and quic:packet_lost. The names follow draft-ietf-quic-qlog-quic-events-14,
 the schema traces declare; the reference declares the same schema but uses
 the older transport: and recovery: names. Their fields and encodings are the
 reference's otherwise, with these differences: metrics omit
-packets_in_flight (photon counts bytes in flight) and follow the path
-ConnectionStats reports; a lost packet names its path_id on a multipath
+packets_in_flight (photon counts bytes in flight), give no RTT field before
+the first RTT sample rather than the initial estimate, are also recorded
+after a send and after a rejected write takes packets back out of flight,
+and follow the path ConnectionStats reports; a lost packet names its path_id on a multipath
 connection and is typed 0RTT when it was early data, and carries a trigger
 only when the loss timer declared it (time_threshold), where the reference
 also names the rule for loss an ACK reveals; a connection closed by its

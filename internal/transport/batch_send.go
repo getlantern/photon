@@ -320,6 +320,7 @@ func (e *ServerEndpoint) rejectBatch(c *Conn, packets []batchPacket, segment int
 		return false
 	}
 	requeueRejected(c, s, packets)
+	c.refreshMetrics()
 	c.restoreIdleActivity(idleBefore, idleRevision)
 	if !c.fallBackToMinimumSize(now) {
 		e.Remove(c)

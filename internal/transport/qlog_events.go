@@ -89,6 +89,7 @@ func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool, path ui
 	if c.qlog == nil || len(lost) == 0 {
 		return
 	}
+	c.recordStarted(netip.AddrPort{}, netip.AddrPort{}) // a connection driven without a socket
 	var trigger qlog.PacketLossReason
 	if timer {
 		trigger = qlog.PacketLossTimeThreshold
@@ -109,6 +110,25 @@ func (c *Conn) recordLost(space int, lost []recovery.Packet, timer bool, path ui
 	}
 }
 
+// refreshMetrics records the metrics the connection reports, as they are
+// now: after a rejected write took its packets back out of flight, say.
+func (c *Conn) refreshMetrics() {
+	if c.qlog == nil {
+		return
+	}
+	if c.multipath == nil {
+		if c.recovery != nil && c.congestion != nil {
+			c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
+		}
+		return
+	}
+	if id, ok := c.survivingPath(^uint64(0)); ok {
+		if app := c.multipath.path(id).application; app != nil {
+			c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+		}
+	}
+}
+
 // metricsPath reports whether path is the one the path engine's metrics
 // follow: the one ConnectionStats reports (publishStatistics).
 func (c *Conn) metricsPath(path uint64) bool {
@@ -125,9 +145,12 @@ func (c *Conn) recordMetrics(rtt recovery.RTT, window, inFlight uint64) {
 	if c.qlog == nil {
 		return
 	}
+	c.recordStarted(netip.AddrPort{}, netip.AddrPort{}) // a connection driven without a socket
 	m := qlog.MetricsUpdated{MinRTT: rtt.Minimum, SmoothedRTT: rtt.Smoothed, LatestRTT: rtt.Latest, RTTVariance: rtt.Variation, CongestionWindow: int(window), BytesInFlight: int(inFlight), PacketsInFlight: -1}
 	if !rtt.Sampled {
-		m.MinRTT, m.LatestRTT = 0, 0
+		// The initial estimates aren't measurements: give no RTT until there
+		// is a sample.
+		m.MinRTT, m.LatestRTT, m.SmoothedRTT, m.RTTVariance = 0, 0, 0, 0
 	}
 	if c.qlogMetricsSet && c.qlogMetrics == m {
 		return

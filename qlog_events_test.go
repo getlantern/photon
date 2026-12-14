@@ -59,13 +59,21 @@ func exchange(t *testing.T, ctx context.Context, client, server *Conn, payload [
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Read the echo while writing: writing it all first would deadlock once
+	// the echo fills this side's receive window.
+	read := make(chan error, 1)
+	var got int64
+	go func() {
+		n, err := io.Copy(io.Discard, s)
+		got = n
+		read <- err
+	}()
 	if _, err := s.Write(payload); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
-	got, err := io.ReadAll(s)
-	if err != nil || len(got) != len(payload) {
-		t.Fatalf("echo: %d bytes, %v", len(got), err)
+	if err := <-read; err != nil || got != int64(len(payload)) {
+		t.Fatalf("echo: %d bytes, %v", got, err)
 	}
 }
 
@@ -326,4 +334,36 @@ func TestQlogWildcardLocalIsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("Transport.Dial", shared)
+}
+
+// plainPacketConn hides the *net.UDPConn underneath: no packet info, no
+// concrete local address for the endpoint.
+type plainPacketConn struct{ net.PacketConn }
+
+// A shared Transport over a plain wildcard PacketConn still starts its
+// connections' traces, with the peer, before any other event.
+func TestQlogStartedOnPlainPacketConn(t *testing.T) {
+	trace := &recordingTrace{}
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &Transport{Conn: plainPacketConn{socket}}
+	defer tr.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := tr.Dial(ctx, l.Addr(), clientTLS, &Config{Tracer: recordingTracer(trace)}); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := trace.snapshot()
+	started, ok := events[0].(qlog.StartedConnection)
+	if !ok || started.Local != (qlog.TupleEndpointInfo{}) || started.Remote.IPv4 != l.Addr().(*net.UDPAddr).AddrPort() {
+		t.Fatalf("first event %#v, want connection_started with an unknown local and the server", events[0])
+	}
 }
