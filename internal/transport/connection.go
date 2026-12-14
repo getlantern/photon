@@ -1772,6 +1772,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 		if inFlight {
 			c.congestion.OnPacketSent(sent)
+			c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 		}
 		c.lastBaseApplication = space == applicationSpace && !early
 		c.lastBaseBatchable = c.lastBaseApplication

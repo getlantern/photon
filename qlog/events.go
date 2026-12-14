@@ -283,7 +283,9 @@ type PacketLost struct {
 	// paths each number their packets: it is written as "path_id".
 	PathID           *uint64
 	IsMTUProbePacket bool
-	// Trigger is omitted when the rule isn't known.
+	// Trigger is omitted when the rule isn't known: photon gives it for loss
+	// its loss timer declares (time_threshold), not for loss an ACK reveals,
+	// which either threshold may have declared.
 	Trigger PacketLossReason
 }
 

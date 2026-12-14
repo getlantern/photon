@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -344,6 +347,12 @@ func (s *stallingSink) Write(b []byte) (int, error) {
 // RecordEvent never blocks: with the output stalled and the queue full, it
 // drops events, so a connection's owner goroutine is never held up.
 func TestFileSeqDropsWhenFull(t *testing.T) {
+	if eventQueue != 1024 {
+		t.Fatalf("eventQueue %d, want 1024 events of headroom", eventQueue)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
 	s := &stallingSink{release: make(chan struct{})}
 	trace := NewFileSeq(s)
 	go trace.Run() // stalls writing the header
@@ -368,6 +377,9 @@ func TestFileSeqDropsWhenFull(t *testing.T) {
 	r.Close()
 	if got := len(s.records(t)); got != 1+eventQueue {
 		t.Fatalf("%d records, want the header and the %d queued events", got, eventQueue)
+	}
+	if !strings.Contains(logged.String(), "dropped 10 events") {
+		t.Fatalf("no drop summary logged: %q", logged.String())
 	}
 }
 

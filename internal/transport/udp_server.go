@@ -294,6 +294,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	if !local.IsValid() {
 		local = canonicalPeer(addresses[0])
 	}
+	endpoint.socketAttached = true
 	for _, c := range endpoint.conns {
 		c.recordStarted(local, endpoint.router.entries[c].peer)
 	}

@@ -138,8 +138,15 @@ the older transport: and recovery: names. Their fields and encodings are the
 reference's otherwise, with these differences: metrics omit
 packets_in_flight (photon counts bytes in flight) and follow the path
 ConnectionStats reports; a lost packet names its path_id on a multipath
-connection and is typed 0RTT when it was early data; and a connection closed
-by its endpoint's shutdown is "aborted", not an internal error. Packet
+connection and is typed 0RTT when it was early data, and carries a trigger
+only when the loss timer declared it (time_threshold), where the reference
+also names the rule for loss an ACK reveals; a connection closed by its
+endpoint's shutdown is "aborted", not an internal error; and a wildcard
+socket's unspecified address is recorded as an unknown local endpoint.
+A Recorder's RecordEvent runs on the endpoint owner and must not block, as
+the reference's equally must not stall its connection; FileSeq drops rather
+than block. Default trace files are owner-only on Unix; on Windows the
+directory's ACL governs. Packet
 sent/received events, with their frames, are the next step.
 
 ConnectionState.GSO reports whether the socket a connection's primary path

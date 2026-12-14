@@ -113,7 +113,7 @@ func TestQlogConnectionEvents(t *testing.T) {
 		if !ok || !tc.remote(started) {
 			t.Fatalf("%s: first event %#v, want connection_started with the connection's addresses", name, events[0])
 		}
-		var metrics, closes int
+		var metrics, closes, inFlight int
 		var lastMetrics qlog.MetricsUpdated
 		for _, e := range events {
 			switch e := e.(type) {
@@ -123,6 +123,9 @@ func TestQlogConnectionEvents(t *testing.T) {
 				}
 				metrics++
 				lastMetrics = e
+				if e.BytesInFlight > 0 {
+					inFlight++ // sends report what they put in flight
+				}
 			case qlog.ConnectionClosed:
 				closes++
 				if e.Initiator != tc.initiator || e.ApplicationError == nil || *e.ApplicationError != 42 || e.Reason != "bye" {
@@ -132,6 +135,9 @@ func TestQlogConnectionEvents(t *testing.T) {
 		}
 		if closes != 1 {
 			t.Fatalf("%s: %d connection_closed events", name, closes)
+		}
+		if inFlight == 0 {
+			t.Fatalf("%s: no metrics_updated with bytes in flight", name)
 		}
 		// A 1 MiB echo takes dozens of ACKs, each changing bytes in flight,
 		// well beyond the handshake's few.
@@ -280,4 +286,44 @@ func TestQlogEndpointShutdownIsAborted(t *testing.T) {
 		}
 	}
 	t.Fatal("no connection_closed")
+}
+
+// A wildcard socket's unspecified address is recorded as an unknown local
+// endpoint, on a dial's own socket and on a shared Transport's.
+func TestQlogWildcardLocalIsUnknown(t *testing.T) {
+	clientTLS, serverTLS := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	serverAddr := l.Addr().(*net.UDPAddr).AddrPort()
+	check := func(name string, trace *recordingTrace) {
+		t.Helper()
+		events, _ := trace.snapshot()
+		started, ok := events[0].(qlog.StartedConnection)
+		if !ok || started.Local != (qlog.TupleEndpointInfo{}) || started.Remote.IPv4 != serverAddr {
+			t.Fatalf("%s: first event %#v, want connection_started with an unknown local and the server", name, events[0])
+		}
+	}
+	dialled := &recordingTrace{}
+	c, err := DialAddr(ctx, l.Addr().String(), clientTLS, &Config{Tracer: recordingTracer(dialled)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.server.Close()
+	check("DialAddr", dialled)
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &Transport{Conn: socket}
+	defer tr.Close()
+	shared := &recordingTrace{}
+	if _, err := tr.Dial(ctx, l.Addr(), clientTLS, &Config{Tracer: recordingTracer(shared)}); err != nil {
+		t.Fatal(err)
+	}
+	check("Transport.Dial", shared)
 }

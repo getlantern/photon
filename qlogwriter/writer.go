@@ -29,6 +29,11 @@ type Trace interface {
 // Recorder records events to a qlog trace. RecordEvent is safe for concurrent
 // use. Close signals that this producer is done; it must not be called
 // concurrently with RecordEvent, and RecordEvent must not be called after it.
+//
+// A connection calls RecordEvent on the goroutine that serves every
+// connection on its socket, so RecordEvent must not block, or wait for the
+// connection's context: hand events off, as FileSeq does, rather than write
+// them. Close is called on a goroutine of its own and may wait.
 type Recorder interface {
 	RecordEvent(Event)
 	io.Closer

@@ -35,6 +35,9 @@ type ConnectionID = connid.ConnectionID
 // overwriting another trace. It returns nil when QLOGDIR is unset. The trace's
 // own goroutine creates the directory and file, so the tracer doesn't block
 // the endpoint; if that fails, it logs the error and the trace is discarded.
+// On Unix the file is owner-only (0600): a trace names peers and close
+// reasons. On Windows, where mode bits don't restrict reading, the
+// directory's ACL decides who can read it.
 func DefaultConnectionTracer(_ context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace {
 	dir := os.Getenv("QLOGDIR")
 	if dir == "" {

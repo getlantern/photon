@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/netip"
 	"testing"
@@ -253,4 +254,95 @@ func TestUntracedRecordersDoNotAllocate(t *testing.T) {
 	}); n != 0 {
 		t.Fatalf("%v allocations per call on an untraced connection", n)
 	}
+}
+
+// A real 0-RTT packet, recorded by the send path and then lost, is traced as
+// 0-RTT though it shares the application packet-number space.
+func TestLostEarlyDataTracedAs0RTT(t *testing.T) {
+	cc, sc := testTLS(t)
+	cc.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+	c, s := earlyPair(t, wire.Version1, cc, sc, true)
+	drivePair(t, c, s, false, false)
+	c, s = earlyPair(t, wire.Version1, cc, sc, true)
+	log := &eventLog{}
+	c.qlog = log
+	if err := c.enqueue(applicationSpace, wire.PingFrame{}, 1); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(100, 0)
+	dropped := 0
+	for _, b := range drain(t, c, now) {
+		h, err := s.parseHeader(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Type == wire.ZeroRTT {
+			dropped++
+			continue
+		}
+		if err := s.HandleDatagram(b, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dropped == 0 {
+		t.Fatal("no 0-RTT packet sent")
+	}
+	drivePair(t, c, s, false, false)
+	for later := now.Add(time.Second); later.Before(now.Add(10 * time.Second)); later = later.Add(500 * time.Millisecond) {
+		if err := c.HandleTimeout(later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range log.events {
+		if e, ok := e.(qlog.PacketLost); ok && e.Header.PacketType == qlog.PacketType0RTT {
+			return
+		}
+	}
+	t.Fatalf("no 0RTT packet_lost among %d events", len(log.events))
+}
+
+// A send records the bytes it put in flight, before any ACK: in both engines.
+func TestSendRecordsMetrics(t *testing.T) {
+	lastInFlight := func(log *eventLog) int {
+		for i := len(log.events) - 1; i >= 0; i-- {
+			if m, ok := log.events[i].(qlog.MetricsUpdated); ok {
+				return m.BytesInFlight
+			}
+		}
+		return -1
+	}
+	t.Run("base", func(t *testing.T) {
+		client, server := testPair(t, wire.Version1)
+		drivePair(t, client, server, false, false)
+		log := &eventLog{}
+		client.qlog = log
+		if err := client.enqueue(applicationSpace, wire.PingFrame{}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := client.NextDatagram(time.Unix(200, 0)); err != nil || b == nil {
+			t.Fatal("no packet", err)
+		}
+		if got := lastInFlight(log); got <= 0 {
+			t.Fatalf("bytes in flight after a send: %d", got)
+		}
+	})
+	t.Run("path", func(t *testing.T) {
+		client, _ := sendingPathPair(t, wire.Version1)
+		log := &eventLog{}
+		client.qlog = log
+		id, ok := client.survivingPath(^uint64(0))
+		if !ok {
+			t.Fatal("no path")
+		}
+		client.multipath.path(id).application.budget.Validate()
+		if err := client.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := client.nextPacketOnPath(id, time.Unix(101, 0)); err != nil || b == nil {
+			t.Fatal("no packet", err)
+		}
+		if got := lastInFlight(log); got <= 0 {
+			t.Fatalf("bytes in flight after a send: %d", got)
+		}
+	})
 }

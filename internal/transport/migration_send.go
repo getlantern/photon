@@ -208,6 +208,9 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
+	if c.metricsPath(id) {
+		c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+	}
 	app.pacer.Sent(len(out))
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)

@@ -28,6 +28,7 @@ func encodeEvent(t *testing.T, e qlogwriter.Event) map[string]any {
 func TestEventEncodings(t *testing.T) {
 	transport, application := TransportErrorCode(0xa), ApplicationErrorCode(42)
 	unassigned, crypto := TransportErrorCode(0x99), TransportErrorCode(0x128)
+	pathZero := uint64(0) // path 0 is still named on a multipath connection
 	for _, tc := range []struct {
 		event qlogwriter.Event
 		name  string
@@ -63,6 +64,9 @@ func TestEventEncodings(t *testing.T) {
 		{PacketLost{Header: PacketHeader{PacketType: PacketType1RTT, PacketNumber: 7}, Trigger: PacketLossTimeThreshold},
 			"quic:packet_lost",
 			`{"header":{"packet_type":"1RTT","packet_number":7},"trigger":"time_threshold"}`},
+		{PacketLost{Header: PacketHeader{PacketType: PacketType1RTT, PacketNumber: 9}, PathID: &pathZero},
+			"quic:packet_lost",
+			`{"header":{"packet_type":"1RTT","packet_number":9},"path_id":0}`},
 		{PacketLost{Header: PacketHeader{PacketType: PacketTypeHandshake, PacketNumber: 0}, IsMTUProbePacket: true},
 			"quic:packet_lost",
 			`{"header":{"packet_type":"handshake","packet_number":0},"is_mtu_probe_packet":true}`},

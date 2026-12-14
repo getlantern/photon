@@ -12,10 +12,15 @@ import (
 // isn't traced, before building anything.
 
 // recordStarted records quic:connection_started.
-// It records once: a connection's first event names its addresses.
+// It records once: a connection's first event names its addresses. A
+// wildcard socket's unspecified address is recorded as unknown, not as an
+// address the connection uses.
 func (c *Conn) recordStarted(local, remote netip.AddrPort) {
 	if c.qlog == nil || c.qlogStarted {
 		return
+	}
+	if local.Addr().IsUnspecified() {
+		local = netip.AddrPort{}
 	}
 	c.qlogStarted = true
 	c.qlog.RecordEvent(qlog.StartedConnection{Local: qlog.EndpointInfo(local), Remote: qlog.EndpointInfo(remote)})
