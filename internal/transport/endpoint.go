@@ -150,6 +150,9 @@ func (e *ServerEndpoint) HandleDatagramECN(ctx context.Context, data []byte, pee
 	return e.handleNetworkDatagramECN(ctx, data, e.local, peer, now, marking)
 }
 
+// alwaysRetry is the Retry policy of a busy RetryWhenBusy listener.
+func alwaysRetry(netip.AddrPort) bool { return true }
+
 func (e *ServerEndpoint) handleNetworkDatagram(ctx context.Context, data []byte, local, peer netip.AddrPort, now time.Time) (*Conn, *Outbound, error) {
 	return e.handleNetworkDatagramECN(ctx, data, local, peer, now, ECNUnknown)
 }
@@ -235,6 +238,9 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 	}
 	if e.VerifySourceAddress != nil {
 		config.VerifySourceAddress = e.VerifySourceAddress
+	}
+	if config.RetryWhenBusy && e.router.limits.busy() {
+		config.VerifySourceAddress = alwaysRetry
 	}
 	config.admissionRouter = e.router
 	config.qlogLocal = local

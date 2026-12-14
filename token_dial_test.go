@@ -41,8 +41,9 @@ type initialTrace struct {
 	retries map[int]int
 }
 
-// retryListener matches ListenAddr's policy of requiring Retry from a source
-// without valid address evidence, on a socket whose packets are recorded.
+// retryListener is a Transport listener whose VerifySourceAddress requests
+// Retry from every source without valid address evidence, on a socket whose
+// packets are recorded.
 func retryListener(t *testing.T, tlsConfig *tls.Config, config *Config) (*Listener, *initialTrace) {
 	t.Helper()
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

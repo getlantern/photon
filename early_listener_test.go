@@ -11,7 +11,7 @@ import (
 	"github.com/getlantern/photon/internal/wire"
 )
 
-// The client deliberately stops reading after Retry, so the server cannot have
+// The client never reads the server's Initial, so the server cannot have
 // received a client Finished when Accept returns. No timing-dependent TLS gate.
 func TestPublicEarlyListener(t *testing.T) {
 	for _, version := range []Version{Version1, Version2} {

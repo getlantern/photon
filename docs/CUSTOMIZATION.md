@@ -317,7 +317,7 @@ Retransmission keeps working. A PTO probe or lost Initial is resent through the 
 
 - **Version Negotiation:** `negotiateVersion` already honours a flag. Expose it as a profile switch.
 - **Stateless resets:** `resetUnknown` already depends on a key. Expose it as a profile switch.
-- **Retry:** `AdmitInitialECN` decides per unverified Initial whether to send a Retry, consulting `VerifySourceAddress`; `ListenAddr`'s listeners, like quic-go's, never retry. Add the `under_load` policy, so a server can retry only under load.
+- **Retry:** `AdmitInitialECN` decides per unverified Initial whether to send a Retry, consulting `VerifySourceAddress`; `ListenAddr`'s listeners retry only once half their connections are in use (`RetryWhenBusy`). Expose that as the `under_load` policy, with its threshold.
 - **Leniency:** §5.2's checks.
 
 ## 10. Phases
