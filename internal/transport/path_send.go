@@ -297,6 +297,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if err := app.recordSent(recovery.Packet{ECN: marking, Number: pn, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight, MTUProbe: mtuSize != 0}); err != nil {
 		return nil, c.fail(err)
 	}
+	if inFlight && c.metricsPath(id) {
+		c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+	}
 	c.datagramECN = marking
 	c.datagramECNCommit = ecnCommit{app.sent, recovery.Application, pn}
 	if confirmProbe {

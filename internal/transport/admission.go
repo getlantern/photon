@@ -149,6 +149,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		selected.AddressTokens = template.AddressTokens
 		selected.ResetKey = template.ResetKey
 		selected.AdmissionCIDLength = template.AdmissionCIDLength
+		selected.qlogLocal = template.qlogLocal
 		selected.GenerateConnectionID = template.GenerateConnectionID
 		selected.shardCID = template.shardCID
 		selected.admissionRouter = template.admissionRouter
@@ -209,6 +210,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		c.Close()
 		return nil, nil, err
 	}
+	c.recordStarted(template.qlogLocal, address)
 	if verified {
 		c.budget.Validate()
 	}

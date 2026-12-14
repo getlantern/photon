@@ -126,8 +126,31 @@ headers always declare event_schemas (the quic package registers the QUIC
 schema) and give a vantage point only for a connection trace, since the
 reference's "transport" isn't a qlog vantage point type. FileSeq returns and
 logs its output's Close error, which a buffered file's final flush can
-produce. Connections record no events yet: event coverage is the
-next step, so traces currently hold only their header.
+produce. RecordEvent never blocks: with its queue full it drops the event, and
+Run logs how many it dropped, since a connection records from the goroutine
+that serves every connection on its socket.
+
+Connections record quic:connection_started (always a trace's first event,
+naming the addresses known then: both endpoints are empty for a connection
+driven without a socket, or an attempt that closes before reaching one), quic:connection_closed, quic:recovery_metrics_updated
+and quic:packet_lost. The names follow draft-ietf-quic-qlog-quic-events-14,
+the schema traces declare; the reference declares the same schema but uses
+the older transport: and recovery: names. Their fields and encodings are the
+reference's otherwise, with these differences: metrics omit
+packets_in_flight (photon counts bytes in flight), give no RTT field before
+the first RTT sample rather than the initial estimate, are also recorded
+after a send and after a rejected write takes packets back out of flight,
+and follow the path ConnectionStats reports; a lost packet names its path_id on a multipath
+connection and is typed 0RTT when it was early data, and carries a trigger
+only when the loss timer declared it (time_threshold), where the reference
+also names the rule for loss an ACK reveals; a connection closed by its
+endpoint's shutdown is "aborted", not an internal error; and a wildcard
+socket's unspecified address is recorded as an unknown local endpoint.
+A Recorder's RecordEvent runs on the endpoint owner and must not block, as
+the reference's equally must not stall its connection; FileSeq drops rather
+than block. Default trace files are owner-only on Unix; on Windows the
+directory's ACL governs. Packet
+sent/received events, with their frames, are the next step.
 
 ConnectionState.GSO reports whether the socket a connection's primary path
 currently sends from segments sends (UDP_SEGMENT, probed once per socket, off
@@ -352,7 +375,7 @@ photon's qlog and qlogwriter cover the parts the root and HTTP/3 APIs use.
 | Allow0RTT | Present | Independent accepted/rejected early tests exist; combined-extension and replay/lifecycle coverage incomplete |
 | EnableDatagrams | Present | Complete API/error behavior audit remains open |
 | EnableStreamResetPartialDelivery | Present, with asymmetric connection-state flags and public boundary/cancel methods | Sender/receiver interop passes v1/v2 and both TLS roles; selected receive policy covered. Both early roles, selected policy and one-packet loss covered; broader impairment/concurrency audit remains (see PARTIAL_STREAM_RESET.md) |
-| Tracer | Present: per-connection trace lifecycle, qlogwriter FileSeq, qlog.DefaultConnectionTracer | No events recorded yet; event coverage is next |
+| Tracer | Present: per-connection trace lifecycle, qlogwriter FileSeq, qlog.DefaultConnectionTracer; connection start/close, recovery metrics and packet loss events | packet_sent/received with frames, path, key, MTU, ECN and other events |
 
 The reference interface comment says 512 KiB for the initial connection window,
 but its actual default is 1.5 × 512 KiB = 768 KiB; the table follows code.

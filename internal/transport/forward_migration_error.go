@@ -52,6 +52,7 @@ func (e *ServerEndpoint) rejectForeignMigration(out *Outbound, result foreignWri
 		if !probe.sent.RejectMigrationProbe(probe.number) {
 			return false
 		}
+		c.refreshMetrics()
 		c.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
 		c.armPathRecovery(probe.pathID, now)
 	}

@@ -166,6 +166,8 @@ func TestBaseMTUChallengeBypassesFullDataQueue(t *testing.T) {
 	if n, err := c.WriteStream(id, make([]byte, 1252), false); n != 1252 || err != nil {
 		t.Fatal(n, err)
 	}
+	log := &eventLog{}
+	c.qlog = log
 	now := time.Unix(101, 0)
 	out, err := e.NextDatagram(now)
 	if err != nil || out == nil {
@@ -173,6 +175,9 @@ func TestBaseMTUChallengeBypassesFullDataQueue(t *testing.T) {
 	}
 	c.queuedBytes = maxSendBytes
 	e.HandleWriteError(out, syscall.EMSGSIZE, now)
+	if got := lastMetrics(t, log); uint64(got.BytesInFlight) != c.recovery.BytesInFlight {
+		t.Fatalf("trace reports %d bytes in flight after the rejection, the ledger %d", got.BytesInFlight, c.recovery.BytesInFlight)
+	}
 	out, err = e.NextDatagram(now.Add(time.Millisecond))
 	if err != nil || out == nil || len(out.Data) != 1200 || c.queuedBytes != maxSendBytes || c.closed {
 		t.Fatal("full data queue blocked baseline probe", err)

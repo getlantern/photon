@@ -51,6 +51,10 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	if out == nil || err == nil {
 		return
 	}
+	if out.Conn != nil {
+		// A rejected write may take its packet back out of flight.
+		defer out.Conn.refreshMetrics()
+	}
 	if p := out.previous; p != nil && out.Conn != nil {
 		// The address the peer left may be gone: that ends the check, not
 		// the connection (migration_previous.go).

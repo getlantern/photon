@@ -19,6 +19,7 @@ import (
 	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
+	"github.com/getlantern/photon/qlog"
 	"github.com/getlantern/photon/qlogwriter"
 )
 
@@ -35,6 +36,9 @@ type Config struct {
 	// Trace, when set, is the connection's qlog trace: NewConn adds a producer
 	// to it, which the connection closes when it ends.
 	Trace qlogwriter.Trace
+	// qlogLocal, set by the endpoint on an admission template, is the local
+	// address the connection_started event names.
+	qlogLocal netip.AddrPort
 	// Tracer, on a listener's admission template, returns an incoming
 	// connection's trace (or nil) from its lifetime context and original
 	// destination CID, once ConnContext and config selection have run.
@@ -345,8 +349,11 @@ type Conn struct {
 	allowConnectionWindowIncrease   func(uint64) bool
 	onHandshakeConfirmed            func()
 	onHandshakeComplete             func()
-	qlogTrace                       qlogwriter.Trace     // immutable after NewConn
-	qlog                            qlogwriter.Recorder  // owner only; nil when not tracing or once closed
+	qlogTrace                       qlogwriter.Trace    // immutable after NewConn
+	qlog                            qlogwriter.Recorder // owner only; nil when not tracing or once closed
+	qlogMetrics                     qlog.MetricsUpdated // owner only: the last metrics recorded
+	qlogMetricsSet                  bool
+	qlogStarted                     bool                 // owner only: connection_started recorded
 	onPrimaryLocal                  func(netip.AddrPort) // owner callback: path 0's local address changed
 	earlyRejectedPackets            uint64
 	earlyReadExpiry                 time.Time
@@ -708,6 +715,7 @@ func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return 
 func (c *Conn) fail(err error) error {
 	if c.err == nil {
 		c.err = connectionFailure(err)
+		c.recordClosed(c.err)
 		// Published first, for the application's writes (Failure): a reader
 		// woken below that then writes finds sending ended.
 		c.failure.Store(&c.err)
@@ -780,6 +788,10 @@ func (c *Conn) Close() error {
 	}
 	c.publishStatistics()
 	c.saveCongestionState()
+	if c.err == nil {
+		// Closed without a failure, as when its endpoint shuts down.
+		c.recordClosed(ErrEndpointClosed)
+	}
 	c.closed = true
 	c.publishOpenable()
 	if c.pendingWrite != nil {
@@ -999,6 +1011,8 @@ func (c *Conn) discard(space int) {
 	}
 	s.discarded = true
 	c.recovery.Discard(recovery.Space(space))
+	// The space's packets leave flight with it.
+	c.refreshMetrics()
 	c.timer.DiscardKeys()
 	c.probeAllowance[space] = false
 	s.clearACK()
@@ -1428,6 +1442,8 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	if c.congestion.ForcesAppLimited() {
 		c.recovery.MarkAppLimited()
 	}
+	c.recordLost(space, events.Lost, false, noPath)
+	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	if len(events.Acked) > 0 {
 		c.probeAllowance[space] = false
 	}
@@ -1463,9 +1479,11 @@ func (c *Conn) DetectLoss(now time.Time) error {
 		if !c.spaces[space].discarded {
 			lost := c.recovery.DetectLoss(recovery.Space(space), now)
 			c.onCongestionLoss(lost, now)
+			c.recordLost(space, lost, true, noPath)
 			c.queueLost(space, lost)
 		}
 	}
+	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	c.armTimer(now)
 	return nil
 }
@@ -1751,11 +1769,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 		marking := c.recovery.ECNMarkingAt(recovery.Space(space), now)
 		sent := recovery.SentEvent{Bytes: len(out), Flight: c.recovery.BytesInFlight, AppLimited: c.recovery.AppLimited(), Now: now}
-		if err := c.recovery.OnSent(recovery.Space(space), recovery.Packet{ECN: marking, Number: s.nextPN, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight}); err != nil {
+		if err := c.recovery.OnSent(recovery.Space(space), recovery.Packet{ECN: marking, Number: s.nextPN, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight, EarlyData: early}); err != nil {
 			return nil, c.fail(err)
 		}
 		if inFlight {
 			c.congestion.OnPacketSent(sent)
+			c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 		}
 		c.lastBaseApplication = space == applicationSpace && !early
 		c.lastBaseBatchable = c.lastBaseApplication

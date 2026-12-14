@@ -218,8 +218,12 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				return c.fail(err)
 			}
 			c.noteKeyPhaseWriteACK(f, now)
+			c.recordLost(applicationSpace, events.Lost, false, acknowledgedPath)
 			if state != nil && state.application != nil {
 				app := state.application
+				if c.metricsPath(acknowledgedPath) {
+					c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+				}
 				c.notePathLoss(acknowledgedPath, app, events.Lost)
 				c.armPathRecovery(acknowledgedPath, now)
 			}

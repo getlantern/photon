@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
+	"github.com/getlantern/photon/qlog"
 )
 
 func TestMultipathPTOProbe(t *testing.T) {
@@ -95,6 +96,8 @@ func TestMultipathTimeThresholdLoss(t *testing.T) {
 	client, _ := sendingPathPair(t, wire.Version1)
 	now := time.Unix(101, 0)
 	app := client.multipath.paths[1].application
+	log := &eventLog{}
+	client.qlog = log
 	// NewReno cuts the window on loss; BBR, as draft-07, doesn't.
 	useNewReno(t, client)
 	app.budget.Validate()
@@ -125,6 +128,16 @@ func TestMultipathTimeThresholdLoss(t *testing.T) {
 	}
 	if app.space.queue[0] != app.space.sent.get(0) {
 		t.Fatal("lost retransmission lost logical identity")
+	}
+	// The timer's loss is traced with its path and the time threshold.
+	var lost []qlog.PacketLost
+	for _, e := range log.events {
+		if e, ok := e.(qlog.PacketLost); ok {
+			lost = append(lost, e)
+		}
+	}
+	if len(lost) != 1 || lost[0].Header != (qlog.PacketHeader{PacketType: qlog.PacketType1RTT, PacketNumber: 0}) || lost[0].PathID == nil || *lost[0].PathID != 1 || lost[0].Trigger != qlog.PacketLossTimeThreshold {
+		t.Fatalf("packet_lost %+v", lost)
 	}
 }
 

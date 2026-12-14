@@ -29,6 +29,11 @@ type Trace interface {
 // Recorder records events to a qlog trace. RecordEvent is safe for concurrent
 // use. Close signals that this producer is done; it must not be called
 // concurrently with RecordEvent, and RecordEvent must not be called after it.
+//
+// A connection calls RecordEvent on the goroutine that serves every
+// connection on its socket, so RecordEvent must not block, or wait for the
+// connection's context: hand events off, as FileSeq does, rather than write
+// them. Close is called on a goroutine of its own and may wait.
 type Recorder interface {
 	RecordEvent(Event)
 	io.Closer
@@ -50,16 +55,20 @@ type event struct {
 	event Event
 }
 
-// eventQueue is how many events can wait for Run before RecordEvent blocks.
-const eventQueue = 256
+// eventQueue is how many events can wait for Run before RecordEvent drops
+// them.
+const eventQueue = 1024
 
 // FileSeq is a qlog trace in the JSON-SEQ serialization
 // (draft-ietf-quic-qlog-main-schema section 5). Only Run writes to the
 // underlying io.WriteCloser, starting with the header, so a writer may defer
 // slow work such as creating its file to its first Write. Run must be running
-// for events to be written: RecordEvent blocks once eventQueue events are
-// waiting, and closing the last producer waits for Run to write what remains.
-// The underlying io.WriteCloser is closed when the last producer closes.
+// for events to be written. RecordEvent never blocks: a connection records
+// from the goroutine that serves every connection on its socket, so with
+// eventQueue events already waiting for a slow output it drops the event, and
+// Run logs how many it dropped. Closing the last producer waits for Run to
+// write what remains. The underlying io.WriteCloser is closed when the last
+// producer closes.
 type FileSeq struct {
 	w             io.WriteCloser
 	recordBuf     bytes.Buffer // Run only: the record being encoded
@@ -74,6 +83,7 @@ type FileSeq struct {
 	events     chan event
 	done       chan struct{} // closed when the last producer closes
 	running    atomic.Bool   // set by the Run call that runs
+	dropped    atomic.Int64  // events record found no room for
 	runStopped chan struct{}
 
 	mu        sync.Mutex
@@ -130,8 +140,8 @@ func (t *FileSeq) AddProducer() Recorder {
 	return &Writer{t: t}
 }
 
-// record queues e without holding the trace's lock, so a producer waiting on
-// a full queue holds up no other producer's AddProducer or Close.
+// record queues e without the trace's lock and without waiting: when the
+// queue is full, it counts e as dropped.
 func (t *FileSeq) record(e Event) {
 	if e == nil {
 		return
@@ -142,7 +152,8 @@ func (t *FileSeq) record(e Event) {
 	}
 	select {
 	case t.events <- event{time: now, event: e}:
-	case <-t.done:
+	default:
+		t.dropped.Add(1)
 	}
 }
 
@@ -173,6 +184,9 @@ func (t *FileSeq) run() {
 				default:
 					if t.writeErr != nil {
 						log.Printf("qlog: writing the trace failed: %v", t.writeErr)
+					}
+					if n := t.dropped.Load(); n > 0 {
+						log.Printf("qlog: dropped %d events the output couldn't keep up with", n)
 					}
 					return
 				}

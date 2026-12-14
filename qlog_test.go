@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -356,13 +357,32 @@ func TestDefaultConnectionTracerWritesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: trace file mode %v, want owner-only: it names peers", vantage, info.Mode().Perm())
+		}
 		if len(data) == 0 || data[0] != qlogwriter.RecordSeparator {
 			t.Fatalf("%s: no record separator: %q", vantage, data)
 		}
-		var header map[string]any
-		if err := json.Unmarshal(data[1:], &header); err != nil {
-			t.Fatalf("%s: header %q: %v", vantage, data, err)
+		var records []map[string]any
+		for _, raw := range bytes.Split(data[1:], []byte{qlogwriter.RecordSeparator}) {
+			var record map[string]any
+			if err := json.Unmarshal(raw, &record); err != nil {
+				t.Fatalf("%s: record %q: %v", vantage, raw, err)
+			}
+			records = append(records, record)
 		}
+		names := map[any]bool{}
+		for _, record := range records[1:] {
+			names[record["name"]] = true
+		}
+		if !names["quic:connection_started"] || !names["quic:connection_closed"] {
+			t.Fatalf("%s: events %v, want at least connection_started and connection_closed", vantage, names)
+		}
+		header := records[0]
 		tr := header["trace"].(map[string]any)
 		if tr["vantage_point"].(map[string]any)["type"] != vantage {
 			t.Fatalf("%s: vantage point %v", vantage, tr["vantage_point"])

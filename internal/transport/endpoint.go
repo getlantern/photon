@@ -41,6 +41,9 @@ type Outbound struct {
 // It owns admitted Conns but no socket or goroutine. Capacity is bounded; the
 // socket owner must additionally enforce its deployment's admission rate limit.
 type ServerEndpoint struct {
+	// socketAttached is set once a runtime has attached its socket
+	// (newUDPServerWithOwnership), for connection_started.
+	socketAttached bool
 	payloadScratch [defaultPathMTUCeiling]byte // lent to every connection (adopt)
 	// largeScratch and datagramScratch hold the write-rejection descriptors
 	// of a packet nextDatagramInto lends out, rather than one allocation a
@@ -234,6 +237,7 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 		config.VerifySourceAddress = e.VerifySourceAddress
 	}
 	config.admissionRouter = e.router
+	config.qlogLocal = local
 	c, response, err := AdmitInitialECN(ctx, config, e.tokens, data, peer, now, marking)
 	if c != nil {
 		if addErr := e.router.Add(c, peer); addErr != nil {
@@ -653,6 +657,12 @@ func (e *ServerEndpoint) AddClient(c *Conn, peer netip.AddrPort) error {
 	}
 	if err := e.router.Add(c, peer); err != nil {
 		return err
+	}
+	// Before a runtime attaches a socket, it records the start then
+	// (newUDPServerWithOwnership). After, a socket without a concrete
+	// address, such as a borrowed wildcard one, still gives the peer.
+	if e.socketAttached {
+		c.recordStarted(e.local, peer)
 	}
 	// On a wildcard socket the owner waits for the first reply, which names
 	// the local address (receiveRoutedDatagram).

@@ -35,6 +35,9 @@ type ConnectionID = connid.ConnectionID
 // overwriting another trace. It returns nil when QLOGDIR is unset. The trace's
 // own goroutine creates the directory and file, so the tracer doesn't block
 // the endpoint; if that fails, it logs the error and the trace is discarded.
+// On Unix the file is owner-only (0600): a trace names peers and close
+// reasons. On Windows, where mode bits don't restrict reading, the
+// directory's ACL decides who can read it.
 func DefaultConnectionTracer(_ context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace {
 	dir := os.Getenv("QLOGDIR")
 	if dir == "" {
@@ -98,7 +101,8 @@ func createUnique(dir, base string) (*os.File, error) {
 			name = fmt.Sprintf("%s.%d.sqlog", base, n)
 		}
 		path := filepath.Join(dir, name)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		// Owner-only: a trace names peers and their close reasons.
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			return f, nil
 		}
