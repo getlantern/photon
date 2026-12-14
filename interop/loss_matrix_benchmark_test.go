@@ -124,8 +124,7 @@ func runComparisonDownload(b *testing.B, sender string, link wanLink, seed uint6
 	}
 	defer closeServer()
 	// A step lands a fixed time into the download, not the handshake,
-	// which a server sending Retry, as photon's does, makes a round trip
-	// longer.
+	// which a server sending Retry makes a round trip longer.
 	up.startClock()
 	down.startClock()
 	runDownload(b, ctx, peer, accept, payload, 5*time.Minute)

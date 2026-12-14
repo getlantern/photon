@@ -651,7 +651,9 @@ bounded deterministic refusal packets and client-observed transport error code.
 This groundwork has since been wired to the public callback as described below.
 Transport.VerifySourceAddress now controls Retry for unvalidated sources, and
 ClientInfo.AddrVerified reflects actual token evidence. Nil skips Retry on shared
-Transport listeners. ListenAddr retains its legacy mandatory-Retry policy.
+Transport listeners. ListenAddr, like quic-go's, sends no Retry either, until
+half its MaxConnections are in use (RetryWhenBusy, a departure: quic-go has no
+connection limit for spoofed Initials to fill).
 
 
 Public GetConfigForClient wiring (2026-09-28): ClientInfo exposes RemoteAddr and

@@ -249,8 +249,8 @@ need implementation and independent validation. Internal admission now supports
 a policy-controlled no-Retry path with bounded amplification and accurate
 configuration-selection validation metadata. Transport.VerifySourceAddress now exposes this policy, defaults to skipping Retry
 and retains the configured callback across listener restarts. Own-peer and
-independent v1/v2 tests verify nil/false/true and validation metadata. Legacy
-ListenAddr still requires Retry; convenience-listener default alignment remains.
+independent v1/v2 tests verify nil/false/true and validation metadata. ListenAddr
+now matches quic-go and sends no Retry until half its connections are in use.
 Transport token keys now persist across listener restart, with configurable
 TokenGeneratorKey supporting transport replacement and shared server keys.
 MaxTokenAge now supports positive Go durations, with nanosecond expiry and

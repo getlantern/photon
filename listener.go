@@ -152,15 +152,15 @@ type Config struct {
 	// if the jump meets congestion. A state is keyed by a random resume ID
 	// the server seals into the client's NEW_TOKEN address tokens, so a
 	// client that keeps them, with a TokenStore, has its own even behind an
-	// address other clients share; a client that doesn't shares one with
-	// the others behind its IP address. A client's first connection saves
-	// under its address, and a client presenting an ID with nothing saved
-	// under it, as on its next connection, resumes from its address's state,
+	// address other clients share. A client's first connection saves under
+	// its address, and a client presenting an ID with nothing saved under
+	// it, as on its next connection, resumes from its address's state,
 	// perhaps another client's, then saves under the ID. Only a connection
-	// admitted from a verified address resumes: ListenAddr and Listen send a
-	// Retry to verify each, but a Transport listener without
-	// VerifySourceAddress sends none, so there only clients presenting a
-	// NEW_TOKEN token resume. Multipath connections may resume, on their
+	// admitted from a verified address resumes, and without a token only a
+	// Retry verifies one: a Transport's listener sends Retry when its
+	// VerifySourceAddress asks, and ListenAddr's only once half its
+	// connections are in use. So a client without a TokenStore resumes, from
+	// its address's state, only after such a Retry. Multipath connections may resume, on their
 	// first path, but save nothing; clients don't take part. Nil disables
 	// Careful Resume.
 	CongestionStateCache CongestionStateCache
@@ -283,6 +283,13 @@ func listenAddr(addr string, tlsConfig *tls.Config, config *Config, early bool) 
 		}
 	}()
 	engineConfig.PreferredAddresses = preferred
+	// Like quic-go's, these listeners send no Retry, saving new clients a
+	// round trip; amplification limits protect unvalidated addresses. Unlike
+	// quic-go's, they send one to unvalidated addresses once half their
+	// connection capacity is in use, so spoofed Initials can't take every
+	// slot (RetryWhenBusy).
+	engineConfig.VerifySourceAddress = func(netip.AddrPort) bool { return false }
+	engineConfig.RetryWhenBusy = true
 
 	shards := 1
 	if len(sockets) == 1 && len(preferred) == 0 && !cfg.EnableMultipath {

@@ -66,6 +66,13 @@ type Config struct {
 	// VerifySourceAddress requests Retry for an unvalidated source. Nil requires
 	// Retry. Admission invokes this only after Initial integrity verification.
 	VerifySourceAddress func(netip.AddrPort) bool
+	// RetryWhenBusy requests Retry for every unvalidated source while at least
+	// half the listener's connection capacity is in use, whatever
+	// VerifySourceAddress says. Without it, Initials from spoofed addresses,
+	// each held until its handshake times out, could take every connection
+	// slot; with it they can take at most half, and only validated clients
+	// are admitted beyond that.
+	RetryWhenBusy bool
 	// AddressVerified is token evidence supplied to ConfigureClient by admission.
 	// Setting it does not grant amplification credit.
 	AddressVerified bool

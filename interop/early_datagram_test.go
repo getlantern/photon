@@ -259,7 +259,7 @@ func testEarlyServerDatagramsUpstream(t *testing.T, selection string) {
 						return selected, nil
 					}
 				}
-				seedListener, err := quic.ListenAddrEarly("127.0.0.1:0", st, serverConfig)
+				seedListener, _, err := listenEarlyRetry(t, "127.0.0.1:0", st, serverConfig)
 				if err != nil {
 					t.Fatal(err)
 				}

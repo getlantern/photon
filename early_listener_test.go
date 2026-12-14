@@ -11,7 +11,7 @@ import (
 	"github.com/getlantern/photon/internal/wire"
 )
 
-// The client deliberately stops reading after Retry, so the server cannot have
+// The client never reads the server's Initial, so the server cannot have
 // received a client Finished when Accept returns. No timing-dependent TLS gate.
 func TestPublicEarlyListener(t *testing.T) {
 	for _, version := range []Version{Version1, Version2} {
@@ -69,14 +69,12 @@ func TestPublicEarlyListener(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Like quic-go's, ListenAddr sends no Retry: the server answers the
+		// ClientHello with its own Initial.
 		h, err := wire.ParseHeader(data[:n], 8)
-		if err != nil || h.Type != wire.Retry {
-			t.Fatal("expected Retry", err)
+		if err != nil || h.Type != wire.Initial {
+			t.Fatal("expected the server's Initial, not a Retry", h.Type, err)
 		}
-		if err := client.HandleDatagram(data[:n], time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		send()
 		accepted, err := l.Accept(ctx)
 		if err != nil {
 			t.Fatal(err)

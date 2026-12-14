@@ -58,7 +58,7 @@ func TestForeignNewTokenUpstream(t *testing.T) {
 			if err := seedSocket.Close(); err != nil {
 				t.Fatal(err)
 			}
-			replacement, err := quic.ListenAddr(address, st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
+			replacement, _, err := listenRetry(t, address, st, &quic.Config{Versions: []quic.Version{v}, EnableDatagrams: true})
 			if err != nil {
 				t.Fatal(err)
 			}

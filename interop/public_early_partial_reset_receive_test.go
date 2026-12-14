@@ -28,7 +28,7 @@ func TestPublicEarlyPartialResetReceiverUpstream(t *testing.T) {
 					cache := &observedSessionCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), stored: make(chan bool, 8)}
 					ct.ClientSessionCache = cache
 					var resumed atomic.Bool
-					l, err := quic.ListenAddrEarly("127.0.0.1:0", st, &quic.Config{Versions: []quic.Version{v}, Allow0RTT: true, GetConfigForClient: func(*quic.ClientInfo) (*quic.Config, error) {
+					l, _, err := listenEarlyRetry(t, "127.0.0.1:0", st, &quic.Config{Versions: []quic.Version{v}, Allow0RTT: true, GetConfigForClient: func(*quic.ClientInfo) (*quic.Config, error) {
 						return &quic.Config{Allow0RTT: !resumed.Load() || mode != "reject", EnableStreamResetPartialDelivery: !resumed.Load() || mode != "withdrawn"}, nil
 					}})
 					if err != nil {

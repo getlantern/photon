@@ -48,6 +48,12 @@ func (l *listenerLimits) releaseRoute() { l.routes.Add(-1) }
 // full reports whether no route is left, for admission's early check.
 func (l *listenerLimits) full() bool { return l.routes.Load() >= l.capacity.Load() }
 
+// busy reports whether admitting another unvalidated connection would put
+// more than half the routes in use (RetryWhenBusy): at most floor(capacity/2)
+// connections are admitted without Retry, and a capacity of one always
+// retries.
+func (l *listenerLimits) busy() bool { return 2*l.routes.Load()+1 >= l.capacity.Load() }
+
 // allowReset reports whether a stateless reset may be sent at now, counting it
 // if so: at most resetRateLimit in any window of a second from the first.
 func (l *listenerLimits) allowReset(now time.Time) bool {
