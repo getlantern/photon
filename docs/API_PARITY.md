@@ -131,7 +131,8 @@ Run logs how many it dropped, since a connection records from the goroutine
 that serves every connection on its socket.
 
 Connections record quic:connection_started (always a trace's first event,
-naming its addresses), quic:connection_closed, quic:recovery_metrics_updated
+naming the addresses known then: both endpoints are empty for a connection
+driven without a socket, or an attempt that closes before reaching one), quic:connection_closed, quic:recovery_metrics_updated
 and quic:packet_lost. The names follow draft-ietf-quic-qlog-quic-events-14,
 the schema traces declare; the reference declares the same schema but uses
 the older transport: and recovery: names. Their fields and encodings are the

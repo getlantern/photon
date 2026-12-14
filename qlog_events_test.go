@@ -249,6 +249,7 @@ func TestQlogStartedFirstOnSharedTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer socket.Close() // borrowed: Transport.Close leaves it open
 	tr := &Transport{Conn: socket}
 	defer tr.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -327,6 +328,7 @@ func TestQlogWildcardLocalIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer socket.Close() // borrowed: Transport.Close leaves it open
 	tr := &Transport{Conn: socket}
 	defer tr.Close()
 	shared := &recordingTrace{}
@@ -354,6 +356,7 @@ func TestQlogStartedOnPlainPacketConn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer socket.Close() // borrowed: Transport.Close leaves it open
 	tr := &Transport{Conn: plainPacketConn{socket}}
 	defer tr.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

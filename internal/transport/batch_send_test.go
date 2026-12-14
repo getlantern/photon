@@ -240,6 +240,8 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 					congestion = app.congestion
 				}
 				idle, window := c.idle, congestion.Window()
+				log := &eventLog{}
+				c.qlog = log
 				first, _, packets := openBatch(t, e, 64, now)
 				if len(packets) < 3 {
 					t.Fatal("batch of", len(packets))
@@ -254,6 +256,9 @@ func TestBatchRollbackOnEMSGSIZE(t *testing.T) {
 				}
 				if !e.rejectBatch(c, packets, len(first.Data), first.idleBefore, c.idleRevision, now) {
 					t.Fatal("batch rollback refused")
+				}
+				if got := lastMetrics(t, log); uint64(got.BytesInFlight) != sent.BytesInFlight {
+					t.Fatalf("trace reports %d bytes in flight after the rollback, the ledger %d", got.BytesInFlight, sent.BytesInFlight)
 				}
 				if c.closed || !mtuFellBack(c) || sent.BytesInFlight != 0 || congestion.Window() != window || c.idle != idle {
 					t.Fatal("fallback accounting")
