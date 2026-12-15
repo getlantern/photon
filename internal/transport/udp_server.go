@@ -746,6 +746,8 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	var packetStorage [2048]byte
 	defer clear(packetStorage[:])
 	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	var armed time.Time // the deadline timer is set for; zero when stopped or fired
 	// An enlarged receive queue shrinks once traffic falls away. While
 	// datagrams flow, each burst checks it; when the owner would otherwise
 	// wait, a timer here does, since no connection's timer may come back.
@@ -823,14 +825,23 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if more {
 			deadline = time.Now()
 		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
+		// Re-arm only when the deadline moved: most turns leave it where it
+		// was. The drain matters only for a buffered timer channel (the
+		// asynchronous GODEBUG asynctimerchan modes), which can hold a stale
+		// tick past Stop.
+		if !deadline.Equal(armed) {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			armed = deadline
+			if !deadline.IsZero() {
+				timer.Reset(max(time.Until(deadline), 0))
 			}
 		}
-		if !deadline.IsZero() {
-			timer.Reset(max(time.Until(deadline), 0))
+		if !armed.IsZero() {
 			wake = timer.C
 		}
 		select {
@@ -933,7 +944,13 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		case now := <-shrink:
 			shrinkArmed = false
 			enlarged = packets.maybeShrink(now)
-		case now := <-wake:
+		case <-wake:
+			// A tick can wait unconsumed while the owner handles other events,
+			// and its deadline can still be the earliest: act on the time now,
+			// not the tick's, or a deadline that passed meanwhile (idle expiry
+			// behind a keepalive) would be judged early.
+			now := time.Now()
+			armed = time.Time{}
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
