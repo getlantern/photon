@@ -4,7 +4,7 @@ Status: proposal, for review before code. Written 2026-12-15. Follows docs/ASYNC
 
 ## Problem
 
-On a DigitalOcean c-4 droplet (Linux 6.8, main 57a0205), the scoreboard's RPC row uses 1.33× quic-go v0.65's CPU per call. photon executes **188 k user-space instructions per call against quic-go's 107 k**. Instruction counts were taken with `perf stat -e instructions:u` and attributed with `perf record -e instructions:u -g`, over 20,000 calls.
+On a DigitalOcean c-4 droplet (Linux 6.8, main 57a0205, before #177), the scoreboard's RPC row uses 1.33× quic-go v0.65's CPU per call. photon executes **188 k user-space instructions per call against quic-go's 107 k**. Instruction counts were taken with `perf stat -e instructions:u` and attributed with `perf record -e instructions:u -g`, over 20,000 calls. #177 has since cut about 3% of photon's RPC instructions, mostly in the owner's send path, so each phase below is measured against a fresh baseline, not these figures.
 
 Two things are no longer the cause:
 - **Goroutine handoffs** are at parity since WAKEUPS phases A and B.
@@ -16,7 +16,7 @@ The gap is instructions: work photon's code does that quic-go's doesn't.
 
 | Operation | photon | quic-go | Gap |
 |---|---|---|---|
-| `Read` (the server reads a header and then to EOF, the client to EOF) | 11.1 k | 2.2 k | **+9.0 k** |
+| `Read` (the server reads a header and then to EOF, the client to EOF) | 11.1 k | 2.2 k | **+8.9 k** |
 | Write path: `Write`, `Close`, and the owner's commit of staged bytes (`drainStream`, `writeStream`). For quic-go: `Write`, `Close`, and building STREAM frames at packet time (`AppendStreamFrames`) | 11.2 k | 6.3 k | +4.9 k |
 | Accept: `AcceptStream` and the owner command that answers it. For quic-go: `AcceptStream` and creating the incoming stream (`GetOrOpenStream`) | 8.2 k | 4.7 k | +3.5 k |
 | Release after both directions end (`autoReleaseStream`). For quic-go: `DeleteStream` and `onStreamCompleted` | 4.3 k | 2.0 k | +2.3 k |
@@ -24,16 +24,16 @@ The gap is instructions: work photon's code does that quic-go's doesn't.
 | Incoming STREAM frames (`handleStreamFrame`) | 4.6 k | 5.9 k | −1.3 k |
 | **Total** | | | **about +19 k** |
 
-So the stream API accounts for about a quarter of the 81 k gap. The rest is per-packet engine work on the owner (receive +19 k, send +14 k, loop +11 k) and the scheduler (+9 k), which other work addresses (#177 and its successors). A first estimate of 40% compared application goroutines with application goroutines. That overstated it, because quic-go does stream creation and frame building in its connection loop.
+So the stream API accounts for about a quarter of the 81 k gap. The rest is per-packet engine work on the owner (receive +19 k, send +14 k, loop +11 k), the scheduler (+9 k), and about 9 k elsewhere: the socket reader, the benchmark's own goroutines and the runtime outside the scheduler. Other work addresses those (#177 and its successors). A first estimate of 40% compared application goroutines with application goroutines. That overstated it, because quic-go does stream creation and frame building in its connection loop.
 
-**Where `Read`'s 11.1 k goes:**
+**Where `Read`'s 11.1 k goes.** The parts are inclusive estimates from different stack frames, scaled to the measured total:
 
 | Part | Instructions per call |
 |---|---|
-| The copy and credit check under the receive mutex (`Receive.ReadWait`) | 2.5 k |
-| The deadline wrapper (`streamDeadline.run`): two mutex rounds, `opContext` enter and leave, an `opContext` allocated per stream, the read gate | ~3.5 k |
-| The wait when nothing is buffered: a four-way `select` on the stream's `ready` channel, the operation's context, the stream's receive context and the connection's context, plus lazily made `Done` channels | ~2.9 k |
-| Telling the owner about consumption (`Conn.NoteRead` and `UDPServer.Nudge`, whose dedup set is a map) | ~2.0 k |
+| The copy and credit check under the receive mutex (`Receive.ReadWait`) | ~2.4 k |
+| The deadline wrapper (`streamDeadline.run`): two mutex rounds, `opContext` enter and leave, an `opContext` allocated per stream, the read gate | ~3.3 k |
+| The wait when nothing is buffered: a four-way `select` on the stream's `ready` channel, the operation's context, the stream's receive context and the connection's context, plus lazily made `Done` channels | ~2.8 k |
+| Telling the owner about consumption: `Conn.NoteRead` and `UDPServer.Nudge`, each deduplicating through a map under a mutex | ~1.9 k |
 | `errors.Is` and `opContext.Err` | ~0.7 k |
 
 quic-go's `Read` takes the stream's mutex, copies, and waits on one channel, `readChan`, plus a deadline timer only when a deadline is set.
@@ -60,16 +60,26 @@ The principle is quic-go's: a stream call pays for the work it asks for, with no
 
 **The deadline wrapper becomes conditional.** `streamDeadline` keeps today's semantics: a deadline set while an operation waits applies to that operation, and an expired deadline fails the call before it reads.
 - **The common case:** a stream with no deadline ever set skips `run`'s generation bookkeeping, `opContext` enter and leave, and the `opContext` allocation. An atomic "deadline ever set" flag on the direction decides.
-- **A deadline set while a read waits:** the read is woken. That already happens today, through `set`, which cancels the waiting operation's context. In the new form, `set` closes a per-direction "deadline changed" channel, made lazily, only when a reader is waiting.
+- **A deadline set while a read waits:** the read must wake. Today `set` cancels the waiting operation's context. In the new form, `set` publishes the deadline, sets the flag, and then wakes the stream's receive state (a `Receive.Wake` that closes `ready` without changing anything else). The woken reader loops, finds the flag set, and takes the deadline path, which re-checks the deadline before reading and waits on `ready` and a deadline timer from then on. `set` needs no record of which readers wait, because waking `ready` reaches all of them.
+- **Writers:** a `Write` or `Close` blocked on the stream's write gate or on staging room keeps today's path. Those waits are rare and off the RPC path, and the wrapper's cost there doesn't matter.
 
-**One channel to wait on.** Today `ready` closes on data, FIN, reset and `CancelRead` (`Receive.wakeLocked`), but not when the connection ends or early data is rejected. Those arrive through the receive context, which is why `Read` selects on four channels.
-- **The change:** every terminal event reaches `Receive.Cancel`. The connection's end (`releaseTransportBuffers`, `stopReads`), rejection and attach failure (`stream.go`, `local_open.go`) cancel each open stream's receive state, which closes `ready`.
-- **The wait:** `Read` then waits on `ready` alone, or on `ready` and the deadline channel when a deadline is set.
-- **The rule this needs, which phase 1's tests pin down:** after any terminal event, a waiting reader wakes and finds a terminal error.
+**One channel to wait on.** Today `ready` closes on data, FIN, reset and `CancelRead` (`Receive.wakeLocked`), and almost every terminal event already reaches it:
+- **A failing connection:** `Conn.fail` ends every stream's receive state (`Receive.End`, connection.go).
+- **Rejected early data:** cancels it (`early.go`).
+- **Attach failure:** cancels it (`local_open.go`).
 
-**A cheaper nudge.** `UDPServer.Nudge` deduplicates through a map under a mutex. A per-connection atomic "nudged" flag replaces the map lookup: set by compare-and-swap before listing the connection, cleared by the owner when it takes the list. Writes, closes and reads all nudge, so this cut applies to each of them.
+The one exception is `Conn.Close` without a failure, the endpoint shutting down. It ends the connection's lifetime context but leaves receive state alone, and that's why `Read` also selects on the receive context and the connection's context.
+- **The change:** `Conn.Close` ends every open stream's receive state with `Receive.End(ErrEndpointClosed)` before it cancels the lifetime context, as `fail` does. It must be `End`, not `Cancel`. `End` keeps a complete stream readable to its end, so a response that arrived in full just before shutdown is still read to EOF, as today. `Cancel` would fail it.
+- **The wait:** `Read` then waits on `ready` alone, or on `ready` and a deadline timer when a deadline is set.
+- **The rule this needs, which phase 1's tests pin down:** after any terminal event, a waiting reader wakes. An incomplete stream returns the terminal error; a complete one stays readable to EOF.
 
-**Predicted effect:** `Read` from 11.1 k to about 5 k per call. The copy and credit stay; the wrapper and most of the wait go. That's about −6 k instructions, **−3% per call**. Writes share the wrapper and nudge cuts, for about −1.5 k more.
+**Cheaper notes and nudges.** Both steps deduplicate through a map under a mutex:
+- **`UDPServer.Nudge`**, per connection: a per-connection atomic "nudged" flag replaces the map, set by compare-and-swap before listing the connection and cleared by the owner when it takes the list.
+- **`Conn.NoteRead`**, per stream (`readsSet`): a per-stream atomic "listed" flag replaces it in the same way.
+
+Writes, closes and reads all nudge, so the first cut applies to each of them. The draining read in every call pays for the second.
+
+**Predicted effect:** `Read` from 11.1 k to about 5 k per call. The copy and credit stay; the wrapper, most of the wait, and the map work in notes and nudges go. That's about −6 k instructions, **−3% per call**. Writes share the wrapper and nudge cuts, for about −1.5 k more.
 
 ### Phase 2: accept without a round trip
 
@@ -78,7 +88,12 @@ This is the queue WAKEUPS listed under "Later", with its constraints unchanged:
 - **Lazy IDs:** a high stream ID mustn't allocate the IDs below it (`TestMaxStreamIDDoesNotAllocatePrecedingStreams`).
 - **Not accepted until dequeued:** a prepared stream holds its stream-count credit until the application takes it.
 
-`AcceptStream` takes the first prepared stream under the queue's mutex and nudges the owner, which completes acceptance on its next turn. That replaces the parked command, its reply and the owner's map work.
+- **Dequeue:** `AcceptStream` takes the first prepared stream under the queue's mutex, lists it as dequeued and nudges the owner.
+- **Completing acceptance:** on the owner, the connection's prepare hook does it, the hook that already creates claimed streams (WAKEUPS phase C, `Conn.createClaimed`, registered with `SetPrepare`). It runs before any keyed command and in every drain, so the nudge reaches it. It registers the dequeued streams' watchers, enables their auto-release as today's accept does, and refills the queue.
+- **Before acceptance completes:** a stream dequeued but not yet completed is ready to the application. Its first `Read` or `Write` waits for the owner's turn, which it would need anyway.
+- **An empty queue:** `AcceptStream` waits on the queue's channel, which the owner closes and replaces whenever it adds a prepared stream, and on the connection's context.
+
+That replaces the parked command, its reply and the owner's map work.
 
 **Predicted effect:** accept from 8.2 k to about 5 k, **−1.7%**. WAKEUPS deferred this because accept's handoff isn't on the critical path. The case for it now is instructions, not latency.
 
@@ -86,13 +101,20 @@ This is the queue WAKEUPS listed under "Later", with its constraints unchanged:
 
 Writes copy twice today:
 1. `Write` copies into the stream's staging buffer, on the application's goroutine.
-2. The owner copies staged bytes into the engine's send buffer (`stream.Send`) and queues a `sendItem`, a heap object holding a boxed `wire.Frame`, per commit. Each packet then carries one such item, or a split of one.
+2. The owner copies staged bytes into the frame's storage (`stream.Send.WriteBuffer`, which takes ownership of it) and queues a `sendItem`, a heap object holding a boxed `wire.Frame`, per commit. Each packet then carries one such item, or a split of one.
 
 quic-go copies once, into the stream, and its packer pulls STREAM frames from the streams with data when it builds a packet.
 
+**What doesn't exist yet: a per-stream send buffer.** `stream.Send` holds offsets, limits and state, not bytes. Today the bytes live in each queued frame's storage (`WriteBuffer` takes ownership of it), and a retransmission resends that frame. Recording ranges instead means the bytes must live in the stream until the peer acknowledges them. So phase 3 adds that buffer:
+- **Ownership:** an ordered list of pooled chunks, owned by the stream. `Write` appends to it under the stream's mutex.
+- **Trimming:** ACKs trim it. Acknowledged ranges are tracked per stream, and a chunk returns to the pool once every byte in it is acknowledged.
+- **Retransmission:** loss marks the range for retransmission, and the packer reads it back from the buffer.
+- **Bound:** unsent bytes are bounded as staging is today, 64 KiB per stream (ASYNC_WRITES). Sent but unacknowledged bytes are bounded by the congestion window and flow control.
+- **Reset:** a reset drops everything past the reliable size.
+
 **The change:**
-- **`stream.Send` gets a mutex,** as `stream.Receive` did in WAKEUPS phase B.
-- **One copy:** `Write` appends directly to the engine's send buffer, the single copy. That removes staging, so `drainStream` and the per-commit item go too.
+- **`stream.Send` gets a mutex and the buffer,** as `stream.Receive` got a mutex in WAKEUPS phase B.
+- **One copy:** `Write` appends directly to that buffer, the single copy. That removes staging, so `drainStream` and the per-commit item go too.
 - **Built at packet time:** the packer takes frames from the streams with sendable data when it builds a packet, as `nextPacketOnPathSelection` takes queued items today.
 - **The sent record:** each in-flight STREAM range is recorded against its packet as `(stream, offset, length, fin)`. ACK and loss then act on the stream's ranges rather than on items.
 
@@ -112,12 +134,12 @@ Releasing a stream once both directions end costs 4.3 k per call, against quic-g
 
 | Phase | Delivers | Verified by |
 |---|---|---|
-| 1 | Conditional deadline wrapper; one wait channel, with every terminal event reaching `Receive.Cancel`; an atomic nudge flag | **Existing suites** under `-race`, unsharded and sharded: receive, deadlines, partial reset delivery, 0-RTT rejection, connection close during a blocked `Read`, interop. **New tests:** a deadline set while a `Read` waits wakes it; a `Read` blocked when the connection ends, early data is rejected or attach fails returns the terminal error; repeated nudges from many goroutines list the connection once and lose no drain. **Measures:** instructions per call, then the scoreboard. |
-| 2 | Bounded accept queue of prepared streams, accepted on dequeue | **Accept suites**, stream-credit release, 0-RTT rejection, `TestMaxStreamIDDoesNotAllocatePrecedingStreams`. **New tests:** a high stream ID prepares at most the bound; a queued stream reset before dequeue isn't released and returns no credit. **Measures:** instructions and the scoreboard. |
-| 3 | `stream.Send` with a mutex; one copy on `Write`; STREAM frames built at packet time; per-range sent records | **The full suites,** especially loss, retransmission, priorities, multipath sharing and reinjection, partial reset, reliable boundary, `WriteWithLimit`, `TryWriteAll`, `WaitAcknowledged`. **Measures:** allocations and instructions per call and per byte, every scoreboard row. |
+| 1 | Conditional deadline wrapper, with `set` waking `ready`; one wait channel, with `Conn.Close` ending receive state through `Receive.End`; atomic flags for nudges and read notes | **Existing suites** under `-race`, unsharded and sharded: receive, deadlines, partial reset delivery, 0-RTT rejection, connection close during a blocked `Read`, interop. **New tests:** a deadline set on a stream that never had one wakes a waiting `Read`, which returns `os.ErrDeadlineExceeded`; a `Read` blocked when the endpoint shuts down returns the terminal error on an incomplete stream and reads a complete one to EOF; the same for failure, rejection and attach failure; repeated nudges and notes from many goroutines list the connection and stream once and lose no drain. **Measures:** instructions per call, then the scoreboard. |
+| 2 | Bounded accept queue of prepared streams, accepted on dequeue | **Accept suites**, stream-credit release, 0-RTT rejection, `TestMaxStreamIDDoesNotAllocatePrecedingStreams`. **New tests:** a high stream ID prepares at most the bound; a queued stream reset before dequeue isn't released and returns no credit until dequeued, and returns it once dequeued and released; a dequeued stream's first `Read` completes once the owner finishes acceptance; an empty queue wakes its acceptor when a stream arrives. **Measures:** instructions and the scoreboard. |
+| 3 | `stream.Send` with a mutex and a per-stream send buffer kept until acknowledged; one copy on `Write`; STREAM frames built at packet time; per-range sent records | **The full suites,** especially loss, retransmission, priorities, multipath sharing and reinjection, partial reset, reliable boundary, `WriteWithLimit`, `TryWriteAll`, `WaitAcknowledged`. **Measures:** allocations and instructions per call and per byte, every scoreboard row. |
 | 4 | Release, from its own profile | **Release and credit suites.** **Measures:** instructions. |
 
-**Success:** the stream API's share of the RPC gap, about 19 k instructions per call, falls to about 5 k. That would make photon's RPC instructions per call about 1.6× quic-go's, from 1.75×. On its own this doesn't reach parity. It's one of three fronts, with the owner's per-packet send and receive costs (+33 k) and the loop (+11 k).
+**Success:** the stream API's share of the RPC gap, about 19 k instructions per call, falls to about 5 k. That would make photon's RPC instructions per call about 1.6× quic-go's, from 1.75×. On its own this doesn't reach parity. The other fronts are the owner's per-packet send and receive costs (+33 k), its loop (+11 k), the scheduler (+9 k), and about 9 k elsewhere.
 
 ## Open questions
 
