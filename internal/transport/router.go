@@ -116,9 +116,14 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 // remain registered until the connection becomes closed. The original Initial
 // routing alias remains for the connection's lifetime to prevent readmission.
 func (r *Router) Sync(c *Conn) (result error) {
+	// unchangedRoute marks a return with the route still registered, which needs
+	// no second lookup: the common case, every packet sent.
+	unchangedRoute := false
 	defer func() {
 		if result == nil && r.resetIndex != nil {
-			if _, registered := r.entries[c]; registered {
+			if unchangedRoute {
+				r.resetIndex.sync(c)
+			} else if _, registered := r.entries[c]; registered {
 				r.resetIndex.sync(c)
 			}
 		}
@@ -143,6 +148,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 	// issued CID sent does not change its routing reservation. Config's Initial
 	// alias and the registered peer address are immutable after registration.
 	if c.multipath == nil && route.multipath == nil && route.synced && route.local == c.localIDs && route.highest == highest && route.activeCount == count {
+		unchangedRoute = true
 		return nil
 	}
 	// A multipath route has the same immutable CID invariant, independently
@@ -152,6 +158,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 		if state, ok := c.multipath.only(); ok {
 			saved := route.zeroPath
 			if route.hasZeroPath && saved.local == state.local && saved.highest == state.local.highest && saved.activeCount == len(state.local.active) {
+				unchangedRoute = true
 				return nil
 			}
 		}
@@ -164,6 +171,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 			}
 		}
 		if unchanged {
+			unchangedRoute = true
 			return nil
 		}
 	}
