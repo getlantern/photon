@@ -28,12 +28,6 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 	if err := c.updateKeysBeforeLimit(now); err != nil {
 		return 0, nil, c.fail(err)
 	}
-	return c.nextCheckedMultipathPacket(now)
-}
-
-// nextCheckedMultipathPacket is nextMultipathPacket after its checks, for a
-// caller that made them in the same pass (nextBoundMultipathPacket).
-func (c *Conn) nextCheckedMultipathPacket(now time.Time) (uint64, []byte, error) {
 	p := c.multipath
 	if p.baseOnly {
 		// Base mode owns exactly path zero: no path sorting, backup selection or

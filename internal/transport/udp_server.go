@@ -826,9 +826,15 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			deadline = time.Now()
 		}
 		// Re-arm only when the deadline moved: most turns leave it where it
-		// was. Since Go 1.23 a stopped timer delivers no stale tick.
+		// was. The drain matters only with GODEBUG=asynctimerchan=1, whose
+		// buffered channel can hold a stale tick past Stop.
 		if !deadline.Equal(armed) {
-			timer.Stop()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			armed = deadline
 			if !deadline.IsZero() {
 				timer.Reset(max(time.Until(deadline), 0))
@@ -937,7 +943,12 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		case now := <-shrink:
 			shrinkArmed = false
 			enlarged = packets.maybeShrink(now)
-		case now := <-wake:
+		case <-wake:
+			// A tick can wait unconsumed while the owner handles other events,
+			// and its deadline can still be the earliest: act on the time now,
+			// not the tick's, or a deadline that passed meanwhile (idle expiry
+			// behind a keepalive) would be judged early.
+			now := time.Now()
 			armed = time.Time{}
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
