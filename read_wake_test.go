@@ -1,0 +1,93 @@
+package quic
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/transport"
+)
+
+// blockedRead returns a server stream with its one byte read, and a Read on
+// it that waits, with no deadline ever set, for data that never comes.
+func blockedRead(t *testing.T, ctx context.Context, c, s *Conn) (*ReceiveStream, chan error) {
+	t.Helper()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := rx.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := rx.Read(make([]byte, 1))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("read didn't wait", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	return rx, done
+}
+
+// A read waiting on a stream that never had a deadline waits on the stream
+// alone; a deadline set meanwhile still reaches it.
+func TestReadWokenByLaterDeadline(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rx, done := blockedRead(t, ctx, c, s)
+	rx.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("read ended with", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a deadline set while the read waited didn't end it")
+	}
+}
+
+// An endpoint shutting down, which ends its connections without failing
+// them, ends a waiting read with the connection's cause, as it did when
+// reads also waited on the connection's context.
+func TestReadEndsOnEndpointShutdown(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, done := blockedRead(t, ctx, c, s)
+	l.Close()
+	select {
+	case err := <-done:
+		if want := s.connectionError(transport.ErrEndpointClosed); err == nil || err.Error() != want.Error() {
+			t.Fatalf("read ended with %v, want %v", err, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the endpoint's shutdown didn't end a waiting read")
+	}
+}

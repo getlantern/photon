@@ -812,6 +812,14 @@ func (c *Conn) Close() error {
 	if c.cancelLifetimeContext != nil {
 		c.cancelLifetimeContext(ErrEndpointClosed)
 	}
+	// Readers wait on their streams alone, so stopping must reach each
+	// stream; after the context ends, so a reader it wakes finds the cause.
+	// A failure ended them already (fail), and Stop leaves that error.
+	for _, s := range c.streams.objects {
+		if s.receive != nil {
+			s.receive.Stop(ErrEndpointClosed)
+		}
+	}
 	// After the context ends: a recorder's Close may wait for it.
 	c.closeQlog()
 	c.onHandshakeComplete = nil

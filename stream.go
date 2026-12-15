@@ -30,6 +30,9 @@ var Err0RTTRejected = transport.ErrEarlyDataRejected
 // that completes without waiting allocates nothing: its channel and deadline
 // timer are made only when something first waits on it (opContext.Done).
 type streamDeadline struct {
+	// everSet is set by the first set and never cleared: until then a read
+	// needs no operation context (readUntimed).
+	everSet    atomic.Bool
 	mu         sync.Mutex
 	at         time.Time
 	generation uint64
@@ -37,6 +40,7 @@ type streamDeadline struct {
 }
 
 func (d *streamDeadline) set(at time.Time) {
+	d.everSet.Store(true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.at = at
@@ -268,6 +272,11 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if !s.deadline.everSet.Load() {
+		if n, err, done := s.readUntimed(p, peek); done {
+			return n, err
+		}
+	}
 	var n int
 	err := s.deadline.run(func(ctx context.Context) error {
 		// An expired deadline fails the read before anything is read, as it
@@ -286,7 +295,7 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 			var wait <-chan struct{}
 			n, wait, err = s.readOnce(p, peek)
 			if !errors.Is(err, engineStream.ErrWouldBlock) {
-				return transport.ReceiveError(s.id, err)
+				return s.readError(err)
 			}
 			select {
 			case <-wait:
@@ -305,7 +314,7 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 					return err
 				}
 				if n, _, err = s.readOnce(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
-					return transport.ReceiveError(s.id, err)
+					return s.readError(err)
 				}
 				return s.conn.connectionError(transport.ErrEndpointClosed)
 			}
@@ -313,7 +322,13 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	})
 	return n, err
 }
-func (s *ReceiveStream) SetReadDeadline(t time.Time) error { s.deadline.set(t); return nil }
+func (s *ReceiveStream) SetReadDeadline(t time.Time) error {
+	s.deadline.set(t)
+	// A read waiting without a deadline (readUntimed) waits on its stream
+	// alone: wake it to take the deadline's path.
+	s.recv.Wake()
+	return nil
+}
 func (s *ReceiveStream) CancelRead(code StreamErrorCode) {
 	_ = s.conn.waitReceive(context.Background(), func() (bool, error) {
 		if s.released {
@@ -922,6 +937,40 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 
 // readOnce is one attempt of read: it reads or peeks the receive state and,
 // when the read owes credit or found the stream drained, tells the owner.
+// readUntimed is read on a stream that has never had a deadline: no
+// operation context, and one channel to wait on, which every way a read can
+// progress or end closes (data, FIN, reset, cancellation, the connection's
+// failure or stop). It gives up, done false, once a deadline is set, which
+// wakes it (SetReadDeadline). The wait channel comes from readOnce, made
+// under the receive lock, before the flag is checked: a deadline set after
+// that check closes the channel this read waits on.
+func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done bool) {
+	for {
+		var wait <-chan struct{}
+		n, wait, err = s.readOnce(p, peek)
+		if !errors.Is(err, engineStream.ErrWouldBlock) {
+			return n, s.readError(err), true
+		}
+		if s.deadline.everSet.Load() {
+			return 0, nil, false
+		}
+		<-wait
+		if s.rejected.Load() {
+			return 0, Err0RTTRejected, true
+		}
+	}
+}
+
+// readError is a read's error as the application sees it. A connection that
+// stopped without failing (Receive.Stop) reports through the connection, as a
+// read waiting on the connection's end did.
+func (s *ReceiveStream) readError(err error) error {
+	if errors.Is(err, transport.ErrEndpointClosed) {
+		return s.conn.connectionError(transport.ErrEndpointClosed)
+	}
+	return transport.ReceiveError(s.id, err)
+}
+
 func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, error) {
 	n, err, wait, notify := s.recv.ReadWait(p, peek)
 	if notify {

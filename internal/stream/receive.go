@@ -80,6 +80,7 @@ type Receive struct {
 	ready      chan struct{} // closed when a waiting reader may progress
 	nudgeAt    uint64        // offset at which a reader asks for stream credit; MaxUint64 disables
 	canceled   error         // set by Cancel: every later read returns it
+	stopped    error         // set by Stop: a read that would block returns it
 	drainNoted bool          // a reader has reported the stream drained
 	read       uint64        // bytes read (not reset or discarded): window growth samples these
 	buffered   uint64
@@ -243,6 +244,28 @@ func (r *Receive) Discard() {
 	r.wakeLocked()
 }
 
+// Stop ends an incomplete stream's reader when the connection stops without
+// failing, as when its endpoint shuts down: unlike End, what is buffered stays
+// readable, and only a read that would then wait returns err. It wakes a
+// waiting reader. Owner only.
+func (r *Receive) Stop(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.completeLocked() || r.stopped != nil {
+		return
+	}
+	r.stopped = err
+	r.wakeLocked()
+}
+
+// Wake wakes a waiting reader without changing anything, so it rechecks
+// what it waits for, such as a deadline set meanwhile.
+func (r *Receive) Wake() {
+	r.mu.Lock()
+	r.wakeLocked()
+	r.mu.Unlock()
+}
+
 // End is the connection's end for the stream's reader, decided under the
 // receive lock so a concurrent read can't straddle it: a complete stream stays
 // readable to its end, while an incomplete one drops what it has buffered and
@@ -307,6 +330,9 @@ func (r *Receive) ReadWait(dst []byte, peek bool) (n int, err error, wait <-chan
 		n, err = r.readLocked(dst)
 	}
 	if errors.Is(err, ErrWouldBlock) {
+		if r.stopped != nil {
+			return n, r.stopped, nil, false
+		}
 		if r.ready == nil {
 			r.ready = make(chan struct{})
 		}
