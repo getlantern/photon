@@ -288,8 +288,13 @@ type deferredPacket struct {
 // Conn is the serialized transport engine. Except for explicit atomic snapshot
 // accessors, its methods and fields require the endpoint owner's goroutine.
 type Conn struct {
-	drain                 DrainFunc         // owner only: moves staged application writes in (SetDrain)
-	drainParked           bool              // owner only: staged writes wait on credit or queue room
+	drain       DrainFunc // owner only: moves staged application writes in (SetDrain)
+	drainParked bool      // owner only: staged writes wait on credit or queue room
+	// nudgedBy is the server whose nudge list holds this connection, nil when
+	// none does: a burst of writes lists it once without a map lookup
+	// (UDPServer.Nudge). Keyed by server, so a connection that changes owner
+	// is never kept off its new owner's list by its old one.
+	nudgedBy              atomic.Pointer[UDPServer]
 	drainWake             time.Time         // owner only: when the drain must run again although parked (SetDrainWake)
 	ackScratch            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	carefulResume         carefulResumeState
