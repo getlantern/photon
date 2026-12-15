@@ -32,15 +32,16 @@ func (c *Conn) DrainWake() time.Time { return c.drainWake }
 // Nudge asks the owner of c to run c's drain function on its next turn. It is
 // safe from any goroutine, never blocks, and is cheap to repeat.
 func (s *UDPServer) Nudge(c *Conn) {
-	s.nudgeMu.Lock()
-	if !s.nudgedSet[c] {
-		if s.nudgedSet == nil {
-			s.nudgedSet = make(map[*Conn]bool)
+	if c.nudgedBy.Load() != s {
+		s.nudgeMu.Lock()
+		// Under the lock, so takeNudged's clearing and this listing are
+		// ordered: a nudge after the swap lists the connection again.
+		if c.nudgedBy.Load() != s {
+			c.nudgedBy.Store(s)
+			s.nudged = append(s.nudged, c)
 		}
-		s.nudgedSet[c] = true
-		s.nudged = append(s.nudged, c)
+		s.nudgeMu.Unlock()
 	}
-	s.nudgeMu.Unlock()
 	select {
 	case s.nudge <- struct{}{}:
 	default:
@@ -71,7 +72,9 @@ func (s *UDPServer) takeNudged(q *drainQueue) {
 	s.nudgeMu.Lock()
 	nudged := s.nudged
 	s.nudged = s.nudgedSpare[:0] // two arrays, swapped: no allocation per turn
-	clear(s.nudgedSet)           // A later write lists the connection again.
+	for _, c := range nudged {
+		c.nudgedBy.CompareAndSwap(s, nil) // A later write lists the connection again.
+	}
 	s.nudgeMu.Unlock()
 	for _, c := range nudged {
 		q.add(c)

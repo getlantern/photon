@@ -30,6 +30,9 @@ var Err0RTTRejected = transport.ErrEarlyDataRejected
 // that completes without waiting allocates nothing: its channel and deadline
 // timer are made only when something first waits on it (opContext.Done).
 type streamDeadline struct {
+	// everSet is set by the first set and never cleared: until then a read
+	// needs no operation context (readUntimed).
+	everSet    atomic.Bool
 	mu         sync.Mutex
 	at         time.Time
 	generation uint64
@@ -37,6 +40,7 @@ type streamDeadline struct {
 }
 
 func (d *streamDeadline) set(at time.Time) {
+	d.everSet.Store(true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.at = at
@@ -257,8 +261,10 @@ func (s *ReceiveStream) Peek(p []byte) (int, error) {
 // read reads or peeks the stream's receive state directly, without the
 // connection owner (docs/WAKEUPS.md, phase B). It waits, when nothing is
 // ready, on the state's own signal, which the owner gives when it adds data
-// or a terminal state. Consumption that owes the peer credit, and the read
-// that first finds the stream drained, are reported to the owner.
+// or a terminal state, and which a deadline set meanwhile or the end of the
+// connection's context also gives (readUntimed). Consumption that owes the
+// peer credit, and the read that first finds the stream drained, are
+// reported to the owner.
 func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -267,6 +273,11 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	}
 	if len(p) == 0 {
 		return 0, nil
+	}
+	if !s.deadline.everSet.Load() {
+		if n, err, done := s.readUntimed(p, peek); done {
+			return n, err
+		}
 	}
 	var n int
 	err := s.deadline.run(func(ctx context.Context) error {
@@ -286,7 +297,7 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 			var wait <-chan struct{}
 			n, wait, err = s.readOnce(p, peek)
 			if !errors.Is(err, engineStream.ErrWouldBlock) {
-				return transport.ReceiveError(s.id, err)
+				return s.readError(err)
 			}
 			select {
 			case <-wait:
@@ -305,7 +316,7 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 					return err
 				}
 				if n, _, err = s.readOnce(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
-					return transport.ReceiveError(s.id, err)
+					return s.readError(err)
 				}
 				return s.conn.connectionError(transport.ErrEndpointClosed)
 			}
@@ -313,7 +324,13 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	})
 	return n, err
 }
-func (s *ReceiveStream) SetReadDeadline(t time.Time) error { s.deadline.set(t); return nil }
+func (s *ReceiveStream) SetReadDeadline(t time.Time) error {
+	s.deadline.set(t)
+	// A read waiting without a deadline (readUntimed) waits on its stream
+	// alone: wake it to take the deadline's path.
+	s.recv.Wake()
+	return nil
+}
 func (s *ReceiveStream) CancelRead(code StreamErrorCode) {
 	_ = s.conn.waitReceive(context.Background(), func() (bool, error) {
 		if s.released {
@@ -918,6 +935,102 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 	if s.cancelSend != nil {
 		s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
 	}
+}
+
+// readUntimed is read on a stream that has never had a deadline: no
+// operation context, and one channel to wait on, which every way a read can
+// progress or end closes: data, FIN, reset, cancellation, the connection's
+// failure or stop (Receive.End, Receive.Stop), and the end of the
+// connection's context, which can come from the application's ConnContext
+// with the connection still open (Conn.waitRead). It gives up, done false,
+// once a deadline is set, which wakes it (SetReadDeadline). The wait channel
+// comes from readOnce, made under the receive lock, before the flag is
+// checked and before the read registers. A deadline set after the flag's
+// check closes that channel. A context that ended before waitRead's check
+// keeps the read from waiting at all; one that ends after it closes the
+// channel (wakeWaitingReads).
+func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done bool) {
+	for {
+		var wait <-chan struct{}
+		n, wait, err = s.readOnce(p, peek)
+		if !errors.Is(err, engineStream.ErrWouldBlock) {
+			return n, s.readError(err), true
+		}
+		if s.deadline.everSet.Load() {
+			return 0, nil, false
+		}
+		if s.conn.waitRead(s) {
+			<-wait
+			s.conn.doneWaiting(s)
+		}
+		// A deadline set while this read waited, or while it registered,
+		// may already have expired: the timed path checks it before reading
+		// anything, so data arriving meanwhile stays buffered, as it would
+		// there. Before the context's end too, which also reads.
+		if s.deadline.everSet.Load() {
+			return 0, nil, false
+		}
+		if s.rejected.Load() {
+			return 0, Err0RTTRejected, true
+		}
+		if s.conn.ctx.Err() != nil {
+			// As a read waiting on the connection's context did: what's
+			// still readable first, then the connection's cause.
+			if n, _, err = s.readOnce(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
+				return n, s.readError(err), true
+			}
+			return n, s.conn.connectionError(transport.ErrEndpointClosed), true
+		}
+	}
+}
+
+// waitRead registers s's untimed read as waiting, unless the connection's
+// context has ended, in which case it returns false. The context's end wakes
+// every registered read (wakeWaitingReads). The check and the registration
+// share the lock the wake takes, so a read can't register after the wake
+// has passed it by.
+func (c *Conn) waitRead(s *ReceiveStream) bool {
+	c.waitingMu.Lock()
+	defer c.waitingMu.Unlock()
+	if c.ctx.Err() != nil {
+		return false
+	}
+	if c.waiting == nil {
+		c.waiting = make(map[*ReceiveStream]struct{})
+	}
+	c.waiting[s] = struct{}{}
+	return true
+}
+
+func (c *Conn) doneWaiting(s *ReceiveStream) {
+	c.waitingMu.Lock()
+	delete(c.waiting, s)
+	c.waitingMu.Unlock()
+}
+
+// installReadWake makes the end of the connection's context wake its
+// waiting untimed reads, which wait on their streams alone: the context can
+// end without any stream learning of it (an application's ConnContext).
+// Every Conn needs it, so both constructors call it (dial.go, listener.go).
+func (c *Conn) installReadWake() { context.AfterFunc(c.ctx, c.wakeWaitingReads) }
+
+// wakeWaitingReads runs once the connection's context ends.
+func (c *Conn) wakeWaitingReads() {
+	c.waitingMu.Lock()
+	defer c.waitingMu.Unlock()
+	for s := range c.waiting {
+		s.recv.Wake()
+	}
+}
+
+// readError is a read's error as the application sees it. A connection that
+// stopped without failing (Receive.Stop) reports through the connection, as a
+// read waiting on the connection's end did.
+func (s *ReceiveStream) readError(err error) error {
+	if errors.Is(err, transport.ErrEndpointClosed) {
+		return s.conn.connectionError(transport.ErrEndpointClosed)
+	}
+	return transport.ReceiveError(s.id, err)
 }
 
 // readOnce is one attempt of read: it reads or peeks the receive state and,

@@ -364,8 +364,35 @@ func TestCloseDiscardsIncompleteStream(t *testing.T) {
 	}
 	r := server.StreamReceive(id)
 	server.Close()
-	if n, err, _, _ := r.ReadWait(make([]byte, 8), false); n != 0 || !errors.Is(err, stream.ErrWouldBlock) {
-		t.Fatal("an incomplete stream kept its buffered data past the close", n, err)
+	// Its data is gone, and a reader no longer waits: the close ends it.
+	if n, err, _, _ := r.ReadWait(make([]byte, 8), false); n != 0 || !errors.Is(err, ErrEndpointClosed) {
+		t.Fatal("an incomplete stream kept its buffered data past the close, or still waits", n, err)
+	}
+}
+
+// Closing after CancelRead keeps the cancellation's error: Stop doesn't
+// replace it, as the connection's failure (End) does.
+func TestCloseKeepsCancelReadError(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := client.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WriteStream(id, []byte("partial"), false); err != nil {
+		t.Fatal(err)
+	}
+	drivePair(t, client, server, false, false)
+	if _, err := server.AcceptStream(true); err != nil {
+		t.Fatal(err)
+	}
+	r := server.StreamReceive(id)
+	if err := server.CancelRead(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if _, err, _, _ := r.ReadWait(make([]byte, 8), false); err == nil || errors.Is(err, ErrEndpointClosed) {
+		t.Fatal("the close replaced CancelRead's error", err)
 	}
 }
 

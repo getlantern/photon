@@ -410,6 +410,7 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 		}
 		c.installReceiveWindowPolicy(policy)
 		c.installOpens()
+		c.installReadWake()
 		return c.observeHandshake()
 	}); err != nil {
 		return nil, err
@@ -431,8 +432,10 @@ type Conn struct {
 	multipath             atomic.Bool                 // multipath negotiated, which rules out GSO
 	handshakeComplete     chan struct{}
 	datagrams             bool
-	staging               connStaging   // staged stream writes (send_staging.go)
-	opens                 [2]localOpens // local stream opens by direction (local_open.go)
+	staging               connStaging // staged stream writes (send_staging.go)
+	waitingMu             sync.Mutex
+	waiting               map[*ReceiveStream]struct{} // untimed reads waiting (waitRead)
+	opens                 [2]localOpens               // local stream opens by direction (local_open.go)
 }
 type ConnectionState struct {
 	Used0RTT                           bool
