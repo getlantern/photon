@@ -209,6 +209,11 @@ func (c *Conn) pathHasData(id uint64) bool {
 		}
 		held = held || !item.acked
 	}
+	// A path can't borrow from itself (mayLend): a connection's only path
+	// has nothing to borrow, and its own queue decides.
+	if _, only := c.multipath.only(); only {
+		return false
+	}
 	// nextSharedPathData doesn't borrow onto a non-empty queue. Items held
 	// there, such as CID advertisements while forwarding is blocked, keep it
 	// non-empty across send passes, so the path can't borrow until they go.

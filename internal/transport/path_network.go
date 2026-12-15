@@ -278,7 +278,8 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 			}
 		}
 	}
-	id, raw, err := c.nextMultipathPacket(now)
+	// Checked above, and a probe that changed key usage returned already.
+	id, raw, err := c.nextCheckedMultipathPacket(now)
 	if err == nil && raw == nil {
 		c.noteMultipathSendIdle()
 	}
