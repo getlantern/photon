@@ -177,3 +177,49 @@ func testReadEndsWithConnContext(t *testing.T, before bool) {
 		t.Fatal("the end of the ConnContext context didn't end a waiting read")
 	}
 }
+
+// A deadline that has expired by the time a woken read resumes fails it,
+// even if data arrived meanwhile: the read hands off to the timed path
+// before it reads anything. The test holds the read just after its wake
+// (doneWaiting's lock) while the deadline is set and the data arrives.
+func TestReadExpiredDeadlineBeatsDataAfterWake(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := rx.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := rx.Read(make([]byte, 8))
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	s.waitingMu.Lock()
+	rx.SetReadDeadline(time.Now().Add(-time.Second))
+	if _, err := tx.Write([]byte("late")); err != nil {
+		s.waitingMu.Unlock()
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // the data arrives while the read is held
+	s.waitingMu.Unlock()
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("a read past its deadline returned", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("read didn't return")
+	}
+}

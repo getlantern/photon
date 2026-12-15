@@ -962,6 +962,12 @@ func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done
 		if s.conn.waitRead(s) {
 			<-wait
 			s.conn.doneWaiting(s)
+			// A deadline set while this read waited may already have
+			// expired: the timed path checks it before reading anything,
+			// so data arriving meanwhile stays buffered, as it would there.
+			if s.deadline.everSet.Load() {
+				return 0, nil, false
+			}
 			if s.rejected.Load() {
 				return 0, Err0RTTRejected, true
 			}
