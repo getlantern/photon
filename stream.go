@@ -962,15 +962,16 @@ func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done
 		if s.conn.waitRead(s) {
 			<-wait
 			s.conn.doneWaiting(s)
-			// A deadline set while this read waited may already have
-			// expired: the timed path checks it before reading anything,
-			// so data arriving meanwhile stays buffered, as it would there.
-			if s.deadline.everSet.Load() {
-				return 0, nil, false
-			}
-			if s.rejected.Load() {
-				return 0, Err0RTTRejected, true
-			}
+		}
+		// A deadline set while this read waited, or while it registered,
+		// may already have expired: the timed path checks it before reading
+		// anything, so data arriving meanwhile stays buffered, as it would
+		// there. Before the context's end too, which also reads.
+		if s.deadline.everSet.Load() {
+			return 0, nil, false
+		}
+		if s.rejected.Load() {
+			return 0, Err0RTTRejected, true
 		}
 		if s.conn.ctx.Err() != nil {
 			// As a read waiting on the connection's context did: what's

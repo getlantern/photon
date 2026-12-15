@@ -223,3 +223,75 @@ func TestReadExpiredDeadlineBeatsDataAfterWake(t *testing.T) {
 		t.Fatal("read didn't return")
 	}
 }
+
+// The same race with the connection's context ending while the read
+// registers (waitRead finds it ended): the deadline still wins. The test
+// holds the registry's lock so the read blocks inside waitRead while the
+// context ends, the expired deadline is set and the data arrives.
+func TestReadExpiredDeadlineBeatsDataAfterContextEnd(t *testing.T) {
+	ct, st := dialTLS(t)
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	var cancelConn context.CancelCauseFunc
+	tr := &Transport{Conn: udp, ConnContext: func(ctx context.Context, _ *ClientInfo) (context.Context, error) {
+		ctx, cancelConn = context.WithCancelCause(ctx)
+		return ctx, nil
+	}}
+	defer tr.Close()
+	l, err := tr.Listen(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := rx.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	s.waitingMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := rx.Read(make([]byte, 8))
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the read blocks inside waitRead
+	cancelConn(errors.New("ended"))
+	rx.SetReadDeadline(time.Now().Add(-time.Second))
+	if _, err := tx.Write([]byte("late")); err != nil {
+		s.waitingMu.Unlock()
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // the data arrives while the read is held
+	s.waitingMu.Unlock()
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("a read past its deadline returned", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("read didn't return")
+	}
+}
