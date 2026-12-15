@@ -826,8 +826,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			deadline = time.Now()
 		}
 		// Re-arm only when the deadline moved: most turns leave it where it
-		// was. The drain matters only with GODEBUG=asynctimerchan=1, whose
-		// buffered channel can hold a stale tick past Stop.
+		// was. The drain matters only for a buffered timer channel (the
+		// asynchronous GODEBUG asynctimerchan modes), which can hold a stale
+		// tick past Stop.
 		if !deadline.Equal(armed) {
 			if !timer.Stop() {
 				select {
