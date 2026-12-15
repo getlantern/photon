@@ -410,6 +410,7 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 		}
 		c.installReceiveWindowPolicy(policy)
 		c.installOpens()
+		c.installReadWake()
 		return c.observeHandshake()
 	}); err != nil {
 		return nil, err

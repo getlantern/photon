@@ -261,8 +261,10 @@ func (s *ReceiveStream) Peek(p []byte) (int, error) {
 // read reads or peeks the stream's receive state directly, without the
 // connection owner (docs/WAKEUPS.md, phase B). It waits, when nothing is
 // ready, on the state's own signal, which the owner gives when it adds data
-// or a terminal state. Consumption that owes the peer credit, and the read
-// that first finds the stream drained, are reported to the owner.
+// or a terminal state, and which a deadline set meanwhile or the end of the
+// connection's context also gives (readUntimed). Consumption that owes the
+// peer credit, and the read that first finds the stream drained, are
+// reported to the owner.
 func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -943,8 +945,10 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 // with the connection still open (Conn.waitRead). It gives up, done false,
 // once a deadline is set, which wakes it (SetReadDeadline). The wait channel
 // comes from readOnce, made under the receive lock, before the flag is
-// checked and before the read registers: a deadline set or a context ended
-// after either check closes the channel this read waits on.
+// checked and before the read registers. A deadline set after the flag's
+// check closes that channel. A context that ended before waitRead's check
+// keeps the read from waiting at all; one that ends after it closes the
+// channel (wakeWaitingReads).
 func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done bool) {
 	for {
 		var wait <-chan struct{}
@@ -996,6 +1000,12 @@ func (c *Conn) doneWaiting(s *ReceiveStream) {
 	delete(c.waiting, s)
 	c.waitingMu.Unlock()
 }
+
+// installReadWake makes the end of the connection's context wake its
+// waiting untimed reads, which wait on their streams alone: the context can
+// end without any stream learning of it (an application's ConnContext).
+// Every Conn needs it, so both constructors call it (dial.go, listener.go).
+func (c *Conn) installReadWake() { context.AfterFunc(c.ctx, c.wakeWaitingReads) }
 
 // wakeWaitingReads runs once the connection's context ends.
 func (c *Conn) wakeWaitingReads() {

@@ -96,6 +96,15 @@ func TestReadEndsOnEndpointShutdown(t *testing.T) {
 // The context Transport.ConnContext returned can end with the connection
 // still open; a read waiting without a deadline still ends with its cause.
 func TestReadEndsWithConnContext(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		t.Run(map[bool]string{false: "while-waiting", true: "before-read"}[before], func(t *testing.T) { testReadEndsWithConnContext(t, before) })
+	}
+}
+
+// testReadEndsWithConnContext ends the context either while a read waits, or
+// before a read on a stream with data buffered: what's buffered comes first,
+// then the cause.
+func testReadEndsWithConnContext(t *testing.T, before bool) {
 	ct, st := dialTLS(t)
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -124,6 +133,38 @@ func TestReadEndsWithConnContext(t *testing.T) {
 	s, err := l.Accept(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if before {
+		tx, err := c.OpenUniStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		rx, err := s.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := rx.Read(make([]byte, 1)); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+		if _, err := tx.Write([]byte("abc")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 3)
+		if n, err := rx.Peek(buf); n != 3 || err != nil {
+			t.Fatal("test needs the bytes buffered", n, err)
+		}
+		cancelConn(cause)
+		<-s.Context().Done()
+		if n, err := rx.Read(buf); n != 3 || err != nil || string(buf) != "abc" {
+			t.Fatalf("read %d bytes, %q, %v after the context ended: buffered data comes first", n, buf[:n], err)
+		}
+		if _, err := rx.Read(buf); !errors.Is(err, cause) {
+			t.Fatal("then the read ended with", err)
+		}
+		return
 	}
 	_, done := blockedRead(t, ctx, c, s)
 	cancelConn(cause)
