@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -89,5 +90,49 @@ func TestReadEndsOnEndpointShutdown(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the endpoint's shutdown didn't end a waiting read")
+	}
+}
+
+// The context Transport.ConnContext returned can end with the connection
+// still open; a read waiting without a deadline still ends with its cause.
+func TestReadEndsWithConnContext(t *testing.T) {
+	ct, st := dialTLS(t)
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	cause := errors.New("the application ended this connection")
+	var cancelConn context.CancelCauseFunc
+	tr := &Transport{Conn: udp, ConnContext: func(ctx context.Context, _ *ClientInfo) (context.Context, error) {
+		ctx, cancelConn = context.WithCancelCause(ctx)
+		return ctx, nil
+	}}
+	defer tr.Close()
+	l, err := tr.Listen(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, done := blockedRead(t, ctx, c, s)
+	cancelConn(cause)
+	select {
+	case err := <-done:
+		if !errors.Is(err, cause) {
+			t.Fatal("read ended with", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the end of the ConnContext context didn't end a waiting read")
 	}
 }

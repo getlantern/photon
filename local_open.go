@@ -46,6 +46,9 @@ func (c *Conn) installOpens() {
 	// The owner may stop before it drains a late claim's nudge: fail what's
 	// still pending when the connection ends, so nothing is left claimed.
 	context.AfterFunc(c.ctx, func() { c.dropClaims(context.Cause(c.ctx)) })
+	// Untimed reads wait on their streams alone, and the context can end
+	// without any stream learning of it (an application's ConnContext).
+	context.AfterFunc(c.ctx, c.wakeWaitingReads)
 }
 
 // dropClaims fails every pending claim with err. It runs once the

@@ -245,9 +245,10 @@ func (r *Receive) Discard() {
 }
 
 // Stop ends an incomplete stream's reader when the connection stops without
-// failing, as when its endpoint shuts down: unlike End, what is buffered stays
-// readable, and only a read that would then wait returns err. It wakes a
-// waiting reader. Owner only.
+// failing, as when its endpoint shuts down: a read that would wait returns
+// err instead, and a waiting reader wakes. Unlike End it leaves an earlier
+// cancellation's error, and drops nothing itself; the connection's close
+// releases the stream's storage. Owner only.
 func (r *Receive) Stop(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -935,15 +935,16 @@ func (s *SendStream) endSendLocked(code StreamErrorCode) {
 	}
 }
 
-// readOnce is one attempt of read: it reads or peeks the receive state and,
-// when the read owes credit or found the stream drained, tells the owner.
 // readUntimed is read on a stream that has never had a deadline: no
 // operation context, and one channel to wait on, which every way a read can
-// progress or end closes (data, FIN, reset, cancellation, the connection's
-// failure or stop). It gives up, done false, once a deadline is set, which
-// wakes it (SetReadDeadline). The wait channel comes from readOnce, made
-// under the receive lock, before the flag is checked: a deadline set after
-// that check closes the channel this read waits on.
+// progress or end closes: data, FIN, reset, cancellation, the connection's
+// failure or stop (Receive.End, Receive.Stop), and the end of the
+// connection's context, which can come from the application's ConnContext
+// with the connection still open (Conn.waitRead). It gives up, done false,
+// once a deadline is set, which wakes it (SetReadDeadline). The wait channel
+// comes from readOnce, made under the receive lock, before the flag is
+// checked and before the read registers: a deadline set or a context ended
+// after either check closes the channel this read waits on.
 func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done bool) {
 	for {
 		var wait <-chan struct{}
@@ -954,10 +955,54 @@ func (s *ReceiveStream) readUntimed(p []byte, peek bool) (n int, err error, done
 		if s.deadline.everSet.Load() {
 			return 0, nil, false
 		}
-		<-wait
-		if s.rejected.Load() {
-			return 0, Err0RTTRejected, true
+		if s.conn.waitRead(s) {
+			<-wait
+			s.conn.doneWaiting(s)
+			if s.rejected.Load() {
+				return 0, Err0RTTRejected, true
+			}
 		}
+		if s.conn.ctx.Err() != nil {
+			// As a read waiting on the connection's context did: what's
+			// still readable first, then the connection's cause.
+			if n, _, err = s.readOnce(p, peek); !errors.Is(err, engineStream.ErrWouldBlock) {
+				return n, s.readError(err), true
+			}
+			return n, s.conn.connectionError(transport.ErrEndpointClosed), true
+		}
+	}
+}
+
+// waitRead registers s's untimed read as waiting, unless the connection's
+// context has ended, in which case it returns false. The context's end wakes
+// every registered read (wakeWaitingReads). The check and the registration
+// share the lock the wake takes, so a read can't register after the wake
+// has passed it by.
+func (c *Conn) waitRead(s *ReceiveStream) bool {
+	c.waitingMu.Lock()
+	defer c.waitingMu.Unlock()
+	if c.ctx.Err() != nil {
+		return false
+	}
+	if c.waiting == nil {
+		c.waiting = make(map[*ReceiveStream]struct{})
+	}
+	c.waiting[s] = struct{}{}
+	return true
+}
+
+func (c *Conn) doneWaiting(s *ReceiveStream) {
+	c.waitingMu.Lock()
+	delete(c.waiting, s)
+	c.waitingMu.Unlock()
+}
+
+// wakeWaitingReads runs once the connection's context ends.
+func (c *Conn) wakeWaitingReads() {
+	c.waitingMu.Lock()
+	defer c.waitingMu.Unlock()
+	for s := range c.waiting {
+		s.recv.Wake()
 	}
 }
 
@@ -971,6 +1016,8 @@ func (s *ReceiveStream) readError(err error) error {
 	return transport.ReceiveError(s.id, err)
 }
 
+// readOnce is one attempt of read: it reads or peeks the receive state and,
+// when the read owes credit or found the stream drained, tells the owner.
 func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, error) {
 	n, err, wait, notify := s.recv.ReadWait(p, peek)
 	if notify {
