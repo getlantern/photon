@@ -108,9 +108,13 @@ That replaces the parked command, its reply and the owner's map work.
 
 ### Phase 3: STREAM frames built at packet time
 
-Writes copy twice today:
-1. `Write` copies into the stream's staging buffer, on the application's goroutine.
-2. The owner copies staged bytes into the frame's storage (`stream.Send.WriteBuffer`, which takes ownership of it) and queues a `sendItem`, a heap object holding a boxed `wire.Frame`, per commit. Each packet then carries one such item, or a split of one.
+What a write costs today depends on its size:
+- **Writes under 32 KiB (`largeWrite`), as in RPC, copy twice:**
+  1. `Write` copies into the stream's staging buffer, on the application's goroutine.
+  2. The owner copies staged bytes into the frame's storage (`stream.Send.WriteBuffer`, which takes ownership of it) and queues a `sendItem`, a heap object holding a boxed `wire.Frame`, per commit. Each packet then carries one such item, or a split of one.
+- **Writes of 32 KiB or more, as in Bulk, which writes 64 KiB at a time, copy once.** They skip staging and commit directly into frame storage. They still pay for a `sendItem` and a boxed frame per frame, and for the commit path that builds them.
+
+So phase 3 saves different things in the two cases. For small writes it removes a copy as well as the items. For large writes, the copy is already single, and the gain is only the items, their allocations and the commit work.
 
 quic-go copies once, into the stream, and its packer pulls STREAM frames from the streams with data when it builds a packet.
 
@@ -142,8 +146,8 @@ quic-go copies once, into the stream, and its packer pulls STREAM frames from th
 **Why it's the largest phase:** it replaces the item model that loss recovery, retransmission, priorities, path sharing and reinjection (`path_share.go`, `path_reinject.go`), partial reset and the reliable boundary all use for STREAM data. Control frames and DATAGRAMs keep the item model.
 
 **Predicted effect:**
-- **RPC:** about −5 k, **−2.5%**, from removing the drain and the per-commit item.
-- **Bulk:** the same costs are a measured share of its send path. In the rung-1 profile, `enqueue`, `writeStream` and `newWriteEntry` allocate 88 MB of the 166 MB per Bulk run, and the commit path's own code (`writeStream`, `Send.WriteBuffer`, `reserveStreamItem`, `enqueue`) takes about 2% of its cycles before counting those allocations. Expect Bulk CPU per byte −2 to −4%.
+- **RPC:** about −5 k, **−2.5%**, from removing staging's second copy, the drain and the per-commit item.
+- **Bulk:** no copy is removed, since large writes already copy once. The gain is the per-frame items and the commit work, which are a measured share of its send path. In the rung-1 profile, `enqueue`, `writeStream` and `newWriteEntry` allocate 88 MB of the 166 MB per Bulk run, and the commit path's own code (`writeStream`, `Send.WriteBuffer`, `reserveStreamItem`, `enqueue`) takes about 2% of its cycles before counting those allocations. Expect Bulk CPU per byte −2 to −4%.
 
 **What this phase does not claim:** that boxed frames are cache misses. The inline-frame experiment of 2026-12-14 removed one allocation per packet and measured no change. The gain claimed is fewer instructions and allocations, and each is measured.
 
