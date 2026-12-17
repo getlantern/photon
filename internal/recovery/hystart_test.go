@@ -169,6 +169,7 @@ func TestHyStartSteadyRTTStaysInSlowStart(t *testing.T) {
 // an ACK measures a packet sent a round earlier, so the rise shows a round
 // after the window passes the path's capacity, by when it has doubled again.
 func TestHyStartCutsSlowStartOvershoot(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d = 10 * time.Second
 	run := func(hystart bool) simResult {
 		c, err := NewCongestion(1200)

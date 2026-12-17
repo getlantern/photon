@@ -11,6 +11,7 @@ import (
 // of the link: the loss it learns as the path's baseline doesn't count as
 // congestion. Under draft-07's responses it kept 9-75% at these rates.
 func TestBBRHoldsLinkUnderRandomLoss(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d = 20 * time.Second
 	for _, rtt := range []time.Duration{50 * time.Millisecond, 150 * time.Millisecond} {
 		for _, loss := range []float64{0.02, 0.05} {
@@ -124,6 +125,7 @@ func noQueueing(time.Duration) bool { return false }
 // overruns the bucket now and then with no queue to show it, and learns a
 // baseline that averages about 1% and peaks near 7%.
 func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	for _, tc := range []struct {
 		name   string
 		link   func() *simLink

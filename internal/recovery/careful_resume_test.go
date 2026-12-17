@@ -25,6 +25,7 @@ func deliverTime(t *testing.T, b *BBR, link *simLink, n uint64, d time.Duration)
 // jumps after its first round and delivers 20 MB sooner than one starting
 // from the initial window.
 func TestCarefulResumeIsFaster(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const n = 20 << 20
 	saved := ResumeState{Bandwidth: 100e6 / 8, MinRTT: 100 * time.Millisecond}
 	fresh := deliverTime(t, newBBRFlow(3)().(*BBR), bufferedLink(100e6, 100*time.Millisecond, 1), n, 10*time.Second)
@@ -93,6 +94,7 @@ func TestCarefulResumeSkipsChangedPath(t *testing.T) {
 // than a fresh one does: its jump, half the saved window, fits the queue
 // beside the incumbent's flight, and it goes on as a fresh one would.
 func TestCarefulResumeBesideIncumbent(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	share := func(resume bool) (float64, bool) {
 		inc := newBBRFlow(3)().(*BBR)
 		b := newBBRFlow(7)().(*BBR)

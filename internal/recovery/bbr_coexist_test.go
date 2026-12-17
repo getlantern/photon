@@ -84,6 +84,7 @@ func shares(goodput []float64) string {
 // Two BBR flows that start together on a 100 Mbit/s, 50 ms path with a
 // 2 BDP queue converge to near-equal shares.
 func TestBBRFlowsShareFairly(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	g, _ := coexist(t, bufferedLink(100e6, 50*time.Millisecond, 2), 40*time.Second, 20*time.Second,
 		coexistFlow{newC: newBBRFlow(3)}, coexistFlow{newC: newBBRFlow(7)})
 	t.Logf("BBR vs BBR: %s", shares(g))
@@ -97,6 +98,7 @@ func TestBBRFlowsShareFairly(t *testing.T) {
 // whose every loss halves its window, while BBR's own loss stays under
 // draft-07's 2% threshold; see TestBBRCoexistenceSurvey.)
 func TestBBRLeavesNewRenoAShareInDeepBuffers(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	g, _ := coexist(t, bufferedLink(100e6, 50*time.Millisecond, 2), 40*time.Second, 10*time.Second,
 		coexistFlow{newC: newBBRFlow(3)}, coexistFlow{newC: newRenoFlow, start: 2 * time.Second})
 	t.Logf("BBR vs NewReno: %s", shares(g))
@@ -108,6 +110,7 @@ func TestBBRLeavesNewRenoAShareInDeepBuffers(t *testing.T) {
 // In a queue of a tenth of a BDP, BBR alone still fills most of the link
 // and keeps its loss rate under draft-07's 2% loss threshold.
 func TestBBRShallowBuffer(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	g, l := coexist(t, bufferedLink(100e6, 50*time.Millisecond, 0.1), 20*time.Second, 5*time.Second, coexistFlow{newC: newBBRFlow(3)})
 	t.Logf("BBR, 0.1 BDP queue: %.1f Mbit/s, loss %.2f%%", g[0]/1e6, 100*l[0])
 	if g[0] < 0.8*100e6 || l[0] > 0.02 {
@@ -201,6 +204,7 @@ func redLink() *simLink {
 // to under half the delay that BBR blind to them builds, loses nothing, and
 // still fills most of the link.
 func TestBBRAnswersCEMarks(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d, from = 30 * time.Second, 10 * time.Second
 	link := redLink()
 	g, l := coexist(t, link, d, from, coexistFlow{newC: newBBRFlow(3), ecn: true})
@@ -220,6 +224,7 @@ func TestBBRAnswersCEMarks(t *testing.T) {
 // the share against BBR with ECN that it keeps when both flows' packets are
 // dropped. BBR blind to marks starves it.
 func TestBBRWithECNSharesAsWithDrops(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d, from = 30 * time.Second, 10 * time.Second
 	run := func(bbr func() Controller, ecn bool) float64 {
 		g, _ := coexist(t, redLink(), d, from, coexistFlow{newC: bbr, ecn: ecn}, coexistFlow{newC: newRenoFlow, ecn: ecn, start: 2 * time.Second})
@@ -244,6 +249,7 @@ func TestBBRWithECNSharesAsWithDrops(t *testing.T) {
 // must stay within 7 points of NewReno's, the control, which a change to
 // the simulator moves alike.
 func TestECNFlowShareAgainstNonECN(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d, from = 40 * time.Second, 13 * time.Second
 	means := map[string]float64{}
 	for _, c := range []struct {

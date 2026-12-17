@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"github.com/getlantern/photon/internal/wire"
+	"sync/atomic"
 	"time"
 )
 
@@ -222,12 +223,13 @@ var verifyECNEvidence bool
 
 // ecnChecks counts checkECNEvidence's calls: a large ledger is walked only
 // every 32nd, which keeps the suite's long transfers quick.
-var ecnChecks int
+// It is atomic because tests that run the check in parallel share it.
+var ecnChecks atomic.Uint64
 
 func (r *Sent) checkECNEvidence() {
-	ecnChecks++
+	n := ecnChecks.Add(1)
 	for i := range r.spaces {
-		if r.spaces[i].ledger.len() > 256 && ecnChecks%32 != 0 {
+		if r.spaces[i].ledger.len() > 256 && n%32 != 0 {
 			continue
 		}
 		s := &r.spaces[i]
