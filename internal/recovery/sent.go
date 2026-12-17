@@ -93,6 +93,11 @@ type packetSpace struct {
 // carry the same CRYPTO/STREAM data; frame retirement belongs to the engine.
 // Instances represent one path; packet-number spaces share RTT estimates.
 type Sent struct {
+	// ecnChecks counts this Sent's checkECNEvidence calls: a large ledger is
+	// walked only every 32nd, which keeps the suite's long transfers quick.
+	// Per Sent, so each ledger's sampling is the same however tests are
+	// scheduled. Only tests turn the check on.
+	ecnChecks     uint64
 	ecnTestUntil  time.Time
 	ecnPath       ECNPath
 	history       congestionHistory
