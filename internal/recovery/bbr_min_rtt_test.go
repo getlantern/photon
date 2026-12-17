@@ -52,6 +52,7 @@ func TestBBRMinRTTRefreshedWhenSeenAgain(t *testing.T) {
 // ProbeRTT runs after five seconds without a lower RTT, as the draft's
 // ProbeRTTInterval has it, not ten: on a clean path, every five seconds.
 func TestBBRProbeRTTInterval(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	b := newBBRFlow(3)().(*BBR)
 	entries := 0
 	in := false
@@ -71,6 +72,7 @@ func TestBBRProbeRTTInterval(t *testing.T) {
 // the sample after expiry, min_rtt reached 78-90 ms on this 50 ms path with
 // a 1 BDP buffer, and 126-132 ms with 2.
 func TestBBRMinRTTBesideNewReno(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	for _, tc := range []struct {
 		bdps float64
 		max  time.Duration

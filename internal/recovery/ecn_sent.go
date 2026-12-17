@@ -220,14 +220,10 @@ func (s *packetSpace) ecnDropLedger() {
 // set it.
 var verifyECNEvidence bool
 
-// ecnChecks counts checkECNEvidence's calls: a large ledger is walked only
-// every 32nd, which keeps the suite's long transfers quick.
-var ecnChecks int
-
 func (r *Sent) checkECNEvidence() {
-	ecnChecks++
+	r.ecnChecks++
 	for i := range r.spaces {
-		if r.spaces[i].ledger.len() > 256 && ecnChecks%32 != 0 {
+		if r.spaces[i].ledger.len() > 256 && r.ecnChecks%32 != 0 {
 			continue
 		}
 		s := &r.spaces[i]

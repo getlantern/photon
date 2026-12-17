@@ -347,6 +347,7 @@ func TestRiseChecksRejectCongestedSamples(t *testing.T) {
 // off: they show BBR's own queue, not another flow's. A NewReno flow
 // joining does.
 func TestStartupOvershootLeavesMiniProbesOn(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	for _, seed := range []uint64{3, 7, 11} {
 		b := newBBRFlow(seed)().(*BBR)
 		cut, probed := false, false

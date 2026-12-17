@@ -411,6 +411,7 @@ func TestBBRToleratesRandomLoss(t *testing.T) {
 // Every 10 seconds without a lower RTT sample, BBR enters ProbeRTT to drain
 // the queue and refresh its minimum RTT, then returns to ProbeBW.
 func TestBBRProbesRTT(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	b := NewBBR(1200)
 	b.rng = rand.New(rand.NewPCG(3, 4))
 	entered, left := false, false
