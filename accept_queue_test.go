@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/getlantern/photon/internal/transport"
 )
 
 // A peer opening many streams makes no more prepared state than the bound
@@ -74,5 +76,83 @@ func TestAcceptQueueWaitEnds(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the connection's end didn't end a waiting accept")
+	}
+}
+
+// AcceptStream takes a prepared stream without the owner: it returns while
+// the owner is held.
+func TestAcceptQueueWithoutOwner(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	q := &s.accepts[0]
+	for {
+		q.mu.Lock()
+		n := len(q.prepared)
+		q.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("stream never prepared")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release := make(chan struct{})
+	held := make(chan struct{})
+	go s.server.Do(ctx, func(*transport.ServerEndpoint) error {
+		close(held)
+		<-release
+		return nil
+	})
+	<-held
+	defer close(release)
+	got := make(chan error, 1)
+	go func() {
+		_, err := s.AcceptStream(ctx)
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AcceptStream waited for the owner")
+	}
+}
+
+// A stream the peer resets before the application accepts it keeps its
+// stream credit until it's taken and released: the peer can't open another
+// past its limit in between.
+func TestAcceptQueueResetHoldsCredit(t *testing.T) {
+	c, s := readPair(t, &Config{MaxIncomingUniStreams: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.CancelWrite(3)
+	time.Sleep(100 * time.Millisecond) // the reset reaches the server, which prepares the stream
+	if _, err := c.OpenUniStream(); err == nil {
+		t.Fatal("the peer got credit back for a stream the application hasn't accepted")
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Read(make([]byte, 1)); err == nil {
+		t.Fatal("read the reset stream without its error")
+	}
+	if _, err := c.OpenUniStreamSync(ctx); err != nil {
+		t.Fatal("no credit after the application took and released the stream:", err)
 	}
 }

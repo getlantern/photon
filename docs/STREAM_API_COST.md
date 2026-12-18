@@ -106,10 +106,13 @@ This is the queue WAKEUPS listed under "Later", with its constraints unchanged:
 - **Lazy IDs:** a high stream ID mustn't allocate the IDs below it (`TestMaxStreamIDDoesNotAllocatePrecedingStreams`).
 - **Not accepted until dequeued:** a prepared stream holds its stream-count credit until the application takes it.
 
-- **Dequeue:** `AcceptStream` takes the first prepared stream under the queue's mutex, lists it as dequeued and nudges the owner.
+- **Dequeue:** `AcceptStream` takes the first prepared stream under the queue's mutex and lists it as taken. As built (#181), it doesn't wake the owner: the owner accepts taken streams on its next turn for any reason, since `takeNudged` runs every turn. Waking it on every accept measured about 4% more instructions and cycles on RPC.
 - **Completing acceptance:** on the owner, the connection's prepare hook does it, the hook that already creates claimed streams (WAKEUPS phase C, `Conn.createClaimed`, registered with `SetPrepare`). It runs before any keyed command and in every drain, so the dequeue's nudge reaches it. It registers the dequeued streams' watchers, enables their auto-release as today's accept does, and refills the queue.
 - **Filling the queue when streams arrive:** the prepare hook alone isn't enough. Receive activity runs a connection's drain only while a drain is parked (`touchKeyed`, `drainParked`), so a peer opening a stream wouldn't reach the hook, and an acceptor waiting on an empty queue would sleep until unrelated work woke the owner. The owner therefore also prepares streams where it learns of them: when handling a frame makes a new stream acceptable (`handleStreamFrame` and its peers), it fills the queue up to its bound and wakes the acceptor, independent of dequeues and drains.
-- **Before acceptance completes:** a stream dequeued but not yet completed is ready to the application. Its first `Read` or `Write` waits for the owner's turn, which it would need anyway.
+- **Before acceptance completes:** a stream taken but not yet accepted is usable at once:
+  - **Reads** go to its receive state directly.
+  - **Writes** stage as usual, and their nudge brings the owner, which accepts the stream before it drains them.
+  - **The stream's contexts** end through watchers the owner attaches, which replay what already happened. Asking for one (`Context`, `ReceiveContext`) nudges the owner, so a waiter isn't left for an unrelated turn.
 - **An empty queue:** `AcceptStream(ctx)` waits on the queue's channel, which the owner closes and replaces whenever it adds a prepared stream; on the connection's context; and on the caller's `ctx`, which today's accept passes to `WaitConn`. A cancelled or expired `ctx` returns its error, as today, and leaves the queue alone.
 
 That replaces the parked command, its reply and the owner's map work.

@@ -895,7 +895,7 @@ func (c *Conn) OpenUniStreamSync(ctx context.Context) (*SendStream, error) {
 // Context is canceled when Close queues FIN, CancelWrite resets the stream,
 // the peer stops receiving, or the connection terminates. Normal Close uses
 // ErrStreamClosed as its cause. This does not wait for delivery or peer EOF.
-func (s *SendStream) Context() context.Context { return s.sendContext }
+func (s *SendStream) Context() context.Context { s.attachSoon(); return s.sendContext }
 
 // Completed receive storage outlives the socket owner. Ownership transfers only
 // after Done closes, which joins all endpoint cleanup. Serialize all such reads,
@@ -926,7 +926,17 @@ func (c *Conn) waitReceive(ctx context.Context, run func() (bool, error)) error 
 // the stream, CancelRead is called, or the connection terminates. Normal FIN uses
 // io.EOF as its cause. Buffered stream data remains readable after FIN completion;
 // this context does not indicate that the application has consumed it.
-func (s *ReceiveStream) ReceiveContext() context.Context { return s.receiveContext }
+func (s *ReceiveStream) ReceiveContext() context.Context { s.attachSoon(); return s.receiveContext }
+
+// attachSoon wakes the owner for a stream it hasn't created or accepted yet
+// (claimed or taken from the accept queue): its contexts end through
+// watchers the owner attaches, which also replay what already happened, and
+// a caller waiting on one mustn't wait for an unrelated owner turn.
+func (h *streamHandle) attachSoon() {
+	if !h.created() {
+		h.conn.server.Nudge(h.conn.raw)
+	}
+}
 
 // endSendLocked ends the send context with CancelWrite's error, under the
 // staging lock, so writers that take the lock next see it. A context that

@@ -34,6 +34,9 @@ const maxPreparedAccepts = 16
 // owner; it fills the queues with what is already pending.
 func (c *Conn) installAccepts() {
 	c.raw.SetOnAcceptable(c.fillAccepts)
+	// Prepared streams the application never took mustn't keep their
+	// buffers reachable through a closed connection.
+	context.AfterFunc(c.ctx, c.dropPrepared)
 	c.fillAccepts(false)
 	c.fillAccepts(true)
 }
@@ -75,6 +78,18 @@ func (c *Conn) fillAccepts(uni bool) {
 	}
 }
 
+// dropPrepared forgets the prepared streams once the connection's context
+// has ended, from any goroutine. Taken ones belong to the application.
+func (c *Conn) dropPrepared() {
+	for d := range c.accepts {
+		q := &c.accepts[d]
+		q.mu.Lock()
+		clear(q.prepared)
+		q.prepared = q.prepared[:0]
+		q.mu.Unlock()
+	}
+}
+
 // acceptTaken accepts, in order, the streams the application took, attaches
 // them, and refills the queues. The owner runs it with createClaimed: before
 // each command or wait for c, and at the start of each drain.
@@ -86,7 +101,11 @@ func (c *Conn) acceptTaken() {
 		list := q.taken
 		q.taken = q.spare[:0]
 		for _, h := range list {
-			if err := c.acceptPreparedStream(h, uni); err != nil {
+			// A stream the application took before the connection ended is
+			// already ended with it, as any stream is (Receive.End and Stop
+			// keep a complete one readable): failing it here would discard
+			// data the peer delivered in full.
+			if err := c.acceptPreparedStream(h, uni); err != nil && c.raw.Err() == nil {
 				h.failClaimed(err)
 			}
 			h.claimPending.Store(false)
@@ -127,10 +146,14 @@ func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error
 		if c.ctx.Err() != nil {
 			return nil, c.connectionError(transport.ErrEndpointClosed)
 		}
+		q.mu.Lock()
+		// Under q.mu, which the rejection's fill takes after publishing it:
+		// either this sees the rejection, or the fill closes the channel
+		// this registers below.
 		if c.raw.EarlyDataRejectedNow() && !c.earlyRecovered.Load() {
+			q.mu.Unlock()
 			return nil, Err0RTTRejected
 		}
-		q.mu.Lock()
 		if len(q.prepared) > 0 {
 			h := q.prepared[0]
 			copy(q.prepared, q.prepared[1:])

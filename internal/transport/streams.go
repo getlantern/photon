@@ -485,9 +485,9 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err := c.streams.ids.Observe(id, receive); err != nil {
 		return c.streamFailure(f, err)
 	}
-	if c.onAcceptable != nil && c.streams.ids.PeerOpened(peerUni) > opened {
-		c.onAcceptable(peerUni)
-	}
+	// Published once the frame has been applied (below): an acceptor must
+	// not get a stream whose opening frame then fails the connection.
+	newlyAcceptable := c.onAcceptable != nil && c.streams.ids.PeerOpened(peerUni) > opened
 	// A stream the peer opened uses up credit, which can make owed credit due.
 	if c.streams.creditOwed != [2]uint64{} {
 		if err := c.advertiseStreamCredit(id&2 != 0, false); err != nil {
@@ -518,6 +518,9 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	}
 	if err != nil {
 		return c.streamFailure(f, err)
+	}
+	if newlyAcceptable {
+		c.onAcceptable(peerUni)
 	}
 	if s.receive != nil {
 		if _, known := s.receive.FinalSize(); known {
