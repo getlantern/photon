@@ -56,6 +56,9 @@ type ServerEndpoint struct {
 	// itself: a flow the owner's fast path may remember. A flag, not a
 	// pointer, so nothing keeps a removed connection reachable. Owner only.
 	routedAuthenticated bool
+	// syncsSkipped counts receives whose sync receiveFlow skipped
+	// (syncNeeded). Owner only.
+	syncsSkipped uint64
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -742,8 +745,8 @@ func (e *ServerEndpoint) ConnectionIDLength() int { return e.router.cidLength }
 
 // receiveKnownDatagram delivers a datagram routed to c, and when c doesn't
 // authenticate it, offers it to the other connections' reset tokens. The
-// owner's flow fast path (receive_fast_path.go) calls it directly, so a
-// datagram's handling past routing is the same either way. It returns c, or
+// owner's flow fast path (receive_fast_path.go) calls it for a flow without a
+// network owner; receiveFlow mirrors it for one with an owner. It returns c, or
 // the other connection whose reset token matched. routedAuthenticated
 // records whether c, the routed connection, authenticated it itself.
 func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
