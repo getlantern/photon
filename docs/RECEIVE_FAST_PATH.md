@@ -45,6 +45,8 @@ One per owner (`UDPServer`), written only after a datagram routed by the generic
 
 A datagram that doesn't match the key costs one comparison: two `netip.AddrPort`s and up to 20 bytes.
 
+**The entry holds nothing past its connection.** The owner's `onRemove` hook, which `ServerEndpoint.Remove` already calls for every removed connection, clears the whole entry when it targets that connection. So does the owner's teardown. Without that, an idle listener would keep a removed connection, its `networkOwner` and its application state reachable through the entry: the version and liveness checks only run when a datagram arrives. #184's CID cache follows the same rule, cleared in `Router.Remove`.
+
 ### What the generic chain checks, and how the fast path covers each
 
 Each per-datagram check in the chain falls into one of three groups. A check either still runs, is proved unchanged by state recorded in the entry, or applies only to datagrams the fast path never takes.
