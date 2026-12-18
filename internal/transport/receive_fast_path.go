@@ -61,6 +61,13 @@ func (s *UDPServer) rememberFlow(c *Conn, p *receivedUDP) {
 		s.flow = flowEntry{}
 		return
 	}
+	// Receiving can change the routing it was routed by: a retirement applied
+	// at path activation can unregister this very CID. Remember the flow only
+	// if its CID still routes to c now.
+	if r.lookupID(data[1:1+n]) != c {
+		s.flow = flowEntry{}
+		return
+	}
 	f := flowEntry{conn: c, local: p.local, peer: p.peer, n: n, idsVersion: r.idsVersion, socketsVersion: e.socketsVersion, locals: len(e.locals), v6Only: len(e.v6Only)}
 	copy(f.dcid[:], data[1:1+n])
 	s.flow = f

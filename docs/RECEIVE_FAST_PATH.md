@@ -1,6 +1,16 @@
 # A fast path for established flows on the receiving owner: design
 
-Status: proposed 2026-12-18, not implemented. It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+Status: proposed 2026-12-18. **Stage 1 is implemented** (`internal/transport/receive_fast_path.go`); stage 2 is proposed. It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+
+## Stages
+
+- **Stage 1, implemented: the routing bypass.**
+  - A matching datagram skips foreign forwarding, raw capture, socket coverage and the router lookup.
+  - It then goes to `receiveKnownDatagram`, the generic chain's known-connection branch, which both paths now call. So everything from the connection's receive onward is the same code: `receiveRoutedDatagram`, the endpoint's `syncAt` after every datagram (it is not gated in stage 1), the reset fallback and the progress test.
+  - **What can take it:** a short-header datagram, with a non-zero routing CID length and address-aware routing (`e.networks`), and no foreign forwarding registered at all. The connection may be on the path engine or the base branch.
+  - **Remembering the flow:** only when the generic chain routed the datagram to a connection that authenticated it, and its CID still routes there after the receive. Receiving can retire that very CID, for instance a retirement applied when a path activates.
+  - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
+- **Stage 2, proposed:** gate `syncAt` on its cheap checks, and skip the connection-level lookups (`lookupLocal`, the path lookup). The sections on the sync and the connection-level rows of the table describe it.
 
 ## Problem
 
@@ -64,7 +74,7 @@ Each per-datagram check in the chain falls into one of three groups. A check eit
 | foreign forwarding (`forwardRoute`, forward registrations) | a new `foreignVersion` on the router, bumped wherever `foreignIDs` or `forwardRegistrations` change. It doesn't exist yet: `forwardDirty` flags only revocation. |
 | raw non-QUIC capture (`captureNonQUIC`) | `s.nonQUIC` nil, or the packet's QUIC bit set (a per-packet byte test) |
 | socket coverage (`coveredLocal`) and `e.closed` | `e.socketsVersion` and the two map sizes `coveredLocal` already memoises on; `e.closed` false |
-| routing (`RouteNetwork`, `routeIdentity`) | `r.idsVersion` (#184), which covers the ID map and zero-length CIDs. The peer recorded for a non-multipath route is immutable after `Add`. |
+| routing (`RouteNetwork`, `routeIdentity`) | `r.idsVersion` (#184), which changes with every write to the CID map. Zero-length CIDs route through peer buckets that it doesn't cover, so the fast path excludes them. The peer recorded for a non-multipath route is immutable after `Add`. |
 | the connection's owner (`e.networks[c]`, `bindLearnedOwner`, `activate`) | the same `networkOwner` pointer, still in `e.networks`; `activationChecked` true; `c.multipath` non-nil and unchanged |
 | connection liveness (`Closing`, `check`, `confirmed`) | `c.err` nil, not closed, `c.closing` nil, not draining, `confirmed` true. Checked for every datagram: a few field reads. |
 | `lookupLocal` and the path lookup | `c.routeSync.matches(c)` (#182 already maintains it), plus the same `state.application` pointer |
@@ -91,7 +101,7 @@ So the fast path shares the generic chain's handling below routing, rather than 
 ### The endpoint's sync after receive
 
 `syncAt` runs after every datagram today. On the fast path it runs only when something it acts on may have changed, and those checks are cheap:
-- **`router.Sync`:** `c.routeSync.matches(c)`. A NEW_CONNECTION_ID or RETIRE_CONNECTION_ID frame changes the local IDs, and then the full sync runs.
+- **`router.Sync`:** `c.routeSync.matches(c)`. A RETIRE_CONNECTION_ID frame, or the connection issuing new IDs, changes the local IDs, and then the full sync runs. A received NEW_CONNECTION_ID changes the peer's IDs instead, which the reset index's key covers (next item), not the local route.
 - **Removal and `onTerminal`:** `c.err`, `closed`, `Closing()` and `Draining()`, read after the packet.
 - **The accept-queue announcement:** `announced[c]` already set, or `confirmed` unchanged.
 - **The reset index:** the connection's current `resetKeyOf` equals `c.resetSynced`. That is the test `resetTokenIndex.sync` itself makes. It is computed now, not recorded: a NEW_CONNECTION_ID frame changes the peer's generation, and with it the key, without changing `resetSynced` or the local routing IDs. A connection whose key isn't cacheable takes the full sync.

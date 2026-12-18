@@ -98,6 +98,7 @@ type UDPServer struct {
 	socketMu           sync.Mutex
 	packets            *receiveQueue
 	flow               flowEntry        // owner only: receive_fast_path.go
+	fastDatagrams      uint64           // owner only: datagrams the fast path took
 	wakes              stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
 	resetReturns       *resetReturnMailbox
 	returned           <-chan resetReturnResult
@@ -1090,8 +1091,9 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	var conn *Conn
 	var response *Outbound
 	var receiveErr error
-	s.endpoint.routedAuth = nil
+	s.endpoint.routedAuthenticated = false
 	if fast {
+		s.fastDatagrams++
 		if p.marking > ECNCE && p.marking != ECNUnknown {
 			conn, receiveErr = nil, errors.New("quic: invalid ECN codepoint")
 		} else {
@@ -1102,9 +1104,9 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	}
 	// Remember the flow a routed datagram authenticated on; forget it once a
 	// datagram of it doesn't.
-	if c := s.endpoint.routedAuth; c != nil {
+	if s.endpoint.routedAuthenticated {
 		if !fast {
-			s.rememberFlow(c, &p)
+			s.rememberFlow(conn, &p)
 		}
 	} else if fast {
 		s.flow = flowEntry{}

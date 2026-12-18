@@ -51,10 +51,11 @@ type ServerEndpoint struct {
 	largeScratch           outboundLargeStream
 	datagramScratch        outboundMTUProbe
 	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
-	// routedAuth is the connection the last receiveKnownDatagram routed to,
-	// when it authenticated the datagram itself: the flow the owner's fast
-	// path may remember. Owner only.
-	routedAuth *Conn
+	// routedAuthenticated records that the last receiveKnownDatagram's
+	// routed connection, which it then returned, authenticated the datagram
+	// itself: a flow the owner's fast path may remember. A flag, not a
+	// pointer, so nothing keeps a removed connection reachable. Owner only.
+	routedAuthenticated bool
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -145,8 +146,10 @@ func NewServerEndpoint(config Config, tokens *token.RetryTokens, capacity int) (
 }
 
 // HandleDatagram routes before admission, so repeated Initials cannot allocate
-// another connection. A returned Conn identifies which connection made progress;
-// application readiness is determined by the configured Accept policy. Errors are
+// another connection. A returned Conn is the connection the datagram was
+// delivered to; that alone doesn't mean it authenticated anything (the owner
+// checks authenticated progress itself). Application readiness is determined
+// by the configured Accept policy. Errors are
 // per-datagram/per-connection and do not terminate other endpoint connections.
 func (e *ServerEndpoint) HandleDatagram(ctx context.Context, data []byte, peer netip.AddrPort, now time.Time) (*Conn, *Outbound, error) {
 	return e.handleNetworkDatagram(ctx, data, e.local, peer, now)
@@ -743,7 +746,7 @@ func (e *ServerEndpoint) ConnectionIDLength() int { return e.router.cidLength }
 // datagram's handling past routing is the same either way. routedAuth
 // records whether c itself authenticated it.
 func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
-	e.routedAuth = nil
+	e.routedAuthenticated = false
 	before := c.authenticatedPackets
 	err := e.receiveRoutedDatagram(c, data, local, peer, now, marking)
 	if c.authenticatedPackets == before && !errors.Is(err, ErrStatelessReset) {
@@ -752,8 +755,6 @@ func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer 
 		}
 		return c, err
 	}
-	if c.authenticatedPackets != before {
-		e.routedAuth = c
-	}
+	e.routedAuthenticated = c.authenticatedPackets != before
 	return c, err
 }
