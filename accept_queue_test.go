@@ -154,7 +154,7 @@ func TestAcceptQueueResetHoldsCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx.CancelWrite(3)
-	time.Sleep(100 * time.Millisecond) // the reset reaches the server, which prepares the stream
+	waitPrepared(t, ctx, &s.accepts[1], "the reset at the server", func(h *streamHandle) bool { return resetRecorded(h.recv) })
 	if _, err := c.OpenUniStream(); err == nil {
 		t.Fatal("the peer got credit back for a stream the application hasn't accepted")
 	}
@@ -186,7 +186,7 @@ func TestAcceptQueueStoppedStreamAttachedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.CancelRead(5)
-	time.Sleep(100 * time.Millisecond) // STOP_SENDING reaches the server, before it's accepted
+	waitPrepared(t, ctx, &s.accepts[0], "STOP_SENDING at the server", func(h *streamHandle) bool { return h.sendContext.Err() != nil })
 	rx, err := s.AcceptStream(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,6 @@ func TestAcceptQueueTakenStreamSurvivesPeerClose(t *testing.T) {
 		}
 		st.Close()
 	}
-	time.Sleep(100 * time.Millisecond) // every stream is complete at the server
 	var taken []*ReceiveStream
 	for range 20 {
 		rx, err := s.AcceptUniStream(ctx)
@@ -231,8 +230,21 @@ func TestAcceptQueueTakenStreamSurvivesPeerClose(t *testing.T) {
 		}
 		taken = append(taken, rx)
 	}
+	// Every stream complete at the server, FIN included, before the close.
+	for i, rx := range taken {
+		for !rx.recv.Complete() {
+			if ctx.Err() != nil {
+				t.Fatalf("stream %d never completed", i)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 	c.CloseWithError(0, "")
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-s.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("the peer's close never arrived")
+	}
 	for i, rx := range taken {
 		got, err := io.ReadAll(rx)
 		if err != nil || string(got) != string(payload) {
@@ -389,5 +401,23 @@ func TestAcceptQueuePeerCloseDropsUntaken(t *testing.T) {
 	}
 	if readErr == nil || errors.Is(readErr, io.EOF) {
 		t.Fatal("the engine kept a stream nobody took:", readErr)
+	}
+}
+
+// waitPrepared polls the queue, under its lock, until ok holds for its first
+// prepared stream, or fails the test at ctx's deadline.
+func waitPrepared(t *testing.T, ctx context.Context, q *acceptQueue, what string, ok func(*streamHandle) bool) {
+	t.Helper()
+	for {
+		q.mu.Lock()
+		done := len(q.prepared) > 0 && ok(q.prepared[0])
+		q.mu.Unlock()
+		if done {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatal("timed out waiting:", what)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
