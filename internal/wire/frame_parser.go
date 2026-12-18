@@ -222,6 +222,11 @@ type FrameContext struct {
 // limits include the type and length fields, so encodedLen is the number of
 // bytes actually consumed, not a re-encoding's possibly shorter size.
 func ValidateFrame(f Frame, c FrameContext, encodedLen int) error {
+	// STREAM, nearly every frame received: valid in 0-RTT and 1-RTT (below,
+	// a known type no other rule names), without copying it for Type.
+	if _, ok := f.(StreamFrame); ok && (c.PacketType == OneRTT || (c.PacketType == ZeroRTT && !c.SenderIsServer)) {
+		return nil
+	}
 	typ := f.Type()
 	if c.PacketType == Retry || c.PacketType > OneRTT || (c.SenderIsServer && c.PacketType == ZeroRTT) {
 		return ErrFrameUnexpected
@@ -265,6 +270,9 @@ func ValidateFrame(f Frame, c FrameContext, encodedLen int) error {
 }
 
 func AckEliciting(f Frame) bool {
+	if _, ok := f.(StreamFrame); ok {
+		return true
+	}
 	switch f.Type() {
 	case 0, 2, 3, FramePathAck, FramePathAckECN, 0x1c, 0x1d:
 		return false
@@ -272,6 +280,9 @@ func AckEliciting(f Frame) bool {
 	return true
 }
 func ProbingFrame(f Frame) bool {
+	if _, ok := f.(StreamFrame); ok {
+		return false
+	}
 	switch f.Type() {
 	case 0, 0x18, 0x1a, 0x1b:
 		return true

@@ -59,7 +59,16 @@ func TestHTTP3ServerHandlerResetErrors(t *testing.T) {
 					}
 					close(entered)
 					_, readErr := io.Copy(io.Discard, r.Body)
-					_, writeErr := w.Write([]byte("response"))
+					// As in tunnel mode: the read can fail on the RESET_STREAM
+					// before the STOP_SENDING arrives, and a write then rightly
+					// succeeds. Write until the STOP_SENDING ends sending.
+					var writeErr error
+					for writeErr == nil && ctx.Err() == nil {
+						_, writeErr = w.Write([]byte("response"))
+						if writeErr == nil {
+							time.Sleep(time.Millisecond)
+						}
+					}
 					flushErr := http.NewResponseController(w).Flush()
 					observed <- []error{readErr, writeErr, flushErr}
 				})}
