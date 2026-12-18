@@ -885,10 +885,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// slot, which other Ps steal only after a delay. The loop's next
 			// send pass can take a syscall's time first, an ACK or a staged
 			// write, so a burst that completed a parked command (an
-			// AcceptStream the burst's stream answered, a Write its ACKs
-			// made room for) lets that goroutine run now. In a droplet's RPC
-			// exchange, the accept ran 17 µs after its reply without this,
-			// 1.7 µs with it.
+			// OpenStreamSync its MAX_STREAMS answered, a Write its ACKs made
+			// room for) lets that goroutine run now. In a droplet's RPC
+			// exchange, AcceptStream, then a parked command, ran 17 µs after
+			// its reply without this, 1.7 µs with it; it now waits on the
+			// accept queue's channel instead (accept_queue.go).
 			if replied {
 				runtime.Gosched()
 			}
