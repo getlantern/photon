@@ -62,15 +62,8 @@ func (c *Conn) NewClaimedReceive() *stream.Receive {
 // turn, creates them itself. Call it on the owner.
 func (c *Conn) SetPrepare(f func()) { c.prepare = f }
 
-// RunPrepare runs the prepare hook (SetPrepare) now, on the owner: every
-// caller goes through here, so a failure inside the hook can't run it again
-// (fail runs it first) while it holds its locks.
-func (c *Conn) RunPrepare() { c.runPrepare() }
-
 func (c *Conn) runPrepare() {
-	if c != nil && c.prepare != nil && !c.inPrepare {
-		c.inPrepare = true
-		defer func() { c.inPrepare = false }()
+	if c != nil && c.prepare != nil {
 		c.prepare()
 	}
 }

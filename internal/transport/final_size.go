@@ -9,7 +9,7 @@ func (c *Conn) WatchReceiveFinalSize(id uint64, notify func(uint64)) error {
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || s.receive == nil || !s.accepted || notify == nil || s.onReceiveFinalSize != nil {
+	if s == nil || s.receive == nil || !s.handedOut() || notify == nil || s.onReceiveFinalSize != nil {
 		return stream.ErrStreamState
 	}
 	if final, known := s.receive.FinalSize(); known {

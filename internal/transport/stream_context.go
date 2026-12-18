@@ -37,7 +37,7 @@ func (c *Conn) WatchSendClose(id uint64, notify func(error)) error {
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || s.send == nil || !s.accepted || notify == nil || s.onSendClosed != nil {
+	if s == nil || s.send == nil || !s.handedOut() || notify == nil || s.onSendClosed != nil {
 		return stream.ErrStreamState
 	}
 	if s.sendTerminal != nil {
@@ -77,7 +77,7 @@ func (c *Conn) WatchReceiveClose(id uint64, notify func(error)) error {
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || s.receive == nil || !s.accepted || notify == nil || s.onReceiveClosed != nil {
+	if s == nil || s.receive == nil || !s.handedOut() || notify == nil || s.onReceiveClosed != nil {
 		return stream.ErrStreamState
 	}
 	if s.receiveTerminal != nil {
@@ -122,7 +122,7 @@ func (c *Conn) WatchStream(id uint64, w StreamWatcher, receive, send bool) error
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || !s.accepted || w == nil || s.watcher != nil || s.releaseWatched() ||
+	if s == nil || !s.handedOut() || w == nil || s.watcher != nil || s.releaseWatched() ||
 		(receive && (s.receive == nil || s.onReceiveClosed != nil || s.onReceiveFinalSize != nil)) ||
 		(send && (s.send == nil || s.onSendClosed != nil)) {
 		return stream.ErrStreamState

@@ -375,10 +375,6 @@ type Conn struct {
 	// onAcceptable runs, on the owner, when the peer opens an acceptable
 	// stream (SetOnAcceptable).
 	onAcceptable func(uni bool)
-	// onPeerStopped: see SetOnPeerStopped. Owner only.
-	onPeerStopped func(uni bool, id uint64)
-	// inPrepare: the prepare hook is running, so fail mustn't run it again.
-	inPrepare    bool
 	earlySealed  uint64
 	quicBits     [32]byte
 	quicBitsLeft uint16
@@ -734,12 +730,6 @@ func CloseUnusedTrace(trace qlogwriter.Trace) {
 }
 func clone(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return out }
 func (c *Conn) fail(err error) error {
-	if c.err == nil && !c.inPrepare {
-		// First let the application's claimed and taken streams be created
-		// and accepted while the connection still works: a stream it already
-		// holds is then ended, and kept if complete, as any accepted one is.
-		c.runPrepare()
-	}
 	if c.err == nil {
 		c.err = connectionFailure(err)
 		c.recordClosed(c.err)

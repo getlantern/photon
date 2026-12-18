@@ -205,7 +205,7 @@ func (c *Conn) AutoReleaseStreamWithSendError(id uint64, released func(error, er
 		return err
 	}
 	s := c.streams.objects[id]
-	if s == nil || !s.accepted || released == nil || s.releaseWatched() {
+	if s == nil || !s.handedOut() || released == nil || s.releaseWatched() {
 		return stream.ErrStreamState
 	}
 	s.onRelease = released

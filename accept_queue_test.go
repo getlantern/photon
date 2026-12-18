@@ -107,6 +107,7 @@ func TestAcceptQueueWithoutOwner(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	release := make(chan struct{})
+	defer close(release)
 	held := make(chan struct{})
 	go s.server.Do(ctx, func(*transport.ServerEndpoint) error {
 		close(held)
@@ -118,7 +119,6 @@ func TestAcceptQueueWithoutOwner(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("couldn't hold the owner")
 	}
-	defer close(release)
 	got := make(chan error, 1)
 	go func() {
 		_, err := s.AcceptStream(ctx)
@@ -150,12 +150,9 @@ func TestAcceptQueueResetHoldsCredit(t *testing.T) {
 	if _, err := c.OpenUniStream(); err == nil {
 		t.Fatal("the peer got credit back for a stream the application hasn't accepted")
 	}
-	rx, err := s.AcceptUniStream(ctx)
+	_, err = s.AcceptUniStream(ctx)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !rx.created() {
-		t.Fatal("a reset stream was handed over before the owner attached it")
 	}
 	// Taking the reset stream is all the application does: that returns its
 	// credit, with nothing else to wake the server.
@@ -167,8 +164,8 @@ func TestAcceptQueueResetHoldsCredit(t *testing.T) {
 }
 
 // A stream the peer stopped (STOP_SENDING) before the application accepted
-// it is attached first: its send context has already ended with the peer's
-// code when AcceptStream returns, and a write fails.
+// it reaches the application stopped: its watchers, attached when it was
+// prepared, ended its send context with the peer's code, and a write fails.
 func TestAcceptQueueStoppedStreamAttachedFirst(t *testing.T) {
 	c, s := readPair(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -194,6 +191,9 @@ func TestAcceptQueueStoppedStreamAttachedFirst(t *testing.T) {
 	var se *StreamError
 	if err := context.Cause(rx.Context()); !errors.As(err, &se) || se.ErrorCode != 5 {
 		t.Fatal("send context ended with", err)
+	}
+	if _, err := rx.Write([]byte{2}); !errors.As(err, &se) || se.ErrorCode != 5 {
+		t.Fatal("a write to the stopped stream returned", err)
 	}
 }
 
@@ -230,8 +230,8 @@ func TestAcceptQueueTakenStreamSurvivesPeerClose(t *testing.T) {
 		if err != nil || string(got) != string(payload) {
 			t.Fatalf("stream %d after the peer closed: %q, %v", i, got, err)
 		}
-		// Attached before the connection failed: its receive context ended
-		// with the stream's own end, not the connection's.
+		// Watched since it was prepared: its receive context ended with the
+		// stream's own end, not the connection's.
 		if cause := context.Cause(rx.ReceiveContext()); !errors.Is(cause, io.EOF) {
 			t.Fatalf("stream %d's receive context ended with %v", i, cause)
 		}

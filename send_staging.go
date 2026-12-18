@@ -224,7 +224,7 @@ func (c *Conn) drainStaged(budget int) (used int, more, parked, changed bool) {
 	// a claim's nudge runs this drain for that, with or without bytes
 	// staged, and on an ended connection it fails them, so none is
 	// retained. drainStream checks again for claims made during the drain.
-	c.raw.RunPrepare()
+	c.createClaimed()
 	st := &c.staging
 	st.changed = false
 	defer func() { changed = st.changed }()
@@ -354,7 +354,7 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 	// drain, may already have bytes staged (local_open.go). Its claim came
 	// first, so creating the claims creates it.
 	if !s.created() {
-		c.raw.RunPrepare()
+		c.createClaimed()
 	}
 	if s.released || s.rejected.Load() {
 		st.mu.Lock()

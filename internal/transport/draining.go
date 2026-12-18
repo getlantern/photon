@@ -105,7 +105,7 @@ func (c *Conn) releaseTransportBuffers() {
 // existing bounded storage, retaining no packet, send, or cryptographic state.
 func (c *Conn) retainCompletedReads() {
 	for id, s := range c.streams.objects {
-		if !s.accepted || s.receive == nil {
+		if !s.handedOut() || s.receive == nil {
 			continue
 		}
 		if s.readTerminal != nil {
