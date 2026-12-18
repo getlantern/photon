@@ -10,8 +10,11 @@ import (
 // The owner remembers the last short-header datagram the generic chain
 // routed to a connection that authenticated it. A datagram with the same
 // addresses and destination CID, while nothing the routing read has changed,
-// skips the routing and goes to receiveKnownDatagram, which the generic
-// chain's known-connection branch also calls.
+// skips the routing (stage 1). A flow with a network owner then goes to
+// receiveFlow, which calls the owner directly and runs the endpoint's sync
+// only when it could act (stage 2), with receiveKnownDatagram's accounting
+// and reset fallback; one without an owner goes to receiveKnownDatagram,
+// the generic chain's known-connection branch.
 
 // flowEntry is the remembered flow, and what its routing depended on.
 type flowEntry struct {
@@ -109,6 +112,8 @@ func (e *ServerEndpoint) receiveFlow(f *flowEntry, data []byte, local, peer neti
 		if syncErr := e.syncAt(c, now); syncErr != nil {
 			err = syncErr
 		}
+	} else {
+		e.syncsSkipped++
 	}
 	if !authenticated && !errors.Is(err, ErrStatelessReset) {
 		if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
@@ -133,6 +138,9 @@ func (e *ServerEndpoint) syncNeeded(c *Conn) bool {
 		return true // router.Sync prunes forward routes
 	}
 	if index := e.router.resetIndex; index != nil {
+		if verifyResetSync {
+			return true // tests: the index re-verifies its cache on every sync
+		}
 		if key, ok := resetKeyOf(index, c); !ok || key != c.resetSynced {
 			return true // the reset index would rescan the peer's tokens
 		}

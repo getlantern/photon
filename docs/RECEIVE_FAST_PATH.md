@@ -1,6 +1,6 @@
 # A fast path for established flows on the receiving owner: design
 
-Status: proposed 2026-12-18. **Stage 1 is implemented** (`internal/transport/receive_fast_path.go`); stage 2 is proposed. It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
 
 ## Stages
 
@@ -10,7 +10,8 @@ Status: proposed 2026-12-18. **Stage 1 is implemented** (`internal/transport/rec
   - **What can take it:** a short-header datagram, with a non-zero routing CID length and address-aware routing (`e.networks`), and no foreign forwarding registered at all. The connection may be on the path engine or the base branch.
   - **Remembering the flow:** only when the generic chain routed the datagram to a connection that authenticated it, and its CID still routes there after the receive. Receiving can retire that very CID, for instance a retirement applied when a path activates.
   - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
-- **Stage 2, proposed:** gate `syncAt` on its cheap checks, and skip the connection-level lookups (`lookupLocal`, the path lookup). The sections on the sync and the connection-level rows of the table describe it.
+- **Stage 2, implemented: the cached owner and the gated sync.** A flow with a network owner goes to `receiveFlow`, which calls the owner directly (it can't change under a live flow: `Remove` drops the flow, and `bindLearnedOwner` only fills a missing owner, which a flow without one leaves to `receiveKnownDatagram`). It runs `syncAt` only when `syncNeeded` says something could act. The conditions are: the connection failed, closed, closing or draining; its route out of sync with this router; forward registrations; the reset index's current key changed (and always, in tests, where the index re-verifies its cache); a server connection not yet announced; or an address token pending. Accounting and the reset fallback to other connections' tokens mirror `receiveKnownDatagram`. Measured: Bulk +2.0%, CPU −1.5% per byte; RPC, 100 connections and handshake flat.
+- **Proposed:** skip the connection-level lookups (`lookupLocal`, the path lookup).
 
 ## Problem
 

@@ -246,6 +246,22 @@ func testFastFlowThroughReceive(t *testing.T, owned bool) {
 	if s.fastDatagrams != 1 || c.authenticatedPackets != auth+2 || c.receivedTotals.packets != packets+2 || touched != 2 {
 		t.Fatalf("fast receive: fast %d, authenticated %d, counted %d, touched %d", s.fastDatagrams, c.authenticatedPackets-auth, c.receivedTotals.packets-packets, touched)
 	}
+	if owned {
+		// Settled: receiveFlow skipped the endpoint's sync.
+		if e.syncsSkipped != 1 {
+			t.Fatalf("settled owned receive: syncs skipped %d, want 1", e.syncsSkipped)
+		}
+		// Something the sync acts on: it runs, and does it.
+		delete(e.announced, c)
+		receive(1100, false)
+		if e.syncsSkipped != 1 || !e.announced[c] || s.fastDatagrams != 2 {
+			t.Fatalf("owned receive needing a sync: skipped %d, re-announced %v, fast %d", e.syncsSkipped, e.announced[c], s.fastDatagrams)
+		}
+		s.fastDatagrams-- // the rest of the test counts as before
+		packets++
+		auth++
+		touched--
+	}
 	failed := c.failedAuth
 	receive(1002, true)
 	if s.fastDatagrams != 2 || c.authenticatedPackets != auth+2 || s.flow != (flowEntry{}) || touched != 2 {
@@ -343,5 +359,70 @@ func TestSyncNeeded(t *testing.T) {
 				t.Fatalf("syncNeeded = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A datagram on an owned cached flow that carries another local connection's
+// reset token: the cached connection doesn't authenticate it, so receiveFlow
+// offers it to the others' tokens, and that one drains.
+func TestFastFlowResetForAnotherConnection(t *testing.T) {
+	peer := netip.MustParseAddrPort("192.0.2.1:4433")
+	local := netip.MustParseAddrPort("192.0.2.9:443")
+	clientA, a := testPair(t, wire.Version1)
+	drivePair(t, clientA, a, false, false)
+	clientB, b := testPair(t, wire.Version1)
+	drivePair(t, clientB, b, false, false)
+	// Fixture handshakes share CIDs: give B its own routing identity.
+	b.config.LocalCID = []byte("othercid")
+	b.localIDs = newLocalIDs(b.config.LocalCID)
+	b.config.OriginalDCID = []byte("otherorg") // a server routes its Initial alias too
+	codec, _ := token.NewRetryTokens([32]byte{8}, nil, time.Minute)
+	e, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: a.config.TLS}, codec, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.networks = map[*Conn]*networkOwner{}
+	for _, c := range []*Conn{a, b} {
+		if err := e.router.Add(c, peer); err != nil {
+			t.Fatal(err)
+		}
+		e.conns = append(e.conns, c)
+		if err := e.sync(c); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := newNetworkOwner(c, local, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks[c] = owner
+	}
+	e.locals = map[netip.AddrPort]bool{local: true}
+	s := &UDPServer{endpoint: e}
+	var touchedB bool
+	touch := func(c *Conn) {
+		if c == b {
+			touchedB = true
+		}
+	}
+	var wakeAll bool
+	s.handleReceivedTouching(context.Background(), receivedUDP{local: local, peer: peer, data: makePeerPacket(t, clientA, applicationSpace, 1000, wire.PingFrame{})}, touch, &wakeAll)
+	if s.flow.conn != a || s.flow.owner == nil {
+		t.Fatal("owned flow not remembered for A")
+	}
+	resetToken := [16]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3}
+	current := b.peerIDs.active[b.peerIDs.current]
+	current.token, current.hasToken, current.used = resetToken, true, true
+	b.peerIDs.setActive(b.peerIDs.current, current)
+	reset := shortFor(s.flow.dcid[:s.flow.n])
+	copy(reset[len(reset)-16:], resetToken[:])
+	s.handleReceivedTouching(context.Background(), receivedUDP{local: local, peer: peer, data: reset}, touch, &wakeAll)
+	if s.fastDatagrams != 1 {
+		t.Fatal("the reset didn't take the fast path")
+	}
+	if !b.Draining() || !touchedB {
+		t.Fatalf("B draining %v, touched %v", b.Draining(), touchedB)
+	}
+	if a.Draining() || a.closed || s.flow != (flowEntry{}) {
+		t.Fatalf("A draining %v closed %v, flow kept %v", a.Draining(), a.closed, s.flow.conn != nil)
 	}
 }
