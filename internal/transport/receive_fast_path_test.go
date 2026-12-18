@@ -227,12 +227,61 @@ func TestFastFlowThroughReceive(t *testing.T) {
 	if s.fastDatagrams != 1 || c.authenticatedPackets != auth+2 || c.receivedTotals.packets != packets+2 || touched != 2 {
 		t.Fatalf("fast receive: fast %d, authenticated %d, counted %d, touched %d", s.fastDatagrams, c.authenticatedPackets-auth, c.receivedTotals.packets-packets, touched)
 	}
+	failed := c.failedAuth
 	receive(1002, true)
 	if s.fastDatagrams != 2 || c.authenticatedPackets != auth+2 || s.flow != (flowEntry{}) || touched != 2 {
 		t.Fatalf("failed open: fast %d, authenticated %d, flow kept %v, touched %d", s.fastDatagrams, c.authenticatedPackets-auth, s.flow.conn != nil, touched)
 	}
+	// Processed once: never retried through the generic chain.
+	if c.failedAuth != failed+1 || c.receivedTotals.packets != packets+3 {
+		t.Fatalf("failed open counted %d times against the limit, %d times received", c.failedAuth-failed, c.receivedTotals.packets-packets-2)
+	}
 	receive(1003, false)
-	if s.fastDatagrams != 2 || s.flow.conn != c {
+	if s.fastDatagrams != 2 || s.flow.conn != c || c.receivedTotals.packets != packets+4 {
 		t.Fatalf("after the failure the generic chain should route and remember again: fast %d", s.fastDatagrams)
+	}
+}
+
+// A stateless reset on a cached flow takes the fast path, fails to
+// authenticate, and still drains the connection: the shared handling below
+// routing runs its reset check.
+func TestFastFlowStatelessReset(t *testing.T) {
+	peer := netip.MustParseAddrPort("192.0.2.1:4433")
+	local := netip.MustParseAddrPort("192.0.2.9:443")
+	client, c := testPair(t, wire.Version1)
+	drivePair(t, client, c, false, false)
+	codec, _ := token.NewRetryTokens([32]byte{8}, nil, time.Minute)
+	e, err := NewServerEndpoint(Config{Version: wire.Version1, TLS: c.config.TLS}, codec, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.router.Add(c, peer); err != nil {
+		t.Fatal(err)
+	}
+	e.conns = append(e.conns, c)
+	if err := e.sync(c); err != nil {
+		t.Fatal(err)
+	}
+	e.networks = map[*Conn]*networkOwner{}
+	e.locals = map[netip.AddrPort]bool{local: true}
+	s := &UDPServer{endpoint: e}
+	var wakeAll bool
+	s.handleReceivedTouching(context.Background(), receivedUDP{local: local, peer: peer, data: makePeerPacket(t, client, applicationSpace, 1000, wire.PingFrame{})}, func(*Conn) {}, &wakeAll)
+	if s.flow.conn != c {
+		t.Fatal("flow not remembered")
+	}
+	resetToken := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	current := c.peerIDs.active[c.peerIDs.current]
+	current.token, current.hasToken, current.used = resetToken, true, true
+	c.peerIDs.setActive(c.peerIDs.current, current)
+	// The flow's own CID: the router holds several for c.
+	reset := shortFor(s.flow.dcid[:s.flow.n])
+	copy(reset[len(reset)-16:], resetToken[:])
+	s.handleReceivedTouching(context.Background(), receivedUDP{local: local, peer: peer, data: reset}, func(*Conn) {}, &wakeAll)
+	if s.fastDatagrams != 1 {
+		t.Fatal("the reset didn't take the fast path")
+	}
+	if !c.Draining() || s.flow != (flowEntry{}) {
+		t.Fatalf("draining %v, flow kept %v", c.Draining(), s.flow.conn != nil)
 	}
 }

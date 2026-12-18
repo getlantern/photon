@@ -743,8 +743,9 @@ func (e *ServerEndpoint) ConnectionIDLength() int { return e.router.cidLength }
 // receiveKnownDatagram delivers a datagram routed to c, and when c doesn't
 // authenticate it, offers it to the other connections' reset tokens. The
 // owner's flow fast path (receive_fast_path.go) calls it directly, so a
-// datagram's handling past routing is the same either way. routedAuth
-// records whether c itself authenticated it.
+// datagram's handling past routing is the same either way. It returns c, or
+// the other connection whose reset token matched. routedAuthenticated
+// records whether c, the routed connection, authenticated it itself.
 func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
 	e.routedAuthenticated = false
 	before := c.authenticatedPackets

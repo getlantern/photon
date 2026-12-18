@@ -1112,8 +1112,9 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		s.flow = flowEntry{}
 	}
 	// The endpoint returns the connection a datagram routed to whether or not
-	// it authenticated. Only progress counts: an authenticated packet, a
-	// stateless reset, or a newly admitted connection.
+	// it authenticated, or another connection whose reset token matched it.
+	// Only progress counts: an authenticated packet, a stateless reset, or a
+	// newly admitted connection.
 	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
 	if conn != nil && progressed {
 		touch(conn)

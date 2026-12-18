@@ -80,7 +80,7 @@ Each per-datagram check in the chain falls into one of three groups. A check eit
 | `lookupLocal` and the path lookup | `c.routeSync.matches(c)` (#182 already maintains it), plus the same `state.application` pointer |
 | tuple versus path (`*state.application.network == tuple`) | the same pointer, compared by value for every datagram. Migration and path changes write it. |
 
-**Only for datagrams the fast path never takes:** long headers and coalesced packets, unknown CIDs, the first datagram of a flow, forwarded datagrams, socket errors, ICMP, new paths being accepted, migration candidates and the base (non-multipath) receive branch.
+**Only for datagrams the fast path never takes (stage 2; stage 1 bypasses only routing, so new paths, migration candidates and the base branch still reach their usual connection-level handling):** long headers and coalesced packets, unknown CIDs, the first datagram of a flow, forwarded datagrams, socket errors, ICMP, new paths being accepted, migration candidates and the base (non-multipath) receive branch.
 
 ### Authentication failure
 
@@ -94,7 +94,7 @@ What follows depends on whether the attempt authenticated, which is what the gen
   4. `handOffShardReset`, which takes over the buffer.
 
   It also drops the entry.
-- **Authenticated with an error** (a key-update or reserved-bit violation, which `packetOpenFailure` counts as authenticated, then fails the connection): no reset fallback. It goes through the `closeReceiveFailure` handling and the sync as the generic chain would, and the liveness check drops the entry on the next datagram.
+- **Authenticated with an error** (a key-update or reserved-bit violation, which `packetOpenFailure` counts as authenticated, then fails the connection): no reset fallback. It goes through the `closeReceiveFailure` handling and the sync as the generic chain would, and in stage 2 the liveness check drops the entry on the next datagram. Stage 1 checks only that the connection isn't closed: a closing or draining connection still takes the routing bypass while it stays registered, and the shared receive handling deals with its state.
 
 So the fast path shares the generic chain's handling below routing, rather than reimplementing it. In code, those steps become functions both paths call.
 
@@ -111,7 +111,9 @@ If any of these changed, the full `syncAt` runs as now.
 
 One behaviour to keep: `onTerminal` is called on every sync while `c.err` is set. The fast path never runs on such a connection, because liveness is checked first, so this doesn't change.
 
-### Scope
+### Scope (stage 2)
+
+Stage 1's eligibility is `fastFlow`'s, described under "Stages" above.
 
 - **Covered:** connections on the path engine (`c.multipath` non-nil) with one path (`only()`). That is every default connection after confirmation, Bulk's receiver included.
 - **Deferred:** several paths, and the base branch (`HandleDatagramECN`).
