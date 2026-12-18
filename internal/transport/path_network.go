@@ -71,7 +71,7 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		return errors.New("quic: invalid ECN codepoint")
 	}
 	c.recordReceivedDatagram(raw)
-	defer c.publishStatistics()
+	defer c.publishStatisticsAfterBurst()
 
 	// Stateless resets may have an unknown CID or an unparseable header. Test
 	// their token only after normal processing fails to authenticate, and only

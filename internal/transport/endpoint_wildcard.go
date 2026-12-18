@@ -38,7 +38,23 @@ func coveredLocal(locals, v6Only map[netip.AddrPort]bool, local netip.AddrPort) 
 }
 
 func (e *ServerEndpoint) coveredLocal(local netip.AddrPort) bool {
-	return coveredLocal(e.locals, e.v6Only, local)
+	m := &e.coveredMemo
+	if m.valid && m.local == local && m.version == e.socketsVersion && m.locals == len(e.locals) && m.v6Only == len(e.v6Only) {
+		return m.covered
+	}
+	covered := coveredLocal(e.locals, e.v6Only, local)
+	*m = coveredLocalMemo{valid: true, local: local, version: e.socketsVersion, locals: len(e.locals), v6Only: len(e.v6Only), covered: covered}
+	return covered
+}
+
+// coveredLocalMemo is coveredLocal's last answer: every packet a socket
+// delivers asks it for the same local address. socketsVersion changes with
+// the registered sockets; the sizes catch a test editing the maps directly.
+type coveredLocalMemo struct {
+	local          netip.AddrPort
+	version        uint64
+	locals, v6Only int
+	covered, valid bool
 }
 
 // limitedBroadcast reaches a wildcard socket but can't be a reply's source.

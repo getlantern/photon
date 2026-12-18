@@ -47,6 +47,7 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		configureSocketBuffers(socket)
 		s.sockets[address] = socket
 		e.locals[address] = true
+		e.socketsVersion++
 		s.readers.Add(1)
 		go s.readSocket(socket, address, s.packets)
 		return nil

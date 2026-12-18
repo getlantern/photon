@@ -43,6 +43,21 @@ type peerIDs struct {
 	// active, so active_connection_id_limit bounds them. Copy-on-write, like
 	// retired: callers stage shallow copies.
 	kept map[uint64]struct{}
+	// The current ID, as currentID last looked it up, for this generation
+	// and current: every packet sent asks for it.
+	cachedID                    peerID
+	cachedGeneration, cachedSeq uint64
+	cached                      bool
+}
+
+// currentID is active[current], cached while neither changes.
+func (p *peerIDs) currentID() peerID {
+	if p.cached && p.cachedGeneration == p.generation && p.cachedSeq == p.current {
+		return p.cachedID
+	}
+	id := p.active[p.current]
+	p.cachedID, p.cachedGeneration, p.cachedSeq, p.cached = id, p.generation, p.current, true
+	return id
 }
 
 const maxAnswered = 256

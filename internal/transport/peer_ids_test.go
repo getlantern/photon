@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"errors"
 	"github.com/getlantern/photon/internal/wire"
 	"reflect"
@@ -91,4 +92,17 @@ func FuzzPeerIDs(f *testing.F) {
 			}
 		}
 	})
+}
+
+// currentID follows a change to the current ID's entry, as a migration
+// reservation makes, though current itself stays.
+func TestPeerCurrentIDFollowsEntry(t *testing.T) {
+	p := newPeerIDs([]byte{1, 2, 3, 4}, 8)
+	if got := p.currentID(); !bytes.Equal(got.cid, []byte{1, 2, 3, 4}) {
+		t.Fatal(got.cid)
+	}
+	p.setActive(p.current, peerID{cid: []byte{9, 9, 9, 9}})
+	if got := p.currentID(); !bytes.Equal(got.cid, []byte{9, 9, 9, 9}) {
+		t.Fatal("currentID returned a stale entry", got.cid)
+	}
 }

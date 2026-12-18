@@ -17,6 +17,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 		return // An explicit removal may precede its reader's terminal event.
 	}
 	delete(e.locals, local)
+	e.socketsVersion++
 	for _, c := range append([]*Conn(nil), e.conns...) {
 		owner := e.networks[c]
 		if owner == nil {
