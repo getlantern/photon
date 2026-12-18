@@ -113,8 +113,8 @@ This is the queue WAKEUPS listed under "Later", with its constraints unchanged:
 - **Before acceptance completes:** a stream taken but not yet accepted is usable at once:
   - **Reads** go to its receive state directly. The read that first finds the stream drained reports to the owner, as for any stream, which brings it to accept and release the stream.
   - **Writes** stage as usual, and their nudge brings the owner, which accepts the stream before it drains them.
-  - **Release** waits for the engine's accept. Taking a stream the peer already reset wakes the owner at once, since nothing else from the application would, so its credit returns; `AcceptPrepared` releases a stream that's already finished.
-- **An empty queue:** `AcceptStream(ctx)` waits on the queue's channel, which the owner closes and replaces whenever it adds a prepared stream; on the connection's context; and on the caller's `ctx`, which today's accept passes to `WaitConn`. A cancelled or expired `ctx` returns its error, as today, and leaves the queue alone.
+  - **Release** waits for the engine's accept. Taking a stream the peer already reset wakes the owner at once, since nothing else from the application would, to complete acceptance; `AcceptPrepared` then releases a stream that's already finished, under the existing completion and credit-consent rules (`RequireStreamCreditRelease`, an unfinished send side).
+- **An empty queue:** `AcceptStream(ctx)` waits on the queue's channel, which the owner closes when it adds a prepared stream, when early data is rejected (a waiter woken by the rejection reports it even if recovery has since finished), and when the connection ends; and on the caller's `ctx`. A cancelled or expired `ctx` returns its error and leaves the queue alone (checked under the queue's mutex). The connection's end is the engine's (`Ended`), not the application's `ConnContext`, as with the owner's accept; on it the owner drops the streams nobody took (`Unprepare`), so teardown keeps no buffer for them.
 
 That replaces the parked command, its reply and the owner's map work.
 

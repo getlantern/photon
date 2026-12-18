@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	engineStream "github.com/getlantern/photon/internal/stream"
-	"github.com/getlantern/photon/internal/transport"
 )
 
 // acceptQueue is one direction's streams prepared for AcceptStream without a
@@ -28,6 +27,10 @@ type acceptQueue struct {
 	taken    []*streamHandle // the application took these; the owner accepts them
 	spare    []*streamHandle // owner only: the array acceptTaken swaps in, reused
 	ready    chan struct{}   // made by a waiting AcceptStream, closed when prepared gains one
+	// rejected is the ready channel early data's rejection closed: its
+	// waiters report the rejection even if recovery has finished by the
+	// time they run.
+	rejected chan struct{}
 	// more records that the last fill stopped at the bound, so streams may
 	// be pending beyond what it prepared.
 	more bool
@@ -42,29 +45,34 @@ const maxPreparedAccepts = 16
 // owner; it fills the queues with what is already pending.
 func (c *Conn) installAccepts() {
 	c.raw.SetOnAcceptable(c.fillAccepts)
-	// Prepared streams the application never took mustn't keep their
-	// buffers reachable through a closed connection.
-	context.AfterFunc(c.ctx, c.dropPrepared)
 	c.fillAccepts(false)
 	c.fillAccepts(true)
 }
 
 // fillAccepts prepares pending peer streams of one direction until the
-// queue is full, and wakes a waiting AcceptStream. Owner only.
+// queue is full, and wakes a waiting AcceptStream. Owner only: the engine
+// runs it when streams arrive, when early data is rejected, and when the
+// connection ends.
 func (c *Conn) fillAccepts(uni bool) {
 	q := &c.accepts[directionIndex(uni)]
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if c.ctx.Err() != nil {
-		// dropPrepared has run, or runs next: prepare nothing it would miss.
+	if c.raw.Ended() != nil {
+		// Drop what the application never took, so teardown keeps no buffer
+		// for a reader that can't come (Unprepare); taken ones are its own.
+		// Then wake waiters to report the end.
+		for _, h := range q.prepared {
+			c.raw.Unprepare(h.id)
+		}
+		clear(q.prepared)
+		q.prepared = q.prepared[:0]
+		q.wake()
 		return
 	}
 	if c.raw.EarlyDataRejected() && !c.earlyStreamsRecovered {
 		// Wake waiting acceptors to report the rejection.
-		if q.ready != nil {
-			close(q.ready)
-			q.ready = nil
-		}
+		q.rejected = q.ready
+		q.wake()
 		return
 	}
 	added := false
@@ -87,21 +95,16 @@ func (c *Conn) fillAccepts(uni bool) {
 		q.prepared = append(q.prepared, h)
 		added = true
 	}
-	if added && q.ready != nil {
-		close(q.ready)
-		q.ready = nil
+	if added {
+		q.wake()
 	}
 }
 
-// dropPrepared forgets the prepared streams once the connection's context
-// has ended, from any goroutine. Taken ones belong to the application.
-func (c *Conn) dropPrepared() {
-	for d := range c.accepts {
-		q := &c.accepts[d]
-		q.mu.Lock()
-		clear(q.prepared)
-		q.prepared = q.prepared[:0]
-		q.mu.Unlock()
+// wake wakes the acceptors waiting on the queue. Hold q.mu.
+func (q *acceptQueue) wake() {
+	if q.ready != nil {
+		close(q.ready)
+		q.ready = nil
 	}
 }
 
@@ -115,6 +118,11 @@ func (c *Conn) acceptTaken() {
 		q.mu.Lock()
 		list := q.taken
 		q.taken = q.spare[:0]
+		q.spare = nil
+		more := q.more
+		// Not held across the engine: a failure accepting one runs the
+		// acceptable hook (Ended), which takes q.mu.
+		q.mu.Unlock()
 		for _, h := range list {
 			// A stream the application took before the connection ended is
 			// already ended with it through its watchers, and kept readable
@@ -125,8 +133,9 @@ func (c *Conn) acceptTaken() {
 			}
 			h.claimPending.Store(false)
 		}
-		refill := len(list) != 0 || q.more
+		refill := len(list) != 0 || more
 		clear(list)
+		q.mu.Lock()
 		q.spare = list[:0]
 		q.mu.Unlock()
 		// Refill when streams were taken, or when the last fill stopped at
@@ -152,13 +161,19 @@ func (c *Conn) acceptPreparedStream(h *streamHandle, uni bool) error {
 func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error) {
 	q := &c.accepts[directionIndex(uni)]
 	for {
+		q.mu.Lock()
+		// Under q.mu, so a stream isn't taken by a call already cancelled,
+		// or after the connection's end has dropped the queue. The end is
+		// the engine's, not the application's ConnContext, as the owner's
+		// accept had it.
 		if err := ctx.Err(); err != nil {
+			q.mu.Unlock()
 			return nil, err
 		}
-		if c.ctx.Err() != nil {
-			return nil, c.connectionError(transport.ErrEndpointClosed)
+		if err := c.raw.Ended(); err != nil {
+			q.mu.Unlock()
+			return nil, c.connectionError(err)
 		}
-		q.mu.Lock()
 		// Under q.mu, which the rejection's fill takes after publishing it:
 		// either this sees the rejection, or the fill closes the channel
 		// this registers below.
@@ -200,8 +215,13 @@ func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error
 		}
 		select {
 		case <-ready:
+			q.mu.Lock()
+			rejected := q.rejected == ready
+			q.mu.Unlock()
+			if rejected {
+				return nil, Err0RTTRejected
+			}
 		case <-ctx.Done():
-		case <-c.ctx.Done():
 		}
 	}
 }

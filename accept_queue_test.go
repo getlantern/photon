@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -121,7 +122,14 @@ func TestAcceptQueueWithoutOwner(t *testing.T) {
 	}
 	got := make(chan error, 1)
 	go func() {
-		_, err := s.AcceptStream(ctx)
+		rx, err := s.AcceptStream(ctx)
+		if err == nil {
+			// Buffered data reads without the owner, too.
+			var b [1]byte
+			if n, rerr := rx.Read(b[:]); n != 1 || b[0] != 1 {
+				err = errors.Join(errors.New("read before the owner accepted"), rerr)
+			}
+		}
 		got <- err
 	}()
 	select {
@@ -130,7 +138,7 @@ func TestAcceptQueueWithoutOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("AcceptStream waited for the owner")
+		t.Fatal("AcceptStream or its first read waited for the owner")
 	}
 }
 
@@ -235,5 +243,54 @@ func TestAcceptQueueTakenStreamSurvivesPeerClose(t *testing.T) {
 		if cause := context.Cause(rx.ReceiveContext()); !errors.Is(cause, io.EOF) {
 			t.Fatalf("stream %d's receive context ended with %v", i, cause)
 		}
+	}
+}
+
+// The context Transport.ConnContext returned can end with the connection
+// still open: accepting streams still works, as it did through the owner.
+func TestAcceptQueueOutlivesConnContext(t *testing.T) {
+	ct, st := dialTLS(t)
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	var cancelConn context.CancelCauseFunc
+	tr := &Transport{Conn: udp, ConnContext: func(ctx context.Context, _ *ClientInfo) (context.Context, error) {
+		ctx, cancelConn = context.WithCancelCause(ctx)
+		return ctx, nil
+	}}
+	defer tr.Close()
+	l, err := tr.Listen(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelConn(errors.New("the application's context ended"))
+	<-s.Context().Done()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	rx, err := s.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal("accept after the ConnContext ended:", err)
+	}
+	if n, err := rx.Read(make([]byte, 1)); n != 1 {
+		t.Fatal(n, err)
 	}
 }

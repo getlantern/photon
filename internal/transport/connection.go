@@ -375,6 +375,8 @@ type Conn struct {
 	// onAcceptable runs, on the owner, when the peer opens an acceptable
 	// stream (SetOnAcceptable).
 	onAcceptable func(uni bool)
+	// closedFlag: closed, for any goroutine (Ended).
+	closedFlag   atomic.Bool
 	earlySealed  uint64
 	quicBits     [32]byte
 	quicBitsLeft uint16
@@ -737,6 +739,7 @@ func (c *Conn) fail(err error) error {
 		// woken below that then writes finds sending ended.
 		c.failure.Store(&c.err)
 		c.publishOpenable()
+		c.wakeAcceptors()
 		// The application reads streams directly: from here an incomplete
 		// one fails with the connection's error, at once, as reads through
 		// the owner did, and drops what it buffered; a complete one stays
@@ -769,6 +772,28 @@ func (c *Conn) Failure() error {
 		return *err
 	}
 	return nil
+}
+
+// Ended returns the connection's failure, or ErrEndpointClosed once it has
+// closed without one, or nil while it lives. It is safe from any goroutine.
+func (c *Conn) Ended() error {
+	if err := c.Failure(); err != nil {
+		return err
+	}
+	if c.closedFlag.Load() {
+		return ErrEndpointClosed
+	}
+	return nil
+}
+
+// wakeAcceptors runs the acceptable hook for both directions once the
+// connection has ended, before its streams are retained or dropped: the
+// application's accept queue drops what it never took and wakes its waiters.
+func (c *Conn) wakeAcceptors() {
+	if c.onAcceptable != nil {
+		c.onAcceptable(false)
+		c.onAcceptable(true)
+	}
 }
 
 func (c *Conn) check() error {
@@ -810,7 +835,9 @@ func (c *Conn) Close() error {
 		c.recordClosed(ErrEndpointClosed)
 	}
 	c.closed = true
+	c.closedFlag.Store(true)
 	c.publishOpenable()
+	c.wakeAcceptors()
 	if c.pendingWrite != nil {
 		c.pendingWrite.release()
 	}

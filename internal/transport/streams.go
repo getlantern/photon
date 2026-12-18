@@ -224,6 +224,14 @@ func (c *Conn) PrepareAccept(uni bool, k uint64) (uint64, *stream.Receive, error
 	return id, s.receive, nil
 }
 
+// Unprepare takes back a prepared stream the application never took, so
+// teardown doesn't keep its buffer for a reader that can't come. Owner only.
+func (c *Conn) Unprepare(id uint64) {
+	if s := c.streams.objects[id]; s != nil && !s.accepted {
+		s.prepared = false
+	}
+}
+
 // AcceptPrepared accepts stream id, which must be the next pending one:
 // streams are accepted in order, prepared or not.
 func (c *Conn) AcceptPrepared(uni bool, id uint64) error {
@@ -252,7 +260,8 @@ func (c *Conn) AcceptPrepared(uni bool, id uint64) error {
 
 // SetOnAcceptable sets f to run on the owner whenever the peer opens a
 // stream the application can accept, with its direction, and for both
-// directions when early data is rejected; nil clears it.
+// directions when early data is rejected and when the connection ends
+// (Ended); nil clears it.
 func (c *Conn) SetOnAcceptable(f func(uni bool)) { c.onAcceptable = f }
 
 // WriteStream commits at most one bounded frame to reliable output. Partial
