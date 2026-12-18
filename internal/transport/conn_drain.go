@@ -48,6 +48,20 @@ func (s *UDPServer) Nudge(c *Conn) {
 	}
 }
 
+// NudgeLater lists c for a drain on the owner's next turn, without waking
+// the owner for one: for work nothing waits on, which can ride whatever wakes
+// it next (takeNudged runs every turn).
+func (s *UDPServer) NudgeLater(c *Conn) {
+	if c.nudgedBy.Load() != s {
+		s.nudgeMu.Lock()
+		if c.nudgedBy.Load() != s {
+			c.nudgedBy.Store(s)
+			s.nudged = append(s.nudged, c)
+		}
+		s.nudgeMu.Unlock()
+	}
+}
+
 // drainQueue is the owner's ordered set of connections whose drain should
 // run: nudged by writers, or parked and since active.
 type drainQueue struct {

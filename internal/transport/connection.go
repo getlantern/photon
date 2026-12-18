@@ -370,9 +370,14 @@ type Conn struct {
 	earlyRejectedPackets            uint64
 	earlyReadExpiry                 time.Time
 	earlyInitialized, earlyRejected bool
-	earlySealed                     uint64
-	quicBits                        [32]byte
-	quicBitsLeft                    uint16
+	// earlyRejectedNow mirrors earlyRejected for other goroutines.
+	earlyRejectedNow atomic.Bool
+	// onAcceptable runs, on the owner, when the peer opens an acceptable
+	// stream (SetOnAcceptable).
+	onAcceptable func(uni bool)
+	earlySealed  uint64
+	quicBits     [32]byte
+	quicBitsLeft uint16
 	// datagramECN belongs to the most recently committed serialized packet.
 	datagramECN        recovery.ECNMark
 	datagramECNCommit  ecnCommit

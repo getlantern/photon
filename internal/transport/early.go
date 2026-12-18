@@ -61,8 +61,14 @@ func (c *Conn) syncClientEarly() error {
 	}
 	if c.tls.EarlyDataRejected() && !c.earlyRejected {
 		c.earlyRejected = true
+		c.earlyRejectedNow.Store(true)
 		c.publishOpenable()
 		c.rejectEarlyStreams()
+		// Acceptors waiting without the owner must learn of the rejection.
+		if c.onAcceptable != nil {
+			c.onAcceptable(false)
+			c.onAcceptable(true)
+		}
 	}
 	if !c.earlyInitialized && c.sendingEarly() {
 		p, ok := c.tls.ResumedTransport()
@@ -128,3 +134,6 @@ func (c *Conn) serverApplicationReady() bool {
 // EarlyDataRejected reports whether TLS rejected this client's early generation.
 // Like other transport state accessors, it must run on the connection owner.
 func (c *Conn) EarlyDataRejected() bool { return c.earlyRejected }
+
+// EarlyDataRejectedNow is EarlyDataRejected for any goroutine.
+func (c *Conn) EarlyDataRejectedNow() bool { return c.earlyRejectedNow.Load() }
