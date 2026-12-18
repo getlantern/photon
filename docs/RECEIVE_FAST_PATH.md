@@ -72,13 +72,19 @@ Each per-datagram check in the chain falls into one of three groups. A check eit
 
 ### Authentication failure
 
-A datagram that matches the entry but fails to open hasn't changed any connection state. The fast path then runs, in the same order, the failure handling the generic chain would:
-1. the connection's stateless-reset check;
-2. `receiveResetFallback` over the other local connections;
-3. `foreignResetMatch`;
-4. `handOffShardReset`, which takes over the buffer.
+The fast path processes each datagram once, and continues from its own attempt. It never restarts the generic chain for the same datagram: that would record its receive totals twice and count a failed open twice against the integrity limit (`failedAuth`), reaching the limit early.
 
-It also drops the entry. The simplest correct implementation hands the datagram to the generic chain from the start instead. That costs the layers once, on a path that's rare outside attacks and stateless resets.
+What follows depends on whether the attempt authenticated, which is what the generic chain tests too (`authenticatedPackets` before and after):
+- **Not authenticated** (a failed open, or a datagram dropped before opening): the fast path runs the generic chain's failure handling, from where that chain would reach it, in the same order:
+  1. the connection's stateless-reset check (the deferred check in `handleBoundMultipathPacketECN`);
+  2. `receiveResetFallback` over the other local connections;
+  3. `foreignResetMatch`;
+  4. `handOffShardReset`, which takes over the buffer.
+
+  It also drops the entry.
+- **Authenticated with an error** (a key-update or reserved-bit violation, which `packetOpenFailure` counts as authenticated, then fails the connection): no reset fallback. It goes through the `closeReceiveFailure` handling and the sync as the generic chain would, and the liveness check drops the entry on the next datagram.
+
+So the fast path shares the generic chain's handling below routing, rather than reimplementing it. In code, those steps become functions both paths call.
 
 ### The endpoint's sync after receive
 
@@ -86,8 +92,8 @@ It also drops the entry. The simplest correct implementation hands the datagram 
 - **`router.Sync`:** `c.routeSync.matches(c)`. A NEW_CONNECTION_ID or RETIRE_CONNECTION_ID frame changes the local IDs, and then the full sync runs.
 - **Removal and `onTerminal`:** `c.err`, `closed`, `Closing()` and `Draining()`, read after the packet.
 - **The accept-queue announcement:** `announced[c]` already set, or `confirmed` unchanged.
-- **The reset index:** its `resetSynced` key.
-- **The address token:** `addressTokenIssued`.
+- **The reset index:** the connection's current `resetKeyOf` equals `c.resetSynced`. That is the test `resetTokenIndex.sync` itself makes. It is computed now, not recorded: a NEW_CONNECTION_ID frame changes the peer's generation, and with it the key, without changing `resetSynced` or the local routing IDs. A connection whose key isn't cacheable takes the full sync.
+- **The address token:** no issuance is pending. That holds for a client, without `AddressTokens`, or with `addressTokenIssued` set. A confirmed server still waiting to issue one runs `syncAt` on every datagram as now: issuance can fail with `ErrSendBuffer` and is retried on later events, and an ACK that frees queue space changes nothing else the fast path watches.
 
 If any of these changed, the full `syncAt` runs as now.
 
