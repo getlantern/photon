@@ -1097,7 +1097,7 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		if p.marking > ECNCE && p.marking != ECNUnknown {
 			conn, receiveErr = nil, errors.New("quic: invalid ECN codepoint")
 		} else {
-			conn, receiveErr = s.endpoint.receiveKnownDatagram(s.flow.conn, p.data, p.local, p.peer, time.Now(), p.marking)
+			conn, receiveErr = s.endpoint.receiveFlow(&s.flow, p.data, p.local, p.peer, time.Now(), p.marking)
 		}
 	} else {
 		conn, response, receiveErr = s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)

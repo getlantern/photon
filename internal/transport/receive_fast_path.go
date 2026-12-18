@@ -1,6 +1,10 @@
 package transport
 
-import "net/netip"
+import (
+	"errors"
+	"net/netip"
+	"time"
+)
 
 // The owner's fast path for established flows (docs/RECEIVE_FAST_PATH.md).
 // The owner remembers the last short-header datagram the generic chain
@@ -12,6 +16,7 @@ import "net/netip"
 // flowEntry is the remembered flow, and what its routing depended on.
 type flowEntry struct {
 	conn           *Conn
+	owner          *networkOwner // e.networks[conn] when remembered; nil: none bound
 	local, peer    netip.AddrPort
 	dcid           [20]byte
 	n              int
@@ -68,7 +73,7 @@ func (s *UDPServer) rememberFlow(c *Conn, p *receivedUDP) {
 		s.flow = flowEntry{}
 		return
 	}
-	f := flowEntry{conn: c, local: p.local, peer: p.peer, n: n, idsVersion: r.idsVersion, socketsVersion: e.socketsVersion, locals: len(e.locals), v6Only: len(e.v6Only)}
+	f := flowEntry{conn: c, owner: e.networks[c], local: p.local, peer: p.peer, n: n, idsVersion: r.idsVersion, socketsVersion: e.socketsVersion, locals: len(e.locals), v6Only: len(e.v6Only)}
 	copy(f.dcid[:], data[1:1+n])
 	s.flow = f
 }
@@ -79,4 +84,63 @@ func (s *UDPServer) forgetFlow(c *Conn) {
 	if s.flow.conn == c {
 		s.flow = flowEntry{}
 	}
+}
+
+// receiveFlow is receiveKnownDatagram for the fast path (stage 2): it uses
+// the flow's network owner without looking it up again, and runs the
+// endpoint's sync only when syncNeeded says it could act. Everything else is
+// receiveKnownDatagram's, failure handling included.
+func (e *ServerEndpoint) receiveFlow(f *flowEntry, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
+	c := f.conn
+	// The owner can't have changed: Remove, which deletes it, also drops
+	// the flow (onRemove), and bindLearnedOwner only fills a missing one,
+	// which a flow without an owner leaves to the generic call.
+	if f.owner == nil {
+		return e.receiveKnownDatagram(c, data, local, peer, now, marking)
+	}
+	e.routedAuthenticated = false
+	before := c.authenticatedPackets
+	err := f.owner.receiveECN(data, local, peer, now, marking)
+	authenticated := c.authenticatedPackets != before
+	if authenticated {
+		e.authenticatedDatagrams++
+	}
+	if e.syncNeeded(c) {
+		if syncErr := e.syncAt(c, now); syncErr != nil {
+			err = syncErr
+		}
+	}
+	if !authenticated && !errors.Is(err, ErrStatelessReset) {
+		if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
+			return reset, resetErr
+		}
+		return c, err
+	}
+	e.routedAuthenticated = authenticated
+	return c, err
+}
+
+// syncNeeded reports whether the endpoint's sync after a receive (syncAt)
+// could act for c. Each test mirrors one of its actions; while none holds,
+// every one of them would be a no-op.
+func (e *ServerEndpoint) syncNeeded(c *Conn) bool {
+	switch {
+	case c.err != nil || c.closed || c.Closing() || c.Draining():
+		return true // onTerminal, Remove, removeReady, the reset index's removal
+	case c.routeSync.router != e.router || !c.routeSync.matches(c):
+		return true // router.Sync would rewrite the route
+	case len(e.router.forwardRegistrations) != 0:
+		return true // router.Sync prunes forward routes
+	}
+	if index := e.router.resetIndex; index != nil {
+		if key, ok := resetKeyOf(index, c); !ok || key != c.resetSynced {
+			return true // the reset index would rescan the peer's tokens
+		}
+	}
+	if c.config.Server && !e.listenerClosed && !e.announced[c] {
+		return true // the accept queue may take it
+	}
+	// syncAt's address-token issuance, pending until issued (it retries on
+	// ErrSendBuffer).
+	return c.config.Server && c.confirmed && !c.addressTokenIssued && c.config.AddressTokens != nil
 }

@@ -188,6 +188,15 @@ func TestRememberFlowRefuses(t *testing.T) {
 // the generic chain, remembers its flow; the next takes the fast path,
 // counted once; one that fails to authenticate drops the flow.
 func TestFastFlowThroughReceive(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no network owner", true: "network owner"}[owned], func(t *testing.T) { testFastFlowThroughReceive(t, owned) })
+	}
+}
+
+// testFastFlowThroughReceive runs it without a network owner (the generic
+// known-connection call) or with one (stage 2: receiveFlow's own path and the
+// gated sync).
+func testFastFlowThroughReceive(t *testing.T, owned bool) {
 	peer := netip.MustParseAddrPort("192.0.2.1:4433")
 	local := netip.MustParseAddrPort("192.0.2.9:443")
 	client, c := testPair(t, wire.Version1)
@@ -205,6 +214,13 @@ func TestFastFlowThroughReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.networks = map[*Conn]*networkOwner{}
+	if owned {
+		owner, err := newNetworkOwner(c, local, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks[c] = owner
+	}
 	e.locals = map[netip.AddrPort]bool{local: true}
 	s := &UDPServer{endpoint: e}
 	touched := 0
@@ -220,6 +236,9 @@ func TestFastFlowThroughReceive(t *testing.T) {
 	}
 	auth, packets := c.authenticatedPackets, c.receivedTotals.packets
 	receive(1000, false)
+	if owned != (s.flow.owner != nil) {
+		t.Fatal("flow owner", s.flow.owner != nil, "want", owned)
+	}
 	if c.authenticatedPackets != auth+1 || s.flow.conn != c || s.fastDatagrams != 0 {
 		t.Fatalf("generic receive: authenticated %d, flow %v, fast %d", c.authenticatedPackets-auth, s.flow.conn == c, s.fastDatagrams)
 	}
@@ -283,5 +302,46 @@ func TestFastFlowStatelessReset(t *testing.T) {
 	}
 	if !c.Draining() || s.flow != (flowEntry{}) {
 		t.Fatalf("draining %v, flow kept %v", c.Draining(), s.flow.conn != nil)
+	}
+}
+
+// syncNeeded is false only while every action the endpoint's sync could take
+// is a no-op; each one, made possible alone, makes it true.
+func TestSyncNeeded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(e *ServerEndpoint, c *Conn)
+	}{
+		{"settled", func(*ServerEndpoint, *Conn) {}},
+		{"failed", func(_ *ServerEndpoint, c *Conn) { c.err = errors.New("x") }},
+		{"closed", func(_ *ServerEndpoint, c *Conn) { c.closed = true }},
+		{"closing", func(_ *ServerEndpoint, c *Conn) { c.closing = &closingState{} }},
+		{"draining", func(_ *ServerEndpoint, c *Conn) { c.drainUntil = time.Unix(1, 0) }},
+		{"route never synced here", func(_ *ServerEndpoint, c *Conn) { c.routeSync = routeSyncCache{} }},
+		{"route synced on another router", func(_ *ServerEndpoint, c *Conn) { c.routeSync.router = &Router{} }},
+		{"local IDs changed", func(_ *ServerEndpoint, c *Conn) { c.localIDs.highest++ }},
+		{"forward registration", func(e *ServerEndpoint, _ *Conn) {
+			e.router.forwardRegistrations = map[*handoffRoute]struct{}{{}: {}}
+		}},
+		{"reset tokens not synced", func(e *ServerEndpoint, _ *Conn) { e.router.resetIndex = newResetTokenIndexKey([32]byte{1}) }},
+		{"not yet announced", func(e *ServerEndpoint, c *Conn) { delete(e.announced, c) }},
+		{"address token pending", func(_ *ServerEndpoint, c *Conn) {
+			tokens, err := token.NewAddressTokens([32]byte{2}, nil, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.config.AddressTokens = tokens
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, c := readyServerEndpoint(t, netip.MustParseAddrPort("192.0.2.1:4433"))
+			if e.syncNeeded(c) {
+				t.Fatal("a settled connection needs a sync")
+			}
+			tc.change(e, c)
+			if got, want := e.syncNeeded(c), tc.name != "settled"; got != want {
+				t.Fatalf("syncNeeded = %v, want %v", got, want)
+			}
+		})
 	}
 }
