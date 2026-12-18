@@ -51,6 +51,10 @@ type ServerEndpoint struct {
 	largeScratch           outboundLargeStream
 	datagramScratch        outboundMTUProbe
 	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
+	// routedAuth is the connection the last receiveKnownDatagram routed to,
+	// when it authenticated the datagram itself: the flow the owner's fast
+	// path may remember. Owner only.
+	routedAuth *Conn
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -182,14 +186,8 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 			reset, err := e.receiveResetFallback(data, local, peer, now, marking, nil)
 			return reset, nil, err
 		}
-		before := c.authenticatedPackets
-		err := e.receiveRoutedDatagram(c, data, local, peer, now, marking)
-		if c.authenticatedPackets == before && !errors.Is(err, ErrStatelessReset) {
-			if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
-				return reset, nil, resetErr
-			}
-		}
-		return c, nil, err
+		reset, err := e.receiveKnownDatagram(c, data, local, peer, now, marking)
+		return reset, nil, err
 	}
 	if response, err := e.resetUnknown(data, local, peer, now); response != nil || err != nil {
 		return nil, response, err
@@ -738,3 +736,24 @@ func (e *ServerEndpoint) syncAt(c *Conn, now time.Time) error {
 
 // ConnectionIDLength is the endpoint routing length, immutable after construction.
 func (e *ServerEndpoint) ConnectionIDLength() int { return e.router.cidLength }
+
+// receiveKnownDatagram delivers a datagram routed to c, and when c doesn't
+// authenticate it, offers it to the other connections' reset tokens. The
+// owner's flow fast path (receive_fast_path.go) calls it directly, so a
+// datagram's handling past routing is the same either way. routedAuth
+// records whether c itself authenticated it.
+func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
+	e.routedAuth = nil
+	before := c.authenticatedPackets
+	err := e.receiveRoutedDatagram(c, data, local, peer, now, marking)
+	if c.authenticatedPackets == before && !errors.Is(err, ErrStatelessReset) {
+		if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
+			return reset, resetErr
+		}
+		return c, err
+	}
+	if c.authenticatedPackets != before {
+		e.routedAuth = c
+	}
+	return c, err
+}
