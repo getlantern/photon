@@ -359,15 +359,16 @@ func (s *UDPServer) start() {
 // November, before the receive diets). 128 and 256 gained no more.
 //
 // A burst ends early where waiting would cost: after a datagram whose ACK is
-// urgent (out of order, CE-marked, another space), after a long header
-// (Initial or Handshake, far costlier than 4 µs), and at earlyBurst for a
-// connection still acknowledging every second packet. Readers' wakes are
-// flushed every wakeFlushEvery datagrams.
+// urgent (an application packet out of order or CE-marked), and at earlyBurst
+// for a connection still acknowledging every second packet. A long header
+// (Initial or Handshake, far costlier than 4 µs) counts as longHeaderWeight
+// datagrams. Readers of a burst's streams wake at its end, as before: at
+// most about 0.25 ms later than the first datagram's arrival.
 const maxReceiveBurst = 64
 
-// wakeFlushEvery is how many datagrams of a burst readers wait for at most:
-// the burst flushes their wakes this often, as the whole burst did at 16.
-const wakeFlushEvery = 16
+// longHeaderWeight is what a long-header datagram counts for against the
+// burst: at most 16 of them, the old bound, in one burst.
+const longHeaderWeight = 4
 
 func (s *UDPServer) Addr() net.Addr { return s.packetConn.LocalAddr() }
 func (s *UDPServer) Close() error {
@@ -880,7 +881,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// seen at the loop's next wait, at most a bounded burst later.
 			// Readers of streams the burst delivers to wake once, at its end.
 			s.wakes.Begin()
-			for i := range maxReceiveBurst {
+			for handled := 0; handled < maxReceiveBurst; {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
@@ -889,22 +890,20 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					break
 				}
 				// A long header (Initial, Handshake) can cost far more than
-				// an established packet: end the burst after it.
+				// an established packet: it counts for more of the burst.
 				long := len(p.data) > 0 && p.data[0]&0x80 != 0
 				if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 					s.wakes.Flush()
 					return
 				}
+				handled++
+				if long {
+					handled += longHeaderWeight - 1
+				}
 				// An urgent ACK (scheduleACK) goes out with the next send
 				// pass, not after the rest of the burst.
-				if long || s.wakes.Stop(i+1) {
+				if s.wakes.Stop(handled) {
 					break
-				}
-				// Readers the burst delivered to so far needn't wait for
-				// all of it.
-				if (i+1)%wakeFlushEvery == 0 {
-					s.wakes.Flush()
-					s.wakes.Begin()
 				}
 			}
 			s.wakes.Flush()

@@ -8,8 +8,8 @@ import (
 )
 
 // scheduleACK reports what the owner's receive burst should do about the ACK
-// it owes: end it for an out-of-order or CE-marked packet or another space,
-// cap it for a young connection, leave it for steady decimation.
+// it owes: end it for an out-of-order or CE-marked application packet, cap it
+// for a young connection, leave it otherwise.
 func TestScheduleACKUrgency(t *testing.T) {
 	now := time.Unix(100, 0)
 	steady := func() *numberSpace { return &numberSpace{elicitingReceived: ackDecimationAfter} }
@@ -24,7 +24,7 @@ func TestScheduleACKUrgency(t *testing.T) {
 		{"steady, in order", steady(), applicationSpace, 11, ECNNotECT, ackNotUrgent},
 		{"steady, out of order", steady(), applicationSpace, 13, ECNNotECT, ackUrgent},
 		{"steady, CE", steady(), applicationSpace, 11, ECNCE, ackUrgent},
-		{"handshake space", steady(), handshakeSpace, 11, ECNNotECT, ackUrgent},
+		{"handshake space (capped as before)", steady(), handshakeSpace, 11, ECNNotECT, ackEarly},
 		{"young connection", &numberSpace{}, applicationSpace, 11, ECNNotECT, ackEarly},
 		{"young, out of order", &numberSpace{}, applicationSpace, 13, ECNNotECT, ackUrgent},
 	} {

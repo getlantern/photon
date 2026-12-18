@@ -53,8 +53,9 @@ const (
 	// (ackDecimationAfter); its burst is capped as it was before larger
 	// bursts, so its ACKs keep clocking the peer's slow start.
 	ackEarly
-	// ackUrgent: owed at once (another space, a packet out of order or
-	// marked CE): the burst ends after this datagram.
+	// ackUrgent: owed at once for a loss or congestion signal (an
+	// application packet out of order or marked CE): the burst ends after
+	// this datagram.
 	ackUrgent
 )
 
@@ -75,7 +76,9 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 	if !decimate {
 		urgency = ackEarly
 	}
-	if space != applicationSpace || outOfOrder || marking == ECNCE {
+	// Loss and congestion signals: an Initial or Handshake ACK goes out
+	// with the burst's send pass, as it always has.
+	if space == applicationSpace && (outOfOrder || marking == ECNCE) {
 		urgency = ackUrgent
 	}
 	if s.ackPending {
