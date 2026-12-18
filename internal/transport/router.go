@@ -263,9 +263,10 @@ func (r *Router) Sync(c *Conn) (result error) {
 	return nil
 }
 func (r *Router) Remove(c *Conn) {
-	if c != nil {
-		c.routeSync.forget(r)
+	if c == nil {
+		return // never registered
 	}
+	c.routeSync.forget(r)
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
 	}
@@ -472,7 +473,7 @@ func (s *routeSyncCache) record(r *Router, c *Conn) {
 		if state, ok := c.multipath.only(); ok {
 			s.zeroLocal, s.zeroHighest, s.zeroActive = state.local, state.local.highest, len(state.local.active)
 		} else {
-			s.router = nil // several paths: Sync's full checks
+			*s = routeSyncCache{} // several paths: Sync's full checks, and hold nothing
 		}
 	}
 }
