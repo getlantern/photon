@@ -353,22 +353,33 @@ func (s *UDPServer) start() {
 // 4 µs each on the owner, about 0.25 ms. Each turn of the owner loop pays
 // for its select, deadline and timer once, so a larger burst spreads that
 // over more datagrams (and one ACK covers the burst, RFC 9000 section
-// 13.2.2). On the Linux droplet (2026-12-19), against 16: Bulk +4.8% and
-// 100 connections +7.4%, CPU per byte -6.5% and -7.3%; RPC, handshake and
-// the 1 MiB stream echo flat or better (the echo had made 64 look worse in
-// November, before the receive diets). 128 and 256 gained no more.
+// 13.2.2). On the Linux droplet (2026-12-19), with the early ends below,
+// against 16: Bulk +3.3% and 100 connections +4.2%, CPU per byte -5.9% and
+// -6.3%; RPC, handshake and the 1 MiB stream echo flat or better (the echo
+// had made 64 look worse in November, before the receive diets). 128 and
+// 256 gained no more.
 //
 // A burst ends early where waiting would cost: after a datagram whose ACK is
-// urgent (an application packet out of order or CE-marked), and at earlyBurst
-// for a connection still acknowledging every second packet. A long header
-// (Initial or Handshake, far costlier than 4 µs) counts as longHeaderWeight
-// datagrams. Readers of a burst's streams wake at its end, as before: at
-// most about 0.25 ms later than the first datagram's arrival.
+// urgent (an application packet out of order or CE-marked), and at cappedBurst
+// for a connection still acknowledging every second packet, and for one
+// delivering DATAGRAM frames or raw packets. A long header (Initial or
+// Handshake, far costlier than 4 µs) counts as longHeaderWeight datagrams.
+// Readers of a burst's streams wake at its end, as before: about 0.25 ms of
+// processing for 64 established packets at the measured rate, not counting
+// time spent queued.
 const maxReceiveBurst = 64
 
 // longHeaderWeight is what a long-header datagram counts for against the
 // burst: at most 16 of them, the old bound, in one burst.
 const longHeaderWeight = 4
+
+// burstWeight is what a datagram counts for against the receive burst.
+func burstWeight(long bool) int {
+	if long {
+		return longHeaderWeight
+	}
+	return 1
+}
 
 func (s *UDPServer) Addr() net.Addr { return s.packetConn.LocalAddr() }
 func (s *UDPServer) Close() error {
@@ -896,10 +907,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					s.wakes.Flush()
 					return
 				}
-				handled++
-				if long {
-					handled += longHeaderWeight - 1
-				}
+				handled += burstWeight(long)
 				// An urgent ACK (scheduleACK) goes out with the next send
 				// pass, not after the rest of the burst.
 				if s.wakes.Stop(handled) {

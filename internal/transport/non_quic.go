@@ -33,6 +33,9 @@ func (s *UDPServer) captureNonQUIC(data []byte, local, peer netip.AddrPort) bool
 	if known {
 		return false
 	}
+	// Its reader runs at the burst's end: keep the burst within what the
+	// queue holds (cappedBurst).
+	s.wakes.LimitBurst(cappedBurst)
 	if q.count < len(q.packets) {
 		index := (q.head + q.count) % len(q.packets)
 		q.packets[index] = nonQUICPacket{data: append([]byte(nil), data...), peer: peer}

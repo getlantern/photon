@@ -20,8 +20,8 @@ const ackElicitingThreshold = 2
 // Past the start of a connection, a receiver acknowledging every second
 // packet sends a bulk transfer's sender one ACK per two data packets, each a
 // syscall here and a receive and ACK processing there: on Linux, Bulk sent
-// three times as many ACKs as quic-go, whose run loop drains every queued
-// packet before it sends. So, as Chromium's QUIC does (ACK decimation), once
+// three times as many ACKs as quic-go, whose run loop drains up to 32 queued
+// packets before it sends. So, as Chromium's QUIC does (ACK decimation), once
 // ackDecimationAfter ack-eliciting packets have arrived in the application
 // space, the threshold is ackDecimationThreshold and an ACK waits at most a
 // quarter of the minimum RTT (within ackDecimationMinDelay and the
@@ -59,9 +59,12 @@ const (
 	ackUrgent
 )
 
-// earlyBurst caps the receive burst of a connection still in its first
-// ackDecimationAfter packets: the burst size before 64 (maxReceiveBurst).
-const earlyBurst = 16
+// cappedBurst is the receive burst before 64 (maxReceiveBurst), kept where a
+// larger one could cost: a connection still in its first ackDecimationAfter
+// packets, and bursts delivering DATAGRAM frames or raw packets, whose
+// bounded queues (maxBufferedDatagrams, the raw queue) a parked reader must
+// get the chance to drain.
+const cappedBurst = 16
 
 // It reports how urgent the ACK it owes is (ackUrgency).
 func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) ackUrgency {
@@ -116,7 +119,7 @@ func (c *Conn) endBurstIfUrgent(u ackUrgency) {
 	case ackUrgent:
 		b.EndBurst()
 	case ackEarly:
-		b.LimitBurst(earlyBurst)
+		b.LimitBurst(cappedBurst)
 	}
 }
 

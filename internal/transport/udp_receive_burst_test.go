@@ -13,20 +13,44 @@ import (
 // The owner handles a burst of waiting datagrams before its next send pass,
 // so one ACK covers the burst instead of one per pair of packets.
 func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
-	testReceiveBurstFirstACK(t, []uint64{1, 2, 3, 4, 5, 6}, 6)
+	testReceiveBurstFirstACK(t, numbersUpTo(6), false, 6)
+}
+
+// A settled connection's burst runs to maxReceiveBurst: the first ACK covers
+// exactly the first 64 of 80 waiting datagrams.
+func TestUDPServerReceiveBurstFull(t *testing.T) {
+	testReceiveBurstFirstACK(t, numbersUpTo(80), true, maxReceiveBurst)
+}
+
+// A connection still acknowledging every second packet keeps the burst it
+// had before larger ones: the first ACK covers the first 16.
+func TestUDPServerReceiveBurstYoung(t *testing.T) {
+	testReceiveBurstFirstACK(t, numbersUpTo(80), false, cappedBurst)
+}
+
+func numbersUpTo(n uint64) []uint64 {
+	out := make([]uint64, n)
+	for i := range out {
+		out[i] = uint64(i) + 1
+	}
+	return out
 }
 
 // A packet out of order owes its ACK at once: the burst ends after it, so
 // the first ACK goes out without waiting for the rest of the burst.
 func TestUDPServerReceiveBurstEndsOnGap(t *testing.T) {
-	testReceiveBurstFirstACK(t, []uint64{1, 2, 4, 5, 6, 7}, 4)
+	testReceiveBurstFirstACK(t, []uint64{1, 2, 4, 5, 6, 7}, false, 4)
 }
 
 // testReceiveBurstFirstACK queues datagrams with these packet numbers (past
 // the connection's largest) behind a held owner, releases it, and checks the
-// first ACK's largest acknowledged number.
-func testReceiveBurstFirstACK(t *testing.T, numbers []uint64, wantLargest uint64) {
+// first ACK's largest acknowledged number. settled starts the connection past
+// its first ackDecimationAfter packets.
+func testReceiveBurstFirstACK(t *testing.T, numbers []uint64, settled bool, wantLargest uint64) {
 	c, peer := testPair(t, wire.Version1)
+	if settled {
+		c.spaces[applicationSpace].elicitingReceived = ackDecimationAfter
+	}
 	drivePair(t, c, peer, false, false)
 	ackNow(c)
 	drain(t, c, time.Now())

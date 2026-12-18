@@ -1,10 +1,12 @@
 package transport
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/getlantern/photon/internal/stream"
+	"github.com/getlantern/photon/internal/wire"
 )
 
 // scheduleACK reports what the owner's receive burst should do about the ACK
@@ -44,8 +46,8 @@ func TestWakeBatchStop(t *testing.T) {
 	if b.Stop(maxReceiveBurst - 1) {
 		t.Fatal("stopped with nothing asking")
 	}
-	b.LimitBurst(earlyBurst)
-	if b.Stop(earlyBurst-1) || !b.Stop(earlyBurst) {
+	b.LimitBurst(cappedBurst)
+	if b.Stop(cappedBurst-1) || !b.Stop(cappedBurst) {
 		t.Fatal("early cap")
 	}
 	b.EndBurst()
@@ -54,7 +56,72 @@ func TestWakeBatchStop(t *testing.T) {
 	}
 	b.Flush()
 	b.Begin()
-	if b.Stop(earlyBurst) {
+	if b.Stop(cappedBurst) {
 		t.Fatal("Begin didn't reset")
+	}
+}
+
+// A long header counts for more of the burst than an established packet.
+func TestBurstWeight(t *testing.T) {
+	if burstWeight(false) != 1 || burstWeight(true) != longHeaderWeight || maxReceiveBurst/longHeaderWeight != cappedBurst {
+		t.Fatal("weights", burstWeight(false), burstWeight(true))
+	}
+}
+
+// Delivering a DATAGRAM frame caps the open burst, so a parked reader drains
+// the bounded queue before it overflows.
+func TestDatagramCapsBurst(t *testing.T) {
+	var b stream.WakeBatch
+	c := &Conn{}
+	c.config.wakes = &b
+	b.Begin()
+	c.receiveDatagram([]byte("message"))
+	if b.Stop(cappedBurst-1) || !b.Stop(cappedBurst) {
+		t.Fatal("a DATAGRAM didn't cap the burst at", cappedBurst)
+	}
+}
+
+// Capturing a raw (non-QUIC) packet caps the open burst likewise.
+func TestRawCaptureCapsBurst(t *testing.T) {
+	e, _ := readyServerEndpoint(t, netip.MustParseAddrPort("192.0.2.1:4433"))
+	s := &UDPServer{endpoint: e, nonQUIC: &nonQUICQueue{}}
+	s.wakes.Begin()
+	raw := make([]byte, 40) // QUIC bit clear, no routed CID
+	if !s.captureNonQUIC(raw, netip.MustParseAddrPort("192.0.2.9:443"), netip.MustParseAddrPort("192.0.2.7:9")) {
+		t.Fatal("not captured")
+	}
+	if s.wakes.Stop(cappedBurst-1) || !s.wakes.Stop(cappedBurst) {
+		t.Fatal("a raw capture didn't cap the burst at", cappedBurst)
+	}
+}
+
+// On the path engine (the receive path a confirmed connection takes), a
+// packet out of order ends the open burst too.
+func TestPathEngineGapEndsBurst(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, peer, false, false)
+	local, remote := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")
+	if err := c.activateBasePath(local, remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.activateBasePath(remote, local); err != nil {
+		t.Fatal(err)
+	}
+	var b stream.WakeBatch
+	c.config.wakes = &b
+	b.Begin()
+	largest, _ := c.multipath.path(0).application.space.received.Largest()
+	now := time.Unix(101, 0)
+	if err := c.handleBoundMultipathPacketECN(makePeerPacket(t, peer, applicationSpace, largest+1, wire.PingFrame{}), local, remote, now, ECNUnknown); err != nil {
+		t.Fatal(err)
+	}
+	if b.Stop(1) {
+		t.Fatal("an in-order packet ended the burst")
+	}
+	if err := c.handleBoundMultipathPacketECN(makePeerPacket(t, peer, applicationSpace, largest+3, wire.PingFrame{}), local, remote, now, ECNUnknown); err != nil {
+		t.Fatal(err)
+	}
+	if !b.Stop(1) {
+		t.Fatal("a packet out of order didn't end the burst")
 	}
 }
