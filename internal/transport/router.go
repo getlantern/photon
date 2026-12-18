@@ -52,6 +52,10 @@ type Router struct {
 	handoff              *packetHandoff
 	peers                map[netip.AddrPort]map[*Conn]struct{}
 	entries              map[*Conn]connectionRoute
+	// idsVersion changes whenever ids does (lookupID's cache).
+	idsVersion uint64
+	lastID     lastIDCache
+	tuples     tupleMemo // RouteNetwork's (owner only)
 }
 
 func NewRouter(cidLength, capacity int) (*Router, error) {
@@ -237,6 +241,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 	}
 	for _, id := range route.ids {
 		delete(r.ids, id)
+		r.idsVersion++
 	}
 	route.revision++
 	route.ids = nil
@@ -245,6 +250,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 	for id := range desired {
 		if id != "" {
 			r.ids[id] = c
+			r.idsVersion++
 			route.ids = append(route.ids, id)
 		}
 	}
@@ -267,6 +273,9 @@ func (r *Router) Remove(c *Conn) {
 		return // never registered
 	}
 	c.routeSync.forget(r)
+	if r.lastID.conn == c {
+		r.lastID = lastIDCache{} // hold no removed connection
+	}
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
 	}
@@ -279,6 +288,7 @@ func (r *Router) Remove(c *Conn) {
 	}
 	for _, id := range route.ids {
 		delete(r.ids, id)
+		r.idsVersion++
 	}
 	delete(r.peers[route.peer], c)
 	if len(r.peers[route.peer]) == 0 {
@@ -309,7 +319,7 @@ func (r *Router) Route(data []byte, peer netip.AddrPort) (*Conn, bool) {
 // and enforce each path's tuple before applying frames. Legacy connections keep
 // Route's fixed-peer policy. Unroutable resets are restricted to known tuples.
 func (r *Router) RouteNetwork(data []byte, local, peer netip.AddrPort) (*Conn, bool) {
-	tuple, err := canonicalPathTuple(local, peer)
+	tuple, err := r.tuples.canonical(local, peer)
 	if err != nil {
 		return nil, false
 	}
@@ -398,7 +408,7 @@ func routingDCID(data []byte, cidLength int) (dcid []byte, parsed, emptyLong boo
 func (r *Router) routeIdentity(data []byte, tuple pathTuple, network bool) (*Conn, bool) {
 	dcid, parsed, emptyLong := routingDCID(data, r.cidLength)
 	if parsed {
-		if c := r.ids[string(dcid)]; c != nil {
+		if c := r.lookupID(dcid); c != nil {
 			if !(network && c.multipath != nil) && r.entries[c].peer != tuple.remote {
 				return nil, true
 			}
@@ -492,4 +502,27 @@ func (s *routeSyncCache) matches(c *Conn) bool {
 	}
 	state, ok := c.multipath.only()
 	return ok && len(c.multipath.paths) == s.paths && state.local == s.zeroLocal && state.local.highest == s.zeroHighest && len(state.local.active) == s.zeroActive
+}
+
+// lookupID is r.ids[string(dcid)], remembering the last hit: a flow's
+// datagrams carry the same CID. idsVersion changes with every write to ids.
+func (r *Router) lookupID(dcid []byte) *Conn {
+	m := &r.lastID
+	if m.conn != nil && m.version == r.idsVersion && m.n == len(dcid) && string(m.cid[:m.n]) == string(dcid) {
+		return m.conn
+	}
+	c := r.ids[string(dcid)]
+	if c != nil && len(dcid) <= len(m.cid) {
+		m.n = copy(m.cid[:], dcid)
+		m.conn, m.version = c, r.idsVersion
+	}
+	return c
+}
+
+// lastIDCache is lookupID's remembered hit.
+type lastIDCache struct {
+	cid     [20]byte
+	n       int
+	conn    *Conn
+	version uint64
 }

@@ -21,6 +21,24 @@ func canonicalPathTuple(local, remote netip.AddrPort) (pathTuple, error) {
 	return pathTuple{local, remote}, nil
 }
 
+// tupleMemo is canonicalPathTuple's last answer: every datagram of a flow
+// asks it, at several layers, for the same addresses.
+type tupleMemo struct {
+	local, remote netip.AddrPort
+	tuple         pathTuple
+	err           error
+	valid         bool
+}
+
+func (m *tupleMemo) canonical(local, remote netip.AddrPort) (pathTuple, error) {
+	if m.valid && m.local == local && m.remote == remote {
+		return m.tuple, m.err
+	}
+	tuple, err := canonicalPathTuple(local, remote)
+	*m = tupleMemo{local: local, remote: remote, tuple: tuple, err: err, valid: true}
+	return tuple, err
+}
+
 // pathEndValid rejects, for a canonical address, what no path end can be:
 // invalid, port zero, unspecified or multicast. The socket layer also rejects
 // limited broadcast as a local end (registeredSocket).
@@ -83,7 +101,7 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 	// A packet that fails to authenticate changes no path, so the tuple is
 	// checked only then, not for every packet.
 	before := c.authenticatedPackets
-	tuple, tupleErr := canonicalPathTuple(local, remote)
+	tuple, tupleErr := c.tuples.canonical(local, remote)
 	defer func() {
 		if tupleErr == nil && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.resetTupleKnown(tuple, now) && c.isStatelessReset(raw) {
 			result = c.beginDraining(ErrStatelessReset, now)

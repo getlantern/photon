@@ -186,3 +186,34 @@ func TestRoutingDCIDMatchesParser(t *testing.T) {
 		}
 	}
 }
+
+// The router's last-hit CID cache follows ids: a removed connection's CID
+// stops routing at once, and the cache no longer holds the connection.
+func TestRouterCIDCacheFollowsRemove(t *testing.T) {
+	c, s := testPair(t, wire.Version1)
+	peer := netip.MustParseAddrPort("192.0.2.1:1234")
+	r, _ := NewRouter(8, 10)
+	if err := r.Add(s, peer); err != nil {
+		t.Fatal(err)
+	}
+	drivePair(t, c, s, false, false)
+	if err := r.Sync(s); err != nil {
+		t.Fatal(err)
+	}
+	raw := makePeerPacket(t, c, applicationSpace, 1000, wire.PingFrame{})
+	for range 2 { // the second hit comes from the cache
+		if got, known := r.Route(raw, peer); got != s || !known {
+			t.Fatal("CID not routed")
+		}
+	}
+	if r.lastID.conn != s {
+		t.Fatal("test needs the CID cached")
+	}
+	r.Remove(s)
+	if r.lastID.conn != nil {
+		t.Fatal("cache holds a removed connection")
+	}
+	if got, known := r.Route(raw, peer); got != nil || known {
+		t.Fatal("removed connection's CID still routed", got, known)
+	}
+}
