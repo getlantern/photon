@@ -97,6 +97,8 @@ type UDPServer struct {
 	parked             parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu           sync.Mutex
 	packets            *receiveQueue
+	flow               flowEntry        // owner only: receive_fast_path.go
+	fastDatagrams      uint64           // owner only: datagrams the fast path took
 	wakes              stream.WakeBatch // owner only: defers stream reads' wakes to a burst's end
 	resetReturns       *resetReturnMailbox
 	returned           <-chan resetReturnResult
@@ -740,6 +742,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// A removed connection's parked commands must see its end, whatever
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
+		s.forgetFlow(c)
 		if parked.has(c) {
 			dirty[c] = struct{}{}
 		}
@@ -1010,7 +1013,8 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		}
 		return true
 	}
-	if p.err == nil && !p.forwarded {
+	fast := s.fastFlow(&p)
+	if p.err == nil && !p.forwarded && !fast {
 		route := s.endpoint.router.forwardRoute(p.data)
 		cidSelected := route != nil
 		if route == nil && len(s.endpoint.router.forwardRegistrations) != 0 {
@@ -1079,15 +1083,38 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		}
 		return true
 	}
-	if s.captureNonQUIC(p.data, p.local, p.peer) {
+	if !fast && s.captureNonQUIC(p.data, p.local, p.peer) {
 		touch(nil) // a raw reader may be waiting
 		return true
 	}
 	before, admitted := s.endpoint.authenticatedDatagrams, len(s.endpoint.conns)
-	conn, response, receiveErr := s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
+	var conn *Conn
+	var response *Outbound
+	var receiveErr error
+	s.endpoint.routedAuthenticated = false
+	if fast {
+		s.fastDatagrams++
+		if p.marking > ECNCE && p.marking != ECNUnknown {
+			conn, receiveErr = nil, errors.New("quic: invalid ECN codepoint")
+		} else {
+			conn, receiveErr = s.endpoint.receiveKnownDatagram(s.flow.conn, p.data, p.local, p.peer, time.Now(), p.marking)
+		}
+	} else {
+		conn, response, receiveErr = s.endpoint.handleNetworkDatagramECN(ctx, p.data, p.local, p.peer, time.Now(), p.marking)
+	}
+	// Remember the flow a routed datagram authenticated on; forget it once a
+	// datagram of it doesn't.
+	if s.endpoint.routedAuthenticated {
+		if !fast {
+			s.rememberFlow(conn, &p)
+		}
+	} else if fast {
+		s.flow = flowEntry{}
+	}
 	// The endpoint returns the connection a datagram routed to whether or not
-	// it authenticated. Only progress counts: an authenticated packet, a
-	// stateless reset, or a newly admitted connection.
+	// it authenticated, or another connection whose reset token matched it.
+	// Only progress counts: an authenticated packet, a stateless reset, or a
+	// newly admitted connection.
 	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
 	if conn != nil && progressed {
 		touch(conn)

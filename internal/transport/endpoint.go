@@ -51,6 +51,11 @@ type ServerEndpoint struct {
 	largeScratch           outboundLargeStream
 	datagramScratch        outboundMTUProbe
 	authenticatedDatagrams uint64 // owner-only authentication progress across routed receives
+	// routedAuthenticated records that the last receiveKnownDatagram's
+	// routed connection, which it then returned, authenticated the datagram
+	// itself: a flow the owner's fast path may remember. A flag, not a
+	// pointer, so nothing keeps a removed connection reachable. Owner only.
+	routedAuthenticated bool
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove           func(*Conn)
 	publicationWake    chan<- struct{}
@@ -141,8 +146,10 @@ func NewServerEndpoint(config Config, tokens *token.RetryTokens, capacity int) (
 }
 
 // HandleDatagram routes before admission, so repeated Initials cannot allocate
-// another connection. A returned Conn identifies which connection made progress;
-// application readiness is determined by the configured Accept policy. Errors are
+// another connection. A returned Conn is the connection the datagram was
+// delivered to; that alone doesn't mean it authenticated anything (the owner
+// checks authenticated progress itself). Application readiness is determined
+// by the configured Accept policy. Errors are
 // per-datagram/per-connection and do not terminate other endpoint connections.
 func (e *ServerEndpoint) HandleDatagram(ctx context.Context, data []byte, peer netip.AddrPort, now time.Time) (*Conn, *Outbound, error) {
 	return e.handleNetworkDatagram(ctx, data, e.local, peer, now)
@@ -182,14 +189,8 @@ func (e *ServerEndpoint) handleNetworkDatagramECN(ctx context.Context, data []by
 			reset, err := e.receiveResetFallback(data, local, peer, now, marking, nil)
 			return reset, nil, err
 		}
-		before := c.authenticatedPackets
-		err := e.receiveRoutedDatagram(c, data, local, peer, now, marking)
-		if c.authenticatedPackets == before && !errors.Is(err, ErrStatelessReset) {
-			if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
-				return reset, nil, resetErr
-			}
-		}
-		return c, nil, err
+		reset, err := e.receiveKnownDatagram(c, data, local, peer, now, marking)
+		return reset, nil, err
 	}
 	if response, err := e.resetUnknown(data, local, peer, now); response != nil || err != nil {
 		return nil, response, err
@@ -738,3 +739,23 @@ func (e *ServerEndpoint) syncAt(c *Conn, now time.Time) error {
 
 // ConnectionIDLength is the endpoint routing length, immutable after construction.
 func (e *ServerEndpoint) ConnectionIDLength() int { return e.router.cidLength }
+
+// receiveKnownDatagram delivers a datagram routed to c, and when c doesn't
+// authenticate it, offers it to the other connections' reset tokens. The
+// owner's flow fast path (receive_fast_path.go) calls it directly, so a
+// datagram's handling past routing is the same either way. It returns c, or
+// the other connection whose reset token matched. routedAuthenticated
+// records whether c, the routed connection, authenticated it itself.
+func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer netip.AddrPort, now time.Time, marking ECN) (*Conn, error) {
+	e.routedAuthenticated = false
+	before := c.authenticatedPackets
+	err := e.receiveRoutedDatagram(c, data, local, peer, now, marking)
+	if c.authenticatedPackets == before && !errors.Is(err, ErrStatelessReset) {
+		if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
+			return reset, resetErr
+		}
+		return c, err
+	}
+	e.routedAuthenticated = c.authenticatedPackets != before
+	return c, err
+}
