@@ -377,6 +377,8 @@ type Conn struct {
 	onAcceptable func(uni bool)
 	// routeSync caches the last successful Router.Sync (router.go). Owner only.
 	routeSync routeSyncCache
+	// tuples memoises canonicalPathTuple for received datagrams. Owner only.
+	tuples tupleMemo
 
 	// closedFlag: closed, for any goroutine (Ended).
 	closedFlag   atomic.Bool
