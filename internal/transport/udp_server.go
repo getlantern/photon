@@ -268,6 +268,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 						endpoint.v6Only = make(map[netip.AddrPort]bool)
 					}
 					endpoint.v6Only[canonicalPeer(addresses[i])] = true
+					endpoint.socketsVersion++
 				}
 			}
 		}
@@ -283,6 +284,7 @@ func buildPacketServer(sockets []net.PacketConn, endpoint *ServerEndpoint, borro
 	// without it, output names e.local, the wildcard itself.
 	if endpoint.networks == nil {
 		packetInfo, endpoint.packetInfo, endpoint.v6Only = false, false, nil
+		endpoint.socketsVersion++
 	}
 	if len(endpoint.config.PreferredAddresses) > 0 && !endpoint.config.preferredSocketsReady {
 		return nil, errors.New("quic: preferred addresses require concrete registered sockets")

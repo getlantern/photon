@@ -93,6 +93,7 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 		return errors.New("quic: inconsistent local CID length")
 	}
 	peer = canonicalPeer(peer)
+	c.routeSync.forget(r)
 	r.entries[c] = connectionRoute{peer: peer}
 	if err := r.Sync(c); err != nil {
 		delete(r.entries, c)
@@ -116,6 +117,22 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 // remain registered until the connection becomes closed. The original Initial
 // routing alias remains for the connection's lifetime to prevent readmission.
 func (r *Router) Sync(c *Conn) (result error) {
+	// The route this router last committed for c, unchanged since: no map
+	// lookup, no copy of the route, as before every packet c sends.
+	if c != nil && c.routeSync.router == r && !c.closed && c.routeSync.matches(c) {
+		r.pruneForwardRoutes()
+		if r.resetIndex != nil {
+			r.resetIndex.sync(c)
+		}
+		return nil
+	}
+	defer func() {
+		if result == nil && c != nil && !c.closed {
+			if _, registered := r.entries[c]; registered {
+				c.routeSync.record(r, c)
+			}
+		}
+	}()
 	// unchangedRoute marks a return with the route still registered, which needs
 	// no second lookup: the common case, every packet sent.
 	unchangedRoute := false
@@ -246,6 +263,10 @@ func (r *Router) Sync(c *Conn) (result error) {
 	return nil
 }
 func (r *Router) Remove(c *Conn) {
+	if c == nil {
+		return // never registered
+	}
+	c.routeSync.forget(r)
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
 	}
@@ -419,4 +440,56 @@ func (r *Router) cidTaken(c *Conn, cid []byte) bool {
 		}
 	}
 	return false
+}
+
+// routeSyncCache is what a connection's last successful Sync on one router
+// saw of its routing identities: while they are unchanged, the route the
+// router holds is current (Sync's own unchanged checks, without the lookup).
+type routeSyncCache struct {
+	router      *Router
+	local       *localIDs
+	highest     uint64
+	activeCount int
+	multipath   *pathCIDs
+	paths       int
+	zeroLocal   *localIDs
+	zeroHighest uint64
+	zeroActive  int
+}
+
+func (s *routeSyncCache) forget(r *Router) {
+	if s.router == r {
+		*s = routeSyncCache{}
+	}
+}
+
+func (s *routeSyncCache) record(r *Router, c *Conn) {
+	*s = routeSyncCache{router: r, local: c.localIDs, multipath: c.multipath}
+	if c.localIDs != nil {
+		s.highest, s.activeCount = c.localIDs.highest, len(c.localIDs.active)
+	}
+	if c.multipath != nil {
+		s.paths = len(c.multipath.paths)
+		if state, ok := c.multipath.only(); ok {
+			s.zeroLocal, s.zeroHighest, s.zeroActive = state.local, state.local.highest, len(state.local.active)
+		} else {
+			// Not cacheable (only() is false: several paths, or negotiated
+			// multipath): Sync runs its full checks, and the cache holds nothing.
+			*s = routeSyncCache{}
+		}
+	}
+}
+
+func (s *routeSyncCache) matches(c *Conn) bool {
+	if c.multipath != s.multipath || c.localIDs != s.local {
+		return false
+	}
+	if c.localIDs != nil && (c.localIDs.highest != s.highest || len(c.localIDs.active) != s.activeCount) {
+		return false
+	}
+	if c.multipath == nil {
+		return true
+	}
+	state, ok := c.multipath.only()
+	return ok && len(c.multipath.paths) == s.paths && state.local == s.zeroLocal && state.local.highest == s.zeroHighest && len(state.local.active) == s.zeroActive
 }

@@ -282,7 +282,7 @@ func (s *pathCIDState) sendingID() (uint64, peerID) {
 			return p.peerSequence, id
 		}
 	}
-	return s.peer.current, s.peer.active[s.peer.current]
+	return s.peer.current, s.peer.currentID()
 }
 
 // syncPeerCID points the connection's path-zero CID, which the base engine's

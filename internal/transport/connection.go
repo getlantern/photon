@@ -375,6 +375,9 @@ type Conn struct {
 	// onAcceptable runs, on the owner, when the peer opens an acceptable
 	// stream (SetOnAcceptable).
 	onAcceptable func(uni bool)
+	// routeSync caches the last successful Router.Sync (router.go). Owner only.
+	routeSync routeSyncCache
+
 	// closedFlag: closed, for any goroutine (Ended).
 	closedFlag   atomic.Bool
 	earlySealed  uint64

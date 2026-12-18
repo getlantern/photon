@@ -17,12 +17,18 @@ type localIDs struct {
 	resetKey *ResetKey
 	// Authenticated established-tuple use, bounded by the active CID set.
 	observed map[uint64]pathTuple
-	active   map[uint64]peerID
-	sent     map[uint64]bool
-	highest  uint64
-	issued   bool
-	ids      *cidRegistry // shared by every path
-	length   int
+	// noted is the last (sequence, tuple) noteReceived recorded in observed:
+	// most packets repeat it. Retiring a sequence needn't clear it, since
+	// sequences are never reused and a retired one no longer matches.
+	notedSeq   uint64
+	notedTuple pathTuple
+	noted      bool
+	active     map[uint64]peerID
+	sent       map[uint64]bool
+	highest    uint64
+	issued     bool
+	ids        *cidRegistry // shared by every path
+	length     int
 	// lastMatch is the sequence number the last received packet's
 	// connection ID matched. A peer keeps using one, so checking it first
 	// spares a walk of the active set per packet; each use rechecks that
@@ -289,10 +295,14 @@ func (l *localIDs) noteReceived(cid []byte, tuple pathTuple) {
 	if !ok {
 		return
 	}
+	if l.noted && l.notedSeq == seq && l.notedTuple == tuple {
+		return
+	}
 	if l.observed == nil {
 		l.observed = make(map[uint64]pathTuple)
 	}
 	l.observed[seq] = tuple
+	l.notedSeq, l.notedTuple, l.noted = seq, tuple, true
 }
 
 func (l *localIDs) receivedOn(cid []byte, tuple pathTuple) bool {

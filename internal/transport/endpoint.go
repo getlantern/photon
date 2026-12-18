@@ -69,6 +69,9 @@ type ServerEndpoint struct {
 	// Configure before starting the socket owner; retained across restarts.
 	VerifySourceAddress func(netip.AddrPort) bool
 	locals              map[netip.AddrPort]bool
+	// socketsVersion changes whenever locals or v6Only does (coveredLocal).
+	socketsVersion uint64
+	coveredMemo    coveredLocalMemo
 	// packetInfo lets locals hold wildcard sockets (endpoint_wildcard.go);
 	// v6Only marks the [::] ones that carry no IPv4.
 	packetInfo         bool

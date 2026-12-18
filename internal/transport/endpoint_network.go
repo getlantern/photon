@@ -49,6 +49,7 @@ func (e *ServerEndpoint) bindNetworkOwner(addresses ...netip.AddrPort) error {
 	e.config.preferredSocketsReady = len(e.config.PreferredAddresses) > 0
 	e.local = local
 	e.locals = locals
+	e.socketsVersion++
 	e.networks = owners
 	return nil
 }
