@@ -70,9 +70,12 @@ func (c *Conn) fillAccepts(uni bool) {
 		return
 	}
 	if c.raw.EarlyDataRejected() && !c.earlyStreamsRecovered {
-		// Wake waiting acceptors to report the rejection.
-		q.rejected = q.ready
-		q.wake()
+		// Wake waiting acceptors to report the rejection. A later fill
+		// while still rejected finds no channel and keeps this one marked.
+		if q.ready != nil {
+			q.rejected = q.ready
+			q.wake()
+		}
 		return
 	}
 	added := false
@@ -108,8 +111,10 @@ func (q *acceptQueue) wake() {
 	}
 }
 
-// acceptTaken accepts, in order, the streams the application took, attaches
-// them, and refills the queues. The owner runs it with createClaimed: before
+// acceptTaken completes, in order, the engine's acceptance of the streams
+// the application took, which makes them eligible for release, and refills
+// the queues. Their watchers were attached when they were prepared
+// (fillAccepts). The owner runs it with createClaimed: before
 // each command or wait for c, and at the start of each drain.
 func (c *Conn) acceptTaken() {
 	for d := range c.accepts {
@@ -189,8 +194,9 @@ func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error
 			q.taken = append(q.taken, h)
 			q.mu.Unlock()
 			if resetRecorded(h.recv) {
-				// Reset, so released once accepted, with nothing more from
-				// the application to wake the owner: its credit returns now.
+				// Reset: nothing more from the application would wake the
+				// owner, so wake it now to complete acceptance, which makes
+				// the stream's release possible.
 				c.server.Nudge(c.raw)
 			} else {
 				// The owner accepts it on its next turn: reads need nothing
@@ -218,7 +224,7 @@ func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error
 			q.mu.Lock()
 			rejected := q.rejected == ready
 			q.mu.Unlock()
-			if rejected {
+			if rejected && ctx.Err() == nil {
 				return nil, Err0RTTRejected
 			}
 		case <-ctx.Done():

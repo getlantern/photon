@@ -101,7 +101,10 @@ func (c *Conn) releaseTransportBuffers() {
 }
 
 // An ACK proves delivery to the transport, not consumption by the application.
-// Preserve already accepted, complete receive buffers across peer close. Reuse
+// Preserve complete receive buffers across peer close for streams the
+// application holds: accepted ones, and prepared ones it may have taken before
+// the owner's AcceptPrepared (handedOut). Its accept queue Unprepares the ones
+// nobody took when the connection ends, before this runs. Reuse
 // existing bounded storage, retaining no packet, send, or cryptographic state.
 func (c *Conn) retainCompletedReads() {
 	for id, s := range c.streams.objects {

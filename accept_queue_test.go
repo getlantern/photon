@@ -294,3 +294,93 @@ func TestAcceptQueueOutlivesConnContext(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// The endpoint's orderly shutdown, with no connection failure first, ends an
+// AcceptStream already waiting.
+func TestAcceptQueueWaitEndsOnShutdown(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := DialAddr(ctx, l.Addr().String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	s, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.AcceptStream(context.Background())
+		done <- err
+	}()
+	q := &s.accepts[0]
+	for {
+		q.mu.Lock()
+		waiting := q.ready != nil
+		q.mu.Unlock()
+		if waiting {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("the acceptor never waited")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	l.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accept succeeded after shutdown")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the endpoint's shutdown didn't end a waiting accept")
+	}
+}
+
+// A complete stream still prepared, which nobody took, isn't kept once the
+// peer closes: the queue gives it back to the engine (Unprepare).
+func TestAcceptQueuePeerCloseDropsUntaken(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Write([]byte("never taken")); err != nil {
+		t.Fatal(err)
+	}
+	tx.Close()
+	q := &s.accepts[1]
+	for {
+		q.mu.Lock()
+		n := len(q.prepared)
+		q.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("stream never prepared")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	c.CloseWithError(0, "")
+	<-s.Context().Done()
+	time.Sleep(50 * time.Millisecond)
+	var readErr error
+	if err := s.server.Do(ctx, func(*transport.ServerEndpoint) error {
+		_, readErr = s.raw.ReadStream(uint64(tx.StreamID()), make([]byte, 16))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if readErr == nil || errors.Is(readErr, io.EOF) {
+		t.Fatal("the engine kept a stream nobody took:", readErr)
+	}
+}
