@@ -63,7 +63,9 @@ func (c *Conn) NewClaimedReceive() *stream.Receive {
 func (c *Conn) SetPrepare(f func()) { c.prepare = f }
 
 func (c *Conn) runPrepare() {
-	if c != nil && c.prepare != nil {
+	if c != nil && c.prepare != nil && !c.inPrepare {
+		c.inPrepare = true
+		defer func() { c.inPrepare = false }()
 		c.prepare()
 	}
 }

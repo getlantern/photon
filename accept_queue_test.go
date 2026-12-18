@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -112,7 +113,11 @@ func TestAcceptQueueWithoutOwner(t *testing.T) {
 		<-release
 		return nil
 	})
-	<-held
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal("couldn't hold the owner")
+	}
 	defer close(release)
 	got := make(chan error, 1)
 	go func() {
@@ -149,10 +154,86 @@ func TestAcceptQueueResetHoldsCredit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rx.Read(make([]byte, 1)); err == nil {
-		t.Fatal("read the reset stream without its error")
+	if !rx.created() {
+		t.Fatal("a reset stream was handed over before the owner attached it")
 	}
-	if _, err := c.OpenUniStreamSync(ctx); err != nil {
-		t.Fatal("no credit after the application took and released the stream:", err)
+	// Taking the reset stream is all the application does: that returns its
+	// credit, with nothing else to wake the server.
+	short, cancelShort := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelShort()
+	if _, err := c.OpenUniStreamSync(short); err != nil {
+		t.Fatal("no credit after the application took the reset stream:", err)
+	}
+}
+
+// A stream the peer stopped (STOP_SENDING) before the application accepted
+// it is attached first: its send context has already ended with the peer's
+// code when AcceptStream returns, and a write fails.
+func TestAcceptQueueStoppedStreamAttachedFirst(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	st.CancelRead(5)
+	time.Sleep(100 * time.Millisecond) // STOP_SENDING reaches the server, before it's accepted
+	rx, err := s.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-rx.Context().Done():
+	default:
+		t.Fatal("accepted a stopped stream whose send context is still live")
+	}
+	var se *StreamError
+	if err := context.Cause(rx.Context()); !errors.As(err, &se) || se.ErrorCode != 5 {
+		t.Fatal("send context ended with", err)
+	}
+}
+
+// A stream the application took just before the peer closed the connection
+// stays readable to its end, as an accepted one does.
+func TestAcceptQueueTakenStreamSurvivesPeerClose(t *testing.T) {
+	c, s := readPair(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	payload := []byte("complete before close")
+	for range 20 {
+		st, err := c.OpenUniStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+	}
+	time.Sleep(100 * time.Millisecond) // every stream is complete at the server
+	var taken []*ReceiveStream
+	for range 20 {
+		rx, err := s.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken = append(taken, rx)
+	}
+	c.CloseWithError(0, "")
+	time.Sleep(100 * time.Millisecond)
+	for i, rx := range taken {
+		got, err := io.ReadAll(rx)
+		if err != nil || string(got) != string(payload) {
+			t.Fatalf("stream %d after the peer closed: %q, %v", i, got, err)
+		}
+		// Attached before the connection failed: its receive context ended
+		// with the stream's own end, not the connection's.
+		if cause := context.Cause(rx.ReceiveContext()); !errors.Is(cause, io.EOF) {
+			t.Fatalf("stream %d's receive context ended with %v", i, cause)
+		}
 	}
 }

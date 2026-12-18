@@ -198,23 +198,25 @@ func (c *Conn) AcceptStream(uni bool) (uint64, error) {
 // accepts it (AcceptPrepared), and until then it holds its stream-count
 // credit and can't be released, as an unaccepted stream can't. It returns
 // stream.ErrWouldBlock when no more than k streams are pending.
-func (c *Conn) PrepareAccept(uni bool, k uint64) (uint64, *stream.Receive, error) {
+func (c *Conn) PrepareAccept(uni bool, k uint64) (uint64, *stream.Receive, bool, error) {
 	if err := c.check(); err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	if c.streams.ids.Pending(uni) <= k {
-		return 0, nil, stream.ErrWouldBlock
+		return 0, nil, false, stream.ErrWouldBlock
 	}
 	next, err := c.streams.ids.NextAccept(uni)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	id := next + 4*k
 	s, err := c.getStream(id)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
-	return id, s.receive, nil
+	// stopped: the peer has already stopped its sending side (STOP_SENDING),
+	// which only attaching the stream delivers to the application.
+	return id, s.receive, s.resetError != nil, nil
 }
 
 // AcceptPrepared accepts stream id, which must be the next pending one:
@@ -245,6 +247,10 @@ func (c *Conn) AcceptPrepared(uni bool, id uint64) error {
 // stream the application can accept, with its direction, and for both
 // directions when early data is rejected; nil clears it.
 func (c *Conn) SetOnAcceptable(f func(uni bool)) { c.onAcceptable = f }
+
+// SetOnPeerStopped sets f to run on the owner when the peer stops the
+// sending side (STOP_SENDING) of a stream the application hasn't accepted.
+func (c *Conn) SetOnPeerStopped(f func(uni bool, id uint64)) { c.onPeerStopped = f }
 
 // WriteStream commits at most one bounded frame to reliable output. Partial
 // writes must be retried by the caller; fin applies only to the final fragment.
@@ -519,9 +525,6 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err != nil {
 		return c.streamFailure(f, err)
 	}
-	if newlyAcceptable {
-		c.onAcceptable(peerUni)
-	}
 	if s.receive != nil {
 		if _, known := s.receive.FinalSize(); known {
 			// No MAX_STREAM_DATA follows a known final size.
@@ -557,7 +560,16 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 			return err
 		}
 	}
-	return c.autoReleaseStream(id)
+	if err := c.autoReleaseStream(id); err != nil {
+		return err
+	}
+	if newlyAcceptable {
+		c.onAcceptable(peerUni)
+	}
+	if _, stop := f.(wire.StopSendingFrame); stop && !s.accepted && s.resetError != nil && c.onPeerStopped != nil {
+		c.onPeerStopped(peerUni, id)
+	}
+	return nil
 }
 
 func creditTarget(consumed, window uint64) uint64 {
