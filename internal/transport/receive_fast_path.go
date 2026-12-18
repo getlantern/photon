@@ -163,12 +163,14 @@ func (e *ServerEndpoint) syncNeeded(c *Conn) bool {
 // instead of silently not running. Tests set it (TestMain).
 var verifySyncSkip bool
 
-// syncEffects is what the endpoint's sync can change for a connection.
+// syncEffects is what the endpoint's sync can change for a connection. Not
+// the accept queue's length: Accept pops it on the caller's goroutine, so it
+// can change between the reads without the sync; announced records the sync
+// queuing the connection.
 type syncEffects struct {
 	routeSync   routeSyncCache
 	resetSynced resetSyncKey
 	announced   bool
-	accepts     int
 	tokenIssued bool
 	conns       int
 	idsVersion  uint64
@@ -176,7 +178,7 @@ type syncEffects struct {
 }
 
 func (e *ServerEndpoint) syncEffects(c *Conn) syncEffects {
-	return syncEffects{routeSync: c.routeSync, resetSynced: c.resetSynced, announced: e.announced[c], accepts: e.accepts.len(), tokenIssued: c.addressTokenIssued, conns: len(e.conns), idsVersion: e.router.idsVersion, err: c.err}
+	return syncEffects{routeSync: c.routeSync, resetSynced: c.resetSynced, announced: e.announced[c], tokenIssued: c.addressTokenIssued, conns: len(e.conns), idsVersion: e.router.idsVersion, err: c.err}
 }
 
 func (e *ServerEndpoint) verifySkippedSync(c *Conn, now time.Time) {
