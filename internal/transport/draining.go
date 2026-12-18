@@ -30,8 +30,9 @@ func (c *Conn) beginDraining(err error, now time.Time) error {
 	return c.err
 }
 
-// Packet and active stream resources are discarded as draining starts. Completed
-// accepted reads, if any, have separately retained their receive buffers.
+// Packet and active stream resources are discarded as draining starts. Complete
+// reads of streams handed to the application, accepted or awaiting the engine's
+// accept (retainCompletedReads), have separately retained their buffers.
 // Routing identities remain until the deadline so late traffic cannot create
 // another connection or trigger a stateless reset loop.
 func (c *Conn) releaseTransportBuffers() {

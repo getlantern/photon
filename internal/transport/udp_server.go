@@ -90,6 +90,7 @@ type UDPServer struct {
 	nudgeMu            sync.Mutex
 	nudged             []*Conn          // connections writers asked to drain (Nudge)
 	nudgedSpare        []*Conn          // owner only: the array takeNudged swaps in for nudged, reused
+	nudgeStopped       bool             // under nudgeMu: the owner has taken its last nudges
 	nudge              chan struct{}    // one slot: wakes the owner for nudged and abandoned
 	abandoned          []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
 	parkStopped        bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
@@ -612,6 +613,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// the loop exits, or by the teardown itself, get their last drain, which
 	// releases what they staged and wakes their writers.
 	defer func() {
+		// Nothing listed after this would be taken: refuse it, so a late
+		// nudge can't keep its connection reachable from a stopped owner.
+		s.nudgeMu.Lock()
+		s.nudgeStopped = true
+		s.nudgeMu.Unlock()
 		s.takeNudged(&drains)
 		for drains.runDrains(func(*Conn) {}) {
 		}

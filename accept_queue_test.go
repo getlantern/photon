@@ -356,13 +356,17 @@ func TestAcceptQueuePeerCloseDropsUntaken(t *testing.T) {
 	if _, err := tx.Write([]byte("never taken")); err != nil {
 		t.Fatal(err)
 	}
-	tx.Close()
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Complete at the server, FIN included, before the close: an incomplete
+	// buffer is dropped either way.
 	q := &s.accepts[1]
 	for {
 		q.mu.Lock()
-		n := len(q.prepared)
+		complete := len(q.prepared) == 1 && q.prepared[0].recv.Complete()
 		q.mu.Unlock()
-		if n == 1 {
+		if complete {
 			break
 		}
 		if ctx.Err() != nil {
@@ -371,8 +375,11 @@ func TestAcceptQueuePeerCloseDropsUntaken(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	c.CloseWithError(0, "")
-	<-s.Context().Done()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-s.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("the peer's close never arrived")
+	}
 	var readErr error
 	if err := s.server.Do(ctx, func(*transport.ServerEndpoint) error {
 		_, readErr = s.raw.ReadStream(uint64(tx.StreamID()), make([]byte, 16))
