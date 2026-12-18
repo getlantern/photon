@@ -21,7 +21,9 @@ func canonicalPathTuple(local, remote netip.AddrPort) (pathTuple, error) {
 	return pathTuple{local, remote}, nil
 }
 
-// pathEndValid reports whether a, canonical, can be one end of a path.
+// pathEndValid rejects, for a canonical address, what no path end can be:
+// invalid, port zero, unspecified or multicast. The socket layer also rejects
+// limited broadcast as a local end (registeredSocket).
 func pathEndValid(a netip.AddrPort) bool {
 	return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast()
 }
