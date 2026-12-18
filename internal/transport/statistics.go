@@ -57,23 +57,3 @@ func (c *Conn) publishStatistics() {
 	c.statistics.value = s
 	c.statistics.mu.Unlock()
 }
-
-// publishStatisticsAfterBurst publishes once, at the end of the receive burst
-// in progress, if any, else now: a burst's packets share one snapshot.
-func (c *Conn) publishStatisticsAfterBurst() {
-	if c.statisticsDeferred {
-		return
-	}
-	if b := c.config.wakes; b != nil && b.Defer(c) {
-		c.statisticsDeferred = true
-		return
-	}
-	c.publishStatistics()
-}
-
-// RunDeferred is the end of the receive burst publishStatisticsAfterBurst
-// deferred to (stream.WakeBatch). Owner only.
-func (c *Conn) RunDeferred() {
-	c.statisticsDeferred = false
-	c.publishStatistics()
-}

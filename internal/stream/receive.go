@@ -109,22 +109,8 @@ type Receive struct {
 // the goroutine that pushes to its streams may use it, and only between
 // Begin and Flush does it defer anything: every other Push wakes at once.
 type WakeBatch struct {
-	open     bool
-	held     []*Receive
-	deferred []Deferred
-}
-
-// Deferred is owner work a burst's packets can share, run once at its end.
-type Deferred interface{ RunDeferred() }
-
-// Defer runs d at Flush when the burst is open, and reports whether it is:
-// the caller adds each d at most once per burst.
-func (b *WakeBatch) Defer(d Deferred) bool {
-	if !b.open {
-		return false
-	}
-	b.deferred = append(b.deferred, d)
-	return true
+	open bool
+	held []*Receive
 }
 
 // Begin opens a burst: until Flush, Push records its stream instead of
@@ -142,11 +128,6 @@ func (b *WakeBatch) Flush() {
 		b.held[i] = nil
 	}
 	b.held = b.held[:0]
-	for i, d := range b.deferred {
-		b.deferred[i] = nil
-		d.RunDeferred()
-	}
-	b.deferred = b.deferred[:0]
 }
 
 // SetWakeBatch makes Push defer its wakes to b while b's burst is open.

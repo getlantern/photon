@@ -377,8 +377,7 @@ type Conn struct {
 	onAcceptable func(uni bool)
 	// routeSync caches the last successful Router.Sync (router.go). Owner only.
 	routeSync routeSyncCache
-	// statisticsDeferred: a receive burst will publish statistics at its end.
-	statisticsDeferred bool
+
 	// closedFlag: closed, for any goroutine (Ended).
 	closedFlag   atomic.Bool
 	earlySealed  uint64

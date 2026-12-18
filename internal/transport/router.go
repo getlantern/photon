@@ -119,7 +119,7 @@ func (r *Router) Add(c *Conn, peer netip.AddrPort) error {
 func (r *Router) Sync(c *Conn) (result error) {
 	// The route this router last committed for c, unchanged since: no map
 	// lookup, no copy of the route, as before every packet c sends.
-	if c.routeSync.router == r && !c.closed && c.routeSync.matches(c) {
+	if c != nil && c.routeSync.router == r && !c.closed && c.routeSync.matches(c) {
 		r.pruneForwardRoutes()
 		if r.resetIndex != nil {
 			r.resetIndex.sync(c)
@@ -127,7 +127,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 		return nil
 	}
 	defer func() {
-		if result == nil && !c.closed {
+		if result == nil && c != nil && !c.closed {
 			if _, registered := r.entries[c]; registered {
 				c.routeSync.record(r, c)
 			}
@@ -263,7 +263,9 @@ func (r *Router) Sync(c *Conn) (result error) {
 	return nil
 }
 func (r *Router) Remove(c *Conn) {
-	c.routeSync.forget(r)
+	if c != nil {
+		c.routeSync.forget(r)
+	}
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
 	}
