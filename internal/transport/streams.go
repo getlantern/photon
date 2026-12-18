@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -36,7 +37,10 @@ type streamState struct {
 	watchReceive, watchSend, finalNotified bool
 	creditReleased                         bool
 
-	accepted               bool
+	accepted bool
+	// prepared: handed to a handle for AcceptStream (PrepareAccept), which
+	// may watch it before it's accepted. Only accepted streams release.
+	prepared               bool
 	readCanceled           *StreamError
 	readTerminal           error
 	readSeen               uint64 // bytes read already accounted for window growth (read_credit.go)
@@ -188,16 +192,77 @@ func (c *Conn) AcceptStream(uni bool) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return id, c.AcceptPrepared(uni, id)
+}
+
+// PrepareAccept returns the ID and receive state of the pending peer stream
+// k places after the next one to accept, creating its state, without
+// accepting it: the application can take it from a queue before the owner
+// accepts it (AcceptPrepared), and until then it holds its stream-count
+// credit and can't be released, as an unaccepted stream can't. It returns
+// stream.ErrWouldBlock when no more than k streams are pending.
+func (c *Conn) PrepareAccept(uni bool, k uint64) (uint64, *stream.Receive, error) {
+	if err := c.check(); err != nil {
+		return 0, nil, err
+	}
+	if c.streams.ids.Pending(uni) <= k {
+		return 0, nil, stream.ErrWouldBlock
+	}
+	next, err := c.streams.ids.NextAccept(uni)
+	if err != nil {
+		return 0, nil, err
+	}
+	id := next + 4*k
 	s, err := c.getStream(id)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	// Handed to the application's handle, which attaches watchers now, so
+	// the stream's events reach its contexts as they happen; accepting it,
+	// which lets it be released, waits for AcceptPrepared.
+	s.prepared = true
+	return id, s.receive, nil
+}
+
+// Unprepare takes back a prepared stream the application never took, so
+// teardown doesn't keep its buffer for a reader that can't come. Owner only.
+func (c *Conn) Unprepare(id uint64) {
+	if s := c.streams.objects[id]; s != nil && !s.accepted {
+		s.prepared = false
+	}
+}
+
+// AcceptPrepared accepts stream id, which must be the next pending one:
+// streams are accepted in order, prepared or not.
+func (c *Conn) AcceptPrepared(uni bool, id uint64) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	next, err := c.streams.ids.NextAccept(uni)
+	if err != nil {
+		return err
+	}
+	if next != id {
+		return fmt.Errorf("quic: accepting stream %d, but %d is next", id, next)
+	}
+	s, err := c.getStream(id)
+	if err != nil {
+		return err
 	}
 	if _, err := c.streams.ids.Accept(uni); err != nil {
-		return 0, c.fail(err)
+		return c.fail(err)
 	}
 	s.accepted = true
-	return id, nil
+	// Its watchers, attached when it was prepared, may already wait on its
+	// release: a stream the peer finished, or the application read, goes now.
+	return c.autoReleaseStream(id)
 }
+
+// SetOnAcceptable sets f to run on the owner whenever the peer opens a
+// stream the application can accept, with its direction, and for both
+// directions when early data is rejected and when the connection ends
+// (Ended); nil clears it.
+func (c *Conn) SetOnAcceptable(f func(uni bool)) { c.onAcceptable = f }
 
 // WriteStream commits at most one bounded frame to reliable output. Partial
 // writes must be retried by the caller; fin applies only to the final fragment.
@@ -433,9 +498,14 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	default:
 		return ErrUnsupportedFrame
 	}
+	peerUni := id&2 != 0
+	opened := c.streams.ids.PeerOpened(peerUni)
 	if err := c.streams.ids.Observe(id, receive); err != nil {
 		return c.streamFailure(f, err)
 	}
+	// Published once the frame has been applied (below): an acceptor must
+	// not get a stream whose opening frame then fails the connection.
+	newlyAcceptable := c.onAcceptable != nil && c.streams.ids.PeerOpened(peerUni) > opened
 	// A stream the peer opened uses up credit, which can make owed credit due.
 	if c.streams.creditOwed != [2]uint64{} {
 		if err := c.advertiseStreamCredit(id&2 != 0, false); err != nil {
@@ -502,7 +572,13 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 			return err
 		}
 	}
-	return c.autoReleaseStream(id)
+	if err := c.autoReleaseStream(id); err != nil {
+		return err
+	}
+	if newlyAcceptable {
+		c.onAcceptable(peerUni)
+	}
+	return nil
 }
 
 func creditTarget(consumed, window uint64) uint64 {
@@ -675,3 +751,8 @@ func (c *Conn) extendQueuedStream(id uint64, s *streamState, data []byte, fin bo
 	}
 	return n, true, nil
 }
+
+// handedOut reports whether the application has, or is being handed, a
+// handle on s: it may watch it and read it, but releases it only once
+// accepted.
+func (s *streamState) handedOut() bool { return s.accepted || s.prepared }

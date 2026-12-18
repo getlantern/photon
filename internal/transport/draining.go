@@ -30,8 +30,9 @@ func (c *Conn) beginDraining(err error, now time.Time) error {
 	return c.err
 }
 
-// Packet and active stream resources are discarded as draining starts. Completed
-// accepted reads, if any, have separately retained their receive buffers.
+// Packet and active stream resources are discarded as draining starts. Complete
+// reads of streams handed to the application, accepted or awaiting the engine's
+// accept (retainCompletedReads), have separately retained their buffers.
 // Routing identities remain until the deadline so late traffic cannot create
 // another connection or trigger a stateless reset loop.
 func (c *Conn) releaseTransportBuffers() {
@@ -101,11 +102,14 @@ func (c *Conn) releaseTransportBuffers() {
 }
 
 // An ACK proves delivery to the transport, not consumption by the application.
-// Preserve already accepted, complete receive buffers across peer close. Reuse
+// Preserve complete receive buffers across peer close for streams the
+// application holds: accepted ones, and prepared ones it may have taken before
+// the owner's AcceptPrepared (handedOut). Its accept queue Unprepares the ones
+// nobody took when the connection ends, before this runs. Reuse
 // existing bounded storage, retaining no packet, send, or cryptographic state.
 func (c *Conn) retainCompletedReads() {
 	for id, s := range c.streams.objects {
-		if !s.accepted || s.receive == nil {
+		if !s.handedOut() || s.receive == nil {
 			continue
 		}
 		if s.readTerminal != nil {

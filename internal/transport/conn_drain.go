@@ -36,7 +36,7 @@ func (s *UDPServer) Nudge(c *Conn) {
 		s.nudgeMu.Lock()
 		// Under the lock, so takeNudged's clearing and this listing are
 		// ordered: a nudge after the swap lists the connection again.
-		if c.nudgedBy.Load() != s {
+		if c.nudgedBy.Load() != s && !s.nudgeStopped {
 			c.nudgedBy.Store(s)
 			s.nudged = append(s.nudged, c)
 		}
@@ -45,6 +45,20 @@ func (s *UDPServer) Nudge(c *Conn) {
 	select {
 	case s.nudge <- struct{}{}:
 	default:
+	}
+}
+
+// NudgeLater lists c for a drain on the owner's next turn, without waking
+// the owner for one: for work nothing waits on, which can ride whatever wakes
+// it next (takeNudged runs every turn).
+func (s *UDPServer) NudgeLater(c *Conn) {
+	if c.nudgedBy.Load() != s {
+		s.nudgeMu.Lock()
+		if c.nudgedBy.Load() != s && !s.nudgeStopped {
+			c.nudgedBy.Store(s)
+			s.nudged = append(s.nudged, c)
+		}
+		s.nudgeMu.Unlock()
 	}
 }
 

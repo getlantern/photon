@@ -112,6 +112,7 @@ func (c *Conn) parkOpen(uni bool) func() {
 // drain, which a claim nudges, and before committing to a stream claimed
 // during a drain (drainStream).
 func (c *Conn) createClaimed() {
+	c.acceptTaken()
 	for d := range c.opens {
 		o := &c.opens[d]
 		o.mu.Lock()

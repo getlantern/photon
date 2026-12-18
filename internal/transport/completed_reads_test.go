@@ -96,3 +96,51 @@ func TestPeerCloseDoesNotRetainIncompleteOrUnacceptedReads(t *testing.T) {
 		t.Fatal("incomplete read did not fail", err)
 	}
 }
+
+// A stream prepared for the application's AcceptStream (PrepareAccept) may
+// already be in its hands, not yet accepted by the owner: a peer close keeps
+// it readable as it keeps an accepted one.
+func TestPeerCloseRetainsPreparedRead(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, _ := client.OpenStream(true)
+	client.WriteStream(id, []byte("complete and prepared"), true)
+	drivePair(t, client, server, false, false)
+	prepared, recv, err := server.PrepareAccept(true, 0)
+	if err != nil || prepared != id || recv == nil {
+		t.Fatal(prepared, recv, err)
+	}
+	packet := makePeerPacket(t, client, applicationSpace, 1000, wire.ConnectionCloseFrame{Application: true})
+	if err := server.HandleDatagram(packet, time.Unix(200, 0)); !errors.Is(err, ErrPeerClosed) {
+		t.Fatal(err)
+	}
+	if server.completedReads[id].receive != recv {
+		t.Fatal("did not retain the prepared stream's buffer")
+	}
+	got := make([]byte, 64)
+	n, _ := server.ReadStream(id, got)
+	if string(got[:n]) != "complete and prepared" {
+		t.Fatalf("read %q after the peer closed", got[:n])
+	}
+}
+
+// A prepared stream the application never took (Unprepare) isn't kept: no
+// reader can come for it.
+func TestPeerCloseDropsUnpreparedRead(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, _ := client.OpenStream(true)
+	client.WriteStream(id, []byte("complete, never taken"), true)
+	drivePair(t, client, server, false, false)
+	if _, _, err := server.PrepareAccept(true, 0); err != nil {
+		t.Fatal(err)
+	}
+	server.Unprepare(id)
+	packet := makePeerPacket(t, client, applicationSpace, 1000, wire.ConnectionCloseFrame{Application: true})
+	if err := server.HandleDatagram(packet, time.Unix(200, 0)); !errors.Is(err, ErrPeerClosed) {
+		t.Fatal(err)
+	}
+	if len(server.completedReads) != 0 {
+		t.Fatal("kept a stream the application never took")
+	}
+}

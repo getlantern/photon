@@ -410,6 +410,7 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 		}
 		c.installReceiveWindowPolicy(policy)
 		c.installOpens()
+		c.installAccepts()
 		c.installReadWake()
 		return c.observeHandshake()
 	}); err != nil {
@@ -436,6 +437,8 @@ type Conn struct {
 	waitingMu             sync.Mutex
 	waiting               map[*ReceiveStream]struct{} // untimed reads waiting (waitRead)
 	opens                 [2]localOpens               // local stream opens by direction (local_open.go)
+	accepts               [2]acceptQueue              // streams prepared for AcceptStream (accept_queue.go)
+	earlyRecovered        atomic.Bool                 // earlyStreamsRecovered, for other goroutines
 }
 type ConnectionState struct {
 	Used0RTT                           bool

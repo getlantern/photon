@@ -21,6 +21,11 @@ func (c *Conn) NextConnection(ctx context.Context) (*Conn, error) {
 			return false, nil
 		}
 		c.earlyStreamsRecovered = true
+		c.earlyRecovered.Store(true)
+		// Streams the peer opened while early data stood rejected weren't
+		// prepared for AcceptStream: prepare them now.
+		c.fillAccepts(false)
+		c.fillAccepts(true)
 		return true, nil
 	})
 	if err != nil {

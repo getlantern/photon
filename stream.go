@@ -850,7 +850,7 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 	return handle, nil
 }
 func (c *Conn) AcceptStream(ctx context.Context) (*Stream, error) {
-	h, err := c.stream(ctx, false, true, true)
+	h, err := c.takeAccepted(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -871,7 +871,7 @@ func (c *Conn) OpenStreamSync(ctx context.Context) (*Stream, error) {
 	return newStream(h), nil
 }
 func (c *Conn) AcceptUniStream(ctx context.Context) (*ReceiveStream, error) {
-	h, err := c.stream(ctx, true, true, true)
+	h, err := c.takeAccepted(ctx, true)
 	if err != nil {
 		return nil, err
 	}

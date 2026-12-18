@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -116,5 +117,39 @@ func TestDrainWakeJoinsDeadlineAndFires(t *testing.T) {
 	}
 	if !found || !c.drainParked || !c.DrainWake().IsZero() {
 		t.Fatal("a due drain wake did not queue the drain", found, c.drainParked, c.DrainWake())
+	}
+}
+
+// Once the owner has stopped, a nudge lists nothing: no turn would take it,
+// and the list would keep the connection reachable from the stopped owner.
+func TestNudgeAfterOwnerStopsListsNothing(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		sink, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sink.Close()
+		socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, c := readyServerEndpoint(t, sink.LocalAddr().(*net.UDPAddr).AddrPort())
+		s, err := NewUDPServer(socket, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		<-s.Done()
+		if later {
+			s.NudgeLater(c)
+		} else {
+			s.Nudge(c)
+		}
+		s.nudgeMu.Lock()
+		listed := len(s.nudged)
+		s.nudgeMu.Unlock()
+		if listed != 0 || c.nudgedBy.Load() == s {
+			t.Fatalf("later=%v: a nudge after the owner stopped listed the connection", later)
+		}
 	}
 }
