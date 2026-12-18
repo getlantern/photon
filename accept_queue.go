@@ -193,16 +193,16 @@ func (c *Conn) takeAccepted(ctx context.Context, uni bool) (*streamHandle, error
 			q.prepared = q.prepared[:len(q.prepared)-1]
 			q.taken = append(q.taken, h)
 			q.mu.Unlock()
+			// The owner accepts it on its next turn: reads need nothing from
+			// it, the read that drains it reports to the owner, and a write
+			// nudges it. Listed first, then checked for a reset: nothing more
+			// from the application would wake the owner for a reset stream,
+			// so wake it now to complete acceptance, which makes release
+			// possible. A reset the owner handles after this check finds the
+			// connection already listed for its next turn.
+			c.server.NudgeLater(c.raw)
 			if resetRecorded(h.recv) {
-				// Reset: nothing more from the application would wake the
-				// owner, so wake it now to complete acceptance, which makes
-				// the stream's release possible.
 				c.server.Nudge(c.raw)
-			} else {
-				// The owner accepts it on its next turn: reads need nothing
-				// from it, the read that drains it reports to the owner, and
-				// a write nudges it.
-				c.server.NudgeLater(c.raw)
 			}
 			return h, nil
 		}
