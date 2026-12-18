@@ -273,6 +273,9 @@ func (r *Router) Remove(c *Conn) {
 		return // never registered
 	}
 	c.routeSync.forget(r)
+	if r.lastID.conn == c {
+		r.lastID = lastIDCache{} // hold no removed connection
+	}
 	if r.resetIndex != nil {
 		r.resetIndex.remove(c)
 	}
