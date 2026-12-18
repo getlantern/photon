@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 )
@@ -114,6 +115,9 @@ func (e *ServerEndpoint) receiveFlow(f *flowEntry, data []byte, local, peer neti
 		}
 	} else {
 		e.syncsSkipped++
+		if verifySyncSkip {
+			e.verifySkippedSync(c, now)
+		}
 	}
 	if !authenticated && !errors.Is(err, ErrStatelessReset) {
 		if reset, resetErr := e.receiveResetFallback(data, local, peer, now, marking, c); reset != nil {
@@ -151,4 +155,34 @@ func (e *ServerEndpoint) syncNeeded(c *Conn) bool {
 	// syncAt's address-token issuance, pending until issued (it retries on
 	// ErrSendBuffer).
 	return c.config.Server && c.confirmed && !c.addressTokenIssued && c.config.AddressTokens != nil
+}
+
+// verifySyncSkip makes every sync receiveFlow skips run anyway and check it
+// changed nothing: syncNeeded copies sync's and syncAt's conditions by hand,
+// so an action added to them without a matching condition fails a test
+// instead of silently not running. Tests set it (TestMain).
+var verifySyncSkip bool
+
+// syncEffects is what the endpoint's sync can change for a connection.
+type syncEffects struct {
+	routeSync   routeSyncCache
+	resetSynced resetSyncKey
+	announced   bool
+	accepts     int
+	tokenIssued bool
+	conns       int
+	idsVersion  uint64
+	err         error
+}
+
+func (e *ServerEndpoint) syncEffects(c *Conn) syncEffects {
+	return syncEffects{routeSync: c.routeSync, resetSynced: c.resetSynced, announced: e.announced[c], accepts: e.accepts.len(), tokenIssued: c.addressTokenIssued, conns: len(e.conns), idsVersion: e.router.idsVersion, err: c.err}
+}
+
+func (e *ServerEndpoint) verifySkippedSync(c *Conn, now time.Time) {
+	before := e.syncEffects(c)
+	err := e.syncAt(c, now)
+	if after := e.syncEffects(c); err != nil || after != before {
+		panic(fmt.Sprintf("quic: a skipped sync would have acted: %+v -> %+v, err %v", before, after, err))
+	}
 }

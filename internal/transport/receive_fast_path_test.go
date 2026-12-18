@@ -246,21 +246,8 @@ func testFastFlowThroughReceive(t *testing.T, owned bool) {
 	if s.fastDatagrams != 1 || c.authenticatedPackets != auth+2 || c.receivedTotals.packets != packets+2 || touched != 2 {
 		t.Fatalf("fast receive: fast %d, authenticated %d, counted %d, touched %d", s.fastDatagrams, c.authenticatedPackets-auth, c.receivedTotals.packets-packets, touched)
 	}
-	if owned {
-		// Settled: receiveFlow skipped the endpoint's sync.
-		if e.syncsSkipped != 1 {
-			t.Fatalf("settled owned receive: syncs skipped %d, want 1", e.syncsSkipped)
-		}
-		// Something the sync acts on: it runs, and does it.
-		delete(e.announced, c)
-		receive(1100, false)
-		if e.syncsSkipped != 1 || !e.announced[c] || s.fastDatagrams != 2 {
-			t.Fatalf("owned receive needing a sync: skipped %d, re-announced %v, fast %d", e.syncsSkipped, e.announced[c], s.fastDatagrams)
-		}
-		s.fastDatagrams-- // the rest of the test counts as before
-		packets++
-		auth++
-		touched--
+	if owned && e.syncsSkipped != 1 {
+		t.Fatalf("settled owned receive: syncs skipped %d, want 1", e.syncsSkipped)
 	}
 	failed := c.failedAuth
 	receive(1002, true)
@@ -274,6 +261,20 @@ func testFastFlowThroughReceive(t *testing.T, owned bool) {
 	receive(1003, false)
 	if s.fastDatagrams != 2 || s.flow.conn != c || c.receivedTotals.packets != packets+4 {
 		t.Fatalf("after the failure the generic chain should route and remember again: fast %d", s.fastDatagrams)
+	}
+	if owned {
+		// Something the sync acts on, an address token pending: the next
+		// owned receive runs the sync, which issues it.
+		tokens, err := token.NewAddressTokens([32]byte{3}, nil, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.config.AddressTokens = tokens
+		skipped := e.syncsSkipped
+		receive(1004, false)
+		if s.fastDatagrams != 3 || e.syncsSkipped != skipped || !c.addressTokenIssued {
+			t.Fatalf("owned receive needing a sync: fast %d, skipped %d, token issued %v", s.fastDatagrams, e.syncsSkipped-skipped, c.addressTokenIssued)
+		}
 	}
 }
 
@@ -340,6 +341,15 @@ func TestSyncNeeded(t *testing.T) {
 			e.router.forwardRegistrations = map[*handoffRoute]struct{}{{}: {}}
 		}},
 		{"reset tokens not synced", func(e *ServerEndpoint, _ *Conn) { e.router.resetIndex = newResetTokenIndexKey([32]byte{1}) }},
+		{"reset key changed (production)", func(e *ServerEndpoint, c *Conn) {
+			verifyResetSync = false
+			e.router.resetIndex = newResetTokenIndexKey([32]byte{1})
+			e.router.resetIndex.sync(c) // synced: the key matches
+			if e.syncNeeded(c) {
+				t.Fatal("a synced reset key needs a sync")
+			}
+			c.peerIDs.generation++ // a NEW_CONNECTION_ID
+		}},
 		{"not yet announced", func(e *ServerEndpoint, c *Conn) { delete(e.announced, c) }},
 		{"address token pending", func(_ *ServerEndpoint, c *Conn) {
 			tokens, err := token.NewAddressTokens([32]byte{2}, nil, time.Hour)
@@ -350,6 +360,7 @@ func TestSyncNeeded(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			defer func(verify bool) { verifyResetSync = verify }(verifyResetSync)
 			e, c := readyServerEndpoint(t, netip.MustParseAddrPort("192.0.2.1:4433"))
 			if e.syncNeeded(c) {
 				t.Fatal("a settled connection needs a sync")
