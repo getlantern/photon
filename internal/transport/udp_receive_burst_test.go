@@ -13,6 +13,19 @@ import (
 // The owner handles a burst of waiting datagrams before its next send pass,
 // so one ACK covers the burst instead of one per pair of packets.
 func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
+	testReceiveBurstFirstACK(t, []uint64{1, 2, 3, 4, 5, 6}, 6)
+}
+
+// A packet out of order owes its ACK at once: the burst ends after it, so
+// the first ACK goes out without waiting for the rest of the burst.
+func TestUDPServerReceiveBurstEndsOnGap(t *testing.T) {
+	testReceiveBurstFirstACK(t, []uint64{1, 2, 4, 5, 6, 7}, 4)
+}
+
+// testReceiveBurstFirstACK queues datagrams with these packet numbers (past
+// the connection's largest) behind a held owner, releases it, and checks the
+// first ACK's largest acknowledged number.
+func testReceiveBurstFirstACK(t *testing.T, numbers []uint64, wantLargest uint64) {
 	c, peer := testPair(t, wire.Version1)
 	drivePair(t, c, peer, false, false)
 	ackNow(c)
@@ -56,8 +69,8 @@ func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	const burst = 6
-	for i := uint64(1); i <= burst; i++ {
+	burst := len(numbers)
+	for _, i := range numbers {
 		packet := makePeerPacket(t, peer, applicationSpace, largest+i, wire.PingFrame{})
 		if _, err := sender.WriteToUDP(packet, receiver.LocalAddr().(*net.UDPAddr)); err != nil {
 			t.Fatal(err)
@@ -74,7 +87,7 @@ func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
 	if err := <-held; err != nil {
 		t.Fatal(err)
 	}
-	// The first ACK must already cover the whole burst.
+	// The first ACK covers the burst up to where it ended.
 	if err := sender.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -89,8 +102,11 @@ func TestUDPServerReceiveBurstSharesOneACK(t *testing.T) {
 			if !ok {
 				continue
 			}
-			if got := ack.Ranges[0]; got.Largest != largest+burst || got.Smallest > largest+1 {
-				t.Fatalf("first ACK covers %d..%d, want the whole burst %d..%d", got.Smallest, got.Largest, largest+1, largest+burst)
+			if got := ack.Ranges[0]; got.Largest != largest+wantLargest {
+				t.Fatalf("first ACK's largest is %d, want %d", got.Largest, largest+wantLargest)
+			}
+			if wantLargest == numbers[len(numbers)-1] && ack.Ranges[0].Smallest > largest+1 {
+				t.Fatalf("first ACK covers %d..%d, want the whole burst", ack.Ranges[0].Smallest, ack.Ranges[0].Largest)
 			}
 			return
 		}

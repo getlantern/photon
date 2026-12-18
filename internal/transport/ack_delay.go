@@ -43,15 +43,43 @@ const (
 // decides when to acknowledge it: now (ackPending), or by ackDueAt. previous is
 // the largest packet number recorded before it, if any.
 // minRTT is the space's minimum RTT, zero if none is known.
-func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) {
+// ackUrgency is how soon an ACK scheduleACK owes should leave, against the
+// owner's receive burst.
+type ackUrgency int
+
+const (
+	ackNotUrgent ackUrgency = iota
+	// ackEarly: the connection still acknowledges every second packet
+	// (ackDecimationAfter); its burst is capped as it was before larger
+	// bursts, so its ACKs keep clocking the peer's slow start.
+	ackEarly
+	// ackUrgent: owed at once (another space, a packet out of order or
+	// marked CE): the burst ends after this datagram.
+	ackUrgent
+)
+
+// earlyBurst caps the receive burst of a connection still in its first
+// ackDecimationAfter packets: the burst size before 64 (maxReceiveBurst).
+const earlyBurst = 16
+
+// It reports how urgent the ACK it owes is (ackUrgency).
+func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) ackUrgency {
 	// The regime comes from the packets before this one: the first
 	// ackDecimationAfter all keep the RFC's default.
 	decimate := space == applicationSpace && s.elicitingReceived >= ackDecimationAfter
 	if s.elicitingReceived < ackDecimationAfter {
 		s.elicitingReceived++
 	}
+	outOfOrder := hadPrevious && pn != previous+1
+	urgency := ackNotUrgent
+	if !decimate {
+		urgency = ackEarly
+	}
+	if space != applicationSpace || outOfOrder || marking == ECNCE {
+		urgency = ackUrgent
+	}
 	if s.ackPending {
-		return
+		return urgency
 	}
 	s.unackedEliciting++
 	threshold := ackElicitingThreshold
@@ -61,16 +89,31 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 			delay = min(delay, max(minRTT/4, ackDecimationMinDelay))
 		}
 	}
-	outOfOrder := hadPrevious && pn != previous+1
 	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= threshold {
 		s.ackPending = true
 		s.ackDueAt = time.Time{}
-		return
+		return urgency
 	}
 	// A deadline only ever moves earlier: a lower minimum RTT, or the
 	// decimated delay starting, tightens a pending one.
 	if due := now.Add(delay); s.ackDueAt.IsZero() || due.Before(s.ackDueAt) {
 		s.ackDueAt = due
+	}
+	return urgency
+}
+
+// endBurstIfUrgent shortens the owner's receive burst for an ACK that
+// shouldn't wait for all of it (scheduleACK).
+func (c *Conn) endBurstIfUrgent(u ackUrgency) {
+	b := c.config.wakes
+	if b == nil {
+		return
+	}
+	switch u {
+	case ackUrgent:
+		b.EndBurst()
+	case ackEarly:
+		b.LimitBurst(earlyBurst)
 	}
 }
 

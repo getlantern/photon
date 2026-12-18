@@ -111,11 +111,37 @@ type Receive struct {
 type WakeBatch struct {
 	open bool
 	held []*Receive
+	// ended asks the owner to end the burst early (EndBurst); limit, when
+	// not zero, caps how many datagrams it may hold (LimitBurst).
+	ended bool
+	limit int
+}
+
+// EndBurst asks the owner to end the open burst after the datagram it is
+// handling: something in it, such as an ACK owed at once, shouldn't wait for
+// the rest of the burst.
+func (b *WakeBatch) EndBurst() {
+	if b.open {
+		b.ended = true
+	}
+}
+
+// LimitBurst caps the open burst at n datagrams.
+func (b *WakeBatch) LimitBurst(n int) {
+	if b.open && (b.limit == 0 || n < b.limit) {
+		b.limit = n
+	}
+}
+
+// Stop reports whether the owner should end the burst once it has handled
+// handled datagrams: EndBurst was called, or LimitBurst's cap is reached.
+func (b *WakeBatch) Stop(handled int) bool {
+	return b.ended || (b.limit != 0 && handled >= b.limit)
 }
 
 // Begin opens a burst: until Flush, Push records its stream instead of
 // waking the reader.
-func (b *WakeBatch) Begin() { b.open = true }
+func (b *WakeBatch) Begin() { b.open, b.ended, b.limit = true, false, 0 }
 
 // Flush closes the burst and wakes each stream Push recorded.
 func (b *WakeBatch) Flush() {

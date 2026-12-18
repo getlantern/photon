@@ -28,7 +28,9 @@ quic-go also builds and seals each connection's packets on one goroutine, its ru
 
 ### Ruled out
 
-- **Larger receive bursts.** quic-go's run loop handles up to 32 queued packets before it sends (`maxPacketsToProcess` in the pinned v0.65.0's `connection.go`), against photon's 16 (`maxReceiveBurst`). Raising photon's to 64 gave less still, and to 256 only −2.3% CPU per byte in Bulk and −1.6% for 100 connections. Both are past quic-go's bound, so the burst size isn't the difference.
+- **Larger receive bursts, at the time.** quic-go's run loop handles up to 32 queued packets before it sends (`maxPacketsToProcess` in the pinned v0.65.0's `connection.go`), against photon's 16 (`maxReceiveBurst`). Raising photon's to 64 then gave less still, and to 256 only −2.3% CPU per byte in Bulk and −1.6% for 100 connections.
+
+  This changed once the receive path got cheaper (the receive diets and fast path, #182–#187). On 2026-12-19, 64 gave Bulk +4.8% and 100 connections +7.4% (CPU per byte −6.5% and −7.3%), with RPC, handshake and the stream echo flat or better. It is now 64, ended early for an urgent ACK, a young connection (capped at 16) or a long header (`udp_server.go`).
 - **Offloading the system calls, as quic-go's send queue does.** A writer goroutine (docs/PIPELINED_SENDS.md) took `sendmsg` off the owner and gave no gain. Moving more work off the owner is left until the owner's own path is shorter (below).
 - **Earlier experiments:** more congestion window, NewReno, and larger receive batches (docs/LINUX_IO.md).
 

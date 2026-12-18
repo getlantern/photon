@@ -357,7 +357,17 @@ func (s *UDPServer) start() {
 // 100 connections +7.4%, CPU per byte -6.5% and -7.3%; RPC, handshake and
 // the 1 MiB stream echo flat or better (the echo had made 64 look worse in
 // November, before the receive diets). 128 and 256 gained no more.
+//
+// A burst ends early where waiting would cost: after a datagram whose ACK is
+// urgent (out of order, CE-marked, another space), after a long header
+// (Initial or Handshake, far costlier than 4 µs), and at earlyBurst for a
+// connection still acknowledging every second packet. Readers' wakes are
+// flushed every wakeFlushEvery datagrams.
 const maxReceiveBurst = 64
+
+// wakeFlushEvery is how many datagrams of a burst readers wait for at most:
+// the burst flushes their wakes this often, as the whole burst did at 16.
+const wakeFlushEvery = 16
 
 func (s *UDPServer) Addr() net.Addr { return s.packetConn.LocalAddr() }
 func (s *UDPServer) Close() error {
@@ -870,7 +880,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// seen at the loop's next wait, at most a bounded burst later.
 			// Readers of streams the burst delivers to wake once, at its end.
 			s.wakes.Begin()
-			for range maxReceiveBurst {
+			for i := range maxReceiveBurst {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
@@ -878,9 +888,23 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				if !ok {
 					break
 				}
+				// A long header (Initial, Handshake) can cost far more than
+				// an established packet: end the burst after it.
+				long := len(p.data) > 0 && p.data[0]&0x80 != 0
 				if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 					s.wakes.Flush()
 					return
+				}
+				// An urgent ACK (scheduleACK) goes out with the next send
+				// pass, not after the rest of the burst.
+				if long || s.wakes.Stop(i+1) {
+					break
+				}
+				// Readers the burst delivered to so far needn't wait for
+				// all of it.
+				if (i+1)%wakeFlushEvery == 0 {
+					s.wakes.Flush()
+					s.wakes.Begin()
 				}
 			}
 			s.wakes.Flush()
