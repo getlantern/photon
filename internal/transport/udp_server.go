@@ -349,8 +349,15 @@ func (s *UDPServer) start() {
 }
 
 // maxReceiveBurst bounds how many waiting datagrams the owner handles before
-// its next send pass, so input cannot starve output or commands.
-const maxReceiveBurst = 16
+// its next send pass, so input cannot starve output or commands: at about
+// 4 µs each on the owner, about 0.25 ms. Each turn of the owner loop pays
+// for its select, deadline and timer once, so a larger burst spreads that
+// over more datagrams (and one ACK covers the burst, RFC 9000 section
+// 13.2.2). On the Linux droplet (2026-12-19), against 16: Bulk +4.8% and
+// 100 connections +7.4%, CPU per byte -6.5% and -7.3%; RPC, handshake and
+// the 1 MiB stream echo flat or better (the echo had made 64 look worse in
+// November, before the receive diets). 128 and 256 gained no more.
+const maxReceiveBurst = 64
 
 func (s *UDPServer) Addr() net.Addr { return s.packetConn.LocalAddr() }
 func (s *UDPServer) Close() error {
