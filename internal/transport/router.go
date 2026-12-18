@@ -473,7 +473,9 @@ func (s *routeSyncCache) record(r *Router, c *Conn) {
 		if state, ok := c.multipath.only(); ok {
 			s.zeroLocal, s.zeroHighest, s.zeroActive = state.local, state.local.highest, len(state.local.active)
 		} else {
-			*s = routeSyncCache{} // several paths: Sync's full checks, and hold nothing
+			// Not cacheable (only() is false: several paths, or negotiated
+			// multipath): Sync runs its full checks, and the cache holds nothing.
+			*s = routeSyncCache{}
 		}
 	}
 }
