@@ -216,6 +216,11 @@ func (c *Conn) autoReleaseStream(id uint64) error {
 	if s == nil || !s.releaseWatched() {
 		return nil
 	}
+	// Not yet releasable, on a working connection: ReleaseStream would
+	// return ErrWouldBlock, after more lookups, for every frame received.
+	if c.err == nil && (!s.accepted || (s.send != nil && !s.send.Complete()) || (s.receive != nil && !s.receive.Drained())) {
+		return nil
+	}
 	err := c.ReleaseStream(id)
 	if errors.Is(err, stream.ErrWouldBlock) {
 		return nil

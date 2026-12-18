@@ -182,17 +182,21 @@ func (r *Receive) Grow(capacity int) error {
 	return r.growLocked(capacity)
 }
 func (r *Receive) Push(offset uint64, data []byte, fin bool) error {
+	// Without defers: Push runs for every STREAM frame received.
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if b := r.batch; b != nil && b.open {
 		if !r.held {
 			r.held = true
 			b.held = append(b.held, r)
 		}
-		return r.pushLocked(offset, data, fin)
+		err := r.pushLocked(offset, data, fin)
+		r.mu.Unlock()
+		return err
 	}
-	defer r.wakeLocked()
-	return r.pushLocked(offset, data, fin)
+	err := r.pushLocked(offset, data, fin)
+	r.wakeLocked()
+	r.mu.Unlock()
+	return err
 }
 func (r *Receive) Reset(final, code uint64) error {
 	r.mu.Lock()

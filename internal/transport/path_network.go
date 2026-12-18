@@ -15,13 +15,15 @@ type pathTuple struct{ local, remote netip.AddrPort }
 
 func canonicalPathTuple(local, remote netip.AddrPort) (pathTuple, error) {
 	local, remote = canonicalPeer(local), canonicalPeer(remote)
-	valid := func(a netip.AddrPort) bool {
-		return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast()
-	}
-	if !valid(local) || !valid(remote) {
+	if !pathEndValid(local) || !pathEndValid(remote) {
 		return pathTuple{}, errPathBinding
 	}
-	return pathTuple{canonicalPeer(local), canonicalPeer(remote)}, nil
+	return pathTuple{local, remote}, nil
+}
+
+// pathEndValid reports whether a, canonical, can be one end of a path.
+func pathEndValid(a netip.AddrPort) bool {
+	return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast()
 }
 
 // bindPreparedPath records an already established network context. It neither
