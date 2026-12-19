@@ -1026,8 +1026,30 @@ func (b *BBR) inflightGain(gain float64) uint64 {
 }
 
 func (b *BBR) updateMaxInflight() {
-	b.maxInflight = b.quantizationBudget(b.bdpMultiple(b.cwndGain) + b.extraAcked)
+	gain := b.cwndGain
+	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT {
+		gain = max(gain, bbrHostCwndGain)
+	}
+	b.maxInflight = b.quantizationBudget(b.bdpMultiple(gain) + b.extraAcked)
 }
+
+// bbrHostRTT and bbrHostCwndGain give a path whose minimum RTT is under a
+// millisecond the window gain of four, not two. On such a path,
+// loopback or a LAN, the endpoints' own processing (receive bursts, ACK
+// decimation, the socket writer's queue) is most of the round trip, and it
+// grows with the rate: the minimum RTT, sampled when the endpoints were
+// idle, understates what the pipe holds under load, so twice its BDP left
+// the window short. On loopback (2026-12-19) Bulk then tracked the window
+// run to run, from 349 to 714 KiB, and a gain of four held every run near
+// the top with no loss. What it costs at a network bottleneck is bounded:
+// the extra window is two BDPs, under two milliseconds of queue at that
+// minimum RTT, the order of the three the offload budget already allows. A
+// path of a millisecond or more keeps the draft's gain and the queue it
+// bounds.
+const (
+	bbrHostRTT      = time.Millisecond
+	bbrHostCwndGain = 4
+)
 
 func (b *BBR) saveCwnd() {
 	if !b.inRecovery && b.state != bbrProbeRTT {
