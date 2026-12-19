@@ -45,9 +45,10 @@ import (
 // As in draft-07, and unlike earlier BBR versions, recovery doesn't cut the
 // window for each loss or conserve packets: it saves the window on entering
 // recovery and restores it on leaving, and the loss response is the model's
-// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts every
-// 5 s (bbrProbeRTTInterval), which is separate from the 10 s window min_rtt is
-// filtered over.
+// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts 5 s
+// (bbrProbeRTTInterval) after the latest lower RTT sample or the last
+// ProbeRTT, unless an idle restart intervenes; that interval is separate from
+// the 10 s window min_rtt is filtered over.
 type BBR struct {
 	now           time.Time // the current event's time
 	smss          uint64    // maximum datagram size
@@ -70,13 +71,16 @@ type BBR struct {
 	cwndLimited, cwndLimitedInRound bool
 	hasSeenRTT                      bool
 
-	bwHi                [2]float64 // max bandwidth in the current and previous ProbeBW cycles
-	cycleCount          uint64
-	maxBw, bw           float64
-	bwShortterm         float64
-	bwLatest            float64
-	inflightLatest      uint64
-	minRTT              time.Duration
+	bwHi           [2]float64 // max bandwidth in the current and previous ProbeBW cycles
+	cycleCount     uint64
+	maxBw, bw      float64
+	bwShortterm    float64
+	bwLatest       float64
+	inflightLatest uint64
+	minRTT         time.Duration
+	// congestionSeen is set by the first loss event and never cleared: it
+	// ends the host-dominated gain (bbrHostCwndGain).
+	congestionSeen      bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
 	bdp                 uint64
@@ -856,6 +860,7 @@ func (b *BBR) noteLoss() {
 	}
 	b.lossInRound = true
 	b.lossEventsInRound++
+	b.congestionSeen = true
 }
 
 func (b *BBR) handleLostPacket(p Packet, totalLost, totalCE uint64) {
@@ -1031,7 +1036,7 @@ func (b *BBR) inflightGain(gain float64) uint64 {
 
 func (b *BBR) updateMaxInflight() {
 	gain := b.cwndGain
-	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && b.inflightLongterm == bbrInfinity {
+	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && !b.congestionSeen {
 		gain = max(gain, bbrHostCwndGain)
 	}
 	b.maxInflight = b.quantizationBudget(b.bdpMultiple(gain) + b.extraAcked)
@@ -1047,8 +1052,9 @@ func (b *BBR) updateMaxInflight() {
 // Bulk tracked the window run to run, from 349 to 714 KiB, and a gain of four
 // held every run near the top with no loss.
 //
-// Loss ends it: once the model bounds inflight_longterm, as a loss round
-// does, the path keeps the draft's gain. With a receiver whose socket buffer
+// Loss ends it, for the connection's life: once the controller notes a loss
+// event (noteLoss, congestionSeen), the path keeps the draft's gain, whatever
+// its model's bounds do after. With a receiver whose socket buffer
 // is capped (about 416 KiB in a container without CAP_NET_ADMIN), the larger
 // window overflowed that buffer, more than doubling the losses a gain of two
 // already had. At a network bottleneck, the extra two BDPs are about two

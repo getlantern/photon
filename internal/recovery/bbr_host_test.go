@@ -16,7 +16,7 @@ func TestBBRHostDominatedGain(t *testing.T) {
 		name   string
 		minRTT time.Duration
 		enter  func(*BBR)
-		bound  bool // a loss has bounded inflight_longterm
+		bound  bool // a loss event before
 		want   uint64
 	}{
 		{"cruise under a millisecond", 500 * time.Microsecond, (*BBR).startProbeBWCruise, false, 4_000_000},
@@ -37,7 +37,9 @@ func TestBBRHostDominatedGain(t *testing.T) {
 			b := testBBR()
 			b.bw, b.pacingRate, b.minRTT, b.extraAcked = rate, rate, tc.minRTT, 0
 			if tc.bound {
-				b.inflightLongterm = 10_000_000
+				// A loss the controller sees, not a field set by hand.
+				now := time.Unix(100, 0)
+				b.OnLoss(LossEvent{Now: now, Lost: []Packet{{Number: 1, Bytes: 1200, InFlight: true, SentAt: now.Add(-time.Millisecond)}}, TotalLost: 1200})
 			}
 			tc.enter(b)
 			b.updateMaxInflight()
