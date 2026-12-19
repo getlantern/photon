@@ -141,7 +141,6 @@ func TestSettledStreamDataArmsAfterSuppressedArm(t *testing.T) {
 	}
 }
 
-
 // A NEW_CONNECTION_ID can change whether any path can send, so it leaves
 // every path's next packet arming, not only the path it came in on.
 func TestNewConnectionIDMarksArmsStale(t *testing.T) {
