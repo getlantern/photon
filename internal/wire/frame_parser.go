@@ -218,6 +218,16 @@ type FrameContext struct {
 	MultipathNegotiated bool
 }
 
+// ValidateStreamFrame is ValidateFrame for a STREAM frame, which it checks
+// without putting it in a Frame (which would move it to the heap) in the
+// packet types that allow it.
+func ValidateStreamFrame(f StreamFrame, c FrameContext, encodedLen int) error {
+	if c.PacketType == OneRTT || (c.PacketType == ZeroRTT && !c.SenderIsServer) {
+		return nil
+	}
+	return ValidateFrame(f, c, encodedLen)
+}
+
 // ValidateFrame checks RFC 9000 packet types and server-only frames. RFC 9221
 // limits include the type and length fields, so encodedLen is the number of
 // bytes actually consumed, not a re-encoding's possibly shorter size.

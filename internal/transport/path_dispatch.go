@@ -32,6 +32,13 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	if decoded.receipt != NewPacket {
 		return nil
 	}
+	// A packet of STREAM frames alone (padding aside) needs none of the
+	// per-kind handling below.
+	for i := range decoded.streams {
+		if err := c.handleStreamData(&decoded.streams[i]); err != nil {
+			return err
+		}
+	}
 	// A NEW_CONNECTION_ID that revokes a provisional reservation settles
 	// sending once the packet's frames are dispatched, so its later frames
 	// keep their arrival tuple, and on any error return too. A close a frame

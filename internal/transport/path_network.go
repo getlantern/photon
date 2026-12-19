@@ -187,6 +187,9 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		}
 		return err
 	}
+	// decoded is the connection's receive storage, kept until the next
+	// packet: it mustn't hold an oversized STREAM buffer that long.
+	defer decoded.releaseStreams()
 	app := state.application
 	// A tuple the path sends to provisionally isn't validated yet: the CID's
 	// record stays with the validated one (migration_provisional.go) until
@@ -195,9 +198,9 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if !provisional {
 		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
-	app.space.noteNonProbing(decoded.number, decoded.frames)
+	app.space.notePacketNonProbing(decoded)
 	if app.migration != nil {
-		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, hasNonProbing(decoded.frames), datagramBytes, now, c.migrationPTO(app)); err != nil {
+		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, decoded.nonProbing(), datagramBytes, now, c.migrationPTO(app)); err != nil {
 			return err
 		}
 	}

@@ -2,6 +2,18 @@ package transport
 
 import "github.com/getlantern/photon/internal/wire"
 
+// notePacketNonProbing is noteNonProbing for a decoded packet, whose STREAM
+// frames may be kept apart from its others (pathPacket.streams).
+func (s *numberSpace) notePacketNonProbing(p *pathPacket) {
+	if len(p.streams) != 0 {
+		if !s.haveNonProbing || p.number > s.highestNonProbing {
+			s.highestNonProbing, s.haveNonProbing = p.number, true
+		}
+		return
+	}
+	s.noteNonProbing(p.number, p.frames)
+}
+
 // noteNonProbing is called only after authentication/frame parsing, and only
 // for the established tuple (or first accepted tuple of a new path ID).
 // Candidate-address decoding must not advance this watermark before selection.

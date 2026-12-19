@@ -12,14 +12,30 @@ type pathPacket struct {
 	destinationCID []byte
 	number         uint64
 	frames         []wire.Frame
-	receipt        Receipt
+	// streams holds a packet's frames when all are STREAM frames (padding
+	// aside), unboxed (appendPacketFramesSplit); frames is then empty. Only
+	// decodeMultipathPacketFrom given a parsed header, as
+	// handleBoundMultipathData calls it, fills it.
+	streams []wire.StreamFrame
+	receipt Receipt
 }
 
+// nonProbing reports whether the packet has a non-probing frame (RFC 9000
+// §9.1): any STREAM frame is one.
+func (p *pathPacket) nonProbing() bool {
+	return len(p.streams) != 0 || hasNonProbing(p.frames)
+}
+
+// maxKeptStreamFrames bounds the STREAM frames' buffer a connection keeps
+// between packets (receivedPathStorage.streams).
+const maxKeptStreamFrames = 16
+
 type receivedPathStorage struct {
-	packet authenticatedPathPacket
-	frames []wire.Frame
-	cid    []byte
-	plain  []byte
+	packet  authenticatedPathPacket
+	frames  []wire.Frame
+	streams []wire.StreamFrame
+	cid     []byte
+	plain   []byte
 }
 
 // release clears the plaintext and the last packet's frames, which refer to
@@ -27,6 +43,7 @@ type receivedPathStorage struct {
 func (r *receivedPathStorage) release() {
 	clear(r.plain[:cap(r.plain)])
 	clear(r.frames[:cap(r.frames)])
+	clear(r.streams[:cap(r.streams)])
 	*r = receivedPathStorage{}
 }
 
@@ -59,6 +76,8 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 	// in the array, but it fails the connection, whose teardown clears it all
 	// (receivedPathStorage.release).
 	clear(c.received.frames)
+	clear(c.received.streams)
+	c.received.streams = c.received.streams[:0]
 	c.received.packet = authenticatedPathPacket{}
 	if cap(c.received.plain) < len(raw) {
 		c.received.plain = make([]byte, len(raw))
@@ -68,7 +87,7 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 	if h == nil {
 		ok, err = c.authenticateMultipathPacketInto(raw, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
 	} else {
-		ok, err = c.authenticateParsedPathPacketInto(raw, h, id, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0])
+		ok, err = c.authenticateParsedPathPacketInto(raw, h, id, now, marking, &c.received.packet, c.received.plain[:len(raw)], c.received.frames[:0], c.received.cid[:0], &c.received.streams)
 	}
 	if err != nil || !ok {
 		return nil, err
@@ -78,7 +97,26 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 		c.received.frames = authenticated.packet.frames
 	}
 	c.received.cid = authenticated.packet.destinationCID
-	return c.recordMultipathPacketInto(authenticated, now, &authenticated.packet)
+	// A peer can pack hundreds of empty STREAM frames into one packet: this
+	// packet keeps the room it took, which its caller drops after dispatch
+	// (releaseStreams), and the storage keeps none of it.
+	if cap(c.received.streams) > maxKeptStreamFrames {
+		c.received.streams = nil
+	}
+	decoded, err := c.recordMultipathPacketInto(authenticated, now, &authenticated.packet)
+	if decoded == nil {
+		// Nothing dispatches it, and the caller releases nothing.
+		authenticated.packet.releaseStreams()
+	}
+	return decoded, err
+}
+
+// releaseStreams drops a dispatched packet's STREAM frames if they took more
+// room than the connection keeps between packets (maxKeptStreamFrames).
+func (p *pathPacket) releaseStreams() {
+	if cap(p.streams) > maxKeptStreamFrames {
+		p.streams = nil
+	}
 }
 
 // authenticateMultipathPacket permits address selection to inspect authenticated
@@ -117,13 +155,14 @@ func (c *Conn) authenticateMultipathPacketInto(raw []byte, now time.Time, markin
 	if !ok {
 		return false, nil
 	}
-	return c.authenticateParsedPathPacketInto(raw, &h, id, now, marking, out, plain, frames, cid)
+	return c.authenticateParsedPathPacketInto(raw, &h, id, now, marking, out, plain, frames, cid, nil)
 }
 
 // authenticateParsedPathPacketInto is authenticateMultipathPacketInto after
 // its checks, its header parse and its path lookup: h is raw's 1-RTT header,
-// whose destination CID names path id.
-func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN, out *authenticatedPathPacket, plain []byte, frames []wire.Frame, cid []byte) (bool, error) {
+// whose destination CID names path id. A non-nil streams lends a buffer for a
+// STREAM-only packet's frames (appendPacketFramesSplit).
+func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN, out *authenticatedPathPacket, plain []byte, frames []wire.Frame, cid []byte, streams *[]wire.StreamFrame) (bool, error) {
 	state := c.multipath.path(id)
 	if state.application == nil {
 		return false, nil
@@ -143,13 +182,16 @@ func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id u
 	app.space.authenticatedExpected = max(app.space.authenticatedExpected, pn+1)
 	c.authenticatedPackets++
 	c.receivedIdleActivity(now)
-	frames, eliciting, err := appendPacketFrames(frames, plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
+	frames, split, eliciting, err := appendPacketFramesSplit(frames, streams, plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
 	if err != nil {
 		return false, c.fail(err)
 	}
 	*out = authenticatedPathPacket{marking: marking,
 		packet:       pathPacket{destinationCID: append(cid, h.DCID...), pathID: id, number: pn, frames: frames},
 		ackEliciting: eliciting,
+	}
+	if split != nil {
+		out.packet.streams = *split
 	}
 	return true, nil
 }
@@ -189,7 +231,7 @@ func (c *Conn) recordMultipathPacketInto(authenticated *authenticatedPathPacket,
 	}
 	decoded.receipt = receipt
 	if receipt != NewPacket {
-		decoded.frames = nil
+		decoded.frames, decoded.streams = nil, nil
 	}
 	*out = decoded
 	return out, nil
