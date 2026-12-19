@@ -303,8 +303,12 @@ type Conn struct {
 	cancelLifetimeContext context.CancelCauseFunc
 	statistics            statisticsPublication
 	receivedTotals        receiveAccounting
-	sentTotals            sendAccounting
-	peerRotationAt        uint64 // sentTotals.packets at which the peer CID rotates next (peer_rotation.go)
+	// settledStreamData marks the datagram being handled as STREAM data alone
+	// on a settled path (handleBoundMultipathData): it needs no recovery arm
+	// and publishes only its received counters (publishDatagramStatistics).
+	settledStreamData bool
+	sentTotals        sendAccounting
+	peerRotationAt    uint64 // sentTotals.packets at which the peer CID rotates next (peer_rotation.go)
 	// ownerPending is set from a network owner's creation to its activation,
 	// which hands path zero to the path engine and refuses once a peer CID
 	// has been retired: rotation waits.

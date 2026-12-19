@@ -93,7 +93,7 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		return errors.New("quic: invalid ECN codepoint")
 	}
 	c.recordReceivedDatagram(raw)
-	defer c.publishStatistics()
+	defer c.publishDatagramStatistics()
 
 	// Stateless resets may have an unknown CID or an unparseable header. Test
 	// their token only after normal processing fails to authenticate, and only
@@ -242,7 +242,18 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 			return c.fail(err)
 		}
 	}
-	c.armPathRecovery(id, now)
+	// The recovery timer is armed from the path's sent packets, its RTT and
+	// backoff, and whether it can send (a CID, amplification credit). Sends
+	// and ACKs arm it as they change those. A packet of STREAM frames alone
+	// (pathPacket.streams) on a validated, settled path changes none of them,
+	// and Arm on unchanged inputs computes the deadline it has (it reads now
+	// only for the anti-deadlock probe, which a path never arms), so such a
+	// packet, nearly every one a bulk receiver gets, skips it.
+	if len(decoded.streams) == 0 || accepting || app.migration != nil || !app.budget.Validated() {
+		c.armPathRecovery(id, now)
+	} else {
+		c.settledStreamData = true
+	}
 	return nil
 }
 

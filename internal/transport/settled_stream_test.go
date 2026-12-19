@@ -1,0 +1,121 @@
+package transport
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// settledStreamPair returns a server with path 1 bound and validated, a
+// packet in flight on it so its recovery timer is armed, and a function that
+// delivers the client's next packet of the given frames on path 1.
+func settledStreamPair(t *testing.T) (server *Conn, app *pathApplication, deliver func(...wire.Frame), now *time.Time) {
+	t.Helper()
+	client, server := sendingPathPair(t, wire.Version1)
+	local := netip.MustParseAddrPort("192.0.2.1:443")
+	remote := netip.MustParseAddrPort("192.0.2.2:444")
+	if err := client.bindPreparedPath(1, local, remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.bindPreparedPath(1, remote, local); err != nil {
+		t.Fatal(err)
+	}
+	client.multipath.paths[1].application.budget.Validate()
+	app = server.multipath.paths[1].application
+	app.budget.Validate()
+	clock := time.Unix(101, 0)
+	now = &clock
+	if err := server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := server.nextPacketOnPath(1, clock); err != nil || raw == nil {
+		t.Fatal("server packet", err)
+	}
+	if app.timer.Deadline().IsZero() {
+		t.Fatal("fixture: no recovery timer armed")
+	}
+	pn := uint64(0)
+	deliver = func(frames ...wire.Frame) {
+		t.Helper()
+		var payload []byte
+		for _, f := range frames {
+			var err error
+			if payload, err = f.Append(payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload = append(payload, make([]byte, 100)...)
+		state := client.multipath.paths[1]
+		raw := sealPathPayload(t, client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, 1, pn, payload)
+		pn++
+		*now = now.Add(time.Millisecond)
+		if err := server.handleBoundMultipathPacket(raw, remote, local, *now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return server, app, deliver, now
+}
+
+// A packet of STREAM frames alone on a settled path skips the recovery arm
+// and the full statistics publish, and loses nothing by it: arming again
+// gives the deadline the timer has, and a full publish the statistics.
+func TestSettledStreamDataSkipsArmAndFullPublish(t *testing.T) {
+	server, app, deliver, now := settledStreamPair(t)
+	offset := uint64(0)
+	stream := func() wire.StreamFrame {
+		f := wire.StreamFrame{StreamID: 0, Offset: offset, Data: []byte("abc")}
+		offset += 3
+		return f
+	}
+
+	// It skips: a timer cleared beforehand stays clear.
+	saved := *app.timer
+	*app.timer = recovery.Timer{}
+	deliver(stream())
+	if !app.timer.Deadline().IsZero() {
+		t.Fatal("settled STREAM-only packet armed the recovery timer")
+	}
+	*app.timer = saved
+
+	// And loses nothing: arming now gives the deadline it already has.
+	before := app.timer.Deadline()
+	deliver(stream())
+	kept := app.timer.Deadline()
+	server.armPathRecovery(1, *now)
+	if !kept.Equal(before) || !app.timer.Deadline().Equal(kept) {
+		t.Fatal("skipping the arm changed the deadline", before, kept, app.timer.Deadline())
+	}
+	got := server.Statistics()
+	server.publishStatistics()
+	if want := server.Statistics(); got != want || got.PacketsReceived != server.receivedTotals.packets {
+		t.Fatalf("statistics %+v, a full publish %+v", got, want)
+	}
+
+	// Any other frame, or an unvalidated path, arms as before.
+	for _, tc := range []struct {
+		name   string
+		frames []wire.Frame
+		before func()
+	}{
+		{"PING", []wire.Frame{wire.PingFrame{}}, func() {}},
+		{"STREAM with PING", []wire.Frame{stream(), wire.PingFrame{}}, func() {}},
+		{"path with migration state", []wire.Frame{stream()}, func() {
+			m, err := app.space.migrationSelection(*app.network)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.migration = m
+		}},
+		{"unvalidated path", []wire.Frame{stream()}, func() { app.migration, app.budget = nil, &Amplification{credit: 1 << 20} }},
+	} {
+		tc.before()
+		*app.timer = recovery.Timer{}
+		deliver(tc.frames...)
+		if app.timer.Deadline().IsZero() {
+			t.Fatal(tc.name, "didn't arm the recovery timer")
+		}
+	}
+}

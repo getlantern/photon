@@ -28,6 +28,21 @@ func (c *Conn) Statistics() ConnectionStats {
 	return c.statistics.value
 }
 
+// publishDatagramStatistics publishes after a datagram on the path engine.
+// One that only carried STREAM data on a settled path (settledStreamData)
+// changed only the received counters: sends, ACKs, timers and path events,
+// which change the rest, publish everything as they happen.
+func (c *Conn) publishDatagramStatistics() {
+	if !c.settledStreamData || c.closed {
+		c.publishStatistics()
+		return
+	}
+	c.settledStreamData = false
+	c.statistics.mu.Lock()
+	c.statistics.value.BytesReceived, c.statistics.value.PacketsReceived = c.receivedTotals.bytes, c.receivedTotals.packets
+	c.statistics.mu.Unlock()
+}
+
 // publishStatistics runs only on the owner, at completed network/timer events.
 // Readers never inspect mutable recovery/path state or submit owner commands.
 func (c *Conn) publishStatistics() {
