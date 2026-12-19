@@ -45,8 +45,9 @@ import (
 // As in draft-07, and unlike earlier BBR versions, recovery doesn't cut the
 // window for each loss or conserve packets: it saves the window on entering
 // recovery and restores it on leaving, and the loss response is the model's
-// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts when
-// the 10 s min_rtt window expires.
+// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts every
+// 5 s (bbrProbeRTTInterval), which is separate from the 10 s window min_rtt is
+// filtered over.
 type BBR struct {
 	now           time.Time // the current event's time
 	smss          uint64    // maximum datagram size
@@ -1003,9 +1004,12 @@ const bbrOffloadQuanta = 3
 // three 64 KB quanta. The multiple applies to the rate, not to the quantum's
 // two-packet floor: on a slow link, three floors would be six packets, queue
 // at a bottleneck that the host itself never holds. The budget only sets the
-// window where it exceeds twice the bandwidth-delay product. With the pacing
-// rate near the bandwidth, that is on paths with a minimum RTT under about
-// 1.5 ms, where time inside the host dominates.
+// window where it exceeds the gain's multiple of the bandwidth-delay product
+// plus ACK aggregation (updateMaxInflight): with the pacing rate near the
+// bandwidth and a gain of two, on paths with a minimum RTT under about
+// 1.5 ms, where time inside the host dominates. Under a millisecond the gain
+// is four until the path shows loss (bbrHostCwndGain), so there the budget
+// only sets the window when ACK aggregation is small.
 func (b *BBR) offloadBudget() uint64 {
 	return min(max(uint64(bbrOffloadQuanta*b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), bbrOffloadQuanta*64*1024)
 }
@@ -1027,25 +1031,30 @@ func (b *BBR) inflightGain(gain float64) uint64 {
 
 func (b *BBR) updateMaxInflight() {
 	gain := b.cwndGain
-	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT {
+	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && b.inflightLongterm == bbrInfinity {
 		gain = max(gain, bbrHostCwndGain)
 	}
 	b.maxInflight = b.quantizationBudget(b.bdpMultiple(gain) + b.extraAcked)
 }
 
 // bbrHostRTT and bbrHostCwndGain give a path whose minimum RTT is under a
-// millisecond the window gain of four, not two. On such a path,
-// loopback or a LAN, the endpoints' own processing (receive bursts, ACK
-// decimation, the socket writer's queue) is most of the round trip, and it
-// grows with the rate: the minimum RTT, sampled when the endpoints were
+// millisecond the window gain of four, not two, until it shows loss. On such
+// a path, loopback or a LAN, the endpoints' own processing (receive bursts,
+// ACK decimation, the socket writer's queue) is most of the round trip, and
+// it grows with the rate: the minimum RTT, sampled when the endpoints were
 // idle, understates what the pipe holds under load, so twice its BDP left
-// the window short. On loopback (2026-12-19) Bulk then tracked the window
-// run to run, from 349 to 714 KiB, and a gain of four held every run near
-// the top with no loss. What it costs at a network bottleneck is bounded:
-// the extra window is two BDPs, under two milliseconds of queue at that
-// minimum RTT, the order of the three the offload budget already allows. A
-// path of a millisecond or more keeps the draft's gain and the queue it
-// bounds.
+// the window short. On loopback with full-size socket buffers (2026-12-19),
+// Bulk tracked the window run to run, from 349 to 714 KiB, and a gain of four
+// held every run near the top with no loss.
+//
+// Loss ends it: once the model bounds inflight_longterm, as a loss round
+// does, the path keeps the draft's gain. With a receiver whose socket buffer
+// is capped (about 416 KiB in a container without CAP_NET_ADMIN), the larger
+// window overflowed that buffer, more than doubling the losses a gain of two
+// already had. At a network bottleneck, the extra two BDPs are about two
+// milliseconds of queue at that minimum RTT while the bandwidth estimate
+// holds, the order of the three the offload budget allows; a path of a
+// millisecond or more keeps the draft's gain.
 const (
 	bbrHostRTT      = time.Millisecond
 	bbrHostCwndGain = 4

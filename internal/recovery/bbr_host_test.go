@@ -6,29 +6,44 @@ import (
 )
 
 // A path under a millisecond, where the hosts' own processing is most of the
-// round trip, gets a window gain of four; one of a millisecond or more keeps
-// two, and ProbeRTT keeps its own target.
+// round trip, gets a window gain of four in every state but ProbeRTT, until a
+// loss bounds its model; a path of a millisecond or more keeps the draft's
+// gains. At 2 GB/s the bandwidth-delay product is a megabyte at 500 µs, so
+// the offload floor (three 64 KB quanta) is far below every window here.
 func TestBBRHostDominatedGain(t *testing.T) {
-	const rate = 400e6 // bytes per second
+	const rate = 2e9 // bytes per second
 	for _, tc := range []struct {
 		name   string
 		minRTT time.Duration
-		state  bbrState
-		gain   float64
+		enter  func(*BBR)
+		bound  bool // a loss has bounded inflight_longterm
+		want   uint64
 	}{
-		{"loopback", 200 * time.Microsecond, bbrProbeBWCruise, bbrHostCwndGain},
-		{"at the threshold", time.Millisecond, bbrProbeBWCruise, bbrDefaultCwndGain},
-		{"WAN", 40 * time.Millisecond, bbrProbeBWCruise, bbrDefaultCwndGain},
-		{"loopback in ProbeRTT", 200 * time.Microsecond, bbrProbeRTT, bbrDefaultCwndGain},
+		{"cruise under a millisecond", 500 * time.Microsecond, (*BBR).startProbeBWCruise, false, 4_000_000},
+		{"just under a millisecond", 999 * time.Microsecond, (*BBR).startProbeBWCruise, false, 7_992_000},
+		{"at a millisecond", time.Millisecond, (*BBR).startProbeBWCruise, false, 4_000_000},
+		{"after loss", 500 * time.Microsecond, (*BBR).startProbeBWCruise, true, 2_000_000},
+		{"startup", 500 * time.Microsecond, (*BBR).enterStartup, false, 4_000_000},
+		{"drain", 500 * time.Microsecond, (*BBR).enterDrain, false, 4_000_000},
+		{"down", 500 * time.Microsecond, (*BBR).startProbeBWDown, false, 4_000_000},
+		{"refill", 500 * time.Microsecond, (*BBR).startProbeBWRefill, false, 4_000_000},
+		// UP's own gain, 2.25, is below four; its two extra packets stand.
+		{"up", 500 * time.Microsecond, func(b *BBR) { b.startProbeBWUp(RateSample{}) }, false, 4_000_000 + 2*1200},
+		{"up at a millisecond", time.Millisecond, func(b *BBR) { b.startProbeBWUp(RateSample{}) }, false, 4_500_000 + 2*1200},
+		// ProbeRTT keeps its own gain, half the BDP.
+		{"probe RTT", 500 * time.Microsecond, (*BBR).enterProbeRTT, false, 500_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := testBBR()
-			b.bw, b.pacingRate, b.minRTT, b.cwndGain, b.extraAcked = rate, rate, tc.minRTT, bbrDefaultCwndGain, 0
-			b.state = tc.state
+			b.bw, b.pacingRate, b.minRTT, b.extraAcked = rate, rate, tc.minRTT, 0
+			if tc.bound {
+				b.inflightLongterm = 10_000_000
+			}
+			tc.enter(b)
 			b.updateMaxInflight()
-			want := b.quantizationBudget(uint64(tc.gain * rate * tc.minRTT.Seconds()))
-			if b.maxInflight != want {
-				t.Fatal("window", b.maxInflight, "want", want, "gain", tc.gain)
+			// Within a few bytes: the BDP is a float product, truncated.
+			if b.maxInflight+4 < tc.want || b.maxInflight > tc.want+4 {
+				t.Fatal("window", b.maxInflight, "want", tc.want)
 			}
 		})
 	}
