@@ -20,8 +20,8 @@ const ackElicitingThreshold = 2
 // Past the start of a connection, a receiver acknowledging every second
 // packet sends a bulk transfer's sender one ACK per two data packets, each a
 // syscall here and a receive and ACK processing there: on Linux, Bulk sent
-// three times as many ACKs as quic-go, whose run loop drains every queued
-// packet before it sends. So, as Chromium's QUIC does (ACK decimation), once
+// three times as many ACKs as quic-go, whose run loop drains up to 32 queued
+// packets before it sends. So, as Chromium's QUIC does (ACK decimation), once
 // ackDecimationAfter ack-eliciting packets have arrived in the application
 // space, the threshold is ackDecimationThreshold and an ACK waits at most a
 // quarter of the minimum RTT (within ackDecimationMinDelay and the
@@ -43,15 +43,49 @@ const (
 // decides when to acknowledge it: now (ackPending), or by ackDueAt. previous is
 // the largest packet number recorded before it, if any.
 // minRTT is the space's minimum RTT, zero if none is known.
-func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) {
+// ackUrgency is how soon an ACK scheduleACK owes should leave, against the
+// owner's receive burst.
+type ackUrgency int
+
+const (
+	ackNotUrgent ackUrgency = iota
+	// ackEarly: the connection still acknowledges every second packet
+	// (ackDecimationAfter); its burst is capped as it was before larger
+	// bursts, so its ACKs keep clocking the peer's slow start.
+	ackEarly
+	// ackUrgent: owed at once for a loss or congestion signal (an
+	// application packet out of order or marked CE): the burst ends after
+	// this datagram.
+	ackUrgent
+)
+
+// cappedBurst is the receive burst before 64 (maxReceiveBurst), kept where a
+// larger one could cost: a connection still in its first ackDecimationAfter
+// packets, and bursts delivering DATAGRAM frames or raw packets, whose
+// bounded queues (maxBufferedDatagrams, the raw queue) a parked reader must
+// get the chance to drain.
+const cappedBurst = 16
+
+// It reports how urgent the ACK it owes is (ackUrgency).
+func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bool, marking ECN, now time.Time, delay, minRTT time.Duration) ackUrgency {
 	// The regime comes from the packets before this one: the first
 	// ackDecimationAfter all keep the RFC's default.
 	decimate := space == applicationSpace && s.elicitingReceived >= ackDecimationAfter
 	if s.elicitingReceived < ackDecimationAfter {
 		s.elicitingReceived++
 	}
+	outOfOrder := hadPrevious && pn != previous+1
+	urgency := ackNotUrgent
+	if !decimate {
+		urgency = ackEarly
+	}
+	// Loss and congestion signals: an Initial or Handshake ACK goes out
+	// with the burst's send pass, as it always has.
+	if space == applicationSpace && (outOfOrder || marking == ECNCE) {
+		urgency = ackUrgent
+	}
 	if s.ackPending {
-		return
+		return urgency
 	}
 	s.unackedEliciting++
 	threshold := ackElicitingThreshold
@@ -61,16 +95,31 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 			delay = min(delay, max(minRTT/4, ackDecimationMinDelay))
 		}
 	}
-	outOfOrder := hadPrevious && pn != previous+1
 	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= threshold {
 		s.ackPending = true
 		s.ackDueAt = time.Time{}
-		return
+		return urgency
 	}
 	// A deadline only ever moves earlier: a lower minimum RTT, or the
 	// decimated delay starting, tightens a pending one.
 	if due := now.Add(delay); s.ackDueAt.IsZero() || due.Before(s.ackDueAt) {
 		s.ackDueAt = due
+	}
+	return urgency
+}
+
+// endBurstIfUrgent shortens the owner's receive burst for an ACK that
+// shouldn't wait for all of it (scheduleACK).
+func (c *Conn) endBurstIfUrgent(u ackUrgency) {
+	b := c.config.wakes
+	if b == nil {
+		return
+	}
+	switch u {
+	case ackUrgent:
+		b.EndBurst()
+	case ackEarly:
+		b.LimitBurst(cappedBurst)
 	}
 }
 

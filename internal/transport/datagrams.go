@@ -95,6 +95,14 @@ func (c *Conn) ReceiveDatagram() ([]byte, error) {
 }
 
 func (c *Conn) receiveDatagram(data []byte) {
+	// Its reader runs at the burst's end: keep the burst at the size it had
+	// before larger ones (cappedBurst), so a parked reader gets the same
+	// chance to drain the queue. A packet can carry several DATAGRAM frames,
+	// so this lowers the pressure on the queue rather than ruling out its
+	// overflow, which drops the message as before.
+	if b := c.config.wakes; b != nil {
+		b.LimitBurst(cappedBurst)
+	}
 	if len(c.datagrams.queue) >= maxBufferedDatagrams || len(data) > maxDatagramBytes-c.datagrams.bytes {
 		return
 	}

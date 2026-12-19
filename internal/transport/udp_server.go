@@ -349,8 +349,38 @@ func (s *UDPServer) start() {
 }
 
 // maxReceiveBurst bounds how many waiting datagrams the owner handles before
-// its next send pass, so input cannot starve output or commands.
-const maxReceiveBurst = 16
+// its next send pass, so input cannot starve output or commands: at about
+// 4 µs each on the owner, about 0.25 ms. Each turn of the owner loop pays
+// for its select, deadline and timer once, so a larger burst spreads that
+// over more datagrams (and one ACK covers the burst, RFC 9000 section
+// 13.2.2). On the Linux droplet (2026-12-19), with the early ends below,
+// against 16: Bulk +3.3% and 100 connections +4.2%, CPU per byte -5.9% and
+// -6.3%; RPC, handshake and the 1 MiB stream echo flat or better (the echo
+// had made 64 look worse in November, before the receive diets). 128 and
+// 256 gained no more.
+//
+// A burst ends early where waiting would cost: after a datagram whose ACK is
+// urgent (an application packet out of order or CE-marked), and at cappedBurst
+// for a connection still acknowledging every second packet, and for one
+// delivering DATAGRAM frames or raw packets. A long header (Initial or
+// Handshake, far costlier than 4 µs) uses longHeaderWeight units of
+// maxReceiveBurst, but one datagram of a cappedBurst.
+// Readers of a burst's streams wake at its end, as before: about 0.25 ms of
+// processing for 64 established packets at the measured rate, not counting
+// time spent queued.
+const maxReceiveBurst = 64
+
+// longHeaderWeight is what a long-header datagram counts for against the
+// burst: at most 16 of them, the old bound, in one burst.
+const longHeaderWeight = 4
+
+// burstWeight is what a datagram counts for against the receive burst.
+func burstWeight(long bool) int {
+	if long {
+		return longHeaderWeight
+	}
+	return 1
+}
 
 func (s *UDPServer) Addr() net.Addr { return s.packetConn.LocalAddr() }
 func (s *UDPServer) Close() error {
@@ -863,7 +893,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// seen at the loop's next wait, at most a bounded burst later.
 			// Readers of streams the burst delivers to wake once, at its end.
 			s.wakes.Begin()
-			for range maxReceiveBurst {
+			// weight is the burst's cost against maxReceiveBurst; datagrams
+			// counts them, against a cap a connection asks for (Stop).
+			for weight, datagrams := 0, 0; weight < maxReceiveBurst; {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
@@ -871,9 +903,23 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				if !ok {
 					break
 				}
+				// A long header (Initial, Handshake) can cost far more than
+				// an established packet: it counts for more of the burst.
+				long := len(p.data) > 0 && p.data[0]&0x80 != 0
 				if !s.handleReceivedTouching(lifetime, p, touch, &wakeAll) {
 					s.wakes.Flush()
 					return
+				}
+				weight += burstWeight(long)
+				// A control notice (Packet Too Big, a socket error) carries no
+				// datagram for a connection's cap.
+				if p.tooBig == nil && p.err == nil {
+					datagrams++
+				}
+				// An urgent ACK (scheduleACK) goes out with the next send
+				// pass, not after the rest of the burst.
+				if s.wakes.Stop(datagrams) {
+					break
 				}
 			}
 			s.wakes.Flush()

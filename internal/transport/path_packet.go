@@ -185,7 +185,7 @@ func (c *Conn) recordMultipathPacketInto(authenticated *authenticatedPathPacket,
 		return nil, nil
 	}
 	if authenticated.ackEliciting {
-		app.space.scheduleACK(applicationSpace, decoded.number, previous, hadPrevious, authenticated.marking, now, c.ackDelay(), minimumRTT(app.sent))
+		c.endBurstIfUrgent(app.space.scheduleACK(applicationSpace, decoded.number, previous, hadPrevious, authenticated.marking, now, c.ackDelay(), minimumRTT(app.sent)))
 	}
 	decoded.receipt = receipt
 	if receipt != NewPacket {

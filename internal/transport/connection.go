@@ -1328,7 +1328,7 @@ func (c *Conn) receiveECN(raw []byte, h wire.Header, now time.Time, buffer bool,
 		return true, nil
 	}
 	if eliciting {
-		s.scheduleACK(space, pn, previous, hadPrevious, marking, now, c.ackDelay(), minimumRTT(c.recovery))
+		c.endBurstIfUrgent(s.scheduleACK(space, pn, previous, hadPrevious, marking, now, c.ackDelay(), minimumRTT(c.recovery)))
 	}
 	if receipt == DuplicatePacket {
 		return true, nil
