@@ -42,7 +42,15 @@ func (c *Conn) publishStatistics() {
 	}
 	r, congestion := c.recovery, c.congestion
 	if c.multipath != nil {
-		if id, ok := c.survivingPath(^uint64(0)); ok {
+		// Runs for every datagram. On one path, survivingPath's usable check
+		// (the path's connection-ID state) was most of this function's cost
+		// and changes nothing: path zero holds the base engine's recovery and
+		// congestion (path_adoption.go), what an unusable path falls back to.
+		if state, ok := c.multipath.only(); ok {
+			if state.application != nil && c.multipath.abandonment(0) == nil {
+				r, congestion = state.application.sent, state.application.congestion
+			}
+		} else if id, ok := c.survivingPath(^uint64(0)); ok {
 			r, congestion = c.multipath.path(id).application.sent, c.multipath.path(id).application.congestion
 		}
 	}
