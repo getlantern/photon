@@ -159,10 +159,15 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 			return nil, nil
 		}
 	}
-	if f.Type() == 0x1a && c.probesHeld() {
+	// challenge and pathResponse hold through the reassignments below: a
+	// split STREAM frame stays one, and pathWireFrame maps only multipath
+	// frames. Reading them once saves interface calls on every packet.
+	frameType := f.Type()
+	challenge, pathResponse := frameType == 0x1a, frameType == 0x1b
+	if challenge && c.probesHeld() {
 		return nil, nil // a path challenge waits for queued writes
 	}
-	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || f.Type() == 0x1a || f.Type() == 0x1b) {
+	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || challenge || pathResponse) {
 		return c.declineForBatch() // probes and responses are sent alone
 	}
 	if frame, ok := f.(wire.StreamFrame); ok && len(frame.Data) > app.streamPayloadLimit() {
@@ -195,7 +200,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	// A blocked response, by the ledger or congestion, must not suppress non-congestion-controlled ACKs.
 	fallbackACK := func() ([]byte, error) {
-		if allowResponses && f.Type() == 0x1b && ackApp.space.ackPending {
+		if allowResponses && pathResponse && ackApp.space.ackPending {
 			return c.nextPacketOnPathSelection(id, ackPath, now, false, false)
 		}
 		return nil, nil
@@ -245,7 +250,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if mtuSize == 0 && size > app.packetPayloadLimit() {
 		return nil, c.fail(errors.New("quic: multipath frame exceeds packet size"))
 	}
-	if (f.Type() == 0x1a || f.Type() == 0x1b) && app.budget.CanSend(1200) {
+	if (challenge || pathResponse) && app.budget.CanSend(1200) {
 		payload = append(payload, make([]byte, 1200-size)...)
 		size = 1200
 	}
@@ -332,7 +337,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	// The ACK an ACK-only packet carries is owed again if a write rejects it,
 	// just as a bundled one is.
 	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled || ackOnly, ackSent, id, pn, c.applicationKeys.generation
-	c.lastPathACK.batchable = mtuSize == 0 && !response && !reservedResponse && f.Type() != 0x1a && f.Type() != 0x1b
+	c.lastPathACK.batchable = mtuSize == 0 && !response && !reservedResponse && !challenge && !pathResponse
 	if bundled {
 		ackApp.space.clearACK()
 		c.noteKeyPhaseACKLargest(ackPath, bundledLargest)
