@@ -57,6 +57,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				return err
 			}
 		case wire.NewConnectionIDFrame, wire.PathNewConnectionIDFrame:
+			// It can change whether any path can send (a CID), which its
+			// recovery timer is armed from.
+			c.markArmsStale()
 			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
 				continue
 			}

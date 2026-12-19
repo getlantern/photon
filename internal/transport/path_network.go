@@ -249,10 +249,13 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	// and Arm on unchanged inputs computes the deadline it has (it reads now
 	// only for the anti-deadlock probe, which a path never arms), so such a
 	// packet, nearly every one a bulk receiver gets, skips it.
-	if len(decoded.streams) == 0 || accepting || app.migration != nil || !app.budget.Validated() {
+	if len(decoded.streams) == 0 || accepting || app.migration != nil || !app.budget.Validated() || app.armStale {
 		c.armPathRecovery(id, now)
 	} else {
 		c.settledStreamData = true
+		if verifySettledSkip {
+			c.verifySkippedArm(id, now)
+		}
 	}
 	return nil
 }

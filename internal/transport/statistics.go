@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -40,7 +41,32 @@ func (c *Conn) publishDatagramStatistics() {
 	c.settledStreamData = false
 	c.statistics.mu.Lock()
 	c.statistics.value.BytesReceived, c.statistics.value.PacketsReceived = c.receivedTotals.bytes, c.receivedTotals.packets
+	fast := c.statistics.value
 	c.statistics.mu.Unlock()
+	if verifySettledSkip {
+		c.publishStatistics()
+		if full := c.Statistics(); full != fast {
+			panic(fmt.Sprintf("quic: settled STREAM data published %+v, a full publish %+v", fast, full))
+		}
+	}
+}
+
+// verifySettledSkip makes a settled STREAM-only packet (settledStreamData)
+// arm its path and publish in full anyway and check that changed nothing:
+// the skip rests on which events change the timer's and the snapshot's
+// inputs, so one added without arming or publishing fails a test instead
+// of leaving a stale deadline. Tests set it (TestMain).
+var verifySettledSkip bool
+
+// verifySkippedArm arms path id as the skipped arm would have and panics if
+// that changed its timer.
+func (c *Conn) verifySkippedArm(id uint64, now time.Time) {
+	app := c.multipath.path(id).application
+	before := *app.timer
+	c.armPathRecovery(id, now)
+	if *app.timer != before {
+		panic(fmt.Sprintf("quic: skipped recovery arm on path %d would have moved the timer from %+v to %+v", id, before, *app.timer))
+	}
 }
 
 // publishStatistics runs only on the owner, at completed network/timer events.

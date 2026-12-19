@@ -71,10 +71,14 @@ func TestSettledStreamDataSkipsArmAndFullPublish(t *testing.T) {
 		return f
 	}
 
-	// It skips: a timer cleared beforehand stays clear.
+	// It skips: a timer cleared beforehand stays clear (with the verifier,
+	// which would arm it to check, off).
 	saved := *app.timer
 	*app.timer = recovery.Timer{}
+	verify := verifySettledSkip
+	verifySettledSkip = false
 	deliver(stream())
+	verifySettledSkip = verify
 	if !app.timer.Deadline().IsZero() {
 		t.Fatal("settled STREAM-only packet armed the recovery timer")
 	}
@@ -119,3 +123,21 @@ func TestSettledStreamDataSkipsArmAndFullPublish(t *testing.T) {
 		}
 	}
 }
+
+// A suppressed arm leaves the path's timer behind its inputs: the next
+// STREAM-only packet arms it rather than skipping.
+func TestSettledStreamDataArmsAfterSuppressedArm(t *testing.T) {
+	server, app, deliver, now := settledStreamPair(t)
+	app.routeBlocked = true
+	server.armPathRecovery(1, *now)
+	app.routeBlocked = false
+	if !app.armStale {
+		t.Fatal("a suppressed arm didn't mark the timer stale")
+	}
+	*app.timer = recovery.Timer{}
+	deliver(wire.StreamFrame{StreamID: 0, Data: []byte("abc")})
+	if app.timer.Deadline().IsZero() || app.armStale {
+		t.Fatal("a STREAM-only packet skipped a stale arm")
+	}
+}
+

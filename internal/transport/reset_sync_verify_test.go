@@ -16,5 +16,6 @@ func TestMain(m *testing.M) {
 	verifyBatchFast = verify
 	verifyPathZero = verify
 	verifySyncSkip = verify
+	verifySettledSkip = verify
 	os.Exit(m.Run())
 }
