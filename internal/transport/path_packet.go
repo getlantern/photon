@@ -14,7 +14,8 @@ type pathPacket struct {
 	frames         []wire.Frame
 	// streams holds a packet's frames when all are STREAM frames (padding
 	// aside), unboxed (appendPacketFramesSplit); frames is then empty. Only
-	// an established path's decode (decodeMultipathPacketFrom) fills it.
+	// decodeMultipathPacketFrom given a parsed header, as
+	// handleBoundMultipathData calls it, fills it.
 	streams []wire.StreamFrame
 	receipt Receipt
 }
@@ -24,6 +25,10 @@ type pathPacket struct {
 func (p *pathPacket) nonProbing() bool {
 	return len(p.streams) != 0 || hasNonProbing(p.frames)
 }
+
+// maxKeptStreamFrames bounds the STREAM frames' buffer a connection keeps
+// between packets (receivedPathStorage.streams).
+const maxKeptStreamFrames = 16
 
 type receivedPathStorage struct {
 	packet  authenticatedPathPacket
@@ -73,6 +78,11 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 	clear(c.received.frames)
 	clear(c.received.streams)
 	c.received.streams = c.received.streams[:0]
+	// A peer can pack hundreds of empty STREAM frames into one packet: keep
+	// no more room between packets than a sane one needs.
+	if cap(c.received.streams) > maxKeptStreamFrames {
+		c.received.streams = nil
+	}
 	c.received.packet = authenticatedPathPacket{}
 	if cap(c.received.plain) < len(raw) {
 		c.received.plain = make([]byte, len(raw))

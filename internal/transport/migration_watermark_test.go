@@ -110,11 +110,16 @@ func TestBoundMigrationWatermarkStreamOnly(t *testing.T) {
 	now := time.Unix(101, 0)
 	pn := uint64(0)
 	// Packets of one STREAM frame and padding, sealed as the client would.
-	send := func() []byte {
+	offset := uint64(0)
+	send := func(frames int) []byte {
 		t.Helper()
-		payload, err := wire.StreamFrame{StreamID: 0, Offset: 3 * pn, Data: []byte("abc")}.Append(nil)
-		if err != nil {
-			t.Fatal(err)
+		var payload []byte
+		for range frames {
+			var err error
+			if payload, err = (wire.StreamFrame{StreamID: 0, Offset: offset, Data: []byte("abc")}).Append(payload); err != nil {
+				t.Fatal(err)
+			}
+			offset += 3
 		}
 		payload = append(payload, make([]byte, 100)...)
 		state := client.multipath.paths[1]
@@ -123,7 +128,7 @@ func TestBoundMigrationWatermarkStreamOnly(t *testing.T) {
 		now = now.Add(time.Millisecond)
 		return raw
 	}
-	first := send()
+	first := send(1)
 	if err := server.handleBoundMultipathPacket(first, remote, local, now); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +141,7 @@ func TestBoundMigrationWatermarkStreamOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.migration = m
-	second := send()
+	second := send(1)
 	if err := server.handleBoundMultipathPacket(second, remote, local, now); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +158,18 @@ func TestBoundMigrationWatermarkStreamOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if duplicate != nil && (duplicate.receipt == NewPacket || len(duplicate.streams) != 0 || len(duplicate.frames) != 0) {
+	if duplicate == nil || duplicate.receipt != DuplicatePacket || len(duplicate.streams) != 0 || len(duplicate.frames) != 0 {
 		t.Fatalf("duplicate kept frames to dispatch: %+v", duplicate)
+	}
+
+	// A packet of many STREAM frames grows the buffer; the next packet's
+	// decode doesn't keep that room.
+	for _, frames := range []int{40, 1} {
+		if err := server.handleBoundMultipathPacket(send(frames), remote, local, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cap(server.received.streams); got > maxKeptStreamFrames {
+		t.Fatal("kept room for", got, "STREAM frames")
 	}
 }

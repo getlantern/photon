@@ -49,6 +49,7 @@ func appendPacketFramesSplit(frames []wire.Frame, streams *[]wire.StreamFrame, p
 			for _, f := range *streams {
 				frames = append(frames, f)
 			}
+			clear(*streams)
 			*streams = (*streams)[:0]
 			streams = nil
 		}
