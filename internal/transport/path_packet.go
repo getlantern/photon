@@ -78,11 +78,6 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 	clear(c.received.frames)
 	clear(c.received.streams)
 	c.received.streams = c.received.streams[:0]
-	// A peer can pack hundreds of empty STREAM frames into one packet: keep
-	// no more room between packets than a sane one needs.
-	if cap(c.received.streams) > maxKeptStreamFrames {
-		c.received.streams = nil
-	}
 	c.received.packet = authenticatedPathPacket{}
 	if cap(c.received.plain) < len(raw) {
 		c.received.plain = make([]byte, len(raw))
@@ -102,7 +97,26 @@ func (c *Conn) decodeMultipathPacketFrom(raw []byte, h *wire.Header, id uint64, 
 		c.received.frames = authenticated.packet.frames
 	}
 	c.received.cid = authenticated.packet.destinationCID
-	return c.recordMultipathPacketInto(authenticated, now, &authenticated.packet)
+	// A peer can pack hundreds of empty STREAM frames into one packet: this
+	// packet keeps the room it took, which its caller drops after dispatch
+	// (releaseStreams), and the storage keeps none of it.
+	if cap(c.received.streams) > maxKeptStreamFrames {
+		c.received.streams = nil
+	}
+	decoded, err := c.recordMultipathPacketInto(authenticated, now, &authenticated.packet)
+	if decoded == nil {
+		// Nothing dispatches it, and the caller releases nothing.
+		authenticated.packet.releaseStreams()
+	}
+	return decoded, err
+}
+
+// releaseStreams drops a dispatched packet's STREAM frames if they took more
+// room than the connection keeps between packets (maxKeptStreamFrames).
+func (p *pathPacket) releaseStreams() {
+	if cap(p.streams) > maxKeptStreamFrames {
+		p.streams = nil
+	}
 }
 
 // authenticateMultipathPacket permits address selection to inspect authenticated

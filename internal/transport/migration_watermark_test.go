@@ -162,14 +162,15 @@ func TestBoundMigrationWatermarkStreamOnly(t *testing.T) {
 		t.Fatalf("duplicate kept frames to dispatch: %+v", duplicate)
 	}
 
-	// A packet of many STREAM frames grows the buffer; the next packet's
-	// decode doesn't keep that room.
-	for _, frames := range []int{40, 1} {
-		if err := server.handleBoundMultipathPacket(send(frames), remote, local, now); err != nil {
-			t.Fatal(err)
-		}
+	// A packet of many STREAM frames grows the buffer; once it is
+	// dispatched, nothing keeps that room, even with no packet after it.
+	if err := server.handleBoundMultipathPacket(send(40), remote, local, now); err != nil {
+		t.Fatal(err)
 	}
-	if got := cap(server.received.streams); got > maxKeptStreamFrames {
-		t.Fatal("kept room for", got, "STREAM frames")
+	if offset != 3*42 {
+		t.Fatal("fixture: offset", offset)
+	}
+	if a, b := cap(server.received.streams), cap(server.received.packet.packet.streams); a > maxKeptStreamFrames || b > maxKeptStreamFrames {
+		t.Fatal("kept room for", a, b, "STREAM frames")
 	}
 }
