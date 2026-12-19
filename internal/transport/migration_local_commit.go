@@ -107,5 +107,9 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 	if id == 0 {
 		c.publishRemoteAddress(next.remote)
 	}
+	// Recovery was reset for the new address: its timer and statistics
+	// follow now, not at the next packet, which may skip both.
+	c.armPathRecovery(id, now)
+	c.publishStatistics()
 	return nil
 }

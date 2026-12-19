@@ -9,12 +9,26 @@ import (
 
 func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 	state := c.multipath.path(id)
-	if state == nil || state.application == nil || state.application.routeBlocked || c.multipath.abandonment(id) != nil {
+	if state == nil || state.application == nil {
+		return
+	}
+	if state.application.routeBlocked || c.multipath.abandonment(id) != nil {
+		state.application.armStale = true
 		return
 	}
 	_, peer := state.sendingID()
 	blocked := len(peer.cid) == 0 || !state.application.budget.CanSend(1+len(peer.cid)+4+16+1)
 	state.application.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked)
+	state.application.armStale = false
+}
+
+// markArmsStale makes every path's next packet arm its recovery timer.
+func (c *Conn) markArmsStale() {
+	for _, state := range c.multipath.all() {
+		if state.application != nil {
+			state.application.armStale = true
+		}
+	}
 }
 
 // multipathRecoveryDeadline observes prepared paths without moving their timers.

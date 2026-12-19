@@ -13,9 +13,14 @@ import (
 // TLS keys and AEAD usage limits remain shared across paths. The owner maps
 // reliable frames to (path ID, packet number), including cross-path retransmits.
 type pathApplication struct {
-	ackScratch       []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
-	routeBlocked     bool              // source publication/capacity wakeup, not a pacing deadline
-	lastSentDatagram bool              // latest committed packet; no payload retained
+	ackScratch   []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
+	routeBlocked bool              // source publication/capacity wakeup, not a pacing deadline
+	// armStale marks the recovery timer as possibly behind its inputs: an
+	// arm was suppressed (armPathRecovery), or a connection-ID change may
+	// have changed whether the path can send. A completed arm clears it;
+	// while set, no packet skips the arm (handleBoundMultipathData).
+	armStale         bool
+	lastSentDatagram bool // latest committed packet; no payload retained
 	// reinjectFrom holds, for each path this one has been a source of tail
 	// reinjection for, the lowest packet number nextReinjectedData has yet
 	// to consider for it. Whether a packet qualifies depends on the target

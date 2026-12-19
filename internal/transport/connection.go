@@ -308,7 +308,13 @@ type Conn struct {
 	// ownerPending is set from a network owner's creation to its activation,
 	// which hands path zero to the path engine and refuses once a peer CID
 	// has been retired: rotation waits.
-	ownerPending                          bool
+	ownerPending bool
+	// settledStreamData marks the datagram being handled as STREAM data alone
+	// on a settled path (handleBoundMultipathData): it needs no recovery arm
+	// and publishes only its received counters (publishDatagramStatistics).
+	settledStreamData bool
+	// statsSource is statisticsSource as of the last full statistics publish.
+	statsSource                           *pathApplication
 	loss                                  lossAccounting
 	basePacketLimit                       int
 	baseMTUFallbackAt                     time.Time
