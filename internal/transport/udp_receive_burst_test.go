@@ -36,6 +36,12 @@ func TestUDPServerReceiveBurstWeighsLongHeaders(t *testing.T) {
 	testReceiveBurstFirstACKAfter(t, 8, numbersUpTo(50), true, maxReceiveBurst-8*longHeaderWeight)
 }
 
+// A young connection's cap counts datagrams, not weight: 4 long headers
+// ahead of its packets leave it 12 of its 16, not none.
+func TestUDPServerReceiveBurstCapCountsDatagrams(t *testing.T) {
+	testReceiveBurstFirstACKAfter(t, 4, numbersUpTo(30), false, cappedBurst-4)
+}
+
 func numbersUpTo(n uint64) []uint64 {
 	out := make([]uint64, n)
 	for i := range out {

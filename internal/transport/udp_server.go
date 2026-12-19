@@ -892,7 +892,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// seen at the loop's next wait, at most a bounded burst later.
 			// Readers of streams the burst delivers to wake once, at its end.
 			s.wakes.Begin()
-			for handled := 0; handled < maxReceiveBurst; {
+			// weight is the burst's cost against maxReceiveBurst; datagrams
+			// counts them, against a cap a connection asks for (Stop).
+			for weight, datagrams := 0, 0; weight < maxReceiveBurst; {
 				if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 					break
 				}
@@ -907,10 +909,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					s.wakes.Flush()
 					return
 				}
-				handled += burstWeight(long)
+				weight += burstWeight(long)
+				datagrams++
 				// An urgent ACK (scheduleACK) goes out with the next send
 				// pass, not after the rest of the burst.
-				if s.wakes.Stop(handled) {
+				if s.wakes.Stop(datagrams) {
 					break
 				}
 			}
