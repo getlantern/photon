@@ -73,3 +73,38 @@ func TestUsableMatchesSendingID(t *testing.T) {
 		}
 	}
 }
+
+// A warm cached ID goes stale when the active set or the current sequence
+// changes: usable must see the change, not the cached ID.
+func TestUsableAfterCachedIDChanges(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		cid := func(present bool) peerID {
+			if present {
+				return peerID{cid: []byte{1, 2, 3, 4}}
+			}
+			return peerID{}
+		}
+		t.Run("setActive", func(t *testing.T) {
+			peer := &peerIDs{active: map[uint64]peerID{1: cid(current)}, current: 1}
+			s := &pathCIDState{peer: peer}
+			if s.usable() != current {
+				t.Fatal("before", current)
+			}
+			peer.setActive(1, cid(!current))
+			if s.usable() != !current {
+				t.Fatal("cached ID survived setActive")
+			}
+		})
+		t.Run("current", func(t *testing.T) {
+			peer := &peerIDs{active: map[uint64]peerID{1: cid(current), 2: cid(!current)}, current: 1}
+			s := &pathCIDState{peer: peer}
+			if s.usable() != current {
+				t.Fatal("before", current)
+			}
+			peer.current = 2
+			if s.usable() != !current {
+				t.Fatal("cached ID survived a change of current")
+			}
+		})
+	}
+}
