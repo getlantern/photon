@@ -33,13 +33,19 @@ func TestUDPServerReceiveBurstYoung(t *testing.T) {
 // them the burst takes 32 (enough to owe the settled connection's ACK at
 // once), and the first ACK ends there, not at 50.
 func TestUDPServerReceiveBurstWeighsLongHeaders(t *testing.T) {
-	testReceiveBurstFirstACKAfter(t, 8, numbersUpTo(50), true, maxReceiveBurst-8*longHeaderWeight)
+	testReceiveBurstFirstACKAfter(t, 8, 0, numbersUpTo(50), true, maxReceiveBurst-8*longHeaderWeight)
 }
 
 // A young connection's cap counts datagrams, not weight: 4 long headers
 // ahead of its packets leave it 12 of its 16, not none.
 func TestUDPServerReceiveBurstCapCountsDatagrams(t *testing.T) {
-	testReceiveBurstFirstACKAfter(t, 4, numbersUpTo(30), false, cappedBurst-4)
+	testReceiveBurstFirstACKAfter(t, 4, 0, numbersUpTo(30), false, cappedBurst-4)
+}
+
+// A control notice (Packet Too Big, for no path) takes no datagram of the
+// cap: a young connection still gets all 16 after 4 of them.
+func TestUDPServerReceiveBurstCapSkipsNotices(t *testing.T) {
+	testReceiveBurstFirstACKAfter(t, 0, 4, numbersUpTo(30), false, cappedBurst)
 }
 
 func numbersUpTo(n uint64) []uint64 {
@@ -61,12 +67,13 @@ func TestUDPServerReceiveBurstEndsOnGap(t *testing.T) {
 // first ACK's largest acknowledged number. settled starts the connection past
 // its first ackDecimationAfter packets.
 func testReceiveBurstFirstACK(t *testing.T, numbers []uint64, settled bool, wantLargest uint64) {
-	testReceiveBurstFirstACKAfter(t, 0, numbers, settled, wantLargest)
+	testReceiveBurstFirstACKAfter(t, 0, 0, numbers, settled, wantLargest)
 }
 
 // testReceiveBurstFirstACKAfter queues longJunk long-header datagrams for no
-// connection ahead of the packets.
-func testReceiveBurstFirstACKAfter(t *testing.T, longJunk int, numbers []uint64, settled bool, wantLargest uint64) {
+// connection, and notices Packet Too Big notices for no path, ahead of the
+// packets.
+func testReceiveBurstFirstACKAfter(t *testing.T, longJunk, notices int, numbers []uint64, settled bool, wantLargest uint64) {
 	c, peer := testPair(t, wire.Version1)
 	if settled {
 		c.spaces[applicationSpace].elicitingReceived = ackDecimationAfter
@@ -113,7 +120,10 @@ func testReceiveBurstFirstACKAfter(t *testing.T, longJunk int, numbers []uint64,
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	burst := len(numbers) + longJunk
+	burst := len(numbers) + longJunk + notices
+	for range notices {
+		runtime.packets.push(receivedUDP{tooBig: &packetTooBig{}})
+	}
 	for range longJunk {
 		junk := make([]byte, 1200)
 		junk[0] = 0xc0 // a long header for no connection

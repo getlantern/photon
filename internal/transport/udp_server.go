@@ -363,7 +363,8 @@ func (s *UDPServer) start() {
 // urgent (an application packet out of order or CE-marked), and at cappedBurst
 // for a connection still acknowledging every second packet, and for one
 // delivering DATAGRAM frames or raw packets. A long header (Initial or
-// Handshake, far costlier than 4 µs) counts as longHeaderWeight datagrams.
+// Handshake, far costlier than 4 µs) uses longHeaderWeight units of
+// maxReceiveBurst, but one datagram of a cappedBurst.
 // Readers of a burst's streams wake at its end, as before: about 0.25 ms of
 // processing for 64 established packets at the measured rate, not counting
 // time spent queued.
@@ -910,7 +911,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 					return
 				}
 				weight += burstWeight(long)
-				datagrams++
+				// A control notice (Packet Too Big, a socket error) carries no
+				// datagram for a connection's cap.
+				if p.tooBig == nil && p.err == nil {
+					datagrams++
+				}
 				// An urgent ACK (scheduleACK) goes out with the next send
 				// pass, not after the rest of the burst.
 				if s.wakes.Stop(datagrams) {
