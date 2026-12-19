@@ -322,6 +322,12 @@ func (c *Conn) settleRevoked(now time.Time) {
 // dispatch defers to its end). Gates that judge whether a path can carry
 // traffic use this; what a packet carries is always sendingID.
 func (s *pathCIDState) usable() bool {
+	// Without a provisional fresh-CID move, the path sends with its current
+	// ID (sendingID), and that ID having a CID is the whole answer: asked
+	// without copying the ID out, as every enqueue and gate asks it.
+	if a := s.application; a == nil || a.migration == nil || a.migration.provisional == nil || !a.migration.provisional.freshCID {
+		return s.peer.currentHasCID()
+	}
 	if _, id := s.sendingID(); len(id.cid) != 0 {
 		return true
 	}

@@ -925,12 +925,17 @@ func (c *Conn) writeKeys(space int) *packet.Keys {
 func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	destination := &c.spaces[space]
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
-		id, ok := c.survivingPath(^uint64(0))
+		// Application data goes where applicationEnqueuePath picks when it
+		// can; survivingPath, the same check again on one path, is asked
+		// only otherwise.
+		var id uint64
+		ok := false
 		switch f.(type) {
 		case wire.StreamFrame, wire.DatagramFrame:
-			if selected, ready := c.applicationEnqueuePath(); ready {
-				id, ok = selected, true
-			}
+			id, ok = c.applicationEnqueuePath()
+		}
+		if !ok {
+			id, ok = c.survivingPath(^uint64(0))
 		}
 		if !ok {
 			return c.fail(&TransportError{Code: 0x10, Reason: "no viable path for application output"})

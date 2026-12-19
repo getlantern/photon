@@ -60,6 +60,14 @@ func (p *peerIDs) currentID() peerID {
 	return id
 }
 
+// currentHasCID reports whether currentID has a CID, without copying it.
+func (p *peerIDs) currentHasCID() bool {
+	if p.cached && p.cachedGeneration == p.generation && p.cachedSeq == p.current {
+		return len(p.cachedID.cid) != 0
+	}
+	return len(p.currentID().cid) != 0
+}
+
 const maxAnswered = 256
 
 func (p *peerIDs) setActive(seq uint64, id peerID) {
