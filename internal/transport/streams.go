@@ -540,9 +540,10 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err != nil {
 		return c.streamFailure(f, err)
 	}
-	// The final size changes only here, on the owner. Completeness can change
-	// with what the application reads after a reset, or in a callback: ask
-	// the stream again then.
+	// The final size and a reset change only here, on the owner. Reading
+	// moves data from buffered to read without changing how much arrived, so
+	// what the callbacks below do can't change completeness either; after a
+	// reset it follows what was read, and PushedState isn't Exact.
 	final, known, complete, exact := uint64(0), false, false, pushed.Exact
 	if s.receive != nil {
 		if exact {
@@ -558,13 +559,11 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if known && s.watcher != nil && s.watchReceive && !s.finalNotified {
 		s.finalNotified = true
 		s.watcher.ReceiveFinalSize(final)
-		exact = false
 	}
 	if known && s.onReceiveFinalSize != nil {
 		notify := s.onReceiveFinalSize
 		s.onReceiveFinalSize = nil
 		notify(final)
-		exact = false
 	}
 	if !exact && s.receive != nil {
 		complete = s.receive.Complete()
