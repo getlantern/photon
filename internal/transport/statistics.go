@@ -34,7 +34,8 @@ func (c *Conn) Statistics() ConnectionStats {
 // changed only the received counters: sends, ACKs, timers and path events,
 // which change the rest, publish everything as they happen.
 func (c *Conn) publishDatagramStatistics() {
-	if !c.settledStreamData || c.closed {
+	if !c.settledStreamData || c.closed || c.statisticsSource() != c.statsSource || c.statsSource == nil {
+		c.settledStreamData = false
 		c.publishStatistics()
 		return
 	}
@@ -69,6 +70,21 @@ func (c *Conn) verifySkippedArm(id uint64, now time.Time) {
 	}
 }
 
+// statisticsSource is the lone path statistics describe, or nil when the
+// connection has several paths or none usable: then only a full publish
+// chooses. A counters-only publish needs it unchanged since the last full one
+// (statsSource), so a path's abandonment or failure, which may not publish,
+// can't leave the snapshot describing a path it no longer uses.
+func (c *Conn) statisticsSource() *pathApplication {
+	if c.multipath == nil {
+		return nil
+	}
+	if state, ok := c.multipath.only(); ok && state.application != nil && c.multipath.abandonment(0) == nil {
+		return state.application
+	}
+	return nil
+}
+
 // publishStatistics runs only on the owner, at completed network/timer events.
 // Readers never inspect mutable recovery/path state or submit owner commands.
 func (c *Conn) publishStatistics() {
@@ -82,6 +98,7 @@ func (c *Conn) publishStatistics() {
 		PacketsLost: c.loss.declaredPackets - min(c.loss.declaredPackets, c.loss.recoveredPackets),
 	}
 	r, congestion := c.recovery, c.congestion
+	c.statsSource = c.statisticsSource()
 	if c.multipath != nil {
 		// Runs for every datagram. On one path, survivingPath's usable check
 		// (the path's connection-ID state) was most of this function's cost

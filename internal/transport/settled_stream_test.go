@@ -158,3 +158,19 @@ func TestNewConnectionIDMarksArmsStale(t *testing.T) {
 		t.Fatal("NEW_CONNECTION_ID on path 1 left path 0's arm settled")
 	}
 }
+
+// Abandoning the path statistics describe moves them to the survivor: the
+// next STREAM-only packet, with no send between, publishes in full.
+func TestSettledStreamDataAfterPathAbandon(t *testing.T) {
+	server, app, deliver, _ := settledStreamPair(t)
+	app.validation.state = PathValidated
+	if err := server.abandonRequestedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	deliver(wire.StreamFrame{StreamID: 0, Data: []byte("abc")})
+	got := server.Statistics()
+	server.publishStatistics()
+	if want := server.Statistics(); got != want {
+		t.Fatalf("statistics after abandoning path 0: %+v, a full publish %+v", got, want)
+	}
+}

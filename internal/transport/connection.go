@@ -312,7 +312,9 @@ type Conn struct {
 	// settledStreamData marks the datagram being handled as STREAM data alone
 	// on a settled path (handleBoundMultipathData): it needs no recovery arm
 	// and publishes only its received counters (publishDatagramStatistics).
-	settledStreamData                     bool
+	settledStreamData bool
+	// statsSource is statisticsSource as of the last full statistics publish.
+	statsSource                           *pathApplication
 	loss                                  lossAccounting
 	basePacketLimit                       int
 	baseMTUFallbackAt                     time.Time
