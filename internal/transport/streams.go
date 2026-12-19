@@ -522,9 +522,12 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err != nil {
 		return c.streamFailure(f, err)
 	}
+	// pushed is the receive side's state after a STREAM frame, read with
+	// the push, so the checks below needn't take its lock again.
+	var pushed stream.PushedState
 	switch v := f.(type) {
 	case wire.StreamFrame:
-		err = s.receive.Push(v.Offset, v.Data, v.Fin)
+		pushed, err = s.receive.PushState(v.Offset, v.Data, v.Fin)
 	case wire.ResetStreamFrame:
 		err = s.receive.Reset(v.FinalSize, v.ErrorCode)
 	case wire.ResetStreamAtFrame:
@@ -537,26 +540,36 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	if err != nil {
 		return c.streamFailure(f, err)
 	}
+	// The final size changes only here, on the owner. Completeness can change
+	// with what the application reads after a reset, or in a callback: ask
+	// the stream again then.
+	final, known, complete, exact := uint64(0), false, false, pushed.Exact
 	if s.receive != nil {
-		if _, known := s.receive.FinalSize(); known {
-			// No MAX_STREAM_DATA follows a known final size.
-			s.receive.SetNudge(math.MaxUint64)
+		if exact {
+			final, known, complete = pushed.Final, pushed.FinalKnown, pushed.Complete
+		} else {
+			final, known = s.receive.FinalSize()
 		}
 	}
-	if s.receive != nil && s.watcher != nil && s.watchReceive && !s.finalNotified {
-		if final, known := s.receive.FinalSize(); known {
-			s.finalNotified = true
-			s.watcher.ReceiveFinalSize(final)
-		}
+	if known {
+		// No MAX_STREAM_DATA follows a known final size.
+		s.receive.SetNudge(math.MaxUint64)
 	}
-	if s.receive != nil && s.onReceiveFinalSize != nil {
-		if final, known := s.receive.FinalSize(); known {
-			notify := s.onReceiveFinalSize
-			s.onReceiveFinalSize = nil
-			notify(final)
-		}
+	if known && s.watcher != nil && s.watchReceive && !s.finalNotified {
+		s.finalNotified = true
+		s.watcher.ReceiveFinalSize(final)
+		exact = false
 	}
-	if s.receive != nil && s.receive.Complete() {
+	if known && s.onReceiveFinalSize != nil {
+		notify := s.onReceiveFinalSize
+		s.onReceiveFinalSize = nil
+		notify(final)
+		exact = false
+	}
+	if !exact && s.receive != nil {
+		complete = s.receive.Complete()
+	}
+	if complete {
 		s.closeReceive(receiveStreamError(id, s.receive.TerminalError()))
 		c.retireStreamStop(id)
 		if s.readCanceled != nil {

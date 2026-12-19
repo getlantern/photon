@@ -208,21 +208,37 @@ func (r *Receive) Grow(capacity int) error {
 	return r.growLocked(capacity)
 }
 func (r *Receive) Push(offset uint64, data []byte, fin bool) error {
-	// Without defers: Push runs for every STREAM frame received.
+	_, err := r.PushState(offset, data, fin)
+	return err
+}
+
+// PushedState is what FinalSize and Complete would report just after a Push,
+// read under its lock. Exact is false once the stream was reset: completeness
+// then depends on what the application has read, which can change at any time.
+type PushedState struct {
+	Final                uint64
+	FinalKnown, Complete bool
+	Exact                bool
+}
+
+// PushState is Push, also reporting the stream's state after it.
+func (r *Receive) PushState(offset uint64, data []byte, fin bool) (PushedState, error) {
+	// Without defers: it runs for every STREAM frame received.
 	r.mu.Lock()
+	var err error
 	if b := r.batch; b != nil && b.open {
 		if !r.held {
 			r.held = true
 			b.held = append(b.held, r)
 		}
-		err := r.pushLocked(offset, data, fin)
-		r.mu.Unlock()
-		return err
+		err = r.pushLocked(offset, data, fin)
+	} else {
+		err = r.pushLocked(offset, data, fin)
+		r.wakeLocked()
 	}
-	err := r.pushLocked(offset, data, fin)
-	r.wakeLocked()
+	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil}
 	r.mu.Unlock()
-	return err
+	return state, err
 }
 func (r *Receive) Reset(final, code uint64) error {
 	r.mu.Lock()
