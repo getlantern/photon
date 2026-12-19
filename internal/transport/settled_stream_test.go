@@ -141,3 +141,20 @@ func TestSettledStreamDataArmsAfterSuppressedArm(t *testing.T) {
 	}
 }
 
+
+// A NEW_CONNECTION_ID can change whether any path can send, so it leaves
+// every path's next packet arming, not only the path it came in on.
+func TestNewConnectionIDMarksArmsStale(t *testing.T) {
+	server, app, deliver, _ := settledStreamPair(t)
+	zero := server.multipath.path(0).application
+	zero.armStale, app.armStale = false, false
+	next, lowest := uint64(0), ^uint64(0)
+	for seq := range server.multipath.path(0).peer.active {
+		next, lowest = max(next, seq+1), min(lowest, seq)
+	}
+	// Retiring the lowest keeps the active set within its limit.
+	deliver(wire.NewConnectionIDFrame{Sequence: next, RetirePriorTo: lowest + 1, ConnectionID: []byte{9, 9, 9, 9, 9, 9, 9, 9}, StatelessResetToken: [16]byte{9}})
+	if !zero.armStale {
+		t.Fatal("NEW_CONNECTION_ID on path 1 left path 0's arm settled")
+	}
+}
