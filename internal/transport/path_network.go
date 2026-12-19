@@ -195,9 +195,9 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	if !provisional {
 		state.local.noteReceived(decoded.destinationCID, tuple)
 	}
-	app.space.noteNonProbing(decoded.number, decoded.frames)
+	app.space.notePacketNonProbing(decoded)
 	if app.migration != nil {
-		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, hasNonProbing(decoded.frames), datagramBytes, now, c.migrationPTO(app)); err != nil {
+		if _, err := app.migration.observeAuthenticated(tuple, decoded.number, decoded.nonProbing(), datagramBytes, now, c.migrationPTO(app)); err != nil {
 			return err
 		}
 	}

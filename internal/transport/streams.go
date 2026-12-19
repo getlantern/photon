@@ -498,10 +498,32 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 	default:
 		return ErrUnsupportedFrame
 	}
+	return c.applyStreamFrame(id, receive, f, nil)
+}
+
+// handleStreamData is handleStreamFrame for a STREAM frame held unboxed
+// (pathPacket.streams): data stays out of a Frame, which would move it to the
+// heap, except on the error and closed-stream paths.
+func (c *Conn) handleStreamData(data *wire.StreamFrame) error {
+	return c.applyStreamFrame(data.StreamID, true, nil, data)
+}
+
+// streamFrameOf is the frame applyStreamFrame was given, boxing data only
+// when f is nil and a path needs a Frame.
+func streamFrameOf(f wire.Frame, data *wire.StreamFrame) wire.Frame {
+	if f != nil {
+		return f
+	}
+	return *data
+}
+
+// applyStreamFrame applies a frame for stream id (receive: one the peer
+// sends on it): f, or, when f is nil, the STREAM frame data.
+func (c *Conn) applyStreamFrame(id uint64, receive bool, f wire.Frame, data *wire.StreamFrame) error {
 	peerUni := id&2 != 0
 	opened := c.streams.ids.PeerOpened(peerUni)
 	if err := c.streams.ids.Observe(id, receive); err != nil {
-		return c.streamFailure(f, err)
+		return c.streamFailure(streamFrameOf(f, data), err)
 	}
 	// Published once the frame has been applied (below): an acceptor must
 	// not get a stream whose opening frame then fails the connection.
@@ -513,18 +535,21 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 		}
 	}
 	if c.streams.closed.Contains(id) {
-		if err := c.streams.partialClosed.validate(id, f); err != nil {
-			return c.streamFailure(f, err)
+		if err := c.streams.partialClosed.validate(id, streamFrameOf(f, data)); err != nil {
+			return c.streamFailure(streamFrameOf(f, data), err)
 		}
 		return nil
 	}
 	s, err := c.getStream(id)
 	if err != nil {
-		return c.streamFailure(f, err)
+		return c.streamFailure(streamFrameOf(f, data), err)
 	}
 	// pushed is the receive side's state after a STREAM frame, read with
 	// the push, so the checks below needn't take its lock again.
 	var pushed stream.PushedState
+	if data != nil {
+		pushed, err = s.receive.PushState(data.Offset, data.Data, data.Fin)
+	}
 	switch v := f.(type) {
 	case wire.StreamFrame:
 		pushed, err = s.receive.PushState(v.Offset, v.Data, v.Fin)
@@ -538,7 +563,7 @@ func (c *Conn) handleStreamFrame(f wire.Frame) error {
 		err = c.cancelWrite(id, v.ErrorCode, true)
 	}
 	if err != nil {
-		return c.streamFailure(f, err)
+		return c.streamFailure(streamFrameOf(f, data), err)
 	}
 	// The final size and a reset change only here, on the owner. Reading
 	// moves data from buffered to read without changing how much arrived, so
