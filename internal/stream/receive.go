@@ -213,8 +213,9 @@ func (r *Receive) Push(offset uint64, data []byte, fin bool) error {
 }
 
 // PushedState is what FinalSize and Complete would report just after a Push,
-// read under its lock. Exact is false once the stream was reset: completeness
-// then depends on what the application has read, which can change at any time.
+// read under its lock. Exact is false once the stream was reset: callers then
+// ask the stream again, a conservative fallback for a rare path whose
+// completeness rules (a reliable prefix, drainage) differ.
 type PushedState struct {
 	Final                uint64
 	FinalKnown, Complete bool
