@@ -52,12 +52,25 @@ type peerIDs struct {
 
 // currentID is active[current], cached while neither changes.
 func (p *peerIDs) currentID() peerID {
-	if p.cached && p.cachedGeneration == p.generation && p.cachedSeq == p.current {
+	if p.cacheValid() {
 		return p.cachedID
 	}
 	id := p.active[p.current]
 	p.cachedID, p.cachedGeneration, p.cachedSeq, p.cached = id, p.generation, p.current, true
 	return id
+}
+
+// currentHasCID reports whether currentID has a CID, without copying it.
+func (p *peerIDs) currentHasCID() bool {
+	if p.cacheValid() {
+		return len(p.cachedID.cid) != 0
+	}
+	return len(p.currentID().cid) != 0
+}
+
+// cacheValid reports whether cachedID is active[current].
+func (p *peerIDs) cacheValid() bool {
+	return p.cached && p.cachedGeneration == p.generation && p.cachedSeq == p.current
 }
 
 const maxAnswered = 256
