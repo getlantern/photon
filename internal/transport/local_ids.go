@@ -33,8 +33,10 @@ type localIDs struct {
 	// matchCID and matchSeq are the last connection ID match found, and
 	// matchValid whether they still hold. A peer keeps using one ID, so
 	// match compares it first: one byte comparison per packet instead of a
-	// walk of the active set, or two map lookups. Every write to active or
-	// sent clears matchValid (forgetMatch). CIDs are never modified in place.
+	// walk of the active set, or two map lookups. Only removing an entry or
+	// replacing its CID can make a cached match wrong, and each such write
+	// (retirement, the preferred address) clears matchValid (forgetMatch);
+	// adding entries or sent flags can't. CIDs are never modified in place.
 	matchCID   []byte
 	matchSeq   uint64
 	matchValid bool
@@ -44,8 +46,8 @@ type localIDs struct {
 // a write that skips forgetMatch fails a test. Tests set it (TestMain).
 var verifyLocalMatch bool
 
-// forgetMatch clears match's cached result; every write to active or sent
-// calls it.
+// forgetMatch clears match's cached result; a write that removes an entry
+// from active or sent, or replaces an entry's CID, calls it.
 func (l *localIDs) forgetMatch() { l.matchCID, l.matchValid = nil, false }
 
 // cidRegistry keeps a connection's issued CIDs distinct, for every path, as
@@ -238,7 +240,6 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		}
 		l.issued = true
 		l.active[l.highest] = id
-		l.forgetMatch()
 		frames = append(frames, wire.NewConnectionIDFrame{Sequence: l.highest, ConnectionID: clone(id.cid), StatelessResetToken: id.token})
 	}
 	return frames, nil
@@ -305,7 +306,6 @@ func (l *localIDs) match(cid []byte) (uint64, bool) {
 func (l *localIDs) markSent(sequence uint64) {
 	if _, ok := l.active[sequence]; ok {
 		l.sent[sequence] = true
-		l.forgetMatch()
 	}
 }
 
