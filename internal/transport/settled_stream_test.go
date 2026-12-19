@@ -232,3 +232,17 @@ func TestSettledStreamDataCountersOnlyOnLonePath(t *testing.T) {
 		t.Fatalf("counters-only %+v, a full publish %+v", got, want)
 	}
 }
+
+// A network change resets a path's recovery and clears its timer without
+// arming it: the next STREAM-only packet arms it rather than skipping.
+func TestSettledStreamDataArmsAfterRecoveryReset(t *testing.T) {
+	_, app, deliver, _ := settledStreamPair(t)
+	app.resetMigrationRecovery()
+	if !app.armStale {
+		t.Fatal("a recovery reset left the arm settled")
+	}
+	deliver(wire.StreamFrame{StreamID: 0, Data: []byte("abc")})
+	if app.armStale {
+		t.Fatal("a STREAM-only packet skipped the arm after a recovery reset")
+	}
+}

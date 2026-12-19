@@ -106,6 +106,7 @@ func (p *pathCIDs) collectAbandoned(now time.Time) []collectedPath {
 		result := collectedPath{ID: id}
 		if app := p.path(id).application; app != nil {
 			result.Lost = app.sent.Abandon(recovery.Application)
+			app.armStale = true // the ledger the timer is armed from changed
 			result.Reliable = detachItems(app.space)
 			app.timer.DiscardKeys()
 		}

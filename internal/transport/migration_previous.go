@@ -209,6 +209,7 @@ func (c *Conn) sealPreviousProbe(id uint64, now time.Time) ([]byte, pathTuple, e
 // sent to another address (recovery.Sent.Detach).
 func (a *pathApplication) detachPacketNumber(pn uint64) error {
 	detached, err := a.sent.Detach(recovery.Application)
+	a.armStale = true // the ledger the timer is armed from changed
 	if err != nil {
 		return err
 	}

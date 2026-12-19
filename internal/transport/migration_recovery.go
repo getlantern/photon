@@ -20,5 +20,7 @@ func (a *pathApplication) resetMigrationRecovery() (survivor bool) {
 	*a.pacer = recovery.Pacer{}
 	a.probePending = false
 	a.pacingAt = time.Time{}
+	// The timer is cleared, not armed: the path's next packet arms it.
+	a.armStale = true
 	return survivor
 }
