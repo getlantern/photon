@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -29,12 +30,23 @@ type localIDs struct {
 	issued     bool
 	ids        *cidRegistry // shared by every path
 	length     int
-	// lastMatch is the sequence number the last received packet's
-	// connection ID matched. A peer keeps using one, so checking it first
-	// spares a walk of the active set per packet; each use rechecks that
-	// it's still active, sent and equal, so it never needs clearing.
-	lastMatch uint64
+	// matchCID and matchSeq are the last connection ID match found, and
+	// matchValid whether they still hold. A peer keeps using one ID, so
+	// match compares it first: one byte comparison per packet instead of a
+	// walk of the active set, or two map lookups. Every write to active or
+	// sent clears matchValid (forgetMatch). CIDs are never modified in place.
+	matchCID   []byte
+	matchSeq   uint64
+	matchValid bool
 }
+
+// verifyLocalMatch makes every cached match check the maps it stands for, so
+// a write that skips forgetMatch fails a test. Tests set it (TestMain).
+var verifyLocalMatch bool
+
+// forgetMatch clears match's cached result; every write to active or sent
+// calls it.
+func (l *localIDs) forgetMatch() { l.matchCID, l.matchValid = nil, false }
 
 // cidRegistry keeps a connection's issued CIDs distinct, for every path, as
 // RFC 9000 Section 5.1 requires. Photon's own CIDs come from a stream that
@@ -226,6 +238,7 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		}
 		l.issued = true
 		l.active[l.highest] = id
+		l.forgetMatch()
 		frames = append(frames, wire.NewConnectionIDFrame{Sequence: l.highest, ConnectionID: clone(id.cid), StatelessResetToken: id.token})
 	}
 	return frames, nil
@@ -261,6 +274,7 @@ func (l *localIDs) retireWithType(sequence uint64, packetDCID []byte, frameType 
 	}
 	delete(l.sent, sequence)
 	delete(l.active, sequence)
+	l.forgetMatch()
 	delete(l.observed, sequence)
 	return true, nil
 }
@@ -272,12 +286,17 @@ func (l *localIDs) accept(cid []byte) bool {
 
 // match returns the sequence number of the sent active ID equal to cid.
 func (l *localIDs) match(cid []byte) (uint64, bool) {
-	if id, ok := l.active[l.lastMatch]; ok && l.sent[l.lastMatch] && bytes.Equal(id.cid, cid) {
-		return l.lastMatch, true
+	if l.matchValid && bytes.Equal(l.matchCID, cid) {
+		if verifyLocalMatch {
+			if id, ok := l.active[l.matchSeq]; !ok || !l.sent[l.matchSeq] || !bytes.Equal(id.cid, cid) {
+				panic(fmt.Sprintf("quic: cached connection ID match %d no longer holds", l.matchSeq))
+			}
+		}
+		return l.matchSeq, true
 	}
 	for seq, id := range l.active {
 		if l.sent[seq] && bytes.Equal(id.cid, cid) {
-			l.lastMatch = seq
+			l.matchCID, l.matchSeq, l.matchValid = id.cid, seq, true
 			return seq, true
 		}
 	}
@@ -286,6 +305,7 @@ func (l *localIDs) match(cid []byte) (uint64, bool) {
 func (l *localIDs) markSent(sequence uint64) {
 	if _, ok := l.active[sequence]; ok {
 		l.sent[sequence] = true
+		l.forgetMatch()
 	}
 }
 
@@ -358,6 +378,7 @@ func (l *localIDs) reservePreferred(address *wire.PreferredAddress) error {
 	}
 	l.active[1] = peerID{cid: clone(address.ConnectionID), token: address.StatelessResetToken, hasToken: true}
 	l.sent[1] = true
+	l.forgetMatch()
 	l.ids.remember(address.ConnectionID)
 	l.highest = 1
 	return nil
