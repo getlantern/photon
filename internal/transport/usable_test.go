@@ -29,7 +29,7 @@ func usableBefore(s *pathCIDState) bool {
 // the rest.
 func TestUsableMatchesSendingID(t *testing.T) {
 	for _, application := range []bool{false, true} {
-		for _, move := range []string{"none", "selection", "provisional", "fresh"} {
+		for _, move := range []string{"none", "selection", "provisional", "fresh", "fresh-reserved", "fresh-unsequenced", "fresh-committed"} {
 			for _, current := range []bool{false, true} {
 				for _, spare := range []bool{false, true} {
 					for _, warm := range []bool{false, true} {
@@ -51,8 +51,17 @@ func TestUsableMatchesSendingID(t *testing.T) {
 							switch move {
 							case "selection":
 								s.application.migration = &migrationSelection{}
-							case "provisional", "fresh":
-								s.application.migration = &migrationSelection{provisional: &migrationCandidate{freshCID: move == "fresh", hasPeerSequence: true, peerSequence: 2}}
+							case "provisional", "fresh", "fresh-reserved", "fresh-unsequenced", "fresh-committed":
+								candidate := &migrationCandidate{freshCID: move != "provisional", hasPeerSequence: move != "fresh-unsequenced", peerSequence: 2}
+								if move == "fresh-committed" {
+									candidate.peerSequence = 1
+								}
+								if move == "fresh-reserved" && spare {
+									id := peer.active[2]
+									id.reservation = candidate
+									peer.active[2] = id
+								}
+								s.application.migration = &migrationSelection{provisional: candidate}
 							}
 						}
 						if got, want := s.usable(), usableBefore(s); got != want {

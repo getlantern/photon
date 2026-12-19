@@ -926,8 +926,9 @@ func (c *Conn) enqueue(space int, f wire.Frame, size int) error {
 	destination := &c.spaces[space]
 	if space == applicationSpace && c.multipath != nil && c.confirmed {
 		// Application data goes where applicationEnqueuePath picks when it
-		// can; survivingPath, the same check again on one path, is asked
-		// only otherwise.
+		// can. survivingPath, side-effect free like it, is the fallback:
+		// for other frames, and for data while no validated, MTU-ready path
+		// is usable.
 		var id uint64
 		ok := false
 		switch f.(type) {

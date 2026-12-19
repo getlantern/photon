@@ -328,14 +328,9 @@ func (s *pathCIDState) usable() bool {
 	if a := s.application; a == nil || a.migration == nil || a.migration.provisional == nil || !a.migration.provisional.freshCID {
 		return s.peer.currentHasCID()
 	}
+	// A provisional fresh-CID move from here on.
 	if _, id := s.sendingID(); len(id.cid) != 0 {
 		return true
-	}
-	if s.application == nil {
-		return false
-	}
-	if m := s.application.migration; m == nil || m.provisional == nil || !m.provisional.freshCID {
-		return false
 	}
 	if len(s.peer.active[s.peer.current].cid) != 0 {
 		return true
