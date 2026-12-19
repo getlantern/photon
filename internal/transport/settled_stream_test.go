@@ -174,3 +174,62 @@ func TestSettledStreamDataAfterPathAbandon(t *testing.T) {
 		t.Fatalf("statistics after abandoning path 0: %+v, a full publish %+v", got, want)
 	}
 }
+
+// On a lone path zero, the case statistics are cheapest for, a settled
+// STREAM-only packet publishes only its counters: a planted value survives
+// it, the counters are current, and the rest matches a full publish.
+func TestSettledStreamDataCountersOnlyOnLonePath(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, peer, false, false)
+	local, remote := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")
+	if err := c.activateBasePath(local, remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.activateBasePath(remote, local); err != nil {
+		t.Fatal(err)
+	}
+	app := c.multipath.path(0).application
+	if !app.budget.Validated() || app.migration != nil {
+		t.Fatal("fixture: path zero not settled")
+	}
+	largest, _ := app.space.received.Largest()
+	now := time.Unix(101, 0)
+	offset := uint64(0)
+	deliver := func() {
+		t.Helper()
+		largest++
+		now = now.Add(time.Millisecond)
+		raw := makePeerPacket(t, peer, applicationSpace, largest, wire.StreamFrame{StreamID: 1, Offset: offset, Data: []byte("abc")})
+		offset += 3
+		if err := c.handleBoundMultipathPacketECN(raw, local, remote, now, ECNUnknown); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver() // a full publish first, recording the path
+	if c.statsSource != app {
+		t.Fatal("fixture: statistics don't describe the lone path")
+	}
+
+	verify := verifySettledSkip
+	verifySettledSkip = false
+	c.statistics.mu.Lock()
+	c.statistics.value.MinRTT = 12345
+	c.statistics.mu.Unlock()
+	deliver()
+	verifySettledSkip = verify
+	got := c.Statistics()
+	if got.MinRTT != 12345 {
+		t.Fatal("a settled STREAM-only packet published in full")
+	}
+	if got.PacketsReceived != c.receivedTotals.packets || got.BytesReceived != c.receivedTotals.bytes {
+		t.Fatal("counters not published", got.PacketsReceived, c.receivedTotals.packets)
+	}
+
+	c.publishStatistics()
+	deliver() // with the verifier on: the fast publish equals a full one
+	got = c.Statistics()
+	c.publishStatistics()
+	if want := c.Statistics(); got != want {
+		t.Fatalf("counters-only %+v, a full publish %+v", got, want)
+	}
+}
