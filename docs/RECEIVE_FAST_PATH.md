@@ -192,7 +192,8 @@ What a settled datagram really pays for is:
    A panic in between already ends the process, so the defers' only role here was ordering. Any other datagram takes the current, deferred path.
 2. **Received counters behind a sequence counter.** `BytesReceived` and `PacketsReceived` move out of the locked snapshot into a pair stored under a sequence counter, all three accessed atomically.
    - **Both publishes store the pair:** the counters-only publish stores only the pair, without `statistics.mu`; the full publish stores the rest under the lock as now, and the pair the same way. So the pair is never older than the last publish, whichever kind it was.
-   - **One writer:** the owner makes the sequence odd, stores both, and makes it even again. `Statistics` copies the rest under the lock, then reads the pair, retrying while the sequence is odd or changes. The two counters always come from the same datagram.
+   - **The sequence brackets every publication, full ones included:** the owner, the only writer, makes the sequence odd, stores (the pair, or the locked fields and the pair), and makes it even again.
+   - **`Statistics` retries the whole read:** it reads the sequence, copies the locked fields and the pair, and reads the sequence again, starting over while it is odd or has changed. A snapshot then never mixes fields from two publications, which `ConnectionStats` promises.
    - **A closed connection's snapshot stays fixed:** the pair is stored only where the publishes store today, and both skip a closed connection.
    - The counters can be a datagram newer than the rest of the snapshot, as they can be today between two publishes.
 3. **The busy send-buffer cache sized to the bytes in flight.** A connection with data outstanding caches retired payload buffers up to the bytes it has in flight, between 512 KiB and 4 MiB, instead of a fixed 512 KiB. The count limit scales with it, a buffer per 2 KiB (it is 256 today, and alone would still spill). At #196's window gain, about 800 buffers are in flight in loopback Bulk, so most of an ACK burst's buffers spilled into the shared pool, costing a 2 KiB clear and a pool round trip each. That was about 300 ms of the sending owner in a 60-run profile.
@@ -201,14 +202,17 @@ What a settled datagram really pays for is:
    - **Worst case per connection:** 4 MiB, reached only with 4 MiB in flight, against 512 KiB today.
 4. **The owner reads only the monotonic clock.** `time.Now` reads the wall clock and the monotonic clock: 59 ns on the droplet's kvm-clock. An anchor plus `time.Since(anchor)` reads only the monotonic one (42 ns) and returns the same `time.Time` type. The owner still reads it as often as it reads `time.Now` today. Its monotonic reading is exact, so durations, deadlines and RTTs are unchanged.
    - **Its wall reading isn't:** it drifts by NTP slew, misses clock steps, and on Linux and macOS misses time spent suspended, which the monotonic clock doesn't count.
-   - **So wall time isn't taken from it:** Address and Retry tokens carry `now.Unix()` and are checked by other processes and after restarts, so their issue and check (`internal/token`) read `time.Now` themselves. Any later code that turns the owner's `now` into wall time must do the same.
+   - **So owner times are converted where they leave the owner:** a time that outlives the process or another process reads is converted at the boundary, both ways. The implementation audits every such boundary; two are known:
+     - **Address and Retry tokens** carry `now.Unix()` and are checked by other processes and after restarts, so their issue and check (`internal/token`) read `time.Now` themselves.
+     - **Careful Resume's saved state:** BBR records `cr.measured = b.now` (`internal/recovery/bbr.go`), which becomes `ResumeState.Saved` in the public `CongestionStateCache` (`congestion_state_cache.go`), which an application may serialize. On export, `Saved` becomes the measurement's real wall time: `time.Now()` minus its age on the owner's clock. On import, the age is `time.Since(Saved)` on the wall clock, and the owner's `measured` is its own `now` minus that age.
 
 ### Validation
 
 - **Settled skip:** `verifySettledSkip` (#194) already runs the deferred path's publish and arm and compares. Extend it to the inline reset test and publish: a test asserts a stateless reset on the established tuple still drains, and an unauthenticated datagram still reaches the reset fallback.
 - **Counters:** statistics equal a full publish's after every datagram in the existing statistics tests. A race test reads `Statistics` during Bulk.
 - **Cache:** with bytes in flight varied independently of bytes queued, the busy bound follows bytes in flight and stops at the ceiling, and a large queued backlog with little in flight keeps it at the floor (a test of each, with mutation checks).
-- **Clock:** token issue and check read `time.Now` themselves: a test issues a token with an owner clock whose wall reading is set an hour behind, and checks its timestamp against `time.Now`.
+- **Clock:** with an owner clock whose wall reading is set an hour behind, a token's timestamp matches `time.Now`, and a Careful Resume state round-trips through a serialized `CongestionStateCache` with its age intact.
+- **Snapshot:** a race test reads `Statistics` while the owner alternates full and counters-only publishes, and checks each snapshot equals one publication's.
 - **Measurement:** the four together against `main`, 15 interleaved rounds on Bulk, 100 connections, RPC and handshake. Then the delay probe again, to see which owner binds next.
 
 ### Expected effect
