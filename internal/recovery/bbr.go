@@ -1055,7 +1055,8 @@ func (b *BBR) updateMaxInflight() {
 }
 
 // hostPacing reports a host-dominated path in a phase that paces at or above
-// the bandwidth estimate: ProbeBW's Cruise, Refill and Up. Startup already
+// the bandwidth estimate: ProbeBW's Cruise, Refill and Up, at a gain of at
+// least one. Startup already
 // paces at 2.77 times the estimate; Drain and Down pace below it to drain a
 // queue, which doubling would undo; and a Careful Resume jump is paced at
 // the rate its design bounds.
@@ -1065,7 +1066,9 @@ func (b *BBR) hostPacing() bool {
 	default:
 		return false
 	}
-	return b.hostDominated() && b.cr.phase != crUnvalidated && b.cr.phase != crRetreat
+	// A phase gain below one, such as the mini-probe's drain round inside
+	// Cruise (bbr_mini_probe.go), paces under the estimate to drain a queue.
+	return b.hostDominated() && b.pacingGain >= 1 && b.cr.phase != crUnvalidated && b.cr.phase != crRetreat
 }
 
 // bbrHostPacingGain paces a host-dominated path at twice the model's rate.

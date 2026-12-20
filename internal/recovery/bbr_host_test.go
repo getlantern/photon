@@ -86,6 +86,11 @@ func TestBBRHostPacingGain(t *testing.T) {
 		{"startup", 500 * time.Microsecond, false, (*BBR).enterStartup, 1e9},
 		{"drain", 500 * time.Microsecond, false, (*BBR).enterDrain, 1e9},
 		{"down", 500 * time.Microsecond, false, (*BBR).startProbeBWDown, 1e9},
+		// The mini-probe's drain round, inside Cruise at 0.75.
+		{"mini-probe drain", 500 * time.Microsecond, false, func(b *BBR) {
+			b.startProbeBWCruise()
+			b.mini.phase, b.pacingGain = miniDown, 0.75
+		}, 1e9},
 		{"careful resume jump", 500 * time.Microsecond, false, func(b *BBR) {
 			b.startProbeBWCruise()
 			b.cr.phase = crUnvalidated
