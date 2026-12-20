@@ -65,7 +65,9 @@ func TestBBRHostGainOffAfterPersistentCongestion(t *testing.T) {
 }
 
 // A host-dominated path is paced at twice the model's rate; a path of a
-// millisecond or more, one after a loss, and ProbeRTT at the model's own.
+// millisecond or more, one after a loss, a phase that paces at or below the
+// estimate for its own reason (Startup, Drain, Down, ProbeRTT) and a Careful
+// Resume jump at the model's own.
 func TestBBRHostPacingGain(t *testing.T) {
 	const rate = 1e9 // bytes per second
 	for _, tc := range []struct {
@@ -79,6 +81,15 @@ func TestBBRHostPacingGain(t *testing.T) {
 		{"at a millisecond", time.Millisecond, false, (*BBR).startProbeBWCruise, 1e9},
 		{"after loss", 500 * time.Microsecond, true, (*BBR).startProbeBWCruise, 1e9},
 		{"probe RTT", 500 * time.Microsecond, false, (*BBR).enterProbeRTT, 1e9},
+		{"refill", 500 * time.Microsecond, false, (*BBR).startProbeBWRefill, 2e9},
+		{"up", 500 * time.Microsecond, false, func(b *BBR) { b.startProbeBWUp(RateSample{}) }, 2e9},
+		{"startup", 500 * time.Microsecond, false, (*BBR).enterStartup, 1e9},
+		{"drain", 500 * time.Microsecond, false, (*BBR).enterDrain, 1e9},
+		{"down", 500 * time.Microsecond, false, (*BBR).startProbeBWDown, 1e9},
+		{"careful resume jump", 500 * time.Microsecond, false, func(b *BBR) {
+			b.startProbeBWCruise()
+			b.cr.phase = crUnvalidated
+		}, 1e9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := testBBR()
