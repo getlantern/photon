@@ -12,7 +12,7 @@ Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/trans
   - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
 - **Stage 2, implemented: the cached owner and the gated sync.** A flow with a network owner goes to `receiveFlow`, which calls the owner directly (it can't change under a live flow: `Remove` drops the flow, and `bindLearnedOwner` only fills a missing owner, which a flow without one leaves to `receiveKnownDatagram`). It runs `syncAt` only when `syncNeeded` says something could act. The conditions are: the connection failed, closed, closing or draining; its route out of sync with this router; forward registrations; the reset index's current key changed (and always, in tests, where the index re-verifies its cache); a server connection not yet announced; or an address token pending. Accounting and the reset fallback to other connections' tokens mirror `receiveKnownDatagram`. Measured: Bulk +2.0%, CPU −1.5% per byte; RPC, 100 connections and handshake flat.
 - **Proposed:** skip the connection-level lookups (`lookupLocal`, the path lookup).
-- **Stage 3, proposed:** take the defers and the statistics mutex off a settled datagram's receive, size the busy send-buffer cache to the window, and read the owner's clock once instead of twice. Each alone measured nothing; together they gave Bulk +3.1% in a scratch build. See "Stage 3" below.
+- **Stage 3, proposed:** take the defers and the statistics mutex off a settled datagram's receive, size the busy send-buffer cache to the bytes in flight, and have the owner read only the monotonic clock. Alone, each measured flat or worse (the clock −1.0%); together, in a scratch build, Bulk gained 3.1%. See "Stage 3" below.
 
 ## Problem
 
@@ -143,7 +143,7 @@ RPC and the many-connection case should gain a little or stay flat. Their datagr
 ## Open questions
 
 - Is one entry per owner enough? A listener's owner serves many flows. If interleaved flows make the entry miss too often, a small per-connection entry, found through the CID, could replace it. Measure it on the 100-connection case.
-- Can `publishStatistics` (2.5% of the receive path) be made cheaper while keeping its promise of a snapshot per datagram? A sequence counter written around the fields, instead of a mutex, is the obvious option.
+- Can `publishStatistics` (2.5% of the receive path) be made cheaper while keeping its promise of a snapshot per datagram? Stage 3 takes this route for the counters-only publish (a sequence counter around the two received counters); the full publish keeps its mutex.
 
 ## Stage 3: relieving both owners together
 
@@ -166,7 +166,7 @@ Either owner now costs Bulk about as much per nanosecond as the other. Taking wo
 | Settled receive skip (below), alone | receiving | +0.9% |
 | Open on the reader ([OPEN_ON_READER.md](OPEN_ON_READER.md)), alone | receiving | −1.1% |
 
-A scratch build with the first, second and fourth together gave **Bulk +3.1%** (385.4 against 374.0 MB/s, higher in 8 of 9 rounds) and CPU per byte **−1.8%**, with 100 connections and RPC flat. That is the measured ceiling for stage 3.
+A scratch build with the first, second and fourth together gave **Bulk +3.1%** (medians 385.42 against 373.96 MB/s, higher in 8 of 9 rounds) and CPU per byte **−1.8%**, with 100 connections and RPC flat. That is the measured ceiling for stage 3.
 
 At c3b1031 photon runs at 0.909× quic-go on Bulk (10 interleaved rounds), with the same total CPU per byte. In a scheduler trace of five Bulk runs, photon's receiving owner runs 0.731 s against quic-go's receiving loop at 0.613 s (+19%), and its sending owner 0.814 s against 0.746 s (+9%).
 
@@ -184,22 +184,31 @@ What a settled datagram really pays for is:
 
 ### Design
 
-1. **A settled receive without defers.** A short-header datagram on the connection's established tuple calls `handleBoundMultipathData` directly. The stateless-reset test runs inline after it returns, under the same condition (no packet authenticated, the tuple known, not closed or draining), and the counters-only publish runs inline too. Any other datagram takes the current, deferred path.
-2. **Lock-free received counters.** `BytesReceived` and `PacketsReceived` move to atomics that `Statistics` reads after copying the rest of the snapshot under the lock. The full publish is unchanged, and the counters are still published after every datagram. A reader can see counters a datagram newer than the rest of its snapshot. They only grow, and nothing pairs them with other fields.
-3. **The busy send-buffer cache sized to the window.** A connection with data outstanding caches retired payload buffers up to its own queued and in-flight bytes, between 512 KiB and 4 MiB, instead of a fixed 512 KiB. At #196's window gain, about 800 buffers are in flight in loopback Bulk, so most of an ACK burst's buffers spilled into the shared pool, costing a 2 KiB clear and a pool round trip each. That was about 300 ms of the sending owner in a 60-run profile. Connections sharing a link have smaller windows and keep smaller caches.
-4. **The owner reads the clock once.** `time.Now` reads the wall clock and the monotonic clock: 59 ns on the droplet's kvm-clock. An anchor plus `time.Since(anchor)` reads only the monotonic one (42 ns) and returns the same `time.Time` type, so nothing downstream changes. Its wall reading drifts from the system's by NTP slew, and doesn't follow clock steps. Address and Retry tokens carry `now.Unix()` and are checked by other processes and after restarts, so the owner re-anchors to `time.Now` once the anchor is a second old. That bounds the drift to the slew over one second, under a millisecond.
+1. **A settled receive without defers.** For a short-header datagram on the connection's established tuple, `handleBoundMultipathPacketECN` runs what it runs today, in the same order, without deferring the two ends:
+   - first, the ECN codepoint check, `recordReceivedDatagram`, and the empty and `MaxUDPPayloadSize` checks;
+   - then `handleBoundMultipathData`;
+   - then the stateless-reset test, under the same condition as the deferred one (no packet authenticated, the tuple known, not closed or draining). As now, its `beginDraining` result replaces the error returned;
+   - last, the statistics publish, as the deferred calls run today (last in, first out).
+   A panic in between already ends the process, so the defers' only role here was ordering. Any other datagram takes the current, deferred path.
+2. **Received counters behind a sequence counter.** The counters-only publish stores `BytesReceived` and `PacketsReceived` under a sequence counter instead of `statistics.mu`. The owner is the only writer: it makes the sequence odd, stores both, and makes it even again. `Statistics` copies the rest of the snapshot under the lock, then reads the pair, retrying while the sequence is odd or changes. The two counters always come from the same datagram. They're stored only where the counters-only publish runs today, which skips a closed connection, so a closed connection's snapshot stays fixed. The full publish is unchanged. The counters can be a datagram newer than the rest of the snapshot, as they can be today between two publishes.
+3. **The busy send-buffer cache sized to the bytes in flight.** A connection with data outstanding caches retired payload buffers up to the bytes it has in flight, between 512 KiB and 4 MiB, instead of a fixed 512 KiB. The count limit scales with it, a buffer per 2 KiB (it is 256 today, and alone would still spill). At #196's window gain, about 800 buffers are in flight in loopback Bulk, so most of an ACK burst's buffers spilled into the shared pool, costing a 2 KiB clear and a pool round trip each. That was about 300 ms of the sending owner in a 60-run profile.
+   - **In flight, not queued:** an application can queue far more than its congestion window allows, for instance behind flow control. Bytes in flight are bounded by the window, so connections sharing a bottleneck hold caches that sum to about its bandwidth-delay product.
+   - **Worst case:** 4 MiB per connection, reached only with 4 MiB in flight, against 512 KiB today.
+4. **The owner reads only the monotonic clock.** `time.Now` reads the wall clock and the monotonic clock: 59 ns on the droplet's kvm-clock. An anchor plus `time.Since(anchor)` reads only the monotonic one (42 ns) and returns the same `time.Time` type. The owner still reads it as often as it reads `time.Now` today. Its monotonic reading is exact, so durations, deadlines and RTTs are unchanged.
+   - **Its wall reading isn't:** it drifts by NTP slew, misses clock steps, and on Linux and macOS misses time spent suspended, which the monotonic clock doesn't count.
+   - **So wall time isn't taken from it:** Address and Retry tokens carry `now.Unix()` and are checked by other processes and after restarts, so their issue and check (`internal/token`) read `time.Now` themselves. Any later code that turns the owner's `now` into wall time must do the same.
 
 ### Validation
 
 - **Settled skip:** `verifySettledSkip` (#194) already runs the deferred path's publish and arm and compares. Extend it to the inline reset test and publish: a test asserts a stateless reset on the established tuple still drains, and an unauthenticated datagram still reaches the reset fallback.
 - **Counters:** statistics equal a full publish's after every datagram in the existing statistics tests. A race test reads `Statistics` during Bulk.
 - **Cache:** the busy bound follows queued bytes and stops at the ceiling (a test of each, with mutation checks).
-- **Clock:** a test that the owner's `now` stays within a millisecond of `time.Now` across a re-anchor, and that token issue and check round-trip.
+- **Clock:** token issue and check read `time.Now` themselves: a test issues a token with an owner clock whose wall reading is set an hour behind, and checks its timestamp against `time.Now`.
 - **Measurement:** the four together against `main`, 15 interleaved rounds on Bulk, 100 connections, RPC and handshake. Then the delay probe again, to see which owner binds next.
 
 ### Expected effect
 
-The scratch ceiling, +3.1% on Bulk, is roughly what the four should give together: the scratch skipped more than the design does, but the four steps it keeps cost one or two comparisons each.
+The scratch ceiling, +3.1% on Bulk, is roughly what the four design items should give together. The scratch skipped more than the design does, but the four receive steps the design keeps cost one or two comparisons each.
 
 ### Open questions
 
