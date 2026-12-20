@@ -288,6 +288,10 @@ func (b *BBR) OnPersistentCongestion() {
 	b.inflight = inflight
 	b.cwnd = b.minPipeCwnd()
 	b.inRecovery, b.recoveryStart = true, now
+	// The reset is for the same path, which this congestion proves can be
+	// congested: it keeps the draft's gain (bbrHostCwndGain). A new network
+	// path, whose reset doesn't come through here, starts without the mark.
+	b.congestionSeen = true
 }
 
 // OnLoss runs HandleLostPacket for each lost in-flight packet, entering Fast

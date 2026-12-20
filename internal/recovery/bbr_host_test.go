@@ -50,3 +50,16 @@ func TestBBRHostDominatedGain(t *testing.T) {
 		})
 	}
 }
+
+// Persistent congestion restarts the model but not the path: the reset it
+// makes keeps the path off the host gain.
+func TestBBRHostGainOffAfterPersistentCongestion(t *testing.T) {
+	b := testBBR()
+	b.OnPersistentCongestion()
+	b.bw, b.pacingRate, b.minRTT, b.extraAcked = 2e9, 2e9, 500*time.Microsecond, 0
+	b.startProbeBWCruise()
+	b.updateMaxInflight()
+	if b.maxInflight+4 < 2_000_000 || b.maxInflight > 2_000_004 {
+		t.Fatal("window", b.maxInflight, "want the draft's gain, 2000000")
+	}
+}
