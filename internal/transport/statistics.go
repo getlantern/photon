@@ -2,7 +2,9 @@ package transport
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,16 +19,52 @@ type ConnectionStats struct {
 	BytesLost, PacketsLost         uint64
 }
 
+// statisticsPublication is the snapshot Statistics returns. The received
+// counters live apart from the rest, so that the publish after a settled
+// STREAM-only datagram (publishDatagramStatistics) stores them without the
+// mutex; mu guards value, whose received counters are unused. A sequence
+// brackets every publication, full or counters-only: the owner, the only
+// writer, makes it odd, stores, and makes it even again, and Statistics
+// retries a read the sequence shows overlapped one, so a snapshot never
+// mixes two publications (docs/RECEIVE_FAST_PATH.md, stage 3).
 type statisticsPublication struct {
-	mu    sync.RWMutex
-	value ConnectionStats
+	seq                            atomic.Uint64
+	mu                             sync.RWMutex
+	value                          ConnectionStats
+	bytesReceived, packetsReceived atomic.Uint64
 }
 
 // Statistics is safe concurrently with owner operations, including shutdown.
 func (c *Conn) Statistics() ConnectionStats {
-	c.statistics.mu.RLock()
-	defer c.statistics.mu.RUnlock()
-	return c.statistics.value
+	p := &c.statistics
+	for {
+		seq := p.seq.Load()
+		if seq&1 != 0 {
+			runtime.Gosched() // a publication is under way
+			continue
+		}
+		p.mu.RLock()
+		s := p.value
+		p.mu.RUnlock()
+		s.BytesReceived, s.PacketsReceived = p.bytesReceived.Load(), p.packetsReceived.Load()
+		if p.seq.Load() == seq {
+			return s
+		}
+	}
+}
+
+// publishReceivedStatistics publishes the received counters alone.
+func (c *Conn) publishReceivedStatistics() {
+	p := &c.statistics
+	p.seq.Add(1)
+	p.publishReceived(c.receivedTotals)
+	p.seq.Add(1)
+}
+
+// publishReceived stores the received counters, inside a publication.
+func (p *statisticsPublication) publishReceived(totals receiveAccounting) {
+	p.bytesReceived.Store(totals.bytes)
+	p.packetsReceived.Store(totals.packets)
 }
 
 // publishDatagramStatistics publishes after a datagram on the path engine.
@@ -40,11 +78,9 @@ func (c *Conn) publishDatagramStatistics() {
 		return
 	}
 	c.settledStreamData = false
-	c.statistics.mu.Lock()
-	c.statistics.value.BytesReceived, c.statistics.value.PacketsReceived = c.receivedTotals.bytes, c.receivedTotals.packets
-	fast := c.statistics.value
-	c.statistics.mu.Unlock()
+	c.publishReceivedStatistics()
 	if verifySettledSkip {
+		fast := c.Statistics()
 		c.publishStatistics()
 		if full := c.Statistics(); full != fast {
 			panic(fmt.Sprintf("quic: settled STREAM data published %+v, a full publish %+v", fast, full))
@@ -119,7 +155,11 @@ func (c *Conn) publishStatistics() {
 		s.MinRTT, s.LatestRTT = r.RTT.Minimum, r.RTT.Latest
 		s.SmoothedRTT, s.MeanDeviation = r.RTT.Smoothed, r.RTT.Variation
 	}
-	c.statistics.mu.Lock()
-	c.statistics.value = s
-	c.statistics.mu.Unlock()
+	p := &c.statistics
+	p.seq.Add(1)
+	p.mu.Lock()
+	p.value = s
+	p.mu.Unlock()
+	p.publishReceived(c.receivedTotals)
+	p.seq.Add(1)
 }

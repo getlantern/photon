@@ -93,8 +93,6 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		return errors.New("quic: invalid ECN codepoint")
 	}
 	c.recordReceivedDatagram(raw)
-	defer c.publishDatagramStatistics()
-
 	// Stateless resets may have an unknown CID or an unparseable header. Test
 	// their token only after normal processing fails to authenticate, and only
 	// for a known network tuple. Authenticated payload suffixes are never resets.
@@ -102,16 +100,20 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 	// checked only then, not for every packet.
 	before := c.authenticatedPackets
 	tuple, tupleErr := c.tuples.canonical(local, remote)
-	defer func() {
-		if tupleErr == nil && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.resetTupleKnown(tuple, now) && c.isStatelessReset(raw) {
-			result = c.beginDraining(ErrStatelessReset, now)
-		}
-	}()
+	// A short header, nearly every datagram, runs the two ends inline, in
+	// the order the deferred calls below run them: they cost a closure and
+	// two defers per datagram on the receiving owner (RECEIVE_FAST_PATH.md,
+	// stage 3).
+	if len(raw) != 0 && raw[0]&0x80 == 0 && uint64(len(raw)) <= c.config.Parameters.MaxUDPPayloadSize {
+		result = c.handleBoundMultipathData(raw, local, remote, tuple, tupleErr, now, len(raw), marking)
+		result = c.checkStatelessReset(result, raw, tuple, tupleErr, before, now)
+		c.publishDatagramStatistics()
+		return result
+	}
+	defer c.publishDatagramStatistics()
+	defer func() { result = c.checkStatelessReset(result, raw, tuple, tupleErr, before, now) }()
 	if len(raw) == 0 || uint64(len(raw)) > c.config.Parameters.MaxUDPPayloadSize {
 		return nil
-	}
-	if raw[0]&0x80 == 0 {
-		return c.handleBoundMultipathData(raw, local, remote, tuple, tupleErr, now, len(raw), marking)
 	}
 	first, err := c.parseHeader(raw)
 	if err != nil {
@@ -136,6 +138,16 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 		return c.handleBoundMultipathData(packet, local, remote, tuple, tupleErr, now, len(raw), marking)
 	}
 	return nil
+}
+
+// checkStatelessReset returns result, or the reset's error if no packet of
+// the datagram authenticated (authenticatedPackets is still before), its
+// tuple is known and it carries one of the peer's reset tokens.
+func (c *Conn) checkStatelessReset(result error, raw []byte, tuple pathTuple, tupleErr error, before uint64, now time.Time) error {
+	if tupleErr == nil && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.resetTupleKnown(tuple, now) && c.isStatelessReset(raw) {
+		return c.beginDraining(ErrStatelessReset, now)
+	}
+	return result
 }
 
 // handleBoundMultipathData takes the datagram's tuple as

@@ -143,7 +143,8 @@ func FuzzSendBufferOwnership(f *testing.F) {
 			if c.queuedBytes != wantCharge {
 				t.Fatal("send accounting mismatch", c.queuedBytes, wantCharge)
 			}
-			if len(c.sendBuffers) > maxBusySendBuffers {
+			busyCount, busyBytes := c.busySendBuffers()
+			if len(c.sendBuffers) > busyCount {
 				t.Fatal("cache overflow")
 			}
 			cacheBytes := 0
@@ -158,7 +159,7 @@ func FuzzSendBufferOwnership(f *testing.F) {
 				}
 				occupied[ptr] = true
 			}
-			if cacheBytes != c.cachedSendBufferBytes || cacheBytes > maxBusySendBufferBytes {
+			if cacheBytes != c.cachedSendBufferBytes || cacheBytes > busyBytes {
 				t.Fatal("cache byte accounting", cacheBytes, c.cachedSendBufferBytes)
 			}
 		}

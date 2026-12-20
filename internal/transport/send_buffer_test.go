@@ -206,6 +206,7 @@ func TestSendBufferCacheGrowsWhileBusyAndTrimsWhenIdle(t *testing.T) {
 	defer func() { sharedSendBuffers = saved }()
 
 	c := &Conn{queuedBytes: 1}
+	maxBusySendBuffers := maxBusySendBufferBytes / maxCachedSendBufferSize
 	for range maxBusySendBuffers + 10 {
 		c.putSendBuffer(bytes.Repeat([]byte{0x41}, maxCachedSendBufferSize))
 	}
@@ -222,6 +223,69 @@ func TestSendBufferCacheGrowsWhileBusyAndTrimsWhenIdle(t *testing.T) {
 	}
 	if want := 10 + maxBusySendBuffers + 1 - maxCachedSendBufferBytes/maxCachedSendBufferSize; len(pool.buffers) != want {
 		t.Fatal("the trim gave the shared pool", len(pool.buffers), "buffers, want", want)
+	}
+	for _, b := range pool.buffers {
+		if !bytes.Equal(b.(*[maxCachedSendBufferSize]byte)[:], make([]byte, maxCachedSendBufferSize)) {
+			t.Fatal("a trimmed buffer entered the shared pool uncleared")
+		}
+	}
+}
+
+// The busy bound follows the bytes in flight as an ACK starts: a 2 MiB
+// flight caches that much, a far larger one stops at the ceiling, and a large
+// queued backlog with little in flight keeps the floor.
+func TestSendBufferBusyBoundFollowsFlight(t *testing.T) {
+	saved := sharedSendBuffers
+	defer func() { sharedSendBuffers = saved }()
+	for _, tc := range []struct {
+		queued int
+		flight uint64
+		want   int
+	}{
+		{4 << 20, 2 << 20, (2 << 20) / maxCachedSendBufferSize},
+		{128 << 20, 64 << 20, maxBusySendBufferCeiling / maxCachedSendBufferSize},
+		{64 << 20, 64 << 10, maxBusySendBufferBytes / maxCachedSendBufferSize},
+	} {
+		pool := &stackSendBufferPool{}
+		sharedSendBuffers = pool
+		c := &Conn{queuedBytes: tc.queued}
+		c.sendCacheBound(tc.flight)
+		for range tc.want + 10 {
+			c.putSendBuffer(make([]byte, maxCachedSendBufferSize))
+		}
+		if len(c.sendBuffers) != tc.want || c.cachedSendBufferBytes != tc.want*maxCachedSendBufferSize {
+			t.Fatal("flight", tc.flight, "queued", tc.queued, ": the cache holds", len(c.sendBuffers), "buffers, want", tc.want)
+		}
+		if len(pool.buffers) != 10 {
+			t.Fatal("past the bound", len(pool.buffers), "buffers went to the shared pool, want 10")
+		}
+	}
+}
+
+// An ACK for a whole window keeps every buffer it retires, up to the bound
+// read before it, and the next ACK trims the cache to its own bound, clearing
+// what it gives the shared pool.
+func TestSendBufferWholeWindowACKKeepsItsBuffers(t *testing.T) {
+	saved := sharedSendBuffers
+	pool := &stackSendBufferPool{}
+	sharedSendBuffers = pool
+	defer func() { sharedSendBuffers = saved }()
+	c := &Conn{queuedBytes: 1}
+	const window = 2 << 20
+	c.sendCacheBound(window)
+	for range window / maxCachedSendBufferSize {
+		c.putSendBuffer(bytes.Repeat([]byte{0x41}, maxCachedSendBufferSize))
+	}
+	if len(c.sendBuffers) != window/maxCachedSendBufferSize || len(pool.buffers) != 0 {
+		t.Fatal("the window's ACK kept", len(c.sendBuffers), "buffers and spilled", len(pool.buffers))
+	}
+	c.sendCacheBound(64 << 10)
+	floor := maxBusySendBufferBytes / maxCachedSendBufferSize
+	if len(c.sendBuffers) != floor || c.cachedSendBufferBytes != maxBusySendBufferBytes {
+		t.Fatal("the next ACK left", len(c.sendBuffers), "buffers, want", floor)
+	}
+	if len(pool.buffers) != window/maxCachedSendBufferSize-floor {
+		t.Fatal("the trim gave the shared pool", len(pool.buffers), "buffers")
 	}
 	for _, b := range pool.buffers {
 		if !bytes.Equal(b.(*[maxCachedSendBufferSize]byte)[:], make([]byte, maxCachedSendBufferSize)) {

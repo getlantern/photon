@@ -121,3 +121,46 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 		})
 	}
 }
+
+// A PATH_ACK sets the busy send-buffer bound from the connection's flight as
+// it starts: a stale, larger bound from an earlier flight gives way to the one
+// a single packet in flight sets, the floor.
+func TestPathACKSetsSendCacheBound(t *testing.T) {
+	server, app, deliver, _ := settledStreamPair(t)
+	if app.sent.BytesInFlight == 0 {
+		t.Fatal("fixture: nothing in flight")
+	}
+	server.busySendBufferBytes = maxBusySendBufferCeiling
+	deliver(wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}})
+	if app.sent.BytesInFlight != 0 {
+		t.Fatal("fixture: the ACK left", app.sent.BytesInFlight, "bytes in flight")
+	}
+	if server.busySendBufferBytes != maxBusySendBufferBytes {
+		t.Fatal("after the PATH_ACK the busy bound is", server.busySendBufferBytes, "want", maxBusySendBufferBytes)
+	}
+}
+
+// On the base engine, an ACK sets the busy bound from the flight as it starts:
+// a stale, larger bound gives way to the floor a small flight sets.
+func TestBaseACKSetsSendCacheBound(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	if server.multipath != nil {
+		t.Fatal("fixture: the pair negotiated the path engine")
+	}
+	drivePair(t, client, server, false, false)
+	id, err := server.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.busySendBufferBytes = maxBusySendBufferCeiling
+	if _, err := server.WriteStream(id, make([]byte, 4096), false); err != nil {
+		t.Fatal(err)
+	}
+	drivePair(t, client, server, false, false)
+	if server.recovery.BytesInFlight != 0 {
+		t.Fatal("fixture: still in flight", server.recovery.BytesInFlight)
+	}
+	if server.busySendBufferBytes != maxBusySendBufferBytes {
+		t.Fatal("after the ACK the busy bound is", server.busySendBufferBytes, "want", maxBusySendBufferBytes)
+	}
+}

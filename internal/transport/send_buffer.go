@@ -8,17 +8,39 @@ import (
 
 // The cache of retired payload buffers is owned by the serialized engine. An
 // idle connection keeps at most 32 KiB of them. One with stream data still
-// queued or in flight keeps up to 512 KiB: a bulk sender's ACKs retire buffers
-// in bursts while its writes take them in others, and a cache that absorbs the
-// difference spares every buffer a clear and a trip through sharedSendBuffers,
-// about 5% of a bulk sender's CPU. The cache shrinks back to the idle bound
-// when the last queued byte is acknowledged. Buffers retired past the cache go
-// to sharedSendBuffers, which writes that miss the cache draw from.
+// queued or in flight keeps up to its busy bound (sendCacheBound): a bulk
+// sender's ACKs retire buffers in bursts while its writes take them in
+// others, and a cache that absorbs the difference spares every buffer a clear
+// and a trip through sharedSendBuffers. The cache shrinks back to the idle
+// bound when the last queued byte is acknowledged. Buffers retired past the
+// cache go to sharedSendBuffers, which writes that miss the cache draw from.
 const maxCachedSendBuffers = 32
 const maxCachedSendBufferBytes = 32 * 1024
-const maxBusySendBuffers = 256
 const maxBusySendBufferBytes = 512 * 1024
+const maxBusySendBufferCeiling = 4 << 20
 const maxCachedSendBufferSize = 2048
+
+// sendCacheBound sets the busy bound from the bytes in flight as an ACK
+// starts, before it retires any: the buffers an ACK retires are its own bytes
+// leaving flight, so a bound read after them would shrink under the burst it
+// is for. It is the flight, at least maxBusySendBufferBytes and at most
+// maxBusySendBufferCeiling, with a buffer per 2 KiB of it. A fixed 512 KiB was
+// about a third of a loopback Bulk window at a window gain of four
+// (bbrHostCwndGain), and most of each ACK's buffers spilled. The cache is
+// trimmed to the new bound here too, so buffers kept under an earlier, larger
+// flight last only until the next ACK (docs/RECEIVE_FAST_PATH.md, stage 3).
+func (c *Conn) sendCacheBound(flight uint64) {
+	bytes := int(min(max(flight, maxBusySendBufferBytes), maxBusySendBufferCeiling))
+	c.busySendBufferBytes = bytes
+	c.trimSendBuffersTo(bytes/maxCachedSendBufferSize, bytes)
+}
+
+// busySendBuffers is the busy bound in buffers and bytes: the last ACK's
+// (sendCacheBound), or the floor before the first.
+func (c *Conn) busySendBuffers() (count, bytes int) {
+	bytes = max(c.busySendBufferBytes, maxBusySendBufferBytes)
+	return bytes / maxCachedSendBufferSize, bytes
+}
 
 // sharedSendBuffers holds retired stream payload buffers of exactly
 // maxCachedSendBufferSize across connections, bounded by the garbage
@@ -62,7 +84,7 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 	}
 	count, bytes := maxCachedSendBuffers, maxCachedSendBufferBytes
 	if c.queuedBytes != 0 {
-		count, bytes = maxBusySendBuffers, maxBusySendBufferBytes
+		count, bytes = c.busySendBuffers()
 	}
 	if len(c.sendBuffers) >= count || cap(buffer) > bytes-c.cachedSendBufferBytes {
 		shareSendBuffer(buffer)
@@ -77,7 +99,13 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 
 // trimSendBuffers shrinks the cache to the idle bound, newest buffers first.
 func (c *Conn) trimSendBuffers() {
-	for len(c.sendBuffers) > maxCachedSendBuffers || c.cachedSendBufferBytes > maxCachedSendBufferBytes {
+	c.trimSendBuffersTo(maxCachedSendBuffers, maxCachedSendBufferBytes)
+}
+
+// trimSendBuffersTo gives sharedSendBuffers the cached buffers past count
+// buffers or bytes bytes.
+func (c *Conn) trimSendBuffersTo(count, bytes int) {
+	for len(c.sendBuffers) > count || c.cachedSendBufferBytes > bytes {
 		last := len(c.sendBuffers) - 1
 		buffer := c.sendBuffers[last]
 		c.sendBuffers[last] = nil
@@ -111,4 +139,21 @@ func (c *Conn) recycleStreamItem(item *sendItem) {
 	}
 	c.putSendBuffer(frame.Data)
 	item.frame = nil
+}
+
+// multipathFlight is the connection's bytes in flight across its paths.
+func (c *Conn) multipathFlight() uint64 {
+	if state, ok := c.multipath.only(); ok {
+		if state.application == nil {
+			return 0
+		}
+		return state.application.sent.BytesInFlight
+	}
+	var flight uint64
+	for _, state := range c.multipath.paths {
+		if state.application != nil {
+			flight += state.application.sent.BytesInFlight
+		}
+	}
+	return flight
 }

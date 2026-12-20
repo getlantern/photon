@@ -208,6 +208,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			exponent := uint8(c.peerParams.AckDelayExponent)
 			state := c.multipath.path(acknowledgedPath)
+			c.sendCacheBound(c.multipathFlight())
 			limited := true
 			if state != nil && state.application != nil {
 				app := state.application

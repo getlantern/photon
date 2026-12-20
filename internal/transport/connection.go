@@ -452,6 +452,7 @@ type Conn struct {
 	decodeFrames          []wire.Frame
 	sendBuffers           [][]byte
 	cachedSendBufferBytes int
+	busySendBufferBytes   int    // sendCacheBound
 	sealStorage           []byte // borrowed only during synchronous socket output
 	originalVersion       wire.Version
 	versionChosen         bool
@@ -1483,6 +1484,9 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 		}
 	}
 	s := &c.spaces[space]
+	if space == applicationSpace {
+		c.sendCacheBound(c.recovery.BytesInFlight)
+	}
 	limited := !c.hasQueuedData() && c.recovery.BytesInFlight < c.congestion.Window()
 	exponent := uint8(3)
 	maxDelay := 25 * time.Millisecond
