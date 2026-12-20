@@ -1,6 +1,6 @@
 # A fast path for established flows on the receiving owner: design
 
-Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. **Stage 3, relieving both owners together, is proposed 2026-12-20** (see "Stage 3" at the end). It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
 
 ## Stages
 
@@ -12,6 +12,7 @@ Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/trans
   - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
 - **Stage 2, implemented: the cached owner and the gated sync.** A flow with a network owner goes to `receiveFlow`, which calls the owner directly (it can't change under a live flow: `Remove` drops the flow, and `bindLearnedOwner` only fills a missing owner, which a flow without one leaves to `receiveKnownDatagram`). It runs `syncAt` only when `syncNeeded` says something could act. The conditions are: the connection failed, closed, closing or draining; its route out of sync with this router; forward registrations; the reset index's current key changed (and always, in tests, where the index re-verifies its cache); a server connection not yet announced; or an address token pending. Accounting and the reset fallback to other connections' tokens mirror `receiveKnownDatagram`. Measured: Bulk +2.0%, CPU −1.5% per byte; RPC, 100 connections and handshake flat.
 - **Proposed:** skip the connection-level lookups (`lookupLocal`, the path lookup).
+- **Stage 3, proposed:** take the defers and the statistics mutex off a settled datagram's receive, size the busy send-buffer cache to the window, and read the owner's clock once instead of twice. Each alone measured nothing; together they gave Bulk +3.1% in a scratch build. See "Stage 3" below.
 
 ## Problem
 
@@ -143,3 +144,65 @@ RPC and the many-connection case should gain a little or stay flat. Their datagr
 
 - Is one entry per owner enough? A listener's owner serves many flows. If interleaved flows make the entry miss too often, a small per-connection entry, found through the CID, could replace it. Measure it on the 100-connection case.
 - Can `publishStatistics` (2.5% of the receive path) be made cheaper while keeping its promise of a snapshot per datagram? A sequence counter written around the fields, instead of a mutex, is the obvious option.
+
+## Stage 3: relieving both owners together
+
+### Why the receiver-only model no longer holds
+
+The "Problem" section's delay probe found the receiving owner setting Bulk's rate, with the sender far from binding. Since then the window (#196) and pacing (#198) on host paths, and the receive diets, have moved both owners to the edge. The same probe at `main` c3b1031, 9 interleaved rounds:
+
+| Extra delay per data packet | Bulk, then (232101b) | Bulk, now (c3b1031) |
+|---|---|---|
+| receiver +200 ns | −5.6% | **−6.1%** |
+| sender +200 ns | −1.4% | **−5.1%** |
+
+Either owner now costs Bulk about as much per nanosecond as the other. Taking work off one alone shows nothing, because the other binds at once. Every one-sided relief measured 2026-12-20 was flat:
+
+| Change (9 rounds against `main`) | Owner relieved | Bulk |
+|---|---|---|
+| Busy send-buffer cache sized to the window | sending | flat |
+| Owner clock from one monotonic read | both, a little | −1.0% |
+| Receive queue of 1,024 for dialed sockets | receiving reader | +0.8% |
+| Settled receive skip (below), alone | receiving | +0.9% |
+| Open on the reader ([OPEN_ON_READER.md](OPEN_ON_READER.md)), alone | receiving | −1.1% |
+
+A scratch build with the first, second and fourth together gave **Bulk +3.1%** (385.4 against 374.0 MB/s, higher in 8 of 9 rounds) and CPU per byte **−1.8%**, with 100 connections and RPC flat. That is the measured ceiling for stage 3.
+
+At c3b1031 photon runs at 0.909× quic-go on Bulk (10 interleaved rounds), with the same total CPU per byte. In a scheduler trace of five Bulk runs, photon's receiving owner runs 0.731 s against quic-go's receiving loop at 0.613 s (+19%), and its sending owner 0.814 s against 0.746 s (+9%).
+
+### What the scratch skip removed, and what it needn't
+
+The scratch skip took six steps off every short-header datagram on a connection with one validated path and no migration. Four are cheap and keep migration and address validation correct, so stage 3 keeps them:
+- `localIDs.noteReceived` returns after one comparison when the CID and tuple repeat (#195).
+- `numberSpace.notePacketNonProbing` is one comparison for a STREAM-only packet. Migration needs its watermark (RFC 9000 §9.3).
+- `settlePeerAddress` returns at once without a migration.
+- `Amplification.Received` adds to a counter.
+
+What a settled datagram really pays for is:
+- **two defers** in `handleBoundMultipathPacketECN`. One publishes statistics. The other is a closure that tests for a stateless reset, which it needs only when the packet didn't authenticate.
+- **the statistics mutex**: #194's counters-only publish still takes `statistics.mu` once per datagram to store two counters.
+
+### Design
+
+1. **A settled receive without defers.** A short-header datagram on the connection's established tuple calls `handleBoundMultipathData` directly. The stateless-reset test runs inline after it returns, under the same condition (no packet authenticated, the tuple known, not closed or draining), and the counters-only publish runs inline too. Any other datagram takes the current, deferred path.
+2. **Lock-free received counters.** `BytesReceived` and `PacketsReceived` move to atomics that `Statistics` reads after copying the rest of the snapshot under the lock. The full publish is unchanged, and the counters are still published after every datagram. A reader can see counters a datagram newer than the rest of its snapshot. They only grow, and nothing pairs them with other fields.
+3. **The busy send-buffer cache sized to the window.** A connection with data outstanding caches retired payload buffers up to its own queued and in-flight bytes, between 512 KiB and 4 MiB, instead of a fixed 512 KiB. At #196's window gain, about 800 buffers are in flight in loopback Bulk, so most of an ACK burst's buffers spilled into the shared pool, costing a 2 KiB clear and a pool round trip each. That was about 300 ms of the sending owner in a 60-run profile. Connections sharing a link have smaller windows and keep smaller caches.
+4. **The owner reads the clock once.** `time.Now` reads the wall clock and the monotonic clock: 59 ns on the droplet's kvm-clock. An anchor plus `time.Since(anchor)` reads only the monotonic one (42 ns) and returns the same `time.Time` type, so nothing downstream changes. Its wall reading drifts from the system's by NTP slew, and doesn't follow clock steps. Address and Retry tokens carry `now.Unix()` and are checked by other processes and after restarts, so the owner re-anchors to `time.Now` once the anchor is a second old. That bounds the drift to the slew over one second, under a millisecond.
+
+### Validation
+
+- **Settled skip:** `verifySettledSkip` (#194) already runs the deferred path's publish and arm and compares. Extend it to the inline reset test and publish: a test asserts a stateless reset on the established tuple still drains, and an unauthenticated datagram still reaches the reset fallback.
+- **Counters:** statistics equal a full publish's after every datagram in the existing statistics tests. A race test reads `Statistics` during Bulk.
+- **Cache:** the busy bound follows queued bytes and stops at the ceiling (a test of each, with mutation checks).
+- **Clock:** a test that the owner's `now` stays within a millisecond of `time.Now` across a re-anchor, and that token issue and check round-trip.
+- **Measurement:** the four together against `main`, 15 interleaved rounds on Bulk, 100 connections, RPC and handshake. Then the delay probe again, to see which owner binds next.
+
+### Expected effect
+
+The scratch ceiling, +3.1% on Bulk, is roughly what the four should give together: the scratch skipped more than the design does, but the four steps it keeps cost one or two comparisons each.
+
+### Open questions
+
+- **The sending owner's ACK path** costs 1.68 s against quic-go's 0.95 s in the 60-run profile. After the cache, the per-packet layers (+0.21 s) and ACK frame parsing (+0.10 s) remain. A stage 4 could take them on, measured with the receive side relieved in the same build.
+- **What binds after stage 3?** If the probe shows both owners still at the edge, the remaining gap is per-packet work on both, and further stages need paired changes again.
+
