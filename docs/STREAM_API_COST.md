@@ -180,6 +180,36 @@ Releasing a stream once both directions end costs 4.3 k per call, against quic-g
 
 **Success:** the stream API's share of the RPC gap, about 19 k instructions per call, falls to about 5 k. That would make photon's RPC instructions per call about 1.6× quic-go's, from 1.75×. On its own this doesn't reach parity. The other fronts are the owner's per-packet send and receive costs (+33 k), its loop (+11 k), the scheduler (+9 k), and about 9 k elsewhere.
 
+## Phase 3, re-evaluated (2026-12-20)
+
+**Verdict: phase 3 stays deferred.** On the measurements below it could give Bulk about 5% at most, for the largest change in this plan. A cheaper slice of the same saving comes first.
+
+**What changed since it was set aside.** On 2026-12-18 phase 3 was set aside because Bulk was bound by the receiving owner. Prototype 3a, which filled frame-sized blocks on the writer's goroutine and adopted them on the owner without a copy, measured Bulk 2–5% slower: the drain's per-block work ate the copy it saved. The receive work since then (#182–#196, [BULK_LINUX.md](BULK_LINUX.md)) moved part of the bound to the sender. A causal probe adds 200 ns to each STREAM packet one owner handles, about 6% of a packet's time at 352 MB/s:
+- on the receiving owner, Bulk falls 5.8%;
+- on the sending owner, it falls 3.6%, up from a quarter to a third of the receiver's figure before #188.
+
+The sending owner is now on CPU 82% of a Bulk run, the receiving owner 70%.
+
+**What phase 3 would take off the sending owner.** Committing the application's writes (`writeStream`) is 24% of the sending owner's time in a 60-round profile at #191:
+
+| Part | Share of the sending owner | What phase 3 does with it |
+|---|---|---|
+| Queuing a send item (`enqueue`): the item's allocation, its split reservation, the path checks | about 12% | Removes it; ranges replace items. #192 has since removed one of the two path checks per frame |
+| The copy into frame storage (`WriteBuffer`) | about 5% | Moves it to the writer's goroutine |
+| Admission checks and the buffer pool | about 2.5% | Replaces them with the send buffer's own accounting |
+
+Phase 3 also adds work: building STREAM frames at packet time, and recording ranges per packet.
+
+**What has been measured of that.**
+- **No copy on the owner** (scratch, frames aliasing the benchmark's constant payload): Bulk +2.1%, CPU per byte −2.0%. That's the ceiling of moving the copy.
+- **No allocation per sent frame** (2026-12-14, the frame stored inline in the item): allocations −22%, Bulk +0.3%, CPU per byte unchanged.
+- **No path checks per queued frame** (#192): Bulk CPU per byte −1.2%, throughput flat.
+- **The writer's round trip:** in a scheduler trace, the server's writer goroutine is runnable 0.55 s of a 5-round Bulk run, against quic-go's 0.07 s, because each `Write` is an owner command. But the sending owner waits for data almost never in either implementation: 0.06 s against quic-go's 0.06 s. The round trip costs the writer CPU time, not the sender's throughput.
+
+**The ceiling.** Removing 5% of the sending owner (the copy) gave 2.1%. That puts Bulk's slope at about 0.4–0.6 per unit of the sending owner's time, consistent with the probe. If phase 3's net saving were 10–15% of the sending owner, after the work it adds, Bulk would gain about 4–8%. The receiving owner, which sets the rate one for one, then caps any further gain. Prototype 3a also showed that a redesign can lose to its own bookkeeping. Set against that, phase 3 touches loss recovery, retransmission, priorities, path sharing, reinjection and partial reset, with an accounting design that didn't converge on paper (the checklist above).
+
+**The cheaper slice first.** Commit all of an owner turn's frames for one stream in one `writeStream` call. The stream lookup, the send and blocked checks, the payload limit, path selection, the reset reservation and admission would then run once per turn, not once per frame. A 2026-12-12 patch doing that (BULK_LINUX.md §1) gave 100 connections +4.8% and CPU −2.3%, while Bulk, then bound by the receiver, didn't move. It isn't in the tree; rebuilt on today's main, it measures how much per-frame commit overhead is worth now that the sender matters. Revisit phase 3 only if that slice, or a fresh profile, puts the remaining commit cost above about 5% of Bulk.
+
 ## Open questions
 
 1. **Order.** Phase 1 is the largest share for the least risk, and phase 3 the largest change. The proposed order is 1, 2, 3, 4. Phase 3 could go first if Bulk matters more than RPC right now, since it's the only phase with a predicted Bulk gain.
