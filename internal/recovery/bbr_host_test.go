@@ -63,3 +63,50 @@ func TestBBRHostGainOffAfterPersistentCongestion(t *testing.T) {
 		t.Fatal("window", b.maxInflight, "want the draft's gain, 2000000")
 	}
 }
+
+// A host-dominated path is paced at twice the model's rate; a path of a
+// millisecond or more, one after a loss, a phase that paces at or below the
+// estimate for its own reason (Startup, Drain, Down, ProbeRTT) and a Careful
+// Resume jump at the model's own.
+func TestBBRHostPacingGain(t *testing.T) {
+	const rate = 1e9 // bytes per second
+	for _, tc := range []struct {
+		name   string
+		minRTT time.Duration
+		loss   bool
+		enter  func(*BBR)
+		want   uint64
+	}{
+		{"under a millisecond", 500 * time.Microsecond, false, (*BBR).startProbeBWCruise, 2e9},
+		{"at a millisecond", time.Millisecond, false, (*BBR).startProbeBWCruise, 1e9},
+		{"after loss", 500 * time.Microsecond, true, (*BBR).startProbeBWCruise, 1e9},
+		{"probe RTT", 500 * time.Microsecond, false, (*BBR).enterProbeRTT, 1e9},
+		{"refill", 500 * time.Microsecond, false, (*BBR).startProbeBWRefill, 2e9},
+		{"up", 500 * time.Microsecond, false, func(b *BBR) { b.startProbeBWUp(RateSample{}) }, 2e9},
+		{"startup", 500 * time.Microsecond, false, (*BBR).enterStartup, 1e9},
+		{"drain", 500 * time.Microsecond, false, (*BBR).enterDrain, 1e9},
+		{"down", 500 * time.Microsecond, false, (*BBR).startProbeBWDown, 1e9},
+		// The mini-probe's drain round, inside Cruise at 0.75.
+		{"mini-probe drain", 500 * time.Microsecond, false, func(b *BBR) {
+			b.startProbeBWCruise()
+			b.mini.phase, b.pacingGain = miniDown, 0.75
+		}, 1e9},
+		{"careful resume jump", 500 * time.Microsecond, false, func(b *BBR) {
+			b.startProbeBWCruise()
+			b.cr.phase = crUnvalidated
+		}, 1e9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testBBR()
+			if tc.loss {
+				now := time.Unix(100, 0)
+				b.OnLoss(LossEvent{Now: now, Lost: []Packet{{Number: 1, Bytes: 1200, InFlight: true, SentAt: now.Add(-time.Millisecond)}}, TotalLost: 1200})
+			}
+			tc.enter(b)
+			b.pacingRate, b.minRTT = rate, tc.minRTT
+			if got := b.PacingRate(); got != tc.want {
+				t.Fatal("pacing rate", got, "want", tc.want)
+			}
+		})
+	}
+}

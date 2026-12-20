@@ -215,8 +215,16 @@ func (b *BBR) Reset(maxDatagram uint64) {
 	b.enterStartup()
 }
 
-func (b *BBR) Window() uint64     { return b.cwnd }
-func (b *BBR) PacingRate() uint64 { return uint64(b.pacingRate) }
+func (b *BBR) Window() uint64 { return b.cwnd }
+
+// PacingRate is the rate the pacer sends at: the model's, times
+// bbrHostPacingGain on a host-dominated path in steady ProbeBW (hostPacing).
+func (b *BBR) PacingRate() uint64 {
+	if b.hostPacing() {
+		return uint64(bbrHostPacingGain * b.pacingRate)
+	}
+	return uint64(b.pacingRate)
+}
 
 // CanSend allows a packet within the window. Packets not in flight, and
 // probes, are always allowed.
@@ -1040,10 +1048,44 @@ func (b *BBR) inflightGain(gain float64) uint64 {
 
 func (b *BBR) updateMaxInflight() {
 	gain := b.cwndGain
-	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && !b.congestionSeen {
+	if b.hostDominated() {
 		gain = max(gain, bbrHostCwndGain)
 	}
 	b.maxInflight = b.quantizationBudget(b.bdpMultiple(gain) + b.extraAcked)
+}
+
+// hostPacing reports a host-dominated path in a phase that paces at or above
+// the bandwidth estimate: ProbeBW's Cruise, Refill and Up, at a gain of at
+// least one. Startup already
+// paces at 2.77 times the estimate; Drain and Down pace below it to drain a
+// queue, which doubling would undo; and a Careful Resume jump is paced at
+// the rate its design bounds.
+func (b *BBR) hostPacing() bool {
+	switch b.state {
+	case bbrProbeBWCruise, bbrProbeBWRefill, bbrProbeBWUp:
+	default:
+		return false
+	}
+	// A phase gain below one, such as the mini-probe's drain round inside
+	// Cruise (bbr_mini_probe.go), paces under the estimate to drain a queue.
+	return b.hostDominated() && b.pacingGain >= 1 && b.cr.phase != crUnvalidated && b.cr.phase != crRetreat
+}
+
+// bbrHostPacingGain paces a host-dominated path at twice the model's rate.
+// The model's rate is its bandwidth estimate, and where the endpoints' CPU
+// is the bottleneck that estimate is a noisy sample of what they just
+// managed: pacing at it kept shaving Bulk on loopback. Doubled, the pacer
+// still spreads each 1 ms burst; the window bounds what is in flight. On
+// loopback (2026-12-20), twice gave Bulk +1.9% and CPU per byte -2.7%, four
+// times +2.2%, no pacing +3.5%; 100 connections were flat in each. As for
+// the window, the first loss ends it, and paths of a millisecond or more
+// keep the model's rate.
+const bbrHostPacingGain = 2
+
+// hostDominated reports a path under bbrHostRTT that hasn't shown congestion,
+// outside ProbeRTT: one the hosts' own processing dominates.
+func (b *BBR) hostDominated() bool {
+	return b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && !b.congestionSeen
 }
 
 // bbrHostRTT and bbrHostCwndGain give a path whose minimum RTT is under a
