@@ -45,8 +45,10 @@ import (
 // As in draft-07, and unlike earlier BBR versions, recovery doesn't cut the
 // window for each loss or conserve packets: it saves the window on entering
 // recovery and restores it on leaving, and the loss response is the model's
-// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts when
-// the 10 s min_rtt window expires.
+// (inflight_longterm, bw_shortterm, inflight_shortterm). ProbeRTT starts 5 s
+// (bbrProbeRTTInterval) after the latest lower RTT sample or the last
+// ProbeRTT, unless an idle restart intervenes; that interval is separate from
+// the 10 s window min_rtt is filtered over.
 type BBR struct {
 	now           time.Time // the current event's time
 	smss          uint64    // maximum datagram size
@@ -69,13 +71,16 @@ type BBR struct {
 	cwndLimited, cwndLimitedInRound bool
 	hasSeenRTT                      bool
 
-	bwHi                [2]float64 // max bandwidth in the current and previous ProbeBW cycles
-	cycleCount          uint64
-	maxBw, bw           float64
-	bwShortterm         float64
-	bwLatest            float64
-	inflightLatest      uint64
-	minRTT              time.Duration
+	bwHi           [2]float64 // max bandwidth in the current and previous ProbeBW cycles
+	cycleCount     uint64
+	maxBw, bw      float64
+	bwShortterm    float64
+	bwLatest       float64
+	inflightLatest uint64
+	minRTT         time.Duration
+	// congestionSeen is set by the first loss event and never cleared: it
+	// ends the host-dominated gain (bbrHostCwndGain).
+	congestionSeen      bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
 	bdp                 uint64
@@ -283,6 +288,10 @@ func (b *BBR) OnPersistentCongestion() {
 	b.inflight = inflight
 	b.cwnd = b.minPipeCwnd()
 	b.inRecovery, b.recoveryStart = true, now
+	// The reset is for the same path, which this congestion proves can be
+	// congested: it keeps the draft's gain (bbrHostCwndGain). A new network
+	// path, whose reset doesn't come through here, starts without the mark.
+	b.congestionSeen = true
 }
 
 // OnLoss runs HandleLostPacket for each lost in-flight packet, entering Fast
@@ -855,6 +864,7 @@ func (b *BBR) noteLoss() {
 	}
 	b.lossInRound = true
 	b.lossEventsInRound++
+	b.congestionSeen = true
 }
 
 func (b *BBR) handleLostPacket(p Packet, totalLost, totalCE uint64) {
@@ -1003,9 +1013,12 @@ const bbrOffloadQuanta = 3
 // three 64 KB quanta. The multiple applies to the rate, not to the quantum's
 // two-packet floor: on a slow link, three floors would be six packets, queue
 // at a bottleneck that the host itself never holds. The budget only sets the
-// window where it exceeds twice the bandwidth-delay product. With the pacing
-// rate near the bandwidth, that is on paths with a minimum RTT under about
-// 1.5 ms, where time inside the host dominates.
+// window where it exceeds the gain's multiple of the bandwidth-delay product
+// plus ACK aggregation (updateMaxInflight): with the pacing rate near the
+// bandwidth and a gain of two, on paths with a minimum RTT under about
+// 1.5 ms, where time inside the host dominates. Under a millisecond the gain
+// is four until the path shows loss (bbrHostCwndGain), so there the budget
+// only sets the window when ACK aggregation is small.
 func (b *BBR) offloadBudget() uint64 {
 	return min(max(uint64(bbrOffloadQuanta*b.pacingRate*time.Millisecond.Seconds()), 2*b.smss), bbrOffloadQuanta*64*1024)
 }
@@ -1026,8 +1039,36 @@ func (b *BBR) inflightGain(gain float64) uint64 {
 }
 
 func (b *BBR) updateMaxInflight() {
-	b.maxInflight = b.quantizationBudget(b.bdpMultiple(b.cwndGain) + b.extraAcked)
+	gain := b.cwndGain
+	if b.minRTT < bbrHostRTT && b.state != bbrProbeRTT && !b.congestionSeen {
+		gain = max(gain, bbrHostCwndGain)
+	}
+	b.maxInflight = b.quantizationBudget(b.bdpMultiple(gain) + b.extraAcked)
 }
+
+// bbrHostRTT and bbrHostCwndGain give a path whose minimum RTT is under a
+// millisecond the window gain of four, not two, until it shows loss. On such
+// a path, loopback or a LAN, the endpoints' own processing (receive bursts,
+// ACK decimation, the socket writer's queue) is most of the round trip, and
+// it grows with the rate: the minimum RTT, sampled when the endpoints were
+// idle, understates what the pipe holds under load, so twice its BDP left
+// the window short. On loopback with full-size socket buffers (2026-12-19),
+// Bulk tracked the window run to run, from 349 to 714 KiB, and a gain of four
+// held every run near the top with no loss.
+//
+// Loss ends it, for the connection's life: once the controller notes a loss
+// event (noteLoss, congestionSeen), the path keeps the draft's gain, whatever
+// its model's bounds do after. With a receiver whose socket buffer
+// is capped (about 416 KiB in a container without CAP_NET_ADMIN), the larger
+// window overflowed that buffer, more than doubling the losses a gain of two
+// already had. At a network bottleneck, the extra two BDPs are about two
+// milliseconds of queue at that minimum RTT while the bandwidth estimate
+// holds, the order of the three the offload budget allows; a path of a
+// millisecond or more keeps the draft's gain.
+const (
+	bbrHostRTT      = time.Millisecond
+	bbrHostCwndGain = 4
+)
 
 func (b *BBR) saveCwnd() {
 	if !b.inRecovery && b.state != bbrProbeRTT {
