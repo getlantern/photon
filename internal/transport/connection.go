@@ -451,6 +451,7 @@ type Conn struct {
 	// engine reuses received.frames.
 	decodeFrames          []wire.Frame
 	sendBuffers           [][]byte
+	chunks                chunkState // write_chunks.go
 	cachedSendBufferBytes int
 	sealStorage           []byte // borrowed only during synchronous socket output
 	originalVersion       wire.Version

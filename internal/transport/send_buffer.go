@@ -60,6 +60,15 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 	if cap(buffer) == 0 || cap(buffer) > maxCachedSendBufferSize {
 		return
 	}
+	// A connection whose writers copy their own chunks gets full-size
+	// buffers back first (write_chunks.go).
+	if p := c.chunks.pool.Load(); p != nil && cap(buffer) == maxCachedSendBufferSize {
+		select {
+		case *p <- buffer[:0]:
+			return
+		default:
+		}
+	}
 	count, bytes := maxCachedSendBuffers, maxCachedSendBufferBytes
 	if c.queuedBytes != 0 {
 		count, bytes = maxBusySendBuffers, maxBusySendBufferBytes

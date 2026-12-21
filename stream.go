@@ -501,6 +501,22 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 	err := s.deadline.run(func(ctx context.Context) error {
 		for total < len(p) {
 			var n int
+			// A plain large write copies this turn's bytes into frame-sized
+			// chunks here, on the writer's goroutine, and the owner commits
+			// each as a frame's own storage (transport's write_chunks.go):
+			// the copy leaves the owner, which bounds Bulk with the
+			// receiving one.
+			var chunks [][]byte
+			var pool chan []byte
+			used, chunked := 0, 0
+			if hint := s.conn.raw.WriteChunkHint(); limiter == nil && hint > 0 && len(p)-total >= largeWrite {
+				pool = s.conn.raw.ChunkPool()
+				limit := min(len(p)-total, maxWriteTurn)
+				for off := 0; off < limit; off += hint {
+					chunk := transport.NewChunk(pool)
+					chunks = append(chunks, append(chunk, p[total+off:total+min(off+hint, limit)]...))
+				}
+			}
 			err := s.conn.server.WaitConn(ctx, s.conn.raw, func(*transport.ServerEndpoint) (bool, error) {
 				var err error
 				// As in TryWriteAll: the caller's own ending first.
@@ -529,7 +545,26 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 				// two turns, and the switches were most of photon's extra
 				// scheduling cost against quic-go.
 				limit := min(len(p)-total, maxWriteTurn)
-				for n < limit {
+				for chunks != nil && used < len(chunks) {
+					wrote, u, err := s.conn.raw.WriteStreamChunks(s.id, chunks[used:], nil)
+					n += wrote
+					for _, chunk := range chunks[used : used+u] {
+						chunked += len(chunk)
+					}
+					used += u
+					if errors.Is(err, engineStream.ErrWouldBlock) {
+						return n > 0, nil
+					}
+					if err != nil {
+						return true, err
+					}
+					// Nothing, or a chunk in part: the next turn chunks again
+					// from what was committed.
+					if wrote == 0 || n < chunked {
+						return n > 0, nil
+					}
+				}
+				for chunks == nil && n < limit {
 					var wrote int
 					wrote, err = s.conn.raw.WriteStreamWithLimit(s.id, p[total+n:total+limit], limiter)
 					n += wrote
@@ -546,6 +581,13 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 				return true, nil
 			})
 			total += n
+			// Chunks no frame took go back for the next turn.
+			for _, chunk := range chunks[used:] {
+				select {
+				case pool <- chunk:
+				default:
+				}
+			}
 			if err != nil {
 				return err
 			}

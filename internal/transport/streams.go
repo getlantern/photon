@@ -301,6 +301,30 @@ func (c *Conn) SendError(id uint64) error {
 // stream's unsent tail frame grows it (extendQueuedStream) instead of queueing
 // a frame of its own.
 func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) int, extend bool) (int, error) {
+	return c.writeStreamWith(id, data, fin, limiter, extend, false)
+}
+
+// writePayloadLimit is the most stream data one frame of a write carries.
+func (c *Conn) writePayloadLimit() int {
+	payloadLimit := portableStreamPayload
+	if c.complete && c.multipath == nil {
+		payloadLimit += c.basePacketPayloadLimit() - minimumQUICMTU
+	}
+	if c.sendingEarly() {
+		payloadLimit = portableEarlyStreamPayload
+	} // Worst-case 0-RTT header and STREAM encodings.
+	if c.multipath != nil && c.confirmed {
+		if id, ok := c.applicationEnqueuePath(); ok {
+			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
+		}
+	}
+	return payloadLimit
+}
+
+// writeStreamWith is writeStream; owned commits data as the frame's own
+// storage (stream.Send.WriteOwned), without extending a queued frame or
+// copying, and leaves data with the caller on an error.
+func (c *Conn) writeStreamWith(id uint64, data []byte, fin bool, limiter func(int) int, extend, owned bool) (int, error) {
 	if err := c.SendError(id); err != nil {
 		return 0, err
 	}
@@ -325,18 +349,8 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 			return 0, stream.ErrWouldBlock
 		}
 	}
-	payloadLimit := portableStreamPayload
-	if c.complete && c.multipath == nil {
-		payloadLimit += c.basePacketPayloadLimit() - minimumQUICMTU
-	}
-	if c.sendingEarly() {
-		payloadLimit = portableEarlyStreamPayload
-	} // Worst-case 0-RTT header and STREAM encodings.
-	if c.multipath != nil && c.confirmed {
-		if id, ok := c.applicationEnqueuePath(); ok {
-			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
-		}
-	}
+	payloadLimit := c.writePayloadLimit()
+	c.chunks.hint.Store(int32(payloadLimit))
 	reserve := 0
 	// A resumed server may enable support that was absent from the ticket.
 	// Reserve for early writes too, so later boundary selection stays reliable.
@@ -382,11 +396,21 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		}
 		return n, nil
 	}
-	storage := c.takeSendBuffer(offered)
-	frame, n, err := s.send.WriteBuffer(data, fin, payloadLimit, storage)
-	if err != nil {
-		c.putSendBuffer(storage)
-		return 0, err
+	var frame wire.StreamFrame
+	var n int
+	var err error
+	if owned {
+		frame, n, err = s.send.WriteOwned(data, fin, payloadLimit)
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		storage := c.takeSendBuffer(offered)
+		frame, n, err = s.send.WriteBuffer(data, fin, payloadLimit, storage)
+		if err != nil {
+			c.putSendBuffer(storage)
+			return 0, err
+		}
 	}
 	if err := c.enqueue(applicationSpace, frame, n+32+streamSplitReservation(n)); err != nil {
 		return n, err

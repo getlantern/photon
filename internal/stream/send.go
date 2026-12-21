@@ -66,6 +66,29 @@ func (s *Send) Write(data []byte, fin bool, maxPayload int) (wire.StreamFrame, i
 // WriteBuffer transfers storage ownership on success. The caller must not reuse
 // storage until the returned frame and all retransmissions are retired. On error
 // storage is unchanged and remains with the caller.
+// WriteOwned is WriteBuffer with data as the frame's own storage: it
+// commits data[:n] without copying it, and the frame keeps data's array.
+func (s *Send) WriteOwned(data []byte, fin bool, maxPayload int) (wire.StreamFrame, int, error) {
+	if s.fin || s.reset != nil || s.resetAt != nil || s.complete {
+		return wire.StreamFrame{}, 0, ErrSendClosed
+	}
+	if maxPayload < 1 {
+		return wire.StreamFrame{}, 0, ErrWouldBlock
+	}
+	n := min(uint64(len(data)), uint64(maxPayload), s.limit-s.offset, s.flow.limit-s.flow.used)
+	if n == 0 && len(data) > 0 {
+		return wire.StreamFrame{}, 0, ErrWouldBlock
+	}
+	if n == 0 && !fin {
+		return wire.StreamFrame{}, 0, ErrWouldBlock
+	}
+	frame := wire.StreamFrame{StreamID: s.id, Offset: s.offset, Data: data[:n], Fin: fin && n == uint64(len(data))}
+	s.offset += n
+	s.flow.used += n
+	s.fin = frame.Fin
+	return frame, int(n), nil
+}
+
 func (s *Send) WriteBuffer(data []byte, fin bool, maxPayload int, storage []byte) (wire.StreamFrame, int, error) {
 	if s.fin || s.reset != nil || s.resetAt != nil || s.complete {
 		return wire.StreamFrame{}, 0, ErrSendClosed
