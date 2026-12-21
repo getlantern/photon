@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/stream"
 )
@@ -73,6 +74,7 @@ type receivedUDP struct {
 	peer          netip.AddrPort
 	err           error
 	tooBig        *packetTooBig // an ICMP Packet Too Big, not a datagram
+	opened        openedResult  // scratch: the reader's speculative open
 }
 
 var errOperationWouldBlock = errors.New("quic: runtime operation would block")
@@ -82,7 +84,9 @@ var errOperationWouldBlock = errors.New("quic: runtime operation would block")
 // finish promptly and must not call back into UDPServer. This is an internal
 // runtime backing the public concurrent connection/stream API.
 type UDPServer struct {
-	labelID            labelID // pprof_labels.go
+	labelID            labelID                  // pprof_labels.go
+	soleSlot           atomic.Pointer[openSlot] // scratch: open on the reader
+	ownerBusy          atomic.Bool              // scratch: the owner is in a burst
 	accepts            *acceptQueue
 	shards             *serverShards // nil unless one of several owners behind a reader
 	shardIndex         int
@@ -444,6 +448,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
+	var openScratch packet.Scratch
 	defer batch.release()
 	learn := s.packetInfo && local.Addr().IsUnspecified()
 	for {
@@ -540,6 +545,9 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			}
 		}
 		received := receivedUDP{marking: marking, local: to, buffer: owned, data: data, peer: peer, err: err}
+		if err == nil && s.shards == nil {
+			received.opened = s.speculativeOpen(data, &openScratch)
+		}
 		target, targetDone := packets, s.done
 		if s.shards != nil && err == nil {
 			if shard := s.shards.owner(data); shard != s {
@@ -884,6 +892,19 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if !armed.IsZero() {
 			wake = timer.C
 		}
+		// Scratch: open on the reader for an owner with one connection.
+		if len(s.endpoint.conns) == 1 {
+			c := s.endpoint.conns[0]
+			if c.openSlot == nil {
+				c.openSlot = &openSlot{conn: c}
+			}
+			if s.soleSlot.Load() != c.openSlot {
+				s.soleSlot.Store(c.openSlot)
+			}
+		} else if s.soleSlot.Load() != nil {
+			s.soleSlot.Store(nil)
+		}
+		s.ownerBusy.Store(packets.len() > 0)
 		select {
 		case <-s.stop:
 			return
@@ -893,6 +914,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			// seen at the loop's next wait, at most a bounded burst later.
 			// Readers of streams the burst delivers to wake once, at its end.
 			s.wakes.Begin()
+			s.ownerBusy.Store(true)
 			// weight is the burst's cost against maxReceiveBurst; datagrams
 			// counts them, against a cap a connection asks for (Stop).
 			for weight, datagrams := 0, 0; weight < maxReceiveBurst; {
@@ -1047,6 +1069,13 @@ func (s *UDPServer) forwardPacketTooBig(p receivedUDP) {
 // the datagram changed through touch, or setting wakeAll when the change can't
 // be attributed to one connection.
 func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, touch func(*Conn), wakeAll *bool) bool {
+	if p.opened.buf != nil {
+		if slot := s.soleSlot.Load(); slot != nil {
+			slot.conn.pendingOpen = p.opened
+			defer func() { slot.conn.pendingOpen = openedResult{} }()
+		}
+		defer udpReadBuffers.Put(p.opened.buf)
+	}
 	// A write's result is settled before any datagram that could depend
 	// on it: its packets left the host before such a datagram arrived.
 	s.settleWrites(touch)
