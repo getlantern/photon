@@ -75,6 +75,19 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 	}
 }
 
+// unqueue takes n bytes off the queue and, if that empties it, trims the
+// cache to the idle bound. putSendBuffer trims when it finds the queue empty,
+// but the item that empties it may have no buffer to put (an empty FIN, a
+// control frame, a frame retired by another one, as MAX_STREAMS retires a
+// queued STREAMS_BLOCKED), which would leave the busy cache on an idle
+// connection.
+func (c *Conn) unqueue(n int) {
+	c.queuedBytes -= n
+	if c.queuedBytes == 0 {
+		c.trimSendBuffers()
+	}
+}
+
 // trimSendBuffers shrinks the cache to the idle bound, newest buffers first.
 func (c *Conn) trimSendBuffers() {
 	for len(c.sendBuffers) > maxCachedSendBuffers || c.cachedSendBufferBytes > maxCachedSendBufferBytes {

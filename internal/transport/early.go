@@ -98,7 +98,7 @@ func (c *Conn) rejectEarlyStreams() {
 	for item := range seen {
 		// A trimmed or MTU-split leaf shares its original item's payload and
 		// metadata charge. Retire the logical group once, not each wire image.
-		c.queuedBytes -= retireSendItem(item)
+		c.unqueue(retireSendItem(item))
 	}
 	s.releaseQueue()
 	s.sent, s.untracked = sentItems{}, nil

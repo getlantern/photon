@@ -691,7 +691,7 @@ func (c *Conn) retireFrames(same func(wire.Frame) bool) {
 func (c *Conn) retirePathFrames(space *numberSpace, same func(wire.Frame) bool) {
 	retire := func(item *sendItem) {
 		if !item.acked && same(item.frame) {
-			c.queuedBytes -= retireSendItem(item)
+			c.unqueue(retireSendItem(item))
 		}
 	}
 	for _, item := range space.queue {

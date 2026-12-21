@@ -57,7 +57,7 @@ func (c *Conn) retireChallengesOnPath(id uint64) {
 	for _, item := range app.space.queue {
 		if _, ok := item.frame.(wire.PathChallengeFrame); ok && !item.acked {
 			item.acked = true
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 		}
 	}
 }

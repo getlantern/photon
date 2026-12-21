@@ -74,7 +74,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 				break
 			}
 			// Unreliable messages cannot be split after a path-size reduction.
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 			c.pendingDatagrams--
 			item.acked, item.queued, item.frame = true, false, nil
 		}
@@ -345,13 +345,13 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if item != nil {
 		switch f := f.(type) {
 		case wire.DatagramFrame:
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 			c.pendingDatagrams--
 		case wire.PathChallengeFrame:
 			app.validation.recordSentTo(f, len(out), now, app.sendTuple())
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 		case wire.PathResponseFrame:
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 		default:
 			s.sent.set(pn, item)
 		}
