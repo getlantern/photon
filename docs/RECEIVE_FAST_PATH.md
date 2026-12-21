@@ -1,6 +1,6 @@
 # A fast path for established flows on the receiving owner: design
 
-Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. **Stage 3, relieving both owners together, is proposed 2026-12-20** (see "Stage 3" at the end). It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. **Stage 3 was built and measured, and not adopted** (2026-12-21, see "Stage 3" at the end). It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
 
 ## Stages
 
@@ -12,7 +12,7 @@ Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/trans
   - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
 - **Stage 2, implemented: the cached owner and the gated sync.** A flow with a network owner goes to `receiveFlow`, which calls the owner directly (it can't change under a live flow: `Remove` drops the flow, and `bindLearnedOwner` only fills a missing owner, which a flow without one leaves to `receiveKnownDatagram`). It runs `syncAt` only when `syncNeeded` says something could act. The conditions are: the connection failed, closed, closing or draining; its route out of sync with this router; forward registrations; the reset index's current key changed (and always, in tests, where the index re-verifies its cache); a server connection not yet announced; or an address token pending. Accounting and the reset fallback to other connections' tokens mirror `receiveKnownDatagram`. Measured: Bulk +2.0%, CPU −1.5% per byte; RPC, 100 connections and handshake flat.
 - **Proposed:** skip the connection-level lookups (`lookupLocal`, the path lookup).
-- **Stage 3, proposed:** take the defers and the statistics mutex off a settled datagram's receive, size the busy send-buffer cache to the bytes in flight, and have the owner read only the monotonic clock. Alone, each measured flat or worse (the clock −1.0%); together, in a scratch build, Bulk gained 3.1%. See "Stage 3" below.
+- **Stage 3, measured and not adopted:** items 1–3 were built (#200) and came out performance-neutral at their final head. Item 4 added nothing on top. #200 was closed; of its fixes to problems that predated it, only the closing-cache trim landed, separately. See "Measured" under "Stage 3" below.
 
 ## Problem
 
@@ -222,6 +222,23 @@ What a settled datagram really pays for is:
 ### Expected effect
 
 The scratch ceiling, +3.1% on Bulk, is roughly what the four design items should give together. The scratch skipped more than the design does, but the four receive steps the design keeps cost one or two comparisons each.
+
+### Measured (2026-12-21): not adopted
+
+Items 1–3 were built in #200, including the review's fixes: every queue retirement trims to the idle bound when it empties the queue, and the cache is trimmed on close. Measured on a new c-4 droplet (the one the scratch ceiling ran on was gone), interleaved rounds against `main`:
+
+| Build | Rounds | Bulk | CPU per byte | Others |
+|---|---|---|---|---|
+| Items 1–3, before review fixes (ff33a08) | 15 | +0.4% | −0.8% | RPC CPU −1.4%; 100 connections and handshake flat |
+| Items 1–3 + item 4 (scratch clock) | 15 | +0.3% | −0.6% | |
+| The scratch ceiling, re-run | 15 | +1.7% | −1.2% | |
+| Items 1–3 at #200's final head (20e8801) | 9 | −0.1% | flat | 100 connections −0.9%; RPC flat |
+
+- **Not adopted:** at its final head the change was performance-neutral, so its added machinery (a sequence counter around the statistics, a helper on every queue retirement) wasn't worth keeping. #200 was closed.
+- **Item 4** added nothing on top of items 1–3.
+- **The ceiling is +1.7% on this machine,** not the +3.1% measured on the previous one. So per-packet trimming on the receive path has at most 1–2% left in it, and the remaining gap to quic-go (Bulk ≈0.91×) needs a structural change, not more per-packet work.
+- **One fix kept:** `startClosing` zeroed the queue without trimming the send-buffer cache, so a locally closed connection held its busy cache (up to 512 KiB) through its closing period. It now trims to the idle bound.
+- **Known and not fixed:** the idle trim runs in `putSendBuffer`, so when the item that empties the queue has no buffer to put (an empty FIN, a control frame, a STREAMS_BLOCKED that MAX_STREAMS retires), an idle connection keeps its busy cache, up to 512 KiB, until its next send or disposal. #200 fixed this by routing every retirement through a helper that trims when the queue empties (`unqueue`), and that fix went with it.
 
 ### Open questions
 

@@ -121,3 +121,27 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 		})
 	}
 }
+
+// A local close drops the queue and, with it, the busy cache: the connection
+// keeps the idle bound while it waits out its closing period.
+func TestCloseTrimsSendBuffersToIdleBound(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := server.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.WriteStream(id, make([]byte, 4096), false); err != nil {
+		t.Fatal(err)
+	}
+	for range 256 {
+		server.sendBuffers = append(server.sendBuffers, make([]byte, 0, maxCachedSendBufferSize))
+		server.cachedSendBufferBytes += maxCachedSendBufferSize
+	}
+	if err := server.CloseWithError(0, "done", time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if server.cachedSendBufferBytes > 32<<10 || len(server.sendBuffers) > maxCachedSendBuffers {
+		t.Fatal("closing cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
+	}
+}
