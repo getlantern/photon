@@ -1533,6 +1533,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	}); err != nil {
 		return c.fail(err)
 	}
+	c.trimIdleSendBuffers()
 	c.queueLost(space, events.Lost)
 	return nil
 }

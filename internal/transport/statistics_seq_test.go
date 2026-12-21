@@ -6,12 +6,13 @@ import (
 )
 
 // Statistics never mixes two publications: while the owner alternates full
-// publishes and received-counters-only ones, every snapshot a reader takes
-// has its received pair from one publication (bytes == packets here) and no
-// sent counter newer than it (each full publish sets them equal to it).
+// publishes (n even: every counter n) and received-counters-only ones (n odd:
+// received n), every snapshot a reader takes is exactly one publication's:
+// its received pair is one n, and its sent pair the last even one, n &^ 1.
 func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 	c := &Conn{}
 	stop := make(chan struct{})
+	started := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -29,11 +30,18 @@ func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 			} else {
 				c.publishReceivedStatistics()
 			}
+			if n == 3 {
+				close(started)
+			}
 		}
 	}()
+	<-started
+	first := c.Statistics().BytesReceived
+	var last uint64
 	for range 200000 {
 		s := c.Statistics()
-		if s.BytesReceived != s.PacketsReceived || s.BytesSent > s.BytesReceived || s.BytesSent != s.PacketsSent {
+		last = s.BytesReceived
+		if s.BytesReceived != s.PacketsReceived || s.BytesSent != s.BytesReceived&^1 || s.BytesSent != s.PacketsSent {
 			close(stop)
 			wg.Wait()
 			t.Fatalf("snapshot mixes publications: %+v", s)
@@ -41,4 +49,7 @@ func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+	if last <= first {
+		t.Fatal("the reader saw no publication after", first)
+	}
 }

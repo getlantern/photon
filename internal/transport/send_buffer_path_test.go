@@ -123,27 +123,31 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 }
 
 // A PATH_ACK sets the busy send-buffer bound from the connection's flight as
-// it starts: a stale, larger bound from an earlier flight gives way to the one
-// a single packet in flight sets, the floor.
+// it starts, across every path: with flight above the floor, the bound is the
+// exact sum before the ACK, not after it (which would be a packet smaller) or
+// one path's.
 func TestPathACKSetsSendCacheBound(t *testing.T) {
 	server, app, deliver, _ := settledStreamPair(t)
-	if app.sent.BytesInFlight == 0 {
-		t.Fatal("fixture: nothing in flight")
+	zero := server.multipath.paths[0]
+	if app.sent.BytesInFlight == 0 || zero == nil || zero.application == nil {
+		t.Fatal("fixture: want a packet in flight on path 1, and path 0")
 	}
-	server.busySendBufferBytes = maxBusySendBufferCeiling
+	zero.application.sent.BytesInFlight += 1 << 20
+	app.sent.BytesInFlight += 1 << 20
+	before := zero.application.sent.BytesInFlight + app.sent.BytesInFlight
 	deliver(wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}})
-	if app.sent.BytesInFlight != 0 {
-		t.Fatal("fixture: the ACK left", app.sent.BytesInFlight, "bytes in flight")
+	if app.sent.BytesInFlight != 1<<20 {
+		t.Fatal("fixture: the ACK left", app.sent.BytesInFlight, "bytes in flight on path 1")
 	}
-	if server.busySendBufferBytes != maxBusySendBufferBytes {
-		t.Fatal("after the PATH_ACK the busy bound is", server.busySendBufferBytes, "want", maxBusySendBufferBytes)
+	if server.busySendBufferBytes != int(before) {
+		t.Fatal("after the PATH_ACK the busy bound is", server.busySendBufferBytes, "want the flight before it,", before)
 	}
 }
 
-// On the base engine, an ACK sets the busy bound from the flight as it starts:
-// a stale, larger bound gives way to the floor a small flight sets.
-func TestBaseACKSetsSendCacheBound(t *testing.T) {
-	client, server := testPair(t, wire.Version1, streamParameters())
+// basePairWithStream returns a confirmed base-engine pair and a server stream.
+func basePairWithStream(t *testing.T) (client, server *Conn, id uint64) {
+	t.Helper()
+	client, server = testPair(t, wire.Version1, streamParameters())
 	if server.multipath != nil {
 		t.Fatal("fixture: the pair negotiated the path engine")
 	}
@@ -152,15 +156,81 @@ func TestBaseACKSetsSendCacheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.busySendBufferBytes = maxBusySendBufferCeiling
+	return client, server, id
+}
+
+// On the base engine, an ACK sets the busy bound from the flight as it starts:
+// above the floor, exactly the flight before the ACK.
+func TestBaseACKSetsSendCacheBound(t *testing.T) {
+	client, server, id := basePairWithStream(t)
 	if _, err := server.WriteStream(id, make([]byte, 4096), false); err != nil {
 		t.Fatal(err)
 	}
-	drivePair(t, client, server, false, false)
-	if server.recovery.BytesInFlight != 0 {
-		t.Fatal("fixture: still in flight", server.recovery.BytesInFlight)
+	now := time.Unix(300, 0)
+	for _, b := range drain(t, server, now) {
+		if err := client.HandleDatagram(b, now); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if server.busySendBufferBytes != maxBusySendBufferBytes {
-		t.Fatal("after the ACK the busy bound is", server.busySendBufferBytes, "want", maxBusySendBufferBytes)
+	ackNow(client)
+	acks := drain(t, client, now)
+	if len(acks) == 0 {
+		t.Fatal("fixture: the client sent no ACK")
+	}
+	server.recovery.BytesInFlight += 2 << 20
+	before := server.recovery.BytesInFlight
+	for _, b := range acks {
+		if err := server.HandleDatagram(b, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if server.recovery.BytesInFlight >= before {
+		t.Fatal("fixture: the ACK acknowledged nothing")
+	}
+	if server.busySendBufferBytes != int(before) {
+		t.Fatal("after the ACK the busy bound is", server.busySendBufferBytes, "want the flight before it,", before)
+	}
+}
+
+// An ACK that empties the queue trims the cache to the idle bound even when
+// its last item has no buffer to recycle, as an empty FIN has none.
+func TestACKOfEmptyFINTrimsToIdleBound(t *testing.T) {
+	client, server, id := basePairWithStream(t)
+	if _, err := server.WriteStream(id, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if server.queuedBytes == 0 {
+		t.Fatal("fixture: the FIN queued nothing")
+	}
+	for range 256 {
+		server.sendBuffers = append(server.sendBuffers, make([]byte, 0, maxCachedSendBufferSize))
+		server.cachedSendBufferBytes += maxCachedSendBufferSize
+	}
+	drivePair(t, client, server, false, false)
+	if server.queuedBytes != 0 {
+		t.Fatal("fixture: still queued", server.queuedBytes)
+	}
+	if server.cachedSendBufferBytes > 32<<10 || len(server.sendBuffers) > maxCachedSendBuffers {
+		t.Fatal("idle cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
+	}
+}
+
+// On the path engine too, a PATH_ACK that empties the queue trims the cache
+// to the idle bound though its last item, a PING, has no buffer to recycle.
+func TestPathACKOfControlFrameTrimsToIdleBound(t *testing.T) {
+	server, _, deliver, _ := settledStreamPair(t)
+	if server.queuedBytes == 0 {
+		t.Fatal("fixture: the PING queued nothing")
+	}
+	for range 256 {
+		server.sendBuffers = append(server.sendBuffers, make([]byte, 0, maxCachedSendBufferSize))
+		server.cachedSendBufferBytes += maxCachedSendBufferSize
+	}
+	deliver(wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}})
+	if server.queuedBytes != 0 {
+		t.Fatal("fixture: still queued", server.queuedBytes)
+	}
+	if server.cachedSendBufferBytes > 32<<10 || len(server.sendBuffers) > maxCachedSendBuffers {
+		t.Fatal("idle cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
 	}
 }

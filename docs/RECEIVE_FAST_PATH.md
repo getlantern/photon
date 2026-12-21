@@ -90,7 +90,7 @@ The fast path processes each datagram once, and continues from its own attempt. 
 
 What follows depends on whether the attempt authenticated, which is what the generic chain tests too (`authenticatedPackets` before and after):
 - **Not authenticated** (a failed open, or a datagram dropped before opening): the fast path runs the generic chain's failure handling, from where that chain would reach it, in the same order:
-  1. the connection's stateless-reset check (the deferred check in `handleBoundMultipathPacketECN`);
+  1. the connection's stateless-reset check in `handleBoundMultipathPacketECN` (`checkStatelessReset`: inline for a short header, deferred otherwise);
   2. `receiveResetFallback` over the other local connections;
   3. `foreignResetMatch`;
   4. `handOffShardReset`, which takes over the buffer.
@@ -184,12 +184,12 @@ What a settled datagram really pays for is:
 
 ### Design
 
-1. **A settled receive without defers.** For a short-header datagram on the connection's established tuple, `handleBoundMultipathPacketECN` runs what it runs today, in the same order, without deferring the two ends:
+1. **A receive without defers.** For a short-header datagram within `MaxUDPPayloadSize`, whatever its tuple, `handleBoundMultipathPacketECN` runs what it runs today, in the same order, without deferring the two ends:
    - first, the ECN codepoint check, `recordReceivedDatagram`, and the empty and `MaxUDPPayloadSize` checks;
    - then `handleBoundMultipathData`;
    - then the stateless-reset test, under the same condition as the deferred one (no packet authenticated, the tuple known, not closed or draining). As now, its `beginDraining` result replaces the error returned;
    - last, the statistics publish, as the deferred calls run today (last in, first out).
-   A panic in between already ends the process, so the defers' only role here was ordering. Any other datagram takes the current, deferred path.
+   A panic in between already ends the process, so the defers' only role here was ordering. A long-header or oversized datagram takes the current, deferred path.
 2. **Received counters behind a sequence counter.** `BytesReceived` and `PacketsReceived` move out of the locked snapshot into a pair stored under a sequence counter, all three accessed atomically.
    - **Both publishes store the pair:** the counters-only publish stores only the pair, without `statistics.mu`; the full publish stores the rest under the lock as now, and the pair the same way. So the pair is never older than the last publish, whichever kind it was.
    - **The sequence brackets every publication, full ones included:** the owner, the only writer, makes the sequence odd, stores (the pair, or the locked fields and the pair), and makes it even again.

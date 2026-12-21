@@ -228,6 +228,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err != nil {
 				return c.fail(err)
 			}
+			c.trimIdleSendBuffers()
 			c.noteKeyPhaseWriteACK(f, now)
 			c.recordLost(applicationSpace, events.Lost, false, acknowledgedPath)
 			if state != nil && state.application != nil {

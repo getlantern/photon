@@ -242,9 +242,9 @@ func TestSendBufferBusyBoundFollowsFlight(t *testing.T) {
 		flight uint64
 		want   int
 	}{
-		{4 << 20, 2 << 20, (2 << 20) / maxCachedSendBufferSize},
-		{128 << 20, 64 << 20, maxBusySendBufferCeiling / maxCachedSendBufferSize},
-		{64 << 20, 64 << 10, maxBusySendBufferBytes / maxCachedSendBufferSize},
+		{4 << 20, 2 << 20, (2 << 20) / 2048},
+		{128 << 20, 64 << 20, (4 << 20) / 2048},  // the 4 MiB ceiling
+		{64 << 20, 64 << 10, (512 << 10) / 2048}, // the 512 KiB floor
 	} {
 		pool := &stackSendBufferPool{}
 		sharedSendBuffers = pool
@@ -280,8 +280,8 @@ func TestSendBufferWholeWindowACKKeepsItsBuffers(t *testing.T) {
 		t.Fatal("the window's ACK kept", len(c.sendBuffers), "buffers and spilled", len(pool.buffers))
 	}
 	c.sendCacheBound(64 << 10)
-	floor := maxBusySendBufferBytes / maxCachedSendBufferSize
-	if len(c.sendBuffers) != floor || c.cachedSendBufferBytes != maxBusySendBufferBytes {
+	floor := (512 << 10) / 2048
+	if len(c.sendBuffers) != floor || c.cachedSendBufferBytes != 512<<10 {
 		t.Fatal("the next ACK left", len(c.sendBuffers), "buffers, want", floor)
 	}
 	if len(pool.buffers) != window/maxCachedSendBufferSize-floor {
