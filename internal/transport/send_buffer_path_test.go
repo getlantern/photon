@@ -158,7 +158,7 @@ func seedBusyCache(c *Conn) {
 // assertIdleCache fails unless c's cache is within the idle bound.
 func assertIdleCache(t *testing.T, c *Conn) {
 	t.Helper()
-	if c.cachedSendBufferBytes > 32<<10 || len(c.sendBuffers) > maxCachedSendBuffers {
+	if c.cachedSendBufferBytes > maxCachedSendBufferBytes || len(c.sendBuffers) > maxCachedSendBuffers {
 		t.Fatal("idle cache holds", len(c.sendBuffers), "buffers,", c.cachedSendBufferBytes, "bytes")
 	}
 }

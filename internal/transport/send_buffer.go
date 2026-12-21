@@ -75,7 +75,6 @@ func (c *Conn) putSendBuffer(buffer []byte) {
 	}
 }
 
-// trimSendBuffers shrinks the cache to the idle bound, newest buffers first.
 // unqueue takes n bytes off the queue and, if that empties it, trims the
 // cache to the idle bound. putSendBuffer trims when it finds the queue empty,
 // but the item that empties it may have no buffer to put (an empty FIN, a
@@ -89,6 +88,7 @@ func (c *Conn) unqueue(n int) {
 	}
 }
 
+// trimSendBuffers shrinks the cache to the idle bound, newest buffers first.
 func (c *Conn) trimSendBuffers() {
 	for len(c.sendBuffers) > maxCachedSendBuffers || c.cachedSendBufferBytes > maxCachedSendBufferBytes {
 		last := len(c.sendBuffers) - 1
