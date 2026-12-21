@@ -68,7 +68,7 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		}
 		if discard(item) {
 			item.acked = true
-			c.queuedBytes -= item.bytes
+			c.unqueue(item.bytes)
 			return
 		}
 		if !item.queued {

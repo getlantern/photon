@@ -218,7 +218,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 					return err
 				}
 				c.uncountRetire(item)
-				c.queuedBytes -= item.bytes
+				c.unqueue(item.bytes)
 				c.recycleStreamItem(item)
 				return nil
 			})

@@ -70,6 +70,9 @@ func TestStreamsBlockedLimitLifecycle(t *testing.T) {
 					if len(s.queue) != 1 || s.queue[0] != item || c.queuedBytes != 32 {
 						t.Fatal("lost notification not requeued")
 					}
+					// The MAX_STREAMS that retires the last queued item trims a
+					// busy cache to the idle bound, though it has no buffer.
+					seedBusyCache(c)
 					for i, limit := range []uint64{0, 1, 0} {
 						packet := makePeerPacket(t, peer, applicationSpace, uint64(100+i), wire.MaxStreamsFrame{Unidirectional: uni, Maximum: limit})
 						if err := c.HandleDatagram(packet, now); err != nil {
@@ -82,6 +85,7 @@ func TestStreamsBlockedLimitLifecycle(t *testing.T) {
 					if !item.acked || c.queuedBytes != 0 {
 						t.Fatal("new limit retained stale blocked frame")
 					}
+					assertIdleCache(t, c)
 					if _, err := c.OpenStream(uni); err != nil {
 						t.Fatal("new credit did not unblock", err)
 					}

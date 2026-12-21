@@ -145,3 +145,58 @@ func TestCloseTrimsSendBuffersToIdleBound(t *testing.T) {
 		t.Fatal("closing cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
 	}
 }
+
+// seedBusyCache fills c's send-buffer cache to the busy bound, as a bulk
+// sender's ACKs leave it.
+func seedBusyCache(c *Conn) {
+	for range 256 {
+		c.sendBuffers = append(c.sendBuffers, make([]byte, 0, maxCachedSendBufferSize))
+		c.cachedSendBufferBytes += maxCachedSendBufferSize
+	}
+}
+
+// assertIdleCache fails unless c's cache is within the idle bound.
+func assertIdleCache(t *testing.T, c *Conn) {
+	t.Helper()
+	if c.cachedSendBufferBytes > 32<<10 || len(c.sendBuffers) > maxCachedSendBuffers {
+		t.Fatal("idle cache holds", len(c.sendBuffers), "buffers,", c.cachedSendBufferBytes, "bytes")
+	}
+}
+
+// An ACK that empties the queue trims the cache to the idle bound even when
+// its last item has no buffer to recycle, as an empty FIN has none.
+func TestACKOfEmptyFINTrimsToIdleBound(t *testing.T) {
+	client, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, client, server, false, false)
+	id, err := server.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.WriteStream(id, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if server.queuedBytes == 0 {
+		t.Fatal("fixture: the FIN queued nothing")
+	}
+	seedBusyCache(server)
+	drivePair(t, client, server, false, false)
+	if server.queuedBytes != 0 {
+		t.Fatal("fixture: still queued", server.queuedBytes)
+	}
+	assertIdleCache(t, server)
+}
+
+// On the path engine too, a PATH_ACK that empties the queue trims the cache
+// to the idle bound though its last item, a PING, has no buffer to recycle.
+func TestPathACKOfControlFrameTrimsToIdleBound(t *testing.T) {
+	server, _, deliver, _ := settledStreamPair(t)
+	if server.queuedBytes == 0 {
+		t.Fatal("fixture: the PING queued nothing")
+	}
+	seedBusyCache(server)
+	deliver(wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 0}}}})
+	if server.queuedBytes != 0 {
+		t.Fatal("fixture: still queued", server.queuedBytes)
+	}
+	assertIdleCache(t, server)
+}
