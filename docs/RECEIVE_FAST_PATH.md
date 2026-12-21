@@ -1,6 +1,6 @@
 # A fast path for established flows on the receiving owner: design
 
-Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. **Stage 3, relieving both owners together, is proposed 2026-12-20** (see "Stage 3" at the end). It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
+Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/transport/receive_fast_path.go`); the connection-level lookup bypass is still proposed. **Stage 3's items 1–3 are implemented; item 4 was measured and dropped** (see "Stage 3" at the end). It follows the receive diets (#182, #183, #184) and [BULK_LINUX.md](BULK_LINUX.md).
 
 ## Stages
 
@@ -12,7 +12,7 @@ Status: proposed 2026-12-18. **Stages 1 and 2 are implemented** (`internal/trans
   - **Measured:** Bulk +1.1%, 100 connections +1.0%, RPC latency −0.8%, handshake flat. That is less than the "Expected effect" below, because #184 had already made the routing lookups cheap.
 - **Stage 2, implemented: the cached owner and the gated sync.** A flow with a network owner goes to `receiveFlow`, which calls the owner directly (it can't change under a live flow: `Remove` drops the flow, and `bindLearnedOwner` only fills a missing owner, which a flow without one leaves to `receiveKnownDatagram`). It runs `syncAt` only when `syncNeeded` says something could act. The conditions are: the connection failed, closed, closing or draining; its route out of sync with this router; forward registrations; the reset index's current key changed (and always, in tests, where the index re-verifies its cache); a server connection not yet announced; or an address token pending. Accounting and the reset fallback to other connections' tokens mirror `receiveKnownDatagram`. Measured: Bulk +2.0%, CPU −1.5% per byte; RPC, 100 connections and handshake flat.
 - **Proposed:** skip the connection-level lookups (`lookupLocal`, the path lookup).
-- **Stage 3, proposed:** take the defers and the statistics mutex off a settled datagram's receive, size the busy send-buffer cache to the bytes in flight, and have the owner read only the monotonic clock. Alone, each measured flat or worse (the clock −1.0%); together, in a scratch build, Bulk gained 3.1%. See "Stage 3" below.
+- **Stage 3, items 1–3 implemented:** a settled datagram's receive without defers, the received counters behind a sequence counter, and the busy send-buffer cache sized to the bytes in flight. Measured: Bulk +0.4% (within noise), CPU per byte −0.8%, RPC CPU −1.4%. Item 4, the monotonic owner clock, added nothing on top (+0.3% with it) and was dropped. See "Stage 3" below, and its "Measured" section.
 
 ## Problem
 
@@ -222,6 +222,20 @@ What a settled datagram really pays for is:
 ### Expected effect
 
 The scratch ceiling, +3.1% on Bulk, is roughly what the four design items should give together. The scratch skipped more than the design does, but the four receive steps the design keeps cost one or two comparisons each.
+
+### Measured (2026-12-21)
+
+On a new c-4 droplet (the one the scratch ceiling ran on was gone), 15 interleaved rounds against `main` 872487d each:
+
+| Build | Bulk | CPU per byte | Others |
+|---|---|---|---|
+| Items 1–3 | +0.4% (376.6 vs 375.1 MB/s) | −0.8% | RPC latency −0.8%, CPU −1.4%; 100 connections and handshake flat |
+| Items 1–3 + item 4 (scratch clock) | +0.3% | −0.6% | |
+| The scratch ceiling, re-run | +1.7% | −1.2% | |
+
+- **Item 4 is dropped:** the clock added nothing to items 1–3, so its token and Careful Resume boundaries aren't worth carrying.
+- **The ceiling is +1.7% on this machine,** not the +3.1% measured on the previous one. The difference between it and items 1–3 is what the design deliberately keeps per datagram: the received accounting, the publish, and the four calls under "What the scratch skip removed".
+- **So per-packet trimming on the receive path has about 1–2% left in it.** The rest of the gap to quic-go is elsewhere.
 
 ### Open questions
 
