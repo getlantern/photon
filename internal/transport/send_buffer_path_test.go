@@ -252,3 +252,22 @@ func TestMultipathFlightOnLonePathZero(t *testing.T) {
 		t.Fatal("flight on a lone path zero", got, "want", 1<<20)
 	}
 }
+
+// A local close drops the queue and, with it, the busy cache: the connection
+// keeps the idle bound while it waits out its closing period.
+func TestCloseTrimsSendBuffersToIdleBound(t *testing.T) {
+	_, server, id := basePairWithStream(t)
+	if _, err := server.WriteStream(id, make([]byte, 4096), false); err != nil {
+		t.Fatal(err)
+	}
+	for range 256 {
+		server.sendBuffers = append(server.sendBuffers, make([]byte, 0, maxCachedSendBufferSize))
+		server.cachedSendBufferBytes += maxCachedSendBufferSize
+	}
+	if err := server.CloseWithError(0, "done", time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if server.cachedSendBufferBytes > 32<<10 || len(server.sendBuffers) > maxCachedSendBuffers {
+		t.Fatal("closing cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
+	}
+}

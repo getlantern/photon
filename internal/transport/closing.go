@@ -192,6 +192,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	c.datagrams = datagramBuffer{}
 	c.pendingDatagrams = 0
 	c.queuedBytes = 0
+	c.trimSendBuffers() // nothing left to send: the idle bound
 	c.reservedResetBytes = 0
 	c.deferred = nil
 	c.deferredBytes = 0

@@ -41,20 +41,20 @@ func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 	// the scheduler does: preemption bounds how long it can wait.
 	first := c.Statistics().BytesReceived
 	deadline := time.Now().Add(30 * time.Second)
-	for {
+	for reads := 1; ; reads++ {
 		s := c.Statistics()
-		if s.BytesReceived >= first+1000 {
+		if s.BytesReceived != s.PacketsReceived || s.BytesSent != s.BytesReceived&^1 || s.BytesSent != s.PacketsSent {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("snapshot mixes publications: %+v", s)
+		}
+		if reads >= 10000 && s.BytesReceived >= first+1000 {
 			break
 		}
 		if time.Now().After(deadline) {
 			close(stop)
 			wg.Wait()
-			t.Fatal("the writer published only", s.BytesReceived-first, "times in 30 s")
-		}
-		if s.BytesReceived != s.PacketsReceived || s.BytesSent != s.BytesReceived&^1 || s.BytesSent != s.PacketsSent {
-			close(stop)
-			wg.Wait()
-			t.Fatalf("snapshot mixes publications: %+v", s)
+			t.Fatal("in 30 s, the writer published", s.BytesReceived-first, "times and the reader read", reads)
 		}
 	}
 	close(stop)
