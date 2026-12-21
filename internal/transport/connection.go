@@ -1096,7 +1096,7 @@ func (c *Conn) discard(space int) {
 	}
 	for item := range seen {
 		if !item.acked {
-			c.queuedBytes -= retireSendItem(item)
+			c.unqueue(retireSendItem(item))
 		}
 	}
 	s.releaseQueue()
@@ -1527,13 +1527,12 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 			}
 		}
 		c.uncountRetire(item)
-		c.queuedBytes -= item.bytes
+		c.unqueue(item.bytes)
 		c.recycleStreamItem(item)
 		return nil
 	}); err != nil {
 		return c.fail(err)
 	}
-	c.trimIdleSendBuffers()
 	c.queueLost(space, events.Lost)
 	return nil
 }
@@ -1644,7 +1643,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 				if space != applicationSpace || c.sendingEarly() || !datagram || datagramFitsPath(frame, c.basePacketPayloadLimit(), len(c.peerCID)) {
 					break
 				}
-				c.queuedBytes -= item.bytes
+				c.unqueue(item.bytes)
 				c.pendingDatagrams--
 				item.acked, item.queued, item.frame = true, false, nil
 			}
@@ -1884,13 +1883,13 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if item != nil {
 			switch item.frame.(type) {
 			case wire.DatagramFrame:
-				c.queuedBytes -= item.bytes
+				c.unqueue(item.bytes)
 				c.pendingDatagrams--
 			case wire.PathChallengeFrame:
 				c.sentPathChallenge(item.frame.(wire.PathChallengeFrame), len(out), now)
-				c.queuedBytes -= item.bytes
+				c.unqueue(item.bytes)
 			case wire.PathResponseFrame:
-				c.queuedBytes -= item.bytes
+				c.unqueue(item.bytes)
 			default:
 				s.sent.set(s.nextPN, item)
 			}

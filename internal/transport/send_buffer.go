@@ -35,12 +35,14 @@ func (c *Conn) sendCacheBound(flight uint64) {
 	c.trimSendBuffersTo(bytes/maxCachedSendBufferSize, bytes)
 }
 
-// trimIdleSendBuffers trims the cache to the idle bound once an ACK has
-// emptied the queue. putSendBuffer trims when it finds the queue empty, but
-// an ACK whose last item has no buffer to put (an empty FIN, a control
-// frame) never calls it, which would leave a busy cache, up to
+// unqueue takes n bytes off the queue and, if that empties it, trims the
+// cache to the idle bound. putSendBuffer trims when it finds the queue empty,
+// but the item that empties it may have no buffer to put (an empty FIN, a
+// control frame, a frame retired by another one, as MAX_STREAMS retires a
+// queued STREAMS_BLOCKED), which would leave a busy cache, up to
 // maxBusySendBufferCeiling, on an idle connection.
-func (c *Conn) trimIdleSendBuffers() {
+func (c *Conn) unqueue(n int) {
+	c.queuedBytes -= n
 	if c.queuedBytes == 0 {
 		c.trimSendBuffers()
 	}

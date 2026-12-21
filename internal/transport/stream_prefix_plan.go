@@ -90,11 +90,11 @@ func (p *streamPrefixPlan) commit(c *Conn) []*sendItem {
 	}
 	completed := make([]*sendItem, 0, len(p.items))
 	for _, item := range p.superseded {
-		c.queuedBytes -= retireSendItem(item)
+		c.unqueue(retireSendItem(item))
 	}
 	for _, item := range p.items {
 		if item.done {
-			c.queuedBytes -= item.root.bytes
+			c.unqueue(item.root.bytes)
 			item.commit(c)
 			completed = append(completed, item.root)
 		}

@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"io"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -232,5 +233,22 @@ func TestPathACKOfControlFrameTrimsToIdleBound(t *testing.T) {
 	}
 	if server.cachedSendBufferBytes > 32<<10 || len(server.sendBuffers) > maxCachedSendBuffers {
 		t.Fatal("idle cache holds", len(server.sendBuffers), "buffers,", server.cachedSendBufferBytes, "bytes")
+	}
+}
+
+// On a lone path zero, the default after activation, the flight the busy
+// bound reads is path zero's, which is the base engine's own recovery.
+func TestMultipathFlightOnLonePathZero(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, peer, false, false)
+	if err := c.activateBasePath(netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:444")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.multipath.only(); !ok {
+		t.Fatal("fixture: no lone path zero")
+	}
+	c.recovery.BytesInFlight = 1 << 20
+	if got := c.multipathFlight(); got != 1<<20 {
+		t.Fatal("flight on a lone path zero", got, "want", 1<<20)
 	}
 }

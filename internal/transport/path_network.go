@@ -140,9 +140,12 @@ func (c *Conn) handleBoundMultipathPacketECN(raw []byte, local, remote netip.Add
 	return nil
 }
 
-// checkStatelessReset returns result, or the reset's error if no packet of
-// the datagram authenticated (authenticatedPackets is still before), its
-// tuple is known and it carries one of the peer's reset tokens.
+// checkStatelessReset returns result, or beginDraining's result if the
+// connection is neither closed nor draining, no packet of the datagram
+// authenticated (authenticatedPackets is still before), its tuple is known
+// and it carries one of the peer's reset tokens. beginDraining keeps an
+// earlier terminal error, so that result is ErrStatelessReset only if the
+// connection had none.
 func (c *Conn) checkStatelessReset(result error, raw []byte, tuple pathTuple, tupleErr error, before uint64, now time.Time) error {
 	if tupleErr == nil && !c.closed && !c.Draining() && c.authenticatedPackets == before && c.resetTupleKnown(tuple, now) && c.isStatelessReset(raw) {
 		return c.beginDraining(ErrStatelessReset, now)

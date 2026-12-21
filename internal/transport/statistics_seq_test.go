@@ -3,6 +3,7 @@ package transport
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 // Statistics never mixes two publications: while the owner alternates full
@@ -36,11 +37,20 @@ func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 		}
 	}()
 	<-started
+	// Read until the writer has published a thousand times more, whatever
+	// the scheduler does: preemption bounds how long it can wait.
 	first := c.Statistics().BytesReceived
-	var last uint64
-	for range 200000 {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
 		s := c.Statistics()
-		last = s.BytesReceived
+		if s.BytesReceived >= first+1000 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(stop)
+			wg.Wait()
+			t.Fatal("the writer published only", s.BytesReceived-first, "times in 30 s")
+		}
 		if s.BytesReceived != s.PacketsReceived || s.BytesSent != s.BytesReceived&^1 || s.BytesSent != s.PacketsSent {
 			close(stop)
 			wg.Wait()
@@ -49,7 +59,4 @@ func TestStatisticsSnapshotIsOnePublication(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
-	if last <= first {
-		t.Fatal("the reader saw no publication after", first)
-	}
 }

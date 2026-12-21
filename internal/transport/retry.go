@@ -42,7 +42,7 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 		if item.acked {
 			continue
 		}
-		c.queuedBytes -= item.bytes
+		c.unqueue(item.bytes)
 		if f, ok := item.frame.(wire.CryptoFrame); ok {
 			frames = append(frames, f)
 		}
