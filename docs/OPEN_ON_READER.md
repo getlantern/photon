@@ -1,6 +1,6 @@
 # Opening packets on the socket reader: design
 
-Status: prototyped and measured 2026-12-03, and again with a gated port and a sender-side relief 2026-12-20/21; not adopted (see "Results" and "Results (2026-12-20/21)"). Written 2026-12-03. Follows docs/SEAL_OFFLOAD.md, which moved the sending side's AEAD off its owner.
+Status: prototyped and measured 2026-12-03, and again with a gated port and a sender-side relief 2026-12-20/21; not adopted (see "Results (2026-12-03)" and "Results (2026-12-20/21)"). Written 2026-12-03. Follows docs/SEAL_OFFLOAD.md, which moved the sending side's AEAD off its owner.
 
 ## Problem
 
@@ -184,7 +184,7 @@ The receiving owner would then be about 0.72 busy. Bulk would then be bounded by
 
 **Later measurement (2026-12-12).** The "sending owner bounds Bulk" reading above wasn't confirmed. Cutting the sending owner's work by about 6% gained nothing measurable, with or without this prototype, while this prototype on its own gave a consistent +5%. [BULK_LINUX.md](BULK_LINUX.md) has the details. It also found that the prototype saves the receiving owner only about half the opening cost it moves.
 
-**Decision.** It isn't adopted now, and the prototype stays unmerged. Its +5% on Bulk clears the validation rule above, but it costs 3–5% on RPC and 100 connections, so it isn't a net win yet. It is the same position sealing on the writer was in before #121: the work it removes is real. What bounds Bulk is still open (BULK_LINUX.md). Before it's revisited, the RPC and many-connection overhead needs its own fix: skipping speculation for small datagrams, or when the owner isn't busy, would be the first things to try.
+**Decision.** It isn't adopted now, and the prototype stays unmerged. Its +5% on Bulk clears the validation rule above, but it costs 3–5% on RPC and 100 connections, so it isn't a net win yet. It is the same position sealing on the writer was in before #121: the work it removes is real. What bounds Bulk is still open (BULK_LINUX.md). Before it's revisited, the RPC and many-connection overhead needs its own fix: skipping speculation for small datagrams, or when the owner isn't busy, would be the first things to try. (Tried 2026-12-20/21; see the next section.)
 
 ## Results (2026-12-20/21)
 
@@ -201,13 +201,13 @@ It opened about 70% of Bulk's packets, with none rejected.
 - Bulk −1.1%, CPU per byte +4.6%, RPC +2.8%.
 - In a trace, the receiving owner gained slack (it waited 0.114 s, against 0.044 s before), and the sending owner rose to about 93% busy.
 
-**With the sending owner relieved too, Bulk moved.** The two owners bound Bulk jointly (RECEIVE_FAST_PATH.md, stage 3), so the sending side needed its own relief:
+**With the sending owner relieved too, Bulk moved.** The two owners bound Bulk jointly ([RECEIVE_FAST_PATH.md](RECEIVE_FAST_PATH.md#stage-3-relieving-both-owners-together), stage 3), so the sending side needed its own relief:
 
 | Against `main` 002bc3e, 9 rounds | Bulk | CPU per byte |
 |---|---|---|
 | The gated port alone | −1.1% | +4.6% |
-| A scratch with no copy on stream writes, alone | +1.6% | |
-| Both | **+6.0%** | |
+| A scratch with no copy on stream writes, alone | +1.6% | not recorded |
+| Both | **+6.0%** | not recorded |
 
 **A real sender relief cost CPU.** Branch `sender-copy-off-owner`:
 - **What it does:** large writes are copied into frame-sized chunks on the writer's goroutine. The owner commits the chunks as frames' storage, and acknowledged buffers come back through a per-connection pool.
@@ -216,7 +216,7 @@ It opened about 70% of Bulk's packets, with none rejected.
 - **With the gated port and host pacing at twice BBR's rate** (later #198): Bulk +3.4%, CPU per byte +3.4%.
 - **The same pair with no pacing or window limit at all:** Bulk +5.7% (about 0.95× quic-go), CPU per byte +3.8%.
 
-Together, the pair was worth about 1.5% on Bulk beyond what pacing gave, at 3–4% more CPU.
+Together, the pair was worth about 1.5% on Bulk beyond what pacing gave (+3.4% with 2× host pacing, against +1.9% for 2× host pacing alone, #198's measurement), at 3–4% more CPU.
 
 **Re-measured at `main` 3f9aa45 (2026-12-21).** Both branches were rebased onto `main`, which now includes #198's pacing. This ran on a new c-4 droplet, 15 rounds:
 
@@ -230,7 +230,7 @@ Together, the pair was worth about 1.5% on Bulk beyond what pacing gave, at 3–
 **Decision: not adopted.**
 - **No throughput left to win:** #198's pacing took the throughput the pair had been working around, so the pair now buys nothing on Bulk.
 - **Its costs remain:** moving the opening and the write copy onto other goroutines adds CPU on every workload and latency to RPC.
-- **The gate didn't help:** the size and owner-busy gates didn't remove the RPC cost the 2026-12-03 decision asked them to.
+- **The gate didn't help:** the size and owner-busy gates didn't remove the RPC cost the 2026-12-03 decision asked them to. The gated port alone, against 002bc3e, cost RPC +2.8%. The 3f9aa45 run above measures both branches together, so it doesn't separate the gate's cost from the write copy's.
 
-Both branches are kept unmerged on origin, rebased onto 3f9aa45: `open-on-reader-gated` (bd5b70b) and `sender-copy-off-owner` (a610270). Revisit only if the remaining Bulk gap (≈0.91× quic-go) turns out to be the owners' CPU and not something structural, and with a design that removes work rather than moving it.
+Both branches are kept unmerged on origin, rebased onto 3f9aa45: `open-on-reader-gated` (bd5b70b) and `sender-copy-off-owner` (a610270). Revisit only if the remaining Bulk gap (≈0.91× quic-go at c3b1031, [RECEIVE_FAST_PATH.md](RECEIVE_FAST_PATH.md)) turns out to be the owners' CPU and not something structural, and with a design that removes work rather than moving it.
 
