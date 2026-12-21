@@ -216,7 +216,7 @@ It opened about 70% of Bulk's packets, with none rejected.
 - **With the gated port and host pacing at twice BBR's rate** (later #198): Bulk +3.4%, CPU per byte +3.4%.
 - **The same pair with no pacing or window limit at all:** Bulk +5.7% (about 0.95× quic-go), CPU per byte +3.8%.
 
-Together, the pair was worth about 1.5% on Bulk beyond what pacing gave (+3.4% with 2× host pacing, against +1.9% for 2× host pacing alone, #198's measurement), at 3–4% more CPU.
+Together, the pair was worth about 1.5% on Bulk beyond what pacing gave (+3.4% with 2× host pacing, against +1.9% for 2× host pacing alone, #198's measurement). Against the same baseline its CPU cost is about +7% per byte: pacing alone cut CPU per byte by 3.5% (#198), and the pair with pacing added 3.4% over unpaced `main`, so 1.034 / 0.965 ≈ 1.07.
 
 **Re-measured at `main` 3f9aa45 (2026-12-21).** Both branches were rebased onto `main`, which now includes #198's pacing. This ran on a new c-4 droplet, 15 rounds:
 
