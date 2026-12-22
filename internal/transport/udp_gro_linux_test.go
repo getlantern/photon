@@ -15,14 +15,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// wantGRO turns UDP_GRO on for the test, whatever PHOTON_GRO says.
+// wantGRO turns UDP_GRO on for the test, whatever this host's kernel and settings say.
 func wantGRO(t *testing.T, on bool) {
 	t.Helper()
 	if reason := loopbackMerges(); reason != "" {
 		t.Skip("UDP_GRO can't be tested here: ", reason)
 	}
 	saved := groWanted
-	groWanted = on
+	groWanted = func() bool { return on }
 	t.Cleanup(func() { groWanted = saved })
 }
 
@@ -339,8 +339,8 @@ func TestGROReturnsBuffersBeforeParking(t *testing.T) {
 	}
 }
 
-// UDP_GRO is never set on a socket the application lent, nor without
-// PHOTON_GRO, and reads work as before.
+// UDP_GRO is never set on a socket the application lent, nor when it isn't
+// wanted, and reads work as before.
 func TestGROLeavesOtherSocketsAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
