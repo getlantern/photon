@@ -43,7 +43,7 @@ So the kernel does merge datagrams that arrive one at a time, and when it can't,
 
 On Linux, `newBatchReader` sets `UDP_GRO` on the socket, where the kernel is known to keep ECN marks apart ("ECN and the kernel version"). If the kernel refuses the option, the reader works as it does now.
 
-**`recvmmsg` must work first.** Today a reader whose `recvmmsg` fails with `ENOSYS` falls back to single 2 KiB reads. With `UDP_GRO` set, those would truncate merged messages, and turning the option off wouldn't repair the ones already queued. So the reader checks `recvmmsg` before setting the option, with a one-message call using `MSG_DONTWAIT | MSG_PEEK`, and sets it only if that call doesn't return `ENOSYS`. The peek matters: datagrams can already be queued when the reader starts, and without it a successful check would consume and lose one.
+**If `recvmmsg` isn't available,** a reader today falls back to single 2 KiB reads. With `UDP_GRO` set, those would truncate merged messages. So a reader with the option on reads one message at a time with `recvmsg` instead, into the same 64 KiB buffer, and splits it the same way.
 
 With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a buffer that large: a smaller one truncates the read and loses the datagrams past its end. The reader then:
 1. reads up to 4 messages, each into a 64 KiB buffer;
@@ -100,10 +100,10 @@ In stage 1 it is off unless `PHOTON_GRO=1`. Once it is on by default, `PHOTON_DI
 - **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Every valid datagram arrives intact, with its own length, and only the oversized one is dropped.
 - **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate, which comes with the default in stage 3, gets its own test.
 - **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch, and packets above 2 KiB arrive whole.
-- **Startup:** datagrams queued before the reader starts are all delivered, with the `recvmmsg` check in place.
+- **Startup:** datagrams queued before the reader starts are all delivered.
 - **Idle memory:** an idle dialled connection holds no large buffer.
 - **Lent sockets:** the option is never set on one.
-- **Fallback:** with the option refused or disabled, the reader behaves as now. With `recvmmsg` returning `ENOSYS`, the option is never set.
+- **Fallback:** with the option refused or disabled, the reader behaves as now. With `recvmmsg` returning `ENOSYS`, merged messages are still split.
 - **Mutation checks** on each, and the root, transport and interop suites on Linux with GRO on. They pass with the scratch, which has the raw-read bug above, so they don't replace these tests.
 
 ## What this doesn't address

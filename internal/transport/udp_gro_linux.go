@@ -34,6 +34,9 @@ var groBufferPool = sync.Pool{New: func() any { return new(groBuffers) }}
 type groReader struct {
 	bufs *groBuffers // nil while parked
 	off  int         // where the next datagram starts in message batchReader.next
+	// single: recvmmsg isn't available, so each call is one recvmsg. The
+	// ordinary fallback's 2 KiB reads would truncate merged messages.
+	single bool
 	// oversized is the datagram read just returned, when it doesn't fit a
 	// readBuffer. Valid until the next read.
 	oversized []byte
@@ -47,13 +50,6 @@ func (b *batchReader) enableGRO() {
 		return
 	}
 	_ = b.raw.Control(func(fd uintptr) {
-		// Without recvmmsg the reader falls back to 2 KiB reads, which would
-		// truncate merged messages, so check it first. The peek leaves a
-		// datagram that is already queued where it is.
-		var probe mmsghdr
-		if _, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&probe)), 1, unix.MSG_DONTWAIT|unix.MSG_PEEK, 0, 0); errno == unix.ENOSYS {
-			return
-		}
 		if unix.SetsockoptInt(int(fd), unix.IPPROTO_UDP, unix.UDP_GRO, 1) == nil {
 			b.gro = new(groReader)
 		}
@@ -80,6 +76,28 @@ func (g *groReader) prepare(b *batchReader) {
 		b.resetMessage(i)
 	}
 }
+
+// receive makes one receive call into the prepared messages, returning how many
+// it filled.
+func (g *groReader) receive(b *batchReader, fd uintptr) (int, unix.Errno) {
+	if !g.single {
+		n, _, errno := unix.Syscall6(recvmmsgTrap, fd, uintptr(unsafe.Pointer(&b.msgs[0])), groBatch, unix.MSG_DONTWAIT, 0, 0)
+		if errno != unix.ENOSYS {
+			return int(n), errno
+		}
+		g.single = true
+	}
+	n, _, errno := unix.Syscall(unix.SYS_RECVMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0].hdr)), unix.MSG_DONTWAIT)
+	if errno != 0 {
+		return 0, errno
+	}
+	b.msgs[0].len = uint32(n)
+	return 1, 0
+}
+
+// recvmmsgTrap is recvmmsg's system call number. A variable so that a test can
+// have it fail as on a system without it.
+var recvmmsgTrap uintptr = unix.SYS_RECVMMSG
 
 // park gives the buffers back while nothing is queued.
 func (g *groReader) park(b *batchReader) {

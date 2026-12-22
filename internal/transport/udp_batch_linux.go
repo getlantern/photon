@@ -64,16 +64,21 @@ func newBatchReader(socket *net.UDPConn) *batchReader {
 
 // recvmmsg is the RawConn.Read callback: false asks the poller to wait.
 func (b *batchReader) recvmmsg(fd uintptr) bool {
-	batch := receiveBatch
 	if b.gro != nil {
 		b.gro.prepare(b)
-		batch = groBatch
 	}
 	for {
-		r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), uintptr(batch), unix.MSG_DONTWAIT, 0, 0)
+		var got int
+		var errno unix.Errno
+		if b.gro != nil {
+			got, errno = b.gro.receive(b, fd)
+		} else {
+			r, _, e := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
+			got, errno = int(r), e
+		}
 		switch errno {
 		case 0:
-			b.got = int(r)
+			b.got = got
 		case unix.EINTR:
 			// Interrupted, maybe with datagrams still queued: try again, as
 			// the net package does. Waiting in the edge-triggered poller

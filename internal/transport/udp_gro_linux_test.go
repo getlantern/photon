@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,21 +17,67 @@ import (
 
 // wantGRO turns UDP_GRO on for the test, whatever PHOTON_GRO says.
 func wantGRO(t *testing.T, on bool) {
+	t.Helper()
+	if reason := loopbackMerges(); reason != "" {
+		t.Skip("UDP_GRO can't be tested here: ", reason)
+	}
 	saved := groWanted
 	groWanted = on
 	t.Cleanup(func() { groWanted = saved })
+}
+
+// loopbackMerges says why this host's loopback can't deliver a merged message,
+// or "" if it can. It uses none of the code under test.
+var loopbackMerges = sync.OnceValue(func() string {
+	at := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	receiver, err := net.ListenUDP("udp4", at)
+	if err != nil {
+		return err.Error()
+	}
+	defer receiver.Close()
+	sender, err := net.ListenUDP("udp4", at)
+	if err != nil {
+		return err.Error()
+	}
+	defer sender.Close()
+	raw, err := receiver.SyscallConn()
+	if err != nil {
+		return err.Error()
+	}
+	_ = raw.Control(func(fd uintptr) { err = unix.SetsockoptInt(int(fd), unix.IPPROTO_UDP, unix.UDP_GRO, 1) })
+	if err != nil {
+		return "UDP_GRO: " + err.Error()
+	}
+	if _, _, err := sender.WriteMsgUDPAddrPort(make([]byte, 200), segmentOption(100), receiver.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
+		return "UDP_SEGMENT: " + err.Error()
+	}
+	_ = receiver.SetReadDeadline(time.Now().Add(time.Second))
+	n, err := receiver.Read(make([]byte, 1000))
+	if err != nil {
+		return err.Error()
+	}
+	if n != 200 {
+		return "loopback splits segmented sends"
+	}
+	return ""
+})
+
+// segmentOption is the control message that has the kernel split a send into
+// datagrams of size bytes.
+func segmentOption(size int) []byte {
+	oob := make([]byte, unix.CmsgSpace(2))
+	h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0]))
+	h.Level, h.Type = unix.IPPROTO_UDP, unix.UDP_SEGMENT
+	h.SetLen(unix.CmsgLen(2))
+	binary.NativeEndian.PutUint16(oob[unix.CmsgLen(0):], uint16(size))
+	return oob
 }
 
 // sendMerged writes datagrams of size bytes (the last may be shorter) with one
 // UDP_SEGMENT send, which loopback delivers to a UDP_GRO socket as one message.
 func sendMerged(t *testing.T, from *net.UDPConn, to netip.AddrPort, size int, datagrams ...[]byte) {
 	t.Helper()
-	oob := make([]byte, unix.CmsgSpace(2))
-	h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0]))
-	h.Level, h.Type = unix.IPPROTO_UDP, unix.UDP_SEGMENT
-	h.SetLen(unix.CmsgLen(2))
-	binary.NativeEndian.PutUint16(oob[unix.CmsgLen(0):], uint16(size))
-	if _, _, err := from.WriteMsgUDPAddrPort(bytes.Join(datagrams, nil), oob, to); err != nil {
+	if _, _, err := from.WriteMsgUDPAddrPort(bytes.Join(datagrams, nil), segmentOption(size), to); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -114,8 +161,34 @@ func TestGROSplitsMergedDatagrams(t *testing.T) {
 	}
 }
 
-// Datagrams queued before the reader turns UDP_GRO on are all delivered: the
-// recvmmsg check doesn't consume one.
+// Without recvmmsg, merged messages are still read whole and split.
+func TestGROWithoutRecvmmsg(t *testing.T) {
+	wantGRO(t, true)
+	saved := recvmmsgTrap
+	recvmmsgTrap = 1 << 20 // no such system call: ENOSYS
+	t.Cleanup(func() { recvmmsgTrap = saved })
+	receiver, sender := batchTestSocket(t), batchTestSocket(t)
+	r := groReaderFor(t, receiver)
+	to := receiver.LocalAddr().(*net.UDPAddr).AddrPort()
+	for burst := range 2 {
+		sendMerged(t, sender, to, 1300, filled(1, 1300), filled(2, 1300), filled(3, 50))
+		for i, size := range []int{1300, 1300, 50} {
+			buffer, n, _, _, _, err := r.read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != size || !bytes.Equal(buffer[:n], filled(byte(i+1), size)) {
+				t.Fatal("burst", burst, "datagram", i, "arrived with", n, "bytes")
+			}
+			releaseReadBuffer(buffer)
+		}
+	}
+	if !r.gro.single {
+		t.Fatal("fixture: recvmmsg worked")
+	}
+}
+
+// Datagrams queued before the reader turns UDP_GRO on are all delivered.
 func TestGROKeepsDatagramsQueuedBeforeIt(t *testing.T) {
 	wantGRO(t, true)
 	receiver, sender := batchTestSocket(t), batchTestSocket(t)

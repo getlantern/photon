@@ -17,6 +17,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -51,15 +52,21 @@ func main() {
 
 func check() int {
 	a, b := fmt.Sprintf("grocheck-a-%d", os.Getpid()), fmt.Sprintf("grocheck-b-%d", os.Getpid())
+	var created []string // only these are ours to delete
 	defer func() {
-		for _, ns := range []string{a, b} {
+		for _, ns := range created {
 			_ = exec.Command("ip", "netns", "del", ns).Run()
 		}
 	}()
+	for _, ns := range []string{a, b} {
+		if out, err := exec.Command("ip", "netns", "add", ns).CombinedOutput(); err != nil {
+			fmt.Printf("can't tell: ip netns add: %v: %s\n", err, out)
+			return 2
+		}
+		created = append(created, ns)
+	}
 	in := func(ns string, args ...string) []string { return append([]string{"ip", "netns", "exec", ns}, args...) }
 	for _, args := range [][]string{
-		{"ip", "netns", "add", a},
-		{"ip", "netns", "add", b},
 		{"ip", "link", "add", "va", "netns", a, "type", "veth", "peer", "name", "vb", "netns", b},
 		{"ip", "-n", a, "addr", "add", "10.77.0.1/24", "dev", "va"},
 		{"ip", "-n", b, "addr", "add", "10.77.0.2/24", "dev", "vb"},
@@ -106,21 +113,28 @@ func check() int {
 			}
 		}
 		same, mix := got[0], got[1]
-		fmt.Printf("%s: one mark: %d datagrams in %d reads, %d wrong; two marks: %d in %d, %d wrong: ", family.name, same.datagrams, same.reads, same.wrong, mix.datagrams, mix.reads, mix.wrong)
-		switch {
-		case mix.wrong > 0 || same.wrong > 0:
-			fmt.Println("UNSAFE, marks were merged")
-			result = 1
-		case same.datagrams < 2*same.reads || mix.datagrams < datagrams/2:
-			fmt.Println("CAN'T TELL, nothing merged or too much was lost")
-			if result == 0 {
-				result = 2
-			}
-		default:
-			fmt.Println("safe")
+		code, verdict := judge(same, mix)
+		fmt.Printf("%s: one mark: %d datagrams in %d reads, %d wrong; two marks: %d in %d, %d wrong: %s\n", family.name, same.datagrams, same.reads, same.wrong, mix.datagrams, mix.reads, mix.wrong, verdict)
+		if code == 1 || result == 0 {
+			result = code
 		}
 	}
 	return result
+}
+
+// judge weighs a run of one mark against a run of two alternating ones. Only a
+// kernel seen merging, with nearly everything received, can be called safe.
+func judge(same, mix outcome) (code int, verdict string) {
+	const enough = datagrams * 9 / 10
+	switch {
+	case same.wrong > 0 || mix.wrong > 0:
+		return 1, "UNSAFE, marks were reported wrongly"
+	case same.datagrams < enough || mix.datagrams < enough:
+		return 2, "CAN'T TELL, too much was lost"
+	case same.datagrams < 2*same.reads:
+		return 2, "CAN'T TELL, nothing merged"
+	}
+	return 0, "safe"
 }
 
 type outcome struct{ datagrams, reads, wrong int }
@@ -180,21 +194,27 @@ func receive(at netip.AddrPort) {
 	fatal(c.SetReadDeadline(time.Now().Add(2 * time.Second)))
 	for {
 		n, oobn, _, _, err := c.ReadMsgUDPAddrPort(b, oob)
-		if err != nil {
-			break
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break // everything sent has arrived
 		}
-		mark := byte(0xff)
+		fatal(err)
+		mark := uint32(0xff)
 		messages, err := unix.ParseSocketControlMessage(oob[:oobn])
 		fatal(err)
 		for _, m := range messages {
-			if m.Header.Level == int32(level) && m.Header.Type == kind && len(m.Data) > 0 {
-				mark = m.Data[0] & 3
+			if m.Header.Level == int32(level) && m.Header.Type == kind {
+				// IPv4's is a byte, IPv6's a native-endian int.
+				if kind == unix.IPV6_TCLASS && len(m.Data) >= 4 {
+					mark = binary.NativeEndian.Uint32(m.Data) & 3
+				} else if kind == unix.IP_TOS && len(m.Data) > 0 {
+					mark = uint32(m.Data[0]) & 3
+				}
 			}
 		}
 		got.reads++
 		for at := 0; at < n; at += datagramSize {
 			got.datagrams++
-			if b[at] != mark {
+			if uint32(b[at]) != mark {
 				got.wrong++
 			}
 		}
