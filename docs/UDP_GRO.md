@@ -4,7 +4,7 @@ Status: implemented (`internal/transport/udp_gro_linux.go`), and on by default s
 
 ## Summary
 
-Linux can hand a UDP receiver a run of equal-sized datagrams from one sender as a single large read, instead of one read slot, one kernel buffer and one trip through the network stack each. photon already sends that way (`UDP_SEGMENT`, GSO). It doesn't receive that way, and neither does quic-go v0.65.
+Linux can hand a UDP receiver a run of equal-sized datagrams from one sender as a single large read, instead of one read slot, one kernel buffer and one trip through the network stack each. photon already sent that way (`UDP_SEGMENT`, GSO), and now receives that way too. quic-go v0.65 doesn't.
 
 A scratch build that does took Bulk on the c-4 droplet from 0.92× to **1.03× quic-go**, with CPU per byte **down 17%**.
 
@@ -78,19 +78,19 @@ With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a 
 
 If datagrams marked ECT(0) and CE were merged, one mark would be reported for all of them. photon's ECN counts would then erase or invent congestion signals.
 
-Kernels before 6.9 could do that: the IP layer flags the mismatch, but `udp_gro_receive_segment` ignored the flag. Upstream commit 5babae777c61 fixed it in 6.9, and stable releases took it. Each boundary below was checked in the source, fixed in the release named and not in the one before:
+Kernels before 6.9 could do that: the IP layer flags the mismatch, but `udp_gro_receive_segment` ignored the flag. Upstream commit 5babae777c61 fixed it in 6.9-rc7, and stable releases took it. photon trusts these:
 
-| Series | Fixed in |
+| Series | Trusted from |
 |---|---|
 | 5.10 | 5.10.217 |
 | 5.15 | 5.15.159 |
 | 6.1 | 6.1.91 |
 | 6.6 | 6.6.31 |
 | 6.8 | 6.8.10 |
-| 6.9 | 6.9.1 (the fix came in 6.9-rc7, but a candidate's name doesn't always say it is one) |
+| 6.9 | 6.9.1 |
 | 6.10 and later | always |
 
-Any other series, 6.7 included, counts as unfixed.
+For 5.10 to 6.8, the source was checked: the release named has the fix, and the one before doesn't. 6.9.0 has it too, but isn't trusted, because release candidates from before the fix are also numbered 6.9.0 and their names don't always say they are candidates. Any other series, 6.7 included, counts as unfixed.
 
 **Finding the upstream version** (`udp_gro_kernel_linux.go`). Ubuntu's and Debian's release names don't give it: `6.8.0-155-generic` is built from 6.8.12. Ubuntu's `/proc/version_signature` and Debian's build string do, so those are read first. Red Hat 9's 5.14 kernels say nothing about which fixes they carry, so they count as unfixed.
 
@@ -101,6 +101,8 @@ Any other series, 6.7 included, counts as unfixed.
 Four 64 KiB buffers per reader would be 256 KiB per socket, and a dialled connection has its own socket. An idle connection must not hold them:
 - they come from a shared pool, taken when a read is about to run;
 - when nothing is queued, they go back **before** the reader parks in the poller, and are taken again when it wakes.
+
+In practice few readers hold them at once: peak memory with 100 busy connections was 110 MiB with it on and off.
 
 ### Raw reads
 

@@ -177,7 +177,7 @@ This is as of 2026-12-12; [Update 2026-12-19](#update-2026-12-19-what-moved-bulk
 ## Levers, for a later push
 
 If the CPU-per-byte correlation reflects a cause, each needs to remove several percent of total CPU per byte to show up in Bulk:
-- **GRO on receive (`UDP_GRO`):** one copy and one syscall slot for many datagrams. quic-go v0.65 doesn't use it ([LINUX_IO.md](LINUX_IO.md)), so it could take photon past quic-go rather than only level with it. (Tried in a scratch build 2026-12-22, and it did: [UDP_GRO.md](UDP_GRO.md).)
+- **GRO on receive (`UDP_GRO`):** one copy and one syscall slot for many datagrams. quic-go v0.65 doesn't use it ([LINUX_IO.md](LINUX_IO.md)), so it could take photon past quic-go rather than only level with it. (It did, and is on by default since 2026-12-22 on kernels known to be safe: [UDP_GRO.md](UDP_GRO.md).)
 - **Open-on-reader, done properly:** the prototype moved about 0.68 µs of decryption to the reader but saved the owner only about 0.36 (§2). Its +5% is the one measured gain.
 - **Fewer receive layers:** about 0.6 µs per packet between taking a datagram and handling it, spread over five functions. Largely taken by #182–#187 and the established-flow fast path ([RECEIVE_FAST_PATH.md](RECEIVE_FAST_PATH.md)).
 - **The sending CPU's kernel cost:** find the 28%.
