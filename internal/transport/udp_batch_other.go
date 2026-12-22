@@ -22,4 +22,10 @@ func (*batchReader) read() (*readBuffer, int, []byte, int, netip.AddrPort, error
 
 func (*batchReader) release() {}
 
+func (*batchReader) enableGRO() {}
+
+func (*batchReader) merges() bool { return false }
+
+func (*batchReader) oversized() []byte { return nil }
+
 func (*batchReader) pending() bool { return false }
