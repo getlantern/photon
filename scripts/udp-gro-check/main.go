@@ -101,7 +101,7 @@ func check() int {
 			receiver.Stdout, receiver.Stderr = &out, &out
 			if err := receiver.Start(); err != nil {
 				fmt.Println("can't tell:", err)
-				return 2
+				return combine(result, 2)
 			}
 			time.Sleep(300 * time.Millisecond)
 			args = in(a, self, "-role", "send", "-addr", family.addr, fmt.Sprintf("-mixed=%t", mixed))
@@ -109,17 +109,24 @@ func check() int {
 			waitErr := receiver.Wait()
 			if _, err := fmt.Sscan(out.String(), &got[i].datagrams, &got[i].reads, &got[i].wrong); err != nil || sendErr != nil || waitErr != nil {
 				fmt.Printf("can't tell: %s: send %v %s, receive %v %s\n", family.name, sendErr, sent, waitErr, out.String())
-				return 2
+				return combine(result, 2)
 			}
 		}
 		same, mix := got[0], got[1]
 		code, verdict := judge(same, mix)
 		fmt.Printf("%s: one mark: %d datagrams in %d reads, %d wrong; two marks: %d in %d, %d wrong: %s\n", family.name, same.datagrams, same.reads, same.wrong, mix.datagrams, mix.reads, mix.wrong, verdict)
-		if code == 1 || result == 0 {
-			result = code
-		}
+		result = combine(result, code)
 	}
 	return result
+}
+
+// combine is the exit status after a run that gave code: proof that the kernel
+// is unsafe stands whatever happens later, and "can't tell" outlasts "safe".
+func combine(result, code int) int {
+	if result == 1 || code == 0 {
+		return result
+	}
+	return code
 }
 
 // judge weighs a run of one mark against a run of two alternating ones. Only a

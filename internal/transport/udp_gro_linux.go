@@ -81,7 +81,10 @@ func (g *groReader) prepare(b *batchReader) {
 // it filled.
 func (g *groReader) receive(b *batchReader, fd uintptr) (int, unix.Errno) {
 	if !g.single {
-		n, _, errno := unix.Syscall6(recvmmsgTrap, fd, uintptr(unsafe.Pointer(&b.msgs[0])), groBatch, unix.MSG_DONTWAIT, 0, 0)
+		n, errno := uintptr(0), unix.ENOSYS
+		if !recvmmsgMissing {
+			n, _, errno = unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), groBatch, unix.MSG_DONTWAIT, 0, 0)
+		}
 		if errno != unix.ENOSYS {
 			return int(n), errno
 		}
@@ -95,9 +98,8 @@ func (g *groReader) receive(b *batchReader, fd uintptr) (int, unix.Errno) {
 	return 1, 0
 }
 
-// recvmmsgTrap is recvmmsg's system call number. A variable so that a test can
-// have it fail as on a system without it.
-var recvmmsgTrap uintptr = unix.SYS_RECVMMSG
+// recvmmsgMissing makes receive act as on a system without recvmmsg, for tests.
+var recvmmsgMissing bool
 
 // park gives the buffers back while nothing is queued.
 func (g *groReader) park(b *batchReader) {

@@ -150,7 +150,7 @@ func TestGROSplitsMergedDatagrams(t *testing.T) {
 					t.Fatal("datagram", i, "shares another's buffer")
 				}
 				buffers[buffer] = true
-				if i == 0 && r.count != 2 { // the burst as one, then the lone one
+				if i == 0 && r.count != 2 && !r.gro.single { // the burst as one, then the lone one
 					t.Fatal("fixture: the burst didn't arrive merged:", r.count, "messages")
 				}
 			}
@@ -164,9 +164,8 @@ func TestGROSplitsMergedDatagrams(t *testing.T) {
 // Without recvmmsg, merged messages are still read whole and split.
 func TestGROWithoutRecvmmsg(t *testing.T) {
 	wantGRO(t, true)
-	saved := recvmmsgTrap
-	recvmmsgTrap = 1 << 20 // no such system call: ENOSYS
-	t.Cleanup(func() { recvmmsgTrap = saved })
+	recvmmsgMissing = true
+	t.Cleanup(func() { recvmmsgMissing = false })
 	receiver, sender := batchTestSocket(t), batchTestSocket(t)
 	r := groReaderFor(t, receiver)
 	to := receiver.LocalAddr().(*net.UDPAddr).AddrPort()

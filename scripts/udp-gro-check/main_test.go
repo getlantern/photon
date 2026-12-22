@@ -24,3 +24,11 @@ func TestJudge(t *testing.T) {
 		}
 	}
 }
+
+func TestCombine(t *testing.T) {
+	for _, tc := range [][3]int{{0, 0, 0}, {0, 1, 1}, {0, 2, 2}, {1, 0, 1}, {1, 2, 1}, {2, 0, 2}, {2, 1, 1}} {
+		if got := combine(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("combine(%d, %d) = %d, want %d", tc[0], tc[1], got, tc[2])
+		}
+	}
+}
