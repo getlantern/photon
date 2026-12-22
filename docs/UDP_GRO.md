@@ -1,6 +1,6 @@
 # Receiving merged datagrams with UDP_GRO: design
 
-Status: proposed 2026-12-22, from a scratch build's measurements. Nothing here is implemented. Follows [LINUX_IO.md](LINUX_IO.md), which set `UDP_GRO` aside, and [BULK_LINUX.md](BULK_LINUX.md), which lists it as an untried lever.
+Status: stage 1 is implemented (`internal/transport/udp_gro_linux.go`), off unless `PHOTON_GRO=1`. Proposed 2026-12-22, from a scratch build's measurements. Follows [LINUX_IO.md](LINUX_IO.md), which set `UDP_GRO` aside, and [BULK_LINUX.md](BULK_LINUX.md), which lists it as an untried lever.
 
 ## Summary
 
@@ -63,11 +63,11 @@ With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a 
 If datagrams marked ECT(0) and CE were merged, one mark would be reported for all of them. photon's ECN counts would then erase or invent congestion signals.
 
 - **Upstream kernels before 6.9 can do that.** The IP layer flags the mismatch, but `udp_gro_receive_segment` ignores the flag in 6.6 and 6.8. It checks it from 6.9 (`net/ipv4/udp_offload.c`).
-- **Distributions backport the fix.** Ubuntu's 6.8.0-155, on the bench droplet, keeps marks apart. Over IPv4 on a veth pair, 60,000 datagrams with one mark merged 32 to a read. With alternating ECT(0) and CE, none merged, and every mark was reported correctly. IPv6 wasn't tested.
+- **Distributions backport the fix.** Ubuntu's 6.8.0-155, on the bench droplet, keeps marks apart. Over IPv4 on a veth pair, 60,000 datagrams with one mark merged 32 to a read. With alternating ECT(0) and CE, none merged, and every mark was reported correctly. `scripts/udp-gro-check` repeats this over IPv4 and IPv6, and passes there on both.
 
 So a version number alone would exclude kernels that are fine, including the ones we run. `UDP_GRO` is used only when:
 - the kernel is 6.9 or later; or
-- the operator sets `PHOTON_GRO=1`, stating that this kernel was checked. Stage 1 includes that check as a script, for IPv4 and IPv6. It must first show that same-mark datagrams merge: without that, a kernel that merges nothing passes for the wrong reason.
+- the operator sets `PHOTON_GRO=1`, stating that this kernel was checked with `scripts/udp-gro-check`. The check first shows that same-mark datagrams merge: without that, a kernel that merges nothing passes for the wrong reason.
 
 Elsewhere the reader keeps ordinary reads.
 
@@ -79,7 +79,7 @@ Four 64 KiB buffers per reader would be 256 KiB per socket, and a dialled connec
 
 ### Raw reads
 
-Once the application reads non-QUIC packets (`ReadNonQUICPacket`), the reader switches to single reads into a 64 KiB array (`largeReads`). With `UDP_GRO` set, such a read can also return several merged datagrams, and the scratch would have passed them up as one. That path must split by segment size too. It keeps every segment whatever its size, as it does now: one above 2 KiB gets its own allocation.
+Once the application reads non-QUIC packets (`ReadNonQUICPacket`), the reader switches to single reads into a 64 KiB array (`largeReads`). With `UDP_GRO` set, such a read can also return several merged datagrams, and the scratch would have passed them up as one. So with `UDP_GRO` on, the batch reader takes the raw reads as well, since it already splits messages. Every segment is kept whatever its size, as now: one above 2 KiB gets its own allocation.
 
 ### Sockets the application lent
 
@@ -87,18 +87,18 @@ A `Transport` can run on the application's own socket, which it may keep using a
 
 ### Turning it off
 
-`PHOTON_DISABLE_GRO`, like `PHOTON_DISABLE_GSO`, so a driver problem in the field doesn't need a new build.
+In stage 1 it is off unless `PHOTON_GRO=1`. Once it is on by default, `PHOTON_DISABLE_GRO`, like `PHOTON_DISABLE_GSO`, turns it off, so a driver problem in the field doesn't need a new build.
 
 ## Stages
 
-1. **Build it, off by default** on every kernel (`PHOTON_GRO=1` turns it on), with the tests below and the kernel check.
+1. **Build it, off by default** on every kernel (`PHOTON_GRO=1` turns it on), with the tests below and the kernel check. Done: on the droplet, 9 rounds, Bulk is 438.5 MB/s against 384.1 for the same build with it off and 419.7 for quic-go, at 6.26, 7.60 and 7.93 CPU ns/B.
 2. **Measure on two droplets** over their private network: Bulk and 100 connections, GRO on and off, plus how many datagrams each read returns. Repeat with loss and reordering added.
 3. **Turn it on by default,** on kernels 6.9 and later, only if, on two hosts, Bulk's CPU per byte falls and no workload gets worse by more than noise. Otherwise it stays opt-in, and this document records why.
 
 ## Validation
 
 - **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Every valid datagram arrives intact, with its own length, and only the oversized one is dropped.
-- **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate has its own test.
+- **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate, which comes with the default in stage 3, gets its own test.
 - **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch, and packets above 2 KiB arrive whole.
 - **Startup:** datagrams queued before the reader starts are all delivered, with the `recvmmsg` check in place.
 - **Idle memory:** an idle dialled connection holds no large buffer.

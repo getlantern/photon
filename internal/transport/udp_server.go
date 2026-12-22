@@ -444,6 +444,11 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 	// On Linux a UDP socket reads with recvmmsg, several datagrams per call
 	// (docs/LINUX_IO.md, phase A); elsewhere batch is nil.
 	batch := newBatchReader(udp)
+	// Compared as UDP sockets: an application's own PacketConn type may not be
+	// comparable.
+	if lent, _ := s.borrowedSocket.(*net.UDPConn); udp != lent {
+		batch.enableGRO()
+	}
 	defer batch.release()
 	learn := s.packetInfo && local.Addr().IsUnspecified()
 	for {
@@ -455,7 +460,8 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		var err error
 		// Datagrams a batch has already read are handed out even after raw
 		// reception switches reads to the scratch array, or they'd be lost.
-		batched := batch != nil && (batch.pending() || !s.largeReads.Load())
+		// With UDP_GRO on it reads the raw ones too: only it can split them.
+		batched := batch != nil && (batch.pending() || batch.merges() || !s.largeReads.Load())
 		if batched {
 			pooled, n, control, flags, peer, err = batch.read()
 			if errors.Is(err, errBatchUnsupported) {
@@ -465,6 +471,12 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 			}
 			if pooled != nil {
 				buffer = pooled[:]
+			} else if err == nil {
+				// Too large for a pooled buffer: only raw reception takes it.
+				if !s.largeReads.Load() {
+					continue
+				}
+				buffer = batch.oversized()
 			}
 		} else if s.largeReads.Load() {
 			if scratch == nil {
@@ -531,7 +543,7 @@ func (s *UDPServer) readSocket(socket net.PacketConn, local netip.AddrPort, pack
 		}
 		owned, data := pooled, buffer[:n]
 		if pooled == nil {
-			// Raw reception: copy out of the scratch array.
+			// Raw reception: copy out of the reader's own array.
 			if n <= len(readBuffer{}) {
 				owned = udpReadBuffers.Get().(*readBuffer)
 				data = owned[:copy(owned[:], buffer[:n])]

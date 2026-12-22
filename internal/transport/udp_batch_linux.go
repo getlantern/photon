@@ -42,8 +42,9 @@ type batchReader struct {
 	// recv is b.recvmmsg as a method value, made once: a closure passed to
 	// RawConn.Read per call would allocate for every datagram.
 	recv    func(fd uintptr) bool
-	got     int   // recvmmsg's result, for fill
-	callErr error // its error, for fill
+	got     int        // recvmmsg's result, for fill
+	callErr error      // its error, for fill
+	gro     *groReader // set when the socket uses UDP_GRO (udp_gro_linux.go)
 }
 
 // newBatchReader returns a batch reader for a UDP socket, or nil where
@@ -63,8 +64,13 @@ func newBatchReader(socket *net.UDPConn) *batchReader {
 
 // recvmmsg is the RawConn.Read callback: false asks the poller to wait.
 func (b *batchReader) recvmmsg(fd uintptr) bool {
+	batch := receiveBatch
+	if b.gro != nil {
+		b.gro.prepare(b)
+		batch = groBatch
+	}
 	for {
-		r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), receiveBatch, unix.MSG_DONTWAIT, 0, 0)
+		r, _, errno := unix.Syscall6(unix.SYS_RECVMMSG, fd, uintptr(unsafe.Pointer(&b.msgs[0])), uintptr(batch), unix.MSG_DONTWAIT, 0, 0)
 		switch errno {
 		case 0:
 			b.got = int(r)
@@ -74,6 +80,9 @@ func (b *batchReader) recvmmsg(fd uintptr) bool {
 			// instead could stall until new traffic arrived.
 			continue
 		case unix.EAGAIN:
+			if b.gro != nil {
+				b.gro.park(b)
+			}
 			return false // nothing queued: wait in the poller
 		default:
 			b.callErr = errno
@@ -88,12 +97,17 @@ var errBatchUnsupported = errors.New("quic: recvmmsg unsupported")
 
 // read returns the next datagram: its pooled buffer, which the caller now
 // owns, its length, its control messages (valid until the next read), its
-// flags and its sender.
+// flags and its sender. With UDP_GRO on, a datagram too large for a pooled
+// buffer comes with none; oversized has it.
 func (b *batchReader) read() (buffer *readBuffer, n int, oob []byte, flags int, peer netip.AddrPort, err error) {
 	if b.next == b.count {
 		if err := b.fill(); err != nil {
 			return nil, 0, nil, 0, netip.AddrPort{}, err
 		}
+	}
+	if b.gro != nil {
+		buffer, n, oob, flags, peer = b.gro.read(b)
+		return buffer, n, oob, flags, peer, nil
 	}
 	i := b.next
 	b.next++
@@ -110,19 +124,15 @@ func (b *batchReader) read() (buffer *readBuffer, n int, oob []byte, flags int, 
 // queued.
 func (b *batchReader) fill() error {
 	for i := range b.msgs {
+		if b.gro != nil {
+			break // recvmmsg prepares its own
+		}
 		if b.bufs[i] == nil {
 			b.bufs[i] = udpReadBuffers.Get().(*readBuffer)
 		}
 		b.iovs[i] = unix.Iovec{Base: &b.bufs[i][0]}
 		b.iovs[i].SetLen(len(b.bufs[i]))
-		b.msgs[i] = mmsghdr{hdr: unix.Msghdr{
-			Name:    (*byte)(unsafe.Pointer(&b.names[i])),
-			Namelen: uint32(unsafe.Sizeof(b.names[i])),
-			Iov:     &b.iovs[i],
-			Control: &b.oobs[i][0],
-		}}
-		b.msgs[i].hdr.SetIovlen(1)
-		b.msgs[i].hdr.SetControllen(len(b.oobs[i]))
+		b.resetMessage(i)
 	}
 	b.got, b.callErr = 0, nil
 	if err := b.raw.Read(b.recv); err != nil {
@@ -139,6 +149,19 @@ func (b *batchReader) fill() error {
 	return nil
 }
 
+// resetMessage readies message i for a call: the kernel overwrote its lengths
+// and flags in the last one.
+func (b *batchReader) resetMessage(i int) {
+	b.msgs[i] = mmsghdr{hdr: unix.Msghdr{
+		Name:    (*byte)(unsafe.Pointer(&b.names[i])),
+		Namelen: uint32(unsafe.Sizeof(b.names[i])),
+		Iov:     &b.iovs[i],
+		Control: &b.oobs[i][0],
+	}}
+	b.msgs[i].hdr.SetIovlen(1)
+	b.msgs[i].hdr.SetControllen(len(b.oobs[i]))
+}
+
 // pending reports datagrams the last call returned that aren't handed out
 // yet.
 func (b *batchReader) pending() bool { return b.next < b.count }
@@ -152,6 +175,9 @@ func (b *batchReader) release() {
 	for i, buffer := range b.bufs {
 		releaseReadBuffer(buffer)
 		b.bufs[i] = nil
+	}
+	if b.gro != nil {
+		b.gro.park(b)
 	}
 	b.count, b.next = 0, 0
 }
