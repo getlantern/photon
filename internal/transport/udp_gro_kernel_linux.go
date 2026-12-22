@@ -4,6 +4,7 @@ package transport
 
 import (
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -48,12 +49,15 @@ func upstreamKernel(release, build, signature string) string {
 	return release
 }
 
+// releaseCandidate matches "6.9-rc6", Fedora's "6.9.0-0.rc6" and Debian's
+// "6.9~rc5", but not Arch's "6.9.7-arch1".
+var releaseCandidate = regexp.MustCompile(`[^a-z]rc[0-9]`)
+
 // groFixed reports whether an upstream version has the fix. A version it can't
 // read, or a series it doesn't know, doesn't count as fixed.
 func groFixed(version string) bool {
-	// 6.9's candidates before rc7 came before the fix ("6.9-rc6", or Fedora's
-	// "6.9.0-0.rc6").
-	if strings.HasPrefix(version, "6.9") && (strings.Contains(version, "-rc") || strings.Contains(version, ".rc")) {
+	// 6.9's candidates before rc7 came before the fix.
+	if strings.HasPrefix(version, "6.9") && releaseCandidate.MatchString(version) {
 		return false
 	}
 	var n [3]int

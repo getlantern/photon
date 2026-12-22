@@ -33,6 +33,7 @@ func TestGROKernelVersions(t *testing.T) {
 		{"6.9 candidate", "6.9-rc6", generic, "", false},
 		{"6.9.0 candidate", "6.9.0-rc6", generic, "", false},
 		{"6.9 candidate, fedora", "6.9.0-0.rc6.52.fc41.x86_64", generic, "", false},
+		{"6.9 candidate, debian", "6.9-rc5-amd64", "#1 SMP PREEMPT_DYNAMIC Debian 6.9~rc5-1~exp1 (2024-04-22)", "", false},
 		{"no patch number", "6.12-rc3", generic, "", true},
 		{"7.0", "7.0.1", generic, "", true},
 		{"old", "4.19.300", generic, "", false},
