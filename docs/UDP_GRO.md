@@ -97,7 +97,7 @@ A `Transport` can run on the application's own socket, which it may keep using a
 
 ## Validation
 
-- **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Each datagram arrives intact, with its own length.
+- **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Every valid datagram arrives intact, with its own length, and only the oversized one is dropped.
 - **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate has its own test.
 - **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch.
 - **Idle memory:** an idle dialled connection holds no large buffer.
