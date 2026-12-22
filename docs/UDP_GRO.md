@@ -41,7 +41,9 @@ So the kernel does merge datagrams that arrive one at a time, and when it can't,
 
 ### Reading
 
-On Linux, `newBatchReader` sets `UDP_GRO` on the socket. If the kernel refuses, the reader works as it does now.
+On Linux, `newBatchReader` sets `UDP_GRO` on the socket, where the kernel is known to keep ECN marks apart ("ECN and the kernel version"). If the kernel refuses the option, the reader works as it does now.
+
+**`recvmmsg` must work first.** Today a reader whose `recvmmsg` fails with `ENOSYS` falls back to single 2 KiB reads. With `UDP_GRO` set, those would truncate merged messages, and turning the option off wouldn't repair the ones already queued. So the reader checks `recvmmsg` with a non-blocking call on the socket before setting the option, and sets it only if that call doesn't return `ENOSYS`.
 
 With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a buffer that large: a smaller one truncates the read and loses the datagrams past its end. The reader then:
 1. reads up to 4 messages, each into a 64 KiB buffer;
@@ -52,8 +54,22 @@ With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a 
 
 ### What each datagram keeps
 
-- **ECN, sender and destination** come from the message and apply to each of its datagrams. The kernel merges only datagrams of one flow, and must not merge across different ECN marks. A test checks that, because ECN counts depend on it.
+- **Sender and destination** come from the message and apply to each of its datagrams: the kernel merges only datagrams of one flow.
+- **The ECN mark** also comes from the message, which is right only if the kernel never merges datagrams whose marks differ. Not every kernel guarantees that; see the next section.
 - **Oversized datagrams:** a segment above `MaxReceivedUDPPayload` is dropped on its own, as today, without dropping its neighbours.
+
+### ECN and the kernel version
+
+If datagrams marked ECT(0) and CE were merged, one mark would be reported for all of them. photon's ECN counts would then erase or invent congestion signals.
+
+- **Upstream kernels before 6.9 can do that.** The IP layer flags the mismatch, but `udp_gro_receive_segment` ignores the flag in 6.6 and 6.8. It checks it from 6.9 (`net/ipv4/udp_offload.c`).
+- **Distributions backport the fix.** Ubuntu's 6.8.0-155, on the bench droplet, keeps marks apart. Over IPv4 on a veth pair, 60,000 datagrams with one mark merged 32 to a read. With alternating ECT(0) and CE, none merged, and every mark was reported correctly. IPv6 wasn't tested.
+
+So a version number alone would exclude kernels that are fine, including the ones we run. `UDP_GRO` is used only when:
+- the kernel is 6.9 or later; or
+- the operator sets `PHOTON_GRO=1`, stating that this kernel was checked. Stage 1 includes that check as a script, for IPv4 and IPv6. It must first show that same-mark datagrams merge: without that, a kernel that merges nothing passes for the wrong reason.
+
+Elsewhere the reader keeps ordinary reads.
 
 ### Buffers
 
@@ -75,18 +91,18 @@ A `Transport` can run on the application's own socket, which it may keep using a
 
 ## Stages
 
-1. **Build it, off by default,** with the tests below.
+1. **Build it, off by default** on every kernel (`PHOTON_GRO=1` turns it on), with the tests below and the kernel check.
 2. **Measure on two droplets** over their private network: Bulk and 100 connections, GRO on and off, plus how many datagrams each read returns. Repeat with loss and reordering added.
-3. **Turn it on by default** only if, on two hosts, Bulk's CPU per byte falls and no workload gets worse by more than noise. Otherwise it stays opt-in, and this document records why.
+3. **Turn it on by default,** on kernels 6.9 and later, only if, on two hosts, Bulk's CPU per byte falls and no workload gets worse by more than noise. Otherwise it stays opt-in, and this document records why.
 
 ## Validation
 
 - **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Each datagram arrives intact, with its own length.
-- **ECN:** alternating marks in one burst are counted exactly.
+- **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate has its own test.
 - **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch.
 - **Idle memory:** an idle dialled connection holds no large buffer.
 - **Lent sockets:** the option is never set on one.
-- **Fallback:** with the option refused or disabled, the reader behaves as now.
+- **Fallback:** with the option refused or disabled, the reader behaves as now. With `recvmmsg` returning `ENOSYS`, the option is never set.
 - **Mutation checks** on each, and the root, transport and interop suites on Linux with GRO on. They pass with the scratch, which has the raw-read bug above, so they don't replace these tests.
 
 ## What this doesn't address
