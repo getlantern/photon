@@ -4,7 +4,6 @@ package transport
 
 import (
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -14,14 +13,18 @@ import (
 // Kernels before 6.9 merged UDP datagrams without checking that their ECN
 // marks match, so one mark could be reported for all of them. Upstream commit
 // 5babae777c61 ("net: gro: add flush check in udp_gro_receive_segment") fixed
-// that, and the stable series below took it in these releases. A series not
-// listed, 6.7 among them, never did.
+// that, and the stable series below took it in these releases. Every series
+// from 6.10 has it. Any other, 6.7 among them, never did.
+//
+// 6.9 itself has it from rc7, but counts from 6.9.1: earlier candidates are
+// numbered 6.9.0, and not every distribution's name says it is a candidate.
 var groFixedIn = map[[2]int]int{
 	{5, 10}: 217,
 	{5, 15}: 159,
 	{6, 1}:  91,
 	{6, 6}:  31,
 	{6, 8}:  10,
+	{6, 9}:  1,
 }
 
 // groKernelSafe reports whether the running kernel is known to have the fix.
@@ -49,17 +52,9 @@ func upstreamKernel(release, build, signature string) string {
 	return release
 }
 
-// releaseCandidate matches "6.9-rc6", Fedora's "6.9.0-0.rc6" and Debian's
-// "6.9~rc5", but not Arch's "6.9.7-arch1".
-var releaseCandidate = regexp.MustCompile(`[^a-z]rc[0-9]`)
-
 // groFixed reports whether an upstream version has the fix. A version it can't
 // read, or a series it doesn't know, doesn't count as fixed.
 func groFixed(version string) bool {
-	// 6.9's candidates before rc7 came before the fix.
-	if strings.HasPrefix(version, "6.9") && releaseCandidate.MatchString(version) {
-		return false
-	}
 	var n [3]int
 	for i := range n {
 		end := strings.IndexFunc(version, func(r rune) bool { return r < '0' || r > '9' })
@@ -79,7 +74,7 @@ func groFixed(version string) bool {
 		}
 		version = version[1:]
 	}
-	if n[0] > 6 || n[0] == 6 && n[1] >= 9 {
+	if n[0] > 6 || n[0] == 6 && n[1] >= 10 {
 		return true
 	}
 	patch, ok := groFixedIn[[2]int{n[0], n[1]}]
