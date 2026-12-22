@@ -1,9 +1,9 @@
 //go:build linux
 
 // Command udp-gro-check tests whether this kernel's UDP_GRO keeps datagrams
-// with different ECN marks apart, which photon needs before PHOTON_GRO=1 is
-// safe (docs/UDP_GRO.md). Upstream kernels before 6.9 may not; many
-// distributions carry the fix.
+// with different ECN marks apart, which photon needs before it can use it.
+// photon recognises most fixed kernels by version (docs/UDP_GRO.md); this is
+// for the others, before setting PHOTON_GRO=1.
 //
 // It needs root, ip and ethtool. It creates two network namespaces joined by
 // a veth pair, sends datagrams that each carry their own mark in the first

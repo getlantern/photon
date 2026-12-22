@@ -11,12 +11,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// groWanted turns on UDP_GRO receive (docs/UDP_GRO.md): the kernel hands over
-// a run of a flow's equal-sized datagrams as one message. Off by default:
-// whoever sets PHOTON_GRO=1 states that this kernel never merges datagrams
-// whose ECN marks differ, which scripts/udp-gro-check tests. A variable for
-// tests.
-var groWanted = os.Getenv("PHOTON_GRO") == "1"
+// groWanted reports whether sockets use UDP_GRO receive (docs/UDP_GRO.md): the
+// kernel hands over a run of a flow's equal-sized datagrams as one message.
+// That is safe only where the kernel never merges datagrams whose ECN marks
+// differ (udp_gro_kernel_linux.go). A variable for tests.
+var groWanted = sync.OnceValue(func() bool {
+	return groSetting(os.Getenv, groKernelSafe)
+})
+
+// groSetting applies the switches: PHOTON_DISABLE_GRO turns it off, and
+// PHOTON_GRO=1 turns it on for a kernel photon doesn't recognise as safe, which
+// scripts/udp-gro-check can test. Otherwise the kernel decides.
+func groSetting(getenv func(string) string, kernelSafe func() bool) bool {
+	switch {
+	case getenv("PHOTON_DISABLE_GRO") != "":
+		return false
+	case getenv("PHOTON_GRO") == "1":
+		return true
+	}
+	return kernelSafe()
+}
 
 // groBatch is how many messages one recvmmsg call takes with UDP_GRO on. Each
 // can hold up to 64 KiB of datagrams, so fewer are needed than without.
@@ -46,7 +60,7 @@ type groReader struct {
 // caller must own the socket: a merged message left queued when a lent one
 // went back would reach the application as a single datagram.
 func (b *batchReader) enableGRO() {
-	if b == nil || !groWanted {
+	if b == nil || !groWanted() {
 		return
 	}
 	_ = b.raw.Control(func(fd uintptr) {

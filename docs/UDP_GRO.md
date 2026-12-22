@@ -1,6 +1,6 @@
 # Receiving merged datagrams with UDP_GRO: design
 
-Status: stage 1 is implemented (`internal/transport/udp_gro_linux.go`), off unless `PHOTON_GRO=1`. Proposed 2026-12-22, from a scratch build's measurements. Follows [LINUX_IO.md](LINUX_IO.md), which set `UDP_GRO` aside, and [BULK_LINUX.md](BULK_LINUX.md), which lists it as an untried lever.
+Status: implemented (`internal/transport/udp_gro_linux.go`), and on by default since stage 3, on kernels known to be safe ("ECN and the kernel version"). `PHOTON_DISABLE_GRO=1` turns it off. Proposed 2026-12-22, from a scratch build's measurements. Follows [LINUX_IO.md](LINUX_IO.md), which set `UDP_GRO` aside, and [BULK_LINUX.md](BULK_LINUX.md), which lists it as an untried lever.
 
 ## Summary
 
@@ -35,7 +35,23 @@ Loopback delivers a GSO burst to the receiver whole, which is the best case for 
 | **Nothing to merge:** `lo` with `tx-udp-segmentation` off, so bursts are split before delivery and never merged. photon's Bulk, 7 rounds | about 5.5 → 5.6 per `recvmmsg` (kernel-only test) | Bulk −0.4% (within noise), CPU per byte **+2.3%** |
 | **Merging what arrived separately:** a veth pair between two namespaces, with sender TSO and UDP segmentation off, so each datagram crosses alone and the kernel's GRO path merges it. A paced sender and a plain receiver, not photon, at 50, 200 and 400 MB/s | 1.0 → 11.0 | receiver CPU per byte **−41 to −46%**, and the whole machine's busy time down about 30% at 200 and 400 MB/s |
 
-So the kernel does merge datagrams that arrive one at a time, and when it can't, the cost is small. **What isn't shown is a real network card between two hosts,** where merging depends on the driver, on how closely datagrams arrive, and on other traffic between them. That test gates turning this on by default (see "Stages").
+So the kernel does merge datagrams that arrive one at a time, and when it can't, the cost is small. Two hosts over real network cards came next.
+
+### Between two hosts
+
+2026-12-22, at `main` 424637b: two c-4 droplets on one private network (`virtio_net`, MTU 1500, no segmentation offload, so datagrams cross one by one). A downloading client, with the option on or off at both ends, arms rotated. The link tops out near 225 MB/s, so the gain shows as CPU, not throughput. "Machine" is the receiving host's whole CPU time per byte, interrupts included. Medians:
+
+| Condition | Rounds | Off | On | quic-go |
+|---|---|---|---|---|
+| Bulk | 5 | 224.0 MB/s, 6.57 machine ns/B | 223.9, **5.83 (−11%)** | 227.8, 7.00 |
+| 100 connections | 4 | 219.9 MB/s, 10.63 | 219.8, 9.51 (−11%, ranges overlap) | 232.3, 12.73 |
+| 10 ms delay, 0.1% loss | 4 | 192.9 MB/s, 6.93 | 194.1, **6.25 (−10%)** | 15.8, 20.09 |
+| 10 ms delay, 1% reordered | 4 | 214.1 MB/s, 6.88 | 212.9 (−0.6%), **6.04 (−12%)** | 130.0, 7.66 |
+| Request and response, one at a time | 14 | p50 356 µs, 148 process µs | 353 µs, 145 µs: no difference, each lower in 7 of 14 | 329 µs, 125 µs |
+
+With it on, a read returned about 5 to 7 datagrams (estimated from bytes and the kernel's delivery count), against about 1 with it off.
+
+So stage 3's condition is met: CPU per byte falls on two hosts, and nothing gets worse by more than noise.
 
 ## Design
 
@@ -62,14 +78,22 @@ With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a 
 
 If datagrams marked ECT(0) and CE were merged, one mark would be reported for all of them. photon's ECN counts would then erase or invent congestion signals.
 
-- **Upstream kernels before 6.9 can do that.** The IP layer flags the mismatch, but `udp_gro_receive_segment` ignores the flag in 6.6 and 6.8. It checks it from 6.9 (`net/ipv4/udp_offload.c`).
-- **Distributions backport the fix.** Ubuntu's 6.8.0-155, on the bench droplet, keeps marks apart. Over IPv4 on a veth pair, 60,000 datagrams with one mark merged 32 to a read. With alternating ECT(0) and CE, none merged, and every mark was reported correctly. `scripts/udp-gro-check` repeats this over IPv4 and IPv6, and passes there on both.
+Kernels before 6.9 could do that: the IP layer flags the mismatch, but `udp_gro_receive_segment` ignored the flag. Upstream commit 5babae777c61 fixed it in 6.9, and stable releases took it. Each boundary below was checked in the source, fixed in the release named and not in the one before:
 
-So a version number alone would exclude kernels that are fine, including the ones we run. `UDP_GRO` is used only when:
-- the kernel is 6.9 or later; or
-- the operator sets `PHOTON_GRO=1`, stating that this kernel was checked with `scripts/udp-gro-check`. The check first shows that same-mark datagrams merge: without that, a kernel that merges nothing passes for the wrong reason.
+| Series | Fixed in |
+|---|---|
+| 5.10 | 5.10.217 |
+| 5.15 | 5.15.159 |
+| 6.1 | 6.1.91 |
+| 6.6 | 6.6.31 |
+| 6.8 | 6.8.10 |
+| 6.9 and later | always |
 
-Elsewhere the reader keeps ordinary reads.
+Any other series, 6.7 included, counts as unfixed.
+
+**Finding the upstream version** (`udp_gro_kernel_linux.go`). Ubuntu's and Debian's release names don't give it: `6.8.0-155-generic` is built from 6.8.12. Ubuntu's `/proc/version_signature` and Debian's build string do, so those are read first. Red Hat 9's 5.14 kernels say nothing about which fixes they carry, so they count as unfixed.
+
+**On other kernels** the reader keeps ordinary reads, unless the operator sets `PHOTON_GRO=1` after checking with `scripts/udp-gro-check`. The check first shows that same-mark datagrams merge: without that, a kernel that merges nothing passes for the wrong reason. On the bench droplet (Ubuntu's 6.8.0-155), over IPv4 and IPv6, one mark merged 32 to a read, alternating marks never merged, and every mark was right.
 
 ### Buffers
 
@@ -87,18 +111,18 @@ A `Transport` can run on the application's own socket, which it may keep using a
 
 ### Turning it off
 
-In stage 1 it is off unless `PHOTON_GRO=1`. Once it is on by default, `PHOTON_DISABLE_GRO`, like `PHOTON_DISABLE_GSO`, turns it off, so a driver problem in the field doesn't need a new build.
+`PHOTON_DISABLE_GRO`, like `PHOTON_DISABLE_GSO`, so a driver problem in the field doesn't need a new build. It overrides `PHOTON_GRO=1`.
 
 ## Stages
 
-1. **Build it, off by default** on every kernel (`PHOTON_GRO=1` turns it on), with the tests below and the kernel check. Done: on the droplet, 9 rounds, Bulk is 438.5 MB/s against 384.1 for the same build with it off and 419.7 for quic-go, at 6.26, 7.60 and 7.93 CPU ns/B.
-2. **Measure on two droplets** over their private network: Bulk and 100 connections, GRO on and off, plus how many datagrams each read returns. Repeat with loss and reordering added.
-3. **Turn it on by default,** on kernels 6.9 and later, only if, on two hosts, Bulk's CPU per byte falls and no workload gets worse by more than noise. Otherwise it stays opt-in, and this document records why.
+1. **Build it, off by default.** Done (#205). On one droplet over loopback, 9 rounds, Bulk was 438.5 MB/s, against 384.1 for the same build with it off and 419.7 for quic-go, at 6.26, 7.60 and 7.93 CPU ns/B.
+2. **Measure on two droplets,** with loss and reordering too. Done: "Between two hosts".
+3. **Turn it on by default, on safe kernels,** if Bulk's CPU per byte falls on two hosts and no workload gets worse by more than noise. Done: both hold. With no settings, the bench droplet uses it (7 rounds over loopback: 434.7 MB/s, 382.4 with `PHOTON_DISABLE_GRO=1`, 420.3 for quic-go).
 
 ## Validation
 
 - **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Every valid datagram arrives intact, with its own length, and only the oversized one is dropped.
-- **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate, which comes with the default in stage 3, gets its own test.
+- **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate has its own test.
 - **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch, and packets above 2 KiB arrive whole.
 - **Startup:** datagrams queued before the reader starts are all delivered.
 - **Idle memory:** an idle dialled connection holds no large buffer.
