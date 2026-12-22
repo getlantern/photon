@@ -24,7 +24,7 @@ One binary at `main` c65cf5b, the scratch switched by an environment variable, a
 | Handshake p50, µs | 3 | 2510 | 2520 (within noise) | not run |
 | Handshake, KiB allocated | 3 | 370 | **628** | not run |
 
-The Bulk ranges don't overlap: 382–389 for `main`, 422–442 with GRO, 411–424 for quic-go. The handshake's extra allocation is the scratch's unpooled buffers; "Buffers" below removes it.
+In these 7 rounds, the Bulk ranges for `main` (382–389) and GRO (422–442) don't overlap, but GRO's and quic-go's (411–424) do slightly. A longer run of just that pair, 20 rounds, separates them: 436.3 MB/s (432–441) with GRO against 416.9 (411–425), higher in all 20, or 1.05×, at 6.27 against 7.93 CPU ns/B. The handshake's extra allocation is the scratch's unpooled buffers; "Buffers" below removes it.
 
 ### Does it hold beyond loopback?
 
@@ -43,7 +43,7 @@ So the kernel does merge datagrams that arrive one at a time, and when it can't,
 
 On Linux, `newBatchReader` sets `UDP_GRO` on the socket, where the kernel is known to keep ECN marks apart ("ECN and the kernel version"). If the kernel refuses the option, the reader works as it does now.
 
-**`recvmmsg` must work first.** Today a reader whose `recvmmsg` fails with `ENOSYS` falls back to single 2 KiB reads. With `UDP_GRO` set, those would truncate merged messages, and turning the option off wouldn't repair the ones already queued. So the reader checks `recvmmsg` with a non-blocking call on the socket before setting the option, and sets it only if that call doesn't return `ENOSYS`.
+**`recvmmsg` must work first.** Today a reader whose `recvmmsg` fails with `ENOSYS` falls back to single 2 KiB reads. With `UDP_GRO` set, those would truncate merged messages, and turning the option off wouldn't repair the ones already queued. So the reader checks `recvmmsg` before setting the option, with a one-message call using `MSG_DONTWAIT | MSG_PEEK`, and sets it only if that call doesn't return `ENOSYS`. The peek matters: datagrams can already be queued when the reader starts, and without it a successful check would consume and lose one.
 
 With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a buffer that large: a smaller one truncates the read and loses the datagrams past its end. The reader then:
 1. reads up to 4 messages, each into a 64 KiB buffer;
@@ -56,7 +56,7 @@ With it set, one message can hold up to 64 KiB, so each `recvmmsg` slot needs a 
 
 - **Sender and destination** come from the message and apply to each of its datagrams: the kernel merges only datagrams of one flow.
 - **The ECN mark** also comes from the message, which is right only if the kernel never merges datagrams whose marks differ. Not every kernel guarantees that; see the next section.
-- **Oversized datagrams:** a segment above `MaxReceivedUDPPayload` is dropped on its own, as today, without dropping its neighbours.
+- **Oversized datagrams:** on the QUIC read path, a segment above `MaxReceivedUDPPayload` is dropped on its own, as today, without dropping its neighbours. Raw reads keep them, below.
 
 ### ECN and the kernel version
 
@@ -79,7 +79,7 @@ Four 64 KiB buffers per reader would be 256 KiB per socket, and a dialled connec
 
 ### Raw reads
 
-Once the application reads non-QUIC packets (`ReadNonQUICPacket`), the reader switches to single reads into a 64 KiB array (`largeReads`). With `UDP_GRO` set, such a read can also return several merged datagrams, and the scratch would have passed them up as one. That path must split by segment size too.
+Once the application reads non-QUIC packets (`ReadNonQUICPacket`), the reader switches to single reads into a 64 KiB array (`largeReads`). With `UDP_GRO` set, such a read can also return several merged datagrams, and the scratch would have passed them up as one. That path must split by segment size too. It keeps every segment whatever its size, as it does now: one above 2 KiB gets its own allocation.
 
 ### Sockets the application lent
 
@@ -99,7 +99,8 @@ A `Transport` can run on the application's own socket, which it may keep using a
 
 - **Splitting:** a burst with a short last datagram, a single datagram, and an oversized segment among good ones. Every valid datagram arrives intact, with its own length, and only the oversized one is dropped.
 - **ECN:** the kernel check above, IPv4 and IPv6, on each kernel we deploy. The version gate has its own test.
-- **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch.
+- **Raw reads:** a burst read through `ReadNonQUICPacket` arrives as separate packets, including one that was queued before the switch, and packets above 2 KiB arrive whole.
+- **Startup:** datagrams queued before the reader starts are all delivered, with the `recvmmsg` check in place.
 - **Idle memory:** an idle dialled connection holds no large buffer.
 - **Lent sockets:** the option is never set on one.
 - **Fallback:** with the option refused or disabled, the reader behaves as now. With `recvmmsg` returning `ENOSYS`, the option is never set.
