@@ -35,7 +35,7 @@ On Linux, a reader of a `*net.UDPConn` receives with `recvmmsg` through the sock
   - Raw reception (`ReadNonQUICPacket`) keeps the single 64 KiB read.
   - So do readers on other platforms, and of `PacketConn`s that aren't `*net.UDPConn`.
   - A `recvmmsg` that fails with `ENOSYS` (no kernel support) turns batching off for that socket.
-- **No GRO.** Receive coalescing (`UDP_GRO`) would hand the reader one large buffer of several datagrams, which conflicts with the 2 KiB pooled buffers. quic-go doesn't use it either. It can be revisited once the rest is measured.
+- **No GRO.** Receive coalescing (`UDP_GRO`) would hand the reader one large buffer of several datagrams, which conflicts with the 2 KiB pooled buffers. quic-go doesn't use it either. It can be revisited once the rest is measured. (Revisited 2026-12-22: [UDP_GRO.md](UDP_GRO.md) proposes it, copying each datagram into its own 2 KiB buffer.)
 
 **Measured alone (2026-12-01), phase A gains nothing.** It is built on branch `batched-receive`. On the same droplet scoreboard, Bulk stayed at 70 MB/s, and 100 connections and RPC were unchanged. Receive system-call time fell only from 0.60 to 0.50 s, because each `recvmmsg` mostly found one datagram queued: the receiver keeps up with a sender limited by one `sendmsg` per packet. Phase A therefore ships with phase B, and is measured again once GSO raises the send rate.
 
