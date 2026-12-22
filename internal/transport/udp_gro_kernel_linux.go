@@ -51,6 +51,11 @@ func upstreamKernel(release, build, signature string) string {
 // groFixed reports whether an upstream version has the fix. A version it can't
 // read, or a series it doesn't know, doesn't count as fixed.
 func groFixed(version string) bool {
+	// 6.9's candidates before rc7 came before the fix ("6.9-rc6", or Fedora's
+	// "6.9.0-0.rc6").
+	if strings.HasPrefix(version, "6.9") && (strings.Contains(version, "-rc") || strings.Contains(version, ".rc")) {
+		return false
+	}
 	var n [3]int
 	for i := range n {
 		end := strings.IndexFunc(version, func(r rune) bool { return r < '0' || r > '9' })

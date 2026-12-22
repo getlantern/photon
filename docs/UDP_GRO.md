@@ -87,7 +87,7 @@ Kernels before 6.9 could do that: the IP layer flags the mismatch, but `udp_gro_
 | 6.1 | 6.1.91 |
 | 6.6 | 6.6.31 |
 | 6.8 | 6.8.10 |
-| 6.9 and later | always |
+| 6.9 and later | always (6.9 release candidates count as unfixed: the fix came in rc7) |
 
 Any other series, 6.7 included, counts as unfixed.
 
