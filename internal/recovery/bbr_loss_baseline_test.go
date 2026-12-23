@@ -117,6 +117,74 @@ func TestLossBaselineReportsFirstOnly(t *testing.T) {
 
 func noQueueing(time.Duration) bool { return false }
 
+// On a path whose delay varies and which loses packets at random, as a
+// cellular link does, BBR still learns the random loss and keeps most of the
+// link. The variation puts nearly every round's RTTs above the path's
+// minimum; taken for a queue, that keeps the baseline at zero and BBR at
+// about half the link.
+func TestBBRHoldsLinkUnderJitterAndLoss(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
+	const d, seeds, rate = 40 * time.Second, 4, 30e6
+	total := 0.0
+	for seed := range uint64(seeds) {
+		b := newBBRFlow(seed + 1)().(*BBR)
+		l := bufferedLink(rate, 100*time.Millisecond, 2)
+		l.loss, l.jitter = 0.02, 15*time.Millisecond
+		got := goodput(simulate(t, b, l, d, nil), d) / rate
+		t.Logf("seed %d: %.0f%% of the link, baseline %.2f%% at the end", seed+1, 100*got, 100*b.baseline.rate)
+		total += got
+	}
+	if mean := total / seeds; mean < 0.65 {
+		t.Fatalf("goodput averaged %.0f%% of the link, want at least 65%%", 100*mean)
+	}
+}
+
+// Once enough quiet rounds in a row look queued, a round's own spread of
+// RTTs explains a lowest RTT, or losses, above the path's minimum, but only
+// so far. Until then, and again after a round that shows no queue, nothing
+// does.
+func TestLossBaselineQueued(t *testing.T) {
+	over := func(rtt time.Duration) bool { return rtt >= 50*time.Millisecond }
+	for _, tc := range []struct {
+		name string
+		rtts []int // ms; negative for the first sample after a loss
+		// want is the answer once enough rounds were refused, and strict
+		// the answer before.
+		want, strict bool
+	}{
+		{"no samples", nil, false, false},
+		{"lowest at the path's, no loss", []int{40, 80, 80}, false, false},
+		{"steady above the path's", []int{60, 60, 60}, true, true},
+		{"lowest within the spread", []int{55, 65, 75}, false, true},
+		{"lowest beyond the spread", []int{70, 75, 80}, true, true},
+		{"loss below the average", []int{45, -60, 80, 80}, false, true},
+		{"loss at the peak", []int{45, 60, 60, -80}, true, true},
+		{"losses average below", []int{45, -50, 90, 90, -80}, false, true},
+		{"loss near the path's", []int{40, 40, -45}, false, false},
+	} {
+		var l lossBaseline
+		for _, ms := range tc.rtts {
+			if ms < 0 {
+				l.noteLost(1200)
+				ms = -ms
+			}
+			l.noteRTT(time.Duration(ms) * time.Millisecond)
+		}
+		for i := range bbrVariableDelayRounds {
+			if got := l.queued(over); got != tc.strict {
+				t.Errorf("%s: queued %t after %d refused rounds, want %t", tc.name, got, i, tc.strict)
+			}
+		}
+		if got := l.queued(over); got != tc.want {
+			t.Errorf("%s: queued %t once rounds were refused, want %t", tc.name, got, tc.want)
+		}
+		clear := lossBaseline{refused: bbrVariableDelayRounds, roundMinRTT: 40 * time.Millisecond}
+		if clear.queued(over) || clear.refused != 0 {
+			t.Errorf("a round with no queue left %d refused", clear.refused)
+		}
+	}
+}
+
 // Where loss means congestion, the baseline stays at about zero throughout
 // and BBR responds as draft-07 has it: a clean path, a shallow buffer, and a
 // queue shared with NewReno flows, whose loss shows with a queue and is kept
@@ -144,6 +212,11 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 		// On a path this short, a round spans NewReno's sawtooth: its queue
 		// overflows and drains within the round.
 		{"with NewReno", func() *simLink { return bufferedLink(10e6, 20*time.Millisecond, 1) }, 2, 60 * time.Second, 8, 0.002},
+		{"jitter with NewReno", func() *simLink {
+			l := bufferedLink(30e6, 80*time.Millisecond, 1)
+			l.jitter = 8 * time.Millisecond
+			return l
+		}, 2, 40 * time.Second, 4, 0.002},
 		{"standing queue", func() *simLink { return bufferedLink(20e6, 50*time.Millisecond, 4) }, 16, 90 * time.Second, 0, 0.002},
 	} {
 		seeds := []uint64{3}

@@ -11,14 +11,18 @@ import (
 
 // simLink is one direction of a bottleneck: a link of rate bytes per second
 // with a drop-tail queue holding at most queue of backlog, seeded random
-// loss, an optional token-bucket policer in front of the queue, and a fixed
-// one-way propagation delay. ACKs return over an uncongested, lossless path
+// loss, an optional token-bucket policer in front of the queue, and a
+// one-way propagation delay, fixed unless jitter is set: the standard
+// deviation of a normal variation in each packet's delay, which keeps
+// packets in order, as a cellular link does. ACKs return over an uncongested, lossless path
 // with the same delay.
 type simLink struct {
 	rate      func(time.Time) float64
 	delay     time.Duration
 	queue     time.Duration
 	loss      float64
+	jitter    time.Duration
+	lastAt    time.Time // the last packet's arrival, with jitter
 	rng       *rand.Rand
 	busyUntil time.Time
 	policer   *simPolicer
@@ -345,8 +349,17 @@ func (l *simLink) transmit(now time.Time, size int, ect bool) (at time.Time, ok,
 	}
 	l.queued += delay
 	l.admitted++
-	l.busyUntil = departure.Add(time.Duration(float64(size) / l.rate(now) * float64(time.Second)))
-	return l.busyUntil.Add(l.delay), true, ce
+	serialize := time.Duration(float64(size) / l.rate(now) * float64(time.Second))
+	l.busyUntil = departure.Add(serialize)
+	at = l.busyUntil.Add(l.delay)
+	if l.jitter > 0 {
+		at = at.Add(max(time.Duration(l.rng.NormFloat64()*float64(l.jitter)), -l.delay/2))
+		if next := l.lastAt.Add(serialize); at.Before(next) {
+			at = next
+		}
+		l.lastAt = at
+	}
+	return at, true, ce
 }
 
 // meanQueueing is the mean queueing delay of the packets the link admitted.
