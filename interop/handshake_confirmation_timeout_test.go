@@ -95,7 +95,7 @@ func TestHandshakeTimeoutEndsBeforeIndependentConfirmation(t *testing.T) {
 				released <- err
 			}()
 			client, dialErr := quic.DialAddr(ctx, udp.LocalAddr().String(), ct, &quic.Config{
-				Versions: []quic.Version{version}, HandshakeIdleTimeout: time.Second,
+				Versions: []quic.Version{version}, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, HandshakeIdleTimeout: time.Second,
 				HandshakeTimeout: 500 * time.Millisecond, MaxIdleTimeout: 3 * time.Second,
 			})
 			if client != nil {
@@ -109,7 +109,17 @@ func TestHandshakeTimeoutEndsBeforeIndependentConfirmation(t *testing.T) {
 				t.Fatalf("dial=%v release=%v", dialErr, releaseErr)
 			}
 			if client == nil {
-				t.Fatal("no confirmed connection")
+				t.Fatal("no connection")
+			}
+			// Dial returned at completion; path 0's binding shows confirmation.
+			for {
+				if _, _, ok := client.PathAddresses(0); ok {
+					break
+				}
+				if ctx.Err() != nil || client.Context().Err() != nil {
+					t.Fatal("not confirmed after release", context.Cause(client.Context()))
+				}
+				time.Sleep(time.Millisecond)
 			}
 			if err := context.Cause(client.Context()); err != nil {
 				t.Fatal("confirmed connection failed", err)

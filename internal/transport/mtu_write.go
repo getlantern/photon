@@ -161,9 +161,15 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 			if packet.ack {
 				c.restoreBundledACK(s, packet.ackSent, packet.ackGeneration)
 			}
-			c.basePacketLimit, c.baseMTUNeedsValidation = minimumQUICMTU, true
-			c.baseMTUFallbackAt = now
+			c.basePacketLimit, c.baseMTUFallbackAt = minimumQUICMTU, now
 			c.restoreIdleActivity(packet.idleBefore, packet.idleRevision)
+			if !c.confirmed {
+				// The handshake, still in progress at this size, shows whether
+				// the path carries it, and a challenge can't be sent yet.
+				c.armTimer(now)
+				return
+			}
+			c.baseMTUNeedsValidation = true
 			// An older explicit validation may have its challenge behind the
 			// now-blocked application queue. Restart in the reserved slot.
 			c.retirePathChallenges()
@@ -263,7 +269,7 @@ type outboundBaseLarge struct {
 }
 
 func (c *Conn) outboundBaseLarge(size int, storage *outboundBaseLarge) *outboundBaseLarge {
-	if size <= minimumQUICMTU || c.multipath != nil || !c.confirmed || c.Closing() || !c.lastBaseApplication {
+	if size <= minimumQUICMTU || c.multipath != nil || !c.complete || c.Closing() || !c.lastBaseApplication {
 		return nil
 	}
 	s := &c.spaces[applicationSpace]

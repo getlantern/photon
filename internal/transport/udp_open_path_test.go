@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,26 @@ func TestOpenPathRejectsMixedAddressFamilies(t *testing.T) {
 		}
 	}
 	bind := netip.MustParseAddrPort("127.0.0.1:0")
+	// Another owner's connection is refused before anything of it runs here.
+	var prepared atomic.Int32
+	if err := sr.Do(ctx, func(*ServerEndpoint) error { server.SetPrepare(func() { prepared.Add(1) }); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cr.OpenPath(ctx, server, 1, bind, remote); !errors.Is(err, errConnectionOwner) {
+		t.Fatal("foreign connection's path", err)
+	}
+	if err := cr.MigratePath(ctx, server, 0, bind); !errors.Is(err, errConnectionOwner) {
+		t.Fatal("foreign connection's migration", err)
+	}
+	if _, err := cr.AddMigrationPath(ctx, server, sr); !errors.Is(err, errConnectionOwner) {
+		t.Fatal("foreign connection's added path", err)
+	}
+	if n := prepared.Load(); n != 0 {
+		t.Fatalf("a refused connection was prepared %d times", n)
+	}
+	if err := sr.Do(ctx, func(*ServerEndpoint) error { server.SetPrepare(nil); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	mixed := netip.AddrPortFrom(netip.IPv6Loopback(), remote.Port())
 	if _, err := cr.OpenPath(ctx, client, 1, bind, mixed); !errors.Is(err, errPathBinding) {
 		t.Fatal("mixed-family path", err)

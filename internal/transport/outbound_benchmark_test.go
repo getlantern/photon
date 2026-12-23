@@ -26,7 +26,7 @@ func BenchmarkBaseWriteMetadata(b *testing.B) {
 			name = "reused"
 		}
 		b.Run(name, func(b *testing.B) {
-			c := &Conn{confirmed: true, lastBaseApplication: true, lastBaseDatagram: true}
+			c := &Conn{complete: true, confirmed: true, lastBaseApplication: true, lastBaseDatagram: true}
 			c.spaces[applicationSpace].nextPN = 1
 			var storage *outboundBaseLarge
 			if borrowed {
@@ -36,6 +36,9 @@ func BenchmarkBaseWriteMetadata(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				outboundMetadataSink = c.outboundBaseLarge(1280, storage)
+			}
+			if outboundMetadataSink == nil {
+				b.Fatal("no metadata recorded")
 			}
 		})
 	}

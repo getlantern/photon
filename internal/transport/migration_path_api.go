@@ -51,6 +51,9 @@ func (s *UDPServer) AddMigrationPath(ctx context.Context, c *Conn, source *UDPSe
 		}
 		return nil
 	}
+	if err := s.waitConfirmed(ctx, c); err != nil {
+		return nil, err
+	}
 	if err := s.Do(ctx, check); err != nil {
 		return nil, err
 	}

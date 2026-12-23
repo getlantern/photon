@@ -21,6 +21,10 @@ import (
 // socket. TLS.ServerName defaults to the address host. The context bounds DNS
 // resolution and handshake; canceling it after success does not close the Conn.
 // Context values are retained by the connection and its streams.
+// It returns once the handshake completes, before the server confirms it. A
+// server that rejects the client's certificate therefore closes the connection
+// after DialAddr succeeds. With Config.EnableMultipath it waits for confirmation,
+// a round trip more, so that ConnectionState reports whether multipath is in use.
 // The first resolved address is used. Configured versions are tried in preference
 // order after valid Version Negotiation, with one authenticated fallback attempt.
 // Default preference is v1, then v2. Transport.Dial uses a shared UDP socket.
@@ -233,7 +237,9 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 		if err := raw.Err(); err != nil {
 			return true, err
 		}
-		return raw.HandshakeConfirmed() || (cfg.earlyDial && raw.EarlyReady()), nil
+		// Data can flow from completion. Confirmation takes another round trip,
+		// so only a multipath dial waits for it: that settles SupportsMultipath.
+		return raw.HandshakeConfirmed() || (!cfg.EnableMultipath && raw.HandshakeComplete()) || (cfg.earlyDial && raw.EarlyReady()), nil
 	})
 	if err != nil {
 		return nil, err
@@ -242,6 +248,11 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 	if err := runtime.Do(context.Background(), func(e *transport.ServerEndpoint) error {
 		if err := raw.Err(); err != nil {
 			return err
+		}
+		// Until confirmation publishes path 0's addresses, LocalAddr reports
+		// this one: on a wildcard socket, what the server's reply came to.
+		if local, ok := e.PrimaryLocal(raw); ok {
+			c.local = net.UDPAddrFromAddrPort(local)
 		}
 		c.installReceiveWindowPolicy(cfg.AllowConnectionWindowIncrease)
 		c.installOpens()
