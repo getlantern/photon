@@ -43,16 +43,16 @@ photon at both ends on one droplet, the link emulated between network namespaces
 
 | Link | Streams | before | after |
 |---|---|---|---|
-| 200 Mbit/s, 100 ms, 5% loss | 1 | 72 (9–80) | 102 (32–106) |
-| same | 4 | 131 (79–154) | 160 (142–170) |
-| 200 Mbit/s, 100 ms, 1% loss | 4 | 166 (162–170) | 165 (160–168) |
-| 100 Mbit/s, 200 ms, 2% loss | 1 | 37 (15–51) | 57 (52–61) |
+| 200 Mbit/s, 100 ms, 5% loss | 1 | 62 (41–78) | 104 (100–108) |
+| same | 4 | 132 (22–153) | 160 (142–172) |
+| 200 Mbit/s, 100 ms, 1% loss | 4 | 164 (160–169) | 167 (166–168) |
+| 100 Mbit/s, 200 ms, 2% loss | 1 | 30 (10–46) | 58 (54–61) |
 
-Without loss, one stream stays at 179, and at 1% loss at about 115.
+With an earlier version of the fix, one stream stayed at 179 without loss, and at about 115 with 1% loss.
 
 What remains for one stream is the 6 MiB limit. With limits of 16 and 40 MiB, an earlier version of the fix got 178 at 1% loss, 166 at 5% and 76 on the 200 ms link. That took the receiving process's peak memory from about 30 MB to 50 with one connection, and each busy connection could use as much more, so it isn't the default.
 
-Now and then a run at 5% loss still gets only about a third of the usual speed: one of the six above, and one of four with the larger limits. The cause isn't known.
+Now and then a run at 5% loss got only about a third of the usual speed: none of the six above, but one of six with an earlier version of the fix, and one of four with the larger limits. The cause isn't known.
 
 ## Why Hysteria2 is faster
 

@@ -53,7 +53,7 @@ func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 	push(4500, 1000)
 	push(6500, 1000)
 	expect("a gap still open", 0)
-	if got := r.HeldUp(); got != 2000 {
+	if got := flow.heldUp.Load(); got != 2000 {
 		t.Fatal("held up", got)
 	}
 	push(3500, 1000)
@@ -65,4 +65,80 @@ func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 	wait()
 	push(7500, 1000)
 	expect("in order after the gaps", 0)
+}
+
+// The connection's count covers the bytes held up at once across its streams,
+// stays until taken however many gaps have closed since, and drops a stream
+// whose read gave up or whose data is gone.
+func TestFlowCountsStallsAcrossStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, a, b *Receive)
+		held   uint64 // after the change
+		want   uint64 // once the remaining gaps close
+	}{
+		{"both waiting", func(*testing.T, *Receive, *Receive) {}, 3000, 3000},
+		{"one closed first", func(t *testing.T, a, _ *Receive) { pushZeros(t, a, 0, 500) }, 2000, 3000},
+		{"one gave up", func(_ *testing.T, a, _ *Receive) { a.StopWaiting() }, 2000, 2000},
+		{"one reset", func(t *testing.T, a, _ *Receive) {
+			if err := a.Reset(1500, 1); err != nil {
+				t.Fatal(err)
+			}
+		}, 2000, 2000},
+		{"one partly reset", func(t *testing.T, a, _ *Receive) {
+			if err := a.ResetAt(1500, 1100, 1); err != nil {
+				t.Fatal(err)
+			}
+		}, 2600, 2600},
+		{"one ended", func(_ *testing.T, a, _ *Receive) { a.End(errors.New("over")) }, 2000, 2000},
+		{"one discarded", func(_ *testing.T, a, _ *Receive) { a.Discard() }, 2000, 2000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow, err := NewFlow(1 << 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var streams [2]*Receive
+			for i := range streams {
+				if streams[i], err = NewReceive(flow, 1<<16, 1<<16); err != nil {
+					t.Fatal(err)
+				}
+				pushZeros(t, streams[i], 500, 1000*(i+1))
+				// One by each kind of read.
+				if i == 0 {
+					_, err, _, _ = streams[i].ReadWait(make([]byte, 1), false)
+				} else {
+					_, err = streams[i].Read(make([]byte, 1))
+				}
+				if !errors.Is(err, ErrWouldBlock) {
+					t.Fatal(err)
+				}
+			}
+			tc.change(t, streams[0], streams[1])
+			if got := flow.heldUp.Load(); got != tc.held {
+				t.Errorf("held up %d, want %d", got, tc.held)
+			}
+			for _, r := range streams {
+				if r.outOfOrder != 0 {
+					pushZeros(t, r, 0, 500)
+				}
+			}
+			if got := flow.heldUp.Load(); got != 0 {
+				t.Errorf("held up %d with no gap left", got)
+			}
+			if got := flow.TakeStalled(); got != tc.want {
+				t.Errorf("stalled %d, want %d", got, tc.want)
+			}
+			if got := flow.TakeStalled(); got != 0 {
+				t.Errorf("stalled %d when asked again", got)
+			}
+		})
+	}
+}
+
+func pushZeros(t *testing.T, r *Receive, offset, n int) {
+	t.Helper()
+	if err := r.Push(uint64(offset), make([]byte, n), false); err != nil {
+		t.Fatal(err)
+	}
 }

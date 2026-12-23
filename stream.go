@@ -322,6 +322,10 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 			}
 		}
 	})
+	if err != nil {
+		// A read that timed out no longer waits for what is missing.
+		s.recv.StopWaiting()
+	}
 	return n, err
 }
 func (s *ReceiveStream) SetReadDeadline(t time.Time) error {

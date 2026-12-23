@@ -20,21 +20,24 @@ func TestReceiveWindowGrowsWhenLossHoldsReadsUp(t *testing.T) {
 		behind               []int // each stream's chunks behind its missing first one
 		busy                 bool  // no reader was waiting
 		fin                  bool  // the first stream's last chunk ends it
+		closed               bool  // every gap closes before the first stream is read
 		maxStream, maxConn   uint64
 		deny                 bool
 		wantStream, wantConn uint64 // after the first stream's gap fills
 	}{
-		{"half of both", window, []int{4}, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
-		{"less than half", window, []int{3}, false, false, 4 * window, 8 * window, false, window, window},
-		{"half the stream's only", 2 * window, []int{4}, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
-		{"half the connection's only", window / 2, []int{2}, false, false, 4 * window, 8 * window, false, window, window},
-		{"across streams", window, []int{2, 2}, false, false, 4 * window, 8 * window, false, window, 2 * window},
-		{"across streams, less than half", window, []int{2, 1}, false, false, 4 * window, 8 * window, false, window, window},
-		{"busy application", window, []int{4}, true, false, 4 * window, 8 * window, false, window, window},
-		{"finished stream", window, []int{4}, false, true, 4 * window, 8 * window, false, window, 2 * window},
-		{"capped", window, []int{4}, false, false, window + 100, window + 200, false, window + 100, window + 200},
-		{"at their caps", window, []int{4}, false, false, window, window, false, window, window},
-		{"connection growth denied", window, []int{4}, false, false, 4 * window, 8 * window, true, 2 * window, window},
+		{"half of both", window, []int{4}, false, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
+		{"less than half", window, []int{3}, false, false, false, 4 * window, 8 * window, false, window, window},
+		{"half the stream's only", 2 * window, []int{4}, false, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
+		{"half the connection's only", window / 2, []int{2}, false, false, false, 4 * window, 8 * window, false, window, window},
+		{"across streams", window, []int{2, 2}, false, false, false, 4 * window, 8 * window, false, window, 2 * window},
+		{"across streams, all closed", window, []int{2, 2}, false, false, true, 4 * window, 8 * window, false, window, 2 * window},
+		{"across finished streams, all closed", window, []int{2, 2}, false, true, true, 4 * window, 8 * window, false, window, 2 * window},
+		{"across streams, less than half", window, []int{2, 1}, false, false, false, 4 * window, 8 * window, false, window, window},
+		{"busy application", window, []int{4}, true, false, false, 4 * window, 8 * window, false, window, window},
+		{"finished stream", window, []int{4}, false, true, false, 4 * window, 8 * window, false, window, 2 * window},
+		{"capped", window, []int{4}, false, false, false, window + 100, window + 200, false, window + 100, window + 200},
+		{"at their caps", window, []int{4}, false, false, false, window, window, false, window, window},
+		{"connection growth denied", window, []int{4}, false, false, false, 4 * window, 8 * window, true, 2 * window, window},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := streamParameters()
@@ -67,6 +70,11 @@ func TestReceiveWindowGrowsWhenLossHoldsReadsUp(t *testing.T) {
 				}
 			}
 			push(first, 0, false)
+			if tc.closed {
+				for i := 1; i < len(tc.behind); i++ {
+					push(uint64(4*i), 0, false)
+				}
+			}
 			if n, err := server.ReadStreamAt(first, make([]byte, chunk), time.Unix(100, 0)); err != nil || n != chunk {
 				t.Fatal(n, err)
 			}
