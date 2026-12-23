@@ -1,9 +1,12 @@
 package stream
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
-// GrowthState reports the span a gap held up, once, and only if the
-// application had read all it could: its own unread data isn't the network's
+// GrowthState reports the bytes a gap held up, once, and only if the
+// application had tried to read them: data the application is slow to read isn't the network's
 // doing.
 func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 	flow, err := NewFlow(1 << 20)
@@ -20,10 +23,16 @@ func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	read := func(n int) {
+	read := func(want int) {
 		t.Helper()
-		if got, err := r.Read(make([]byte, n)); err != nil || got != n {
-			t.Fatal(got, err)
+		if n, err, _, _ := r.ReadWait(make([]byte, 1<<16), false); err != nil || n != want {
+			t.Fatal(n, err)
+		}
+	}
+	wait := func() {
+		t.Helper()
+		if _, err, _, _ := r.ReadWait(make([]byte, 1), false); !errors.Is(err, ErrWouldBlock) {
+			t.Fatal(err)
 		}
 	}
 	expect := func(what string, want uint64) {
@@ -32,18 +41,28 @@ func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 			t.Fatalf("%s: final %t, stalled %d, want %d", what, final, got, want)
 		}
 	}
+	push(1000, 500)
 	push(0, 1000)
-	expect("in order", 0)
-	read(1000)
-	push(2000, 1000)
-	push(4000, 1000)
+	expect("a gap filled before the application read at all", 0)
+	read(1500)
+	push(2500, 1000)
+	push(1500, 1000)
+	expect("a gap filled with no reader waiting", 0)
+	read(2000)
+	wait()
+	push(4500, 1000)
+	push(6500, 1000)
 	expect("a gap still open", 0)
-	push(1000, 1000)
-	expect("a gap filled", 4000) // to 5000, past a second gap, from 1000
+	if got := r.HeldUp(); got != 2000 {
+		t.Fatal("held up", got)
+	}
+	push(3500, 1000)
+	expect("a gap filled", 2000) // the bytes held, not the span with its second gap
 	expect("asked again", 0)
-	push(3000, 1000)
+	push(5500, 1000)
 	expect("a gap filled ahead of unread data", 0)
 	read(4000)
-	push(5000, 1000)
+	wait()
+	push(7500, 1000)
 	expect("in order after the gaps", 0)
 }

@@ -1,80 +1,83 @@
 package transport
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/stream"
 	"github.com/getlantern/photon/internal/wire"
 )
 
-// A lost packet that holds up half the stream's window doubles it, however
-// slowly the reads then come, and the connection's window keeps half as much
-// again. A shorter stall, or data the application was slow to read, doesn't.
+// A window doubles when gaps held up half of it while the application waited,
+// however slowly the reads then come: a stream's for its own gaps, and the
+// connection's for all its streams'.
 func TestReceiveWindowGrowsWhenLossHoldsReadsUp(t *testing.T) {
 	const window, chunk = 8192, 1024
 	for _, tc := range []struct {
-		name               string
-		behind             int  // chunks received behind the missing one
-		unread             bool // the application hadn't read what came before
-		maxStream, maxConn uint64
-		deny               bool
-		stream, connection uint64
+		name                 string
+		initConn             uint64
+		behind               []int // each stream's chunks behind its missing first one
+		busy                 bool  // no reader was waiting
+		fin                  bool  // the first stream's last chunk ends it
+		maxStream, maxConn   uint64
+		deny                 bool
+		wantStream, wantConn uint64 // after the first stream's gap fills
 	}{
-		{"half the window", 3, false, 4 * window, 8 * window, false, 2 * window, 3 * window},
-		{"less than half", 2, false, 4 * window, 8 * window, false, window, window},
-		{"slow application", 3, true, 4 * window, 8 * window, false, window, window},
-		{"capped", 3, false, window + 100, window + 200, false, window + 100, window + 200},
-		{"stream at its cap", 3, false, window, 8 * window, false, window, window * 3 / 2},
-		{"connection growth denied", 3, false, 4 * window, 8 * window, true, 2 * window, window},
+		{"half of both", window, []int{4}, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
+		{"less than half", window, []int{3}, false, false, 4 * window, 8 * window, false, window, window},
+		{"half the stream's only", 2 * window, []int{4}, false, false, 4 * window, 8 * window, false, 2 * window, 2 * window},
+		{"half the connection's only", window / 2, []int{2}, false, false, 4 * window, 8 * window, false, window, window},
+		{"across streams", window, []int{2, 2}, false, false, 4 * window, 8 * window, false, window, 2 * window},
+		{"across streams, less than half", window, []int{2, 1}, false, false, 4 * window, 8 * window, false, window, window},
+		{"busy application", window, []int{4}, true, false, 4 * window, 8 * window, false, window, window},
+		{"finished stream", window, []int{4}, false, true, 4 * window, 8 * window, false, window, 2 * window},
+		{"capped", window, []int{4}, false, false, window + 100, window + 200, false, window + 100, window + 200},
+		{"at their caps", window, []int{4}, false, false, window, window, false, window, window},
+		{"connection growth denied", window, []int{4}, false, false, 4 * window, 8 * window, true, 2 * window, window},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := streamParameters()
-			p.InitialMaxData, p.InitialMaxStreamDataBidiRemote = window, window
+			p.InitialMaxData, p.InitialMaxStreamDataBidiRemote = tc.initConn, window
 			client, server := testPair(t, wire.Version1, p)
 			server.config.MaxStreamReceiveWindow, server.config.MaxConnectionReceiveWindow = tc.maxStream, tc.maxConn
 			drivePair(t, client, server, false, false)
 			server.recovery.RTT.Sampled, server.recovery.RTT.Smoothed = true, 20*time.Millisecond
-			if tc.deny {
-				server.SetConnectionWindowPolicy(func(uint64) bool { return false })
-			}
-			id, err := client.OpenStream(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := client.WriteStream(id, make([]byte, chunk), false); err != nil {
-				t.Fatal(err)
-			}
-			drivePair(t, client, server, false, false)
-			now := time.Unix(100, 0)
-			read := func(n int) {
+			proposed := uint64(0)
+			server.SetConnectionWindowPolicy(func(n uint64) bool { proposed = n; return !tc.deny })
+			push := func(id uint64, i int, fin bool) {
 				t.Helper()
-				if got, err := server.ReadStreamAt(id, make([]byte, n), now); err != nil || got != n {
-					t.Fatal(got, err)
-				}
-				now = now.Add(time.Second) // far too slow for the consumption sample
-			}
-			push := func(i int) {
-				t.Helper()
-				if err := server.handleStreamFrame(wire.StreamFrame{StreamID: id, Offset: uint64(i * chunk), Data: make([]byte, chunk)}); err != nil {
+				if err := server.handleStreamFrame(wire.StreamFrame{StreamID: id, Offset: uint64(i * chunk), Data: make([]byte, chunk), Fin: fin}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if !tc.unread {
-				read(chunk)
+			var first uint64
+			for i, behind := range tc.behind {
+				id := uint64(4 * i) // client-opened, bidirectional
+				if i == 0 {
+					first = id
+				}
+				for n := range behind {
+					push(id, 1+n, tc.fin && n == behind-1)
+				}
+				if !tc.busy {
+					if _, err, _, _ := server.StreamReceive(id).ReadWait(make([]byte, 1), false); !errors.Is(err, stream.ErrWouldBlock) {
+						t.Fatal(err)
+					}
+				}
 			}
-			for i := range tc.behind {
-				push(2 + i)
+			push(first, 0, false)
+			if n, err := server.ReadStreamAt(first, make([]byte, chunk), time.Unix(100, 0)); err != nil || n != chunk {
+				t.Fatal(n, err)
 			}
-			push(1)
-			if tc.unread {
-				read(chunk)
+			if got := server.streams.objects[first].window; got != tc.wantStream {
+				t.Errorf("stream window %d, want %d", got, tc.wantStream)
 			}
-			read(chunk)
-			if got := server.streams.objects[id].window; got != tc.stream {
-				t.Errorf("stream window %d, want %d", got, tc.stream)
+			if got := server.streams.window; got != tc.wantConn {
+				t.Errorf("connection window %d, want %d", got, tc.wantConn)
 			}
-			if got := server.streams.window; got != tc.connection {
-				t.Errorf("connection window %d, want %d", got, tc.connection)
+			if proposed > tc.initConn {
+				t.Errorf("the policy was offered %d more, over a doubling of %d", proposed, tc.initConn)
 			}
 		})
 	}

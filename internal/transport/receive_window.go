@@ -60,17 +60,15 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 			}
 		}
 	}
-	leastConnection := uint64(0)
-	if final, stalled := s.receive.GrowthState(); !final {
+	// Loss holds reads up, which makes the application look slow to the samples
+	// just when a window must be larger, to keep the sender going while a lost
+	// packet is sent again. So a window also doubles when gaps held up half of
+	// it.
+	final, stalled := s.receive.GrowthState()
+	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
-		// Loss holds reads up, which makes the application look slow to the
-		// sample just when the window must be larger, to keep the sender going
-		// while a lost packet is sent again. So a gap that held up half the
-		// window doubles it too. The connection's window keeps half as much
-		// again as the stream's, or it would hold the stream back instead.
-		if window == s.window && stalled > 0 && stalled >= s.window/2 {
+		if window == s.window && stalled > 0 && stalled >= window/2 {
 			window += min(window, max(c.config.MaxStreamReceiveWindow, window)-window)
-			leastConnection = min(window+window/2, c.config.MaxConnectionReceiveWindow)
 		}
 		if window > s.window {
 			if err := s.receive.Grow(int(window)); err != nil {
@@ -79,12 +77,38 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 			s.window = window
 		}
 	}
-	window := max(c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now), leastConnection)
+	window := c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now)
+	if window == c.streams.window && stalled > 0 && c.connectionHeldUp(s, stalled) {
+		window += min(window, max(c.config.MaxConnectionReceiveWindow, window)-window)
+	}
 	if window > c.streams.window && c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(window-c.streams.window) {
 		return nil
 	}
 	c.streams.window = window
 	return nil
+}
+
+// connectionHeldUp reports whether gaps held up half the connection's window:
+// stalled bytes of s, whose gap has closed, and what still waits on the other
+// streams.
+func (c *Conn) connectionHeldUp(s *streamState, stalled uint64) bool {
+	half := c.streams.window / 2
+	if stalled >= half {
+		return true
+	}
+	// Look at the other streams only if enough is unread to reach half.
+	if flow := c.streams.receive; stalled+flow.Charged()-flow.Consumed() < half {
+		return false
+	}
+	for _, other := range c.streams.objects {
+		if other == s || other.receive == nil {
+			continue
+		}
+		if stalled += other.receive.HeldUp(); stalled >= half {
+			return true
+		}
+	}
+	return false
 }
 
 // SetConnectionWindowPolicy must run on the serialized connection owner.
