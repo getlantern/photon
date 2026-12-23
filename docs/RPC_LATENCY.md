@@ -6,8 +6,8 @@ Status: measured 2026-12-22 at `main` c14d382, against quic-go v0.65.0, on a Dig
 
 The scoreboard's RPC row (a 1 KiB request and response on a new stream, one at a time) takes photon about 128 µs and quic-go about 106.
 
-- **Much of that row is the virtual machine, not either library.** An idle vCPU halts, and waking it costs tens of microseconds, so the row mostly rewards avoiding halted CPUs. Any change to *when* photon's threads go idle made it 10–28% slower, including one that only reordered work.
-- **With the CPUs kept awake, the gap is about 17 µs** (151 against 134), and CPU per request is nearly equal (201 against 196 µs).
+- **Much of that row is the virtual machine, not either library.** An idle vCPU halts, and waking it costs tens of microseconds, so the row partly rewards avoiding halted CPUs. Two changes that only moved work around made it 10–15% slower there, and no different with the CPUs awake.
+- **With the CPUs kept awake, the gap is 17–20 µs** (151 against 134 in one run, 158 against 138 in another), and CPU per request is within 3%.
 - **What remains is photon running more code, one step after another,** on its two owner goroutines. It is spread thinly. No step stands out.
 - **It isn't worth chasing now.** 20 µs is 0.02% of a request with a 100 ms round trip.
 
@@ -64,21 +64,25 @@ Run it with the CPUs kept awake, alongside the usual row. `scripts/rpc-awake.sh`
 sudo scripts/rpc-awake.sh ./interop.test -test.run '^$' -test.bench 'ScoreRPC/photon$'
 ```
 
-6 rounds each:
+Two runs with the CPUs awake, 6 rounds and then 12. Compare each with its own `main`:
 
-| | Usual row | CPUs kept awake |
-|---|---|---|
-| `main` | 127.8 µs | 151.4 µs |
-| Yield after a burst | 147.2 | 150.2 |
-| Write the last packet last | 141.1 | 150.4 |
-| Both | 151.1 | 154.3 |
-| quic-go | 107.0 | 134.1 |
+| | Usual row | Awake, run 1 | Awake, run 2 |
+|---|---|---|---|
+| `main` | 127.8 µs | 151.4 µs | 157.7 µs |
+| Yield after a burst | 147.2 | 150.2 | |
+| Write the last packet last | 141.1 | 150.4 | |
+| Both of those | 151.1 | 154.3 | |
+| Single packets sent by the writer | 148–149 | | 180.8 |
+| Every packet acknowledged at once | 148 | | 202.2 |
+| quic-go | 107.0 | 134.1 | 137.6 |
 
-- **The variants' large losses disappear,** and most runs land within 2% of their median. What's left between them, 1–3 µs, is too small for 6 rounds to tell from noise. The 17 µs to quic-go isn't.
+- **Yielding and writing last cost nothing awake,** so their losses on the usual row came from halted CPUs. The 1–3 µs left between them is too small for 6 rounds to tell from noise.
+- **The writer and the early ACKs lose either way,** by 15% and 28% awake. They cost real work: more handoffs, and more packets.
+- **The gap to quic-go stays,** at 17–20 µs.
 - **To judge a change of a few µs,** interleave many more rounds and compare the spread as well as the median.
 - **Everything is slower in absolute terms,** probably because the vCPUs share physical cores with the spinners. Compare only within one column.
 - **The usual row still matters.** An idle server really does halt its CPUs. A change should win with them awake, and not lose without.
-- The inline-turn and writer variants weren't rerun this way.
+- The inline-turn variants weren't rerun this way. Run 1 used an earlier version of the script, which is why the two columns aren't merged.
 
 ## If this is picked up again
 

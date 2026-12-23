@@ -34,7 +34,7 @@ Syscall time is about even. The whole gap is goroutines handing work to each oth
 3. **A woken waiter retries through the command channel.** Even a wake with a cause costs two more handoffs: the resubmit, then the reply. quic-go's woken goroutine does the work itself.
 4. **Stream open and accept are round trips.** `OpenStreamSync` costs 2 handoffs; in quic-go it takes a mutex. Accept costs 4 plus the re-parking above; in quic-go one channel send wakes the acceptor once per new stream.
 
-Photon is already cheaper in one place: it sends inline on the owner, with no sender goroutine, which saves the handoff quic-go makes per packet sent. Staged writes now cost one nudge, as quic-go's do. (Checked on Linux 2026-12-22: sending from a separate goroutine makes RPC slower. [RPC_LATENCY.md](RPC_LATENCY.md) has that and what sets RPC latency now.)
+Photon is already cheaper in one place: it sends inline on the owner, with no sender goroutine, which saves the handoff quic-go makes per packet sent. Staged writes now cost one nudge, as quic-go's do. (Checked on Linux 2026-12-22: sending single packets from a separate goroutine makes RPC about 15% slower. [RPC_LATENCY.md](RPC_LATENCY.md) has that and what sets RPC latency now.)
 
 ## Design
 

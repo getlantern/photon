@@ -6,7 +6,8 @@
 #
 # One SCHED_IDLE spinner per CPU this process may use keeps it busy, giving way
 # at once to anything else that wants to run. A spinner ends when this script
-# does, however it ends.
+# does, however it ends; it checks a few times a second, since a system call
+# each time round slows the work being measured.
 set -u
 [ $# -gt 0 ] || { echo "usage: $0 COMMAND [ARGS...]" >&2; exit 2; }
 fail() { echo "$0: $1" >&2; exit 1; }
@@ -18,11 +19,11 @@ for range in ${allowed//,/ }; do
 done
 [ ${#cpus[@]} -gt 0 ] || fail "can't read this process's CPUs"
 spinners=()
-trap 'kill "${spinners[@]}" 2>/dev/null' EXIT
+trap 'kill "${spinners[@]}" 2>/dev/null; wait' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 for cpu in "${cpus[@]}"; do
-	taskset -c "$cpu" chrt -i 0 sh -c 'while kill -0 "$1" 2>/dev/null; do :; done' sh $$ &
+	taskset -c "$cpu" chrt -i 0 sh -c 'while kill -0 "$1" 2>/dev/null; do i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; done' sh $$ &
 	spinners+=($!)
 done
 sleep 0.2
