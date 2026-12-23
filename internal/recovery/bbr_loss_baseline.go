@@ -60,17 +60,19 @@ type lossBaseline struct {
 	roundDelivered uint64
 	roundQuiet     bool
 	roundMinRTT    time.Duration
-	// lossPending is whether loss was declared since the last RTT sample,
+	// lossPending is the bytes declared lost since the last RTT sample,
 	// and roundLossRTT the highest first sample after a loss in the round,
 	// judged at the round's end against the path's lowest RTT by then. A
 	// round's lowest RTT can miss a queue that overflowed and drained
 	// within it, as a loss-based flow's does on a short path.
-	lossPending  bool
+	lossPending  uint64
 	roundLossRTT time.Duration
-	// The round's RTT samples, and the first ones after a loss, for their
-	// averages (see queued).
-	rttSum, lossRTTSum time.Duration
-	rtts, lossRTTs     int
+	// The round's RTT samples, and the first ones after a loss, each
+	// weighted by the bytes lost before it, for their averages (see queued).
+	rttSum       time.Duration
+	rtts         int
+	lossRTTSum   float64
+	lossRTTBytes uint64
 	// refused counts the quiet rounds in a row whose RTTs were above the
 	// path's lowest (see queued).
 	refused int
@@ -92,7 +94,7 @@ type lossBaseline struct {
 // noteLost adds bytes declared lost to the round in progress.
 func (l *lossBaseline) noteLost(bytes uint64) {
 	l.roundLost += bytes
-	l.lossPending = l.lossPending || bytes > 0
+	l.lossPending += bytes
 }
 
 // noteRTT notes an RTT sample from the round in progress.
@@ -108,11 +110,11 @@ func (l *lossBaseline) noteRTT(rtt time.Duration) {
 	}
 	l.rttSum += rtt
 	l.rtts++
-	if l.lossPending {
-		l.lossRTTSum += rtt
-		l.lossRTTs++
+	if l.lossPending > 0 {
+		l.lossRTTSum += float64(rtt) * float64(l.lossPending)
+		l.lossRTTBytes += l.lossPending
 		l.roundLossRTT = max(l.roundLossRTT, rtt)
-		l.lossPending = false
+		l.lossPending = 0
 	}
 }
 
@@ -150,7 +152,7 @@ func (l *lossBaseline) endRound(delivered uint64, quietNext bool, queueing func(
 		}
 	}
 	l.roundLost, l.roundDelivered, l.roundQuiet, l.roundMinRTT, l.prevQuiet, l.roundLossRTT = 0, delivered, quietNext, 0, began, 0
-	l.rttSum, l.lossRTTSum, l.rtts, l.lossRTTs = 0, 0, 0, 0
+	l.rttSum, l.rtts, l.lossRTTSum, l.lossRTTBytes = 0, 0, 0, 0
 	if l.learned || l.rate == 0 {
 		return false
 	}
@@ -166,8 +168,8 @@ func (l *lossBaseline) endRound(delivered uint64, quietNext bool, queueing func(
 // nearly every round with no queue at all. So once bbrVariableDelayRounds
 // have been refused in a row, each sign can be explained by the variation.
 // The lowest RTT may be above the path's by as much again as the round's
-// average is above its lowest. And losses whose RTTs average below the
-// round's didn't come at the peak of a queue, where an overflowing buffer
+// average is above its lowest. And losses whose RTTs, weighted by the bytes
+// lost, average below the round's didn't come at the peak of a queue, where an overflowing buffer
 // drops: random loss falls anywhere. An AQM's drops fall below the average
 // too, which is why this waits: an AQM keeps its queue short, so rounds that
 // show none keep coming, and the count starts over at each.
@@ -187,7 +189,7 @@ func (l *lossBaseline) queued(queueing func(time.Duration) bool) bool {
 	// missing sample.
 	explained := max(l.roundMinRTT-(mean-l.roundMinRTT), l.baseRTT)
 	return lowest && queueing(explained) ||
-		atLoss && l.lossRTTSum/time.Duration(l.lossRTTs) >= mean
+		atLoss && l.lossRTTSum/float64(l.lossRTTBytes) >= float64(mean)
 }
 
 // lossThresh is the share of in-flight data whose loss marks congestion:

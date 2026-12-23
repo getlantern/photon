@@ -74,7 +74,7 @@ Measured on one droplet, with the link emulated between two network namespaces a
 
 The runs come from several batches, not all side by side. quic-go's share beside photon showed no clear change: 9.2 before and 9.4 after of 30 Mbit/s with jitter alone (4 runs each, just before the last change to the fix), and 15.2 and 18.5 before, 17.2 and 17.4 after, of 50 Mbit/s on a steady link with a 200-packet buffer (two batches of 4).
 
-It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. 5 of the 18 runs on the rougher link got only 5–11. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%.
+It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. 5 of the 18 runs on the rougher link got only 5–11. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%. A small cost of that kind remains: in the worst of four simulated RED links, eight NewReno flows together went from 66% of the link to 62%, and on the other three lost at most half a point.
 
 ## Fetching on a new connection
 

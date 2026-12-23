@@ -204,6 +204,26 @@ func TestLossBaselineSpreadBeyondLowestRTT(t *testing.T) {
 	}
 }
 
+// A stray early loss doesn't hide a burst lost at a queue's peak.
+func TestLossBaselineWeighsLossesByBytes(t *testing.T) {
+	over := func(rtt time.Duration) bool { return rtt >= 60*time.Millisecond }
+	for _, tc := range []struct {
+		early, late uint64 // packets lost before the RTTs of 50 and 80 ms
+		want        bool
+	}{{1, 40, true}, {40, 1, false}, {1, 1, false}} {
+		l := lossBaseline{baseRTT: 40 * time.Millisecond, refused: bbrVariableDelayRounds}
+		l.noteLost(tc.early * 1200)
+		l.noteRTT(50 * time.Millisecond)
+		l.noteRTT(90 * time.Millisecond)
+		l.noteRTT(90 * time.Millisecond)
+		l.noteLost(tc.late * 1200)
+		l.noteRTT(80 * time.Millisecond)
+		if got := l.queued(over); got != tc.want {
+			t.Errorf("%d packets lost early and %d at the peak: queued %t, want %t", tc.early, tc.late, got, tc.want)
+		}
+	}
+}
+
 // A round that began while BBR probed says nothing about the path's delay,
 // whether or not its RTTs show a queue.
 func TestLossBaselineProbeKeepsRefusals(t *testing.T) {
