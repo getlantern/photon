@@ -67,6 +67,51 @@ func TestGrowthStateReportsOnlyNetworkStalls(t *testing.T) {
 	expect("in order after the gaps", 0)
 }
 
+// A peek waits for all it asked for, so a gap holds it up though some of that
+// has arrived; a read is content with any.
+func TestStallCountsBlockedPeek(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait func(r *Receive) error
+		want uint64
+	}{
+		{"ReadWait peek", func(r *Receive) error { _, err, _, _ := r.ReadWait(make([]byte, 200), true); return err }, 1000},
+		{"Peek", func(r *Receive) error { _, err := r.Peek(make([]byte, 200)); return err }, 1000},
+		{"satisfied", func(r *Receive) error {
+			if _, err := r.Peek(make([]byte, 200)); !errors.Is(err, ErrWouldBlock) {
+				return err
+			}
+			if _, err := r.Peek(make([]byte, 100)); err != nil {
+				return err
+			}
+			return ErrWouldBlock
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow, err := NewFlow(1 << 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := NewReceive(flow, 1<<16, 1<<16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pushZeros(t, r, 0, 100)
+			pushZeros(t, r, 500, 1000)
+			if err := tc.wait(r); !errors.Is(err, ErrWouldBlock) {
+				t.Fatal(err)
+			}
+			pushZeros(t, r, 100, 400)
+			if _, stalled := r.GrowthState(); stalled != tc.want {
+				t.Errorf("stream stalled %d, want %d", stalled, tc.want)
+			}
+			if stalled := flow.TakeStalled(); stalled != tc.want {
+				t.Errorf("connection stalled %d, want %d", stalled, tc.want)
+			}
+		})
+	}
+}
+
 // The connection's count covers the bytes held up at once across its streams,
 // stays until taken however many gaps have closed since, and drops a stream
 // whose read gave up or whose data is gone.

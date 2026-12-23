@@ -95,7 +95,7 @@ type Receive struct {
 	drainNoted bool          // a reader has reported the stream drained
 	read       uint64        // bytes read (not reset or discarded): window growth samples these
 	buffered   uint64
-	starved    bool   // a read found nothing, and none has succeeded or given up since
+	waitFor    uint64 // in-order bytes a blocked read needs; 0 once one succeeds or gives up
 	heldUp     uint64 // what flow.heldUp includes for this stream (noteHeldUpLocked)
 	stalled    uint64 // the most heldUp was as a gap closed, since GrowthState
 	// inOrder bytes from next are all present, and their bits stay clear:
@@ -204,10 +204,10 @@ func (r *Receive) FinalSize() (uint64, bool) {
 // noteHeldUpLocked updates the stream's and the connection's count of bytes
 // that arrived but wait behind a missing one that the application has already
 // tried to read: what the network, not the application, is holding up. Call it
-// after anything that changes starved, inOrder or outOfOrder.
+// after anything that changes waitFor, inOrder or outOfOrder.
 func (r *Receive) noteHeldUpLocked() {
 	held := uint64(0)
-	if r.starved && r.inOrder == 0 {
+	if r.inOrder < r.waitFor {
 		held = r.outOfOrder
 	}
 	if held != r.heldUp {
@@ -216,10 +216,21 @@ func (r *Receive) noteHeldUpLocked() {
 	}
 }
 
+// noteReadLocked records whether a read or peek that returned err is blocked,
+// which it reports, and how many in-order bytes it then waits for.
+func (r *Receive) noteReadLocked(err error, need int) (blocked bool) {
+	r.waitFor = 0
+	if blocked = errors.Is(err, ErrWouldBlock); blocked {
+		r.waitFor = uint64(need)
+	}
+	r.noteHeldUpLocked()
+	return blocked
+}
+
 // StopWaiting says that a read ReadWait told to wait has given up.
 func (r *Receive) StopWaiting() {
 	r.mu.Lock()
-	r.starved = false
+	r.waitFor = 0
 	r.noteHeldUpLocked()
 	r.mu.Unlock()
 }
@@ -307,16 +318,14 @@ func (r *Receive) Read(dst []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n, err := r.readLocked(dst)
-	r.starved = errors.Is(err, ErrWouldBlock)
-	r.noteHeldUpLocked()
+	r.noteReadLocked(err, 1)
 	return n, err
 }
 func (r *Receive) Peek(dst []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n, err := r.peekLocked(dst)
-	r.starved = errors.Is(err, ErrWouldBlock)
-	r.noteHeldUpLocked()
+	r.noteReadLocked(err, len(dst))
 	return n, err
 }
 func (r *Receive) DiscardComplete() error {
@@ -395,7 +404,7 @@ func (r *Receive) Cancel(err error) {
 	if r.canceled == nil {
 		r.canceled = err
 	}
-	r.starved = false
+	r.waitFor = 0
 	r.noteHeldUpLocked()
 	r.wakeLocked()
 }
@@ -430,14 +439,14 @@ func (r *Receive) ReadWait(dst []byte, peek bool) (n int, err error, wait <-chan
 	if r.canceled != nil {
 		return 0, r.canceled, nil, false
 	}
+	need := 1
 	if peek {
+		need = len(dst)
 		n, err = r.peekLocked(dst)
 	} else {
 		n, err = r.readLocked(dst)
 	}
-	r.starved = errors.Is(err, ErrWouldBlock)
-	r.noteHeldUpLocked()
-	if r.starved {
+	if r.noteReadLocked(err, need) {
 		if r.stopped != nil {
 			return n, r.stopped, nil, false
 		}
