@@ -395,6 +395,8 @@ func (r *Receive) Cancel(err error) {
 	if r.canceled == nil {
 		r.canceled = err
 	}
+	r.starved = false
+	r.noteHeldUpLocked()
 	r.wakeLocked()
 }
 

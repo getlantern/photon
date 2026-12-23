@@ -80,6 +80,7 @@ func TestFlowCountsStallsAcrossStreams(t *testing.T) {
 		{"both waiting", func(*testing.T, *Receive, *Receive) {}, 3000, 3000},
 		{"one closed first", func(t *testing.T, a, _ *Receive) { pushZeros(t, a, 0, 500) }, 2000, 3000},
 		{"one gave up", func(_ *testing.T, a, _ *Receive) { a.StopWaiting() }, 2000, 2000},
+		{"one canceled", func(_ *testing.T, a, _ *Receive) { a.Cancel(errors.New("canceled")) }, 2000, 2000},
 		{"one reset", func(t *testing.T, a, _ *Receive) {
 			if err := a.Reset(1500, 1); err != nil {
 				t.Fatal(err)
