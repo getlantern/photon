@@ -125,7 +125,7 @@ func (l *lossBaseline) noteRTT(rtt time.Duration) {
 // stale.
 func (l *lossBaseline) endRound(delivered uint64, quietNext bool, queueing func(time.Duration) bool) (learned bool) {
 	began := l.roundQuiet
-	if !l.prevQuiet || !quietNext || l.queued(queueing) {
+	if !began || !l.prevQuiet || !quietNext || l.queued(queueing) {
 		l.roundQuiet = false
 	}
 	sent := delivered - l.roundDelivered + l.roundLost
@@ -183,7 +183,10 @@ func (l *lossBaseline) queued(queueing func(time.Duration) bool) bool {
 		return true
 	}
 	mean := l.rttSum / time.Duration(l.rtts)
-	return lowest && queueing(l.roundMinRTT-(mean-l.roundMinRTT)) ||
+	// No lower than the path's lowest, since queueing takes a zero for a
+	// missing sample.
+	explained := max(l.roundMinRTT-(mean-l.roundMinRTT), l.baseRTT)
+	return lowest && queueing(explained) ||
 		atLoss && l.lossRTTSum/time.Duration(l.lossRTTs) >= mean
 }
 

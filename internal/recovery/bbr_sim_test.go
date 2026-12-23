@@ -12,10 +12,11 @@ import (
 // simLink is one direction of a bottleneck: a link of rate bytes per second
 // with a drop-tail queue holding at most queue of backlog, seeded random
 // loss, an optional token-bucket policer in front of the queue, and a
-// one-way propagation delay, fixed unless jitter is set: the standard
-// deviation of a normal variation in each packet's delay, which keeps
-// packets in order, as a cellular link does. ACKs return over an uncongested, lossless path
-// with the same delay.
+// one-way propagation delay. With jitter set, each packet's delay varies by a
+// normal draw with that standard deviation, cut off at half the delay below
+// it. Packets stay in order and at least their serialization time apart, as
+// on a cellular link, so in a burst one long delay holds up those behind it.
+// ACKs return over an uncongested, lossless path with the fixed delay.
 type simLink struct {
 	rate      func(time.Time) float64
 	delay     time.Duration

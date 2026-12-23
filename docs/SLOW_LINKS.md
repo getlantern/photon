@@ -74,7 +74,7 @@ Measured on one droplet, with the link emulated between two network namespaces a
 
 quic-go's share beside photon, 4 runs each: 9.2 before and 9.4 after of 30 Mbit/s with jitter alone, and 15.2 and 17.2 of 50 Mbit/s on a steady link with a 200-packet buffer.
 
-It still takes time to learn the loss: at least eight refused rounds, then four that count. One run of six on the rougher link stayed at 7. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%.
+It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. One run of six on the rougher link stayed at 7. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%.
 
 ## Fetching on a new connection
 

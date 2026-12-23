@@ -128,10 +128,14 @@ func TestBBRHoldsLinkUnderJitterAndLoss(t *testing.T) {
 	total := 0.0
 	for seed := range uint64(seeds) {
 		b := newBBRFlow(seed + 1)().(*BBR)
+		top := 0.0
 		l := bufferedLink(rate, 100*time.Millisecond, 2)
 		l.loss, l.jitter = 0.02, 15*time.Millisecond
-		got := goodput(simulate(t, b, l, d, nil), d) / rate
-		t.Logf("seed %d: %.0f%% of the link, baseline %.2f%% at the end", seed+1, 100*got, 100*b.baseline.rate)
+		got := goodput(simulate(t, b, l, d, func(time.Time) { top = max(top, b.baseline.rate) }), d) / rate
+		t.Logf("seed %d: %.0f%% of the link, baseline at most %.2f%%", seed+1, 100*got, 100*top)
+		if top == 0 {
+			t.Errorf("seed %d: never learned the random loss", seed+1)
+		}
 		total += got
 	}
 	if mean := total / seeds; mean < 0.65 {
@@ -162,7 +166,7 @@ func TestLossBaselineQueued(t *testing.T) {
 		{"losses average below", []int{45, -50, 90, 90, -80}, false, true},
 		{"loss near the path's", []int{40, 40, -45}, false, false},
 	} {
-		var l lossBaseline
+		l := lossBaseline{baseRTT: 40 * time.Millisecond}
 		for _, ms := range tc.rtts {
 			if ms < 0 {
 				l.noteLost(1200)
@@ -182,6 +186,60 @@ func TestLossBaselineQueued(t *testing.T) {
 		if clear.queued(over) || clear.refused != 0 {
 			t.Errorf("a round with no queue left %d refused", clear.refused)
 		}
+	}
+}
+
+// On a short path the spread can exceed the lowest RTT, and still explains it.
+func TestLossBaselineSpreadBeyondLowestRTT(t *testing.T) {
+	for _, high := range []time.Duration{28 * time.Millisecond, 30 * time.Millisecond, 60 * time.Millisecond} {
+		b := NewBBR(1200)
+		l := &b.baseline
+		l.baseRTT, l.refused = 5*time.Millisecond, bbrVariableDelayRounds
+		l.noteLost(1200)
+		l.noteRTT(10 * time.Millisecond)
+		l.noteRTT(high)
+		if l.queued(b.queueing) {
+			t.Errorf("RTTs of 10 ms, at a loss, and %v over a path of 5 ms look queued", high)
+		}
+	}
+}
+
+// A round that began while BBR probed says nothing about the path's delay,
+// whether or not its RTTs show a queue.
+func TestLossBaselineProbeKeepsRefusals(t *testing.T) {
+	over := func(rtt time.Duration) bool { return rtt >= 50*time.Millisecond }
+	for _, rtt := range []time.Duration{40 * time.Millisecond, 60 * time.Millisecond} {
+		l := lossBaseline{refused: 3, prevQuiet: true}
+		l.noteRTT(rtt)
+		l.endRound(1200, true, over)
+		if l.refused != 3 {
+			t.Errorf("a probing round with an RTT of %v left %d refused, want 3", rtt, l.refused)
+		}
+	}
+}
+
+// The simulated link's jitter varies the delay of packets sent apart, and
+// keeps those of a burst in order and their serialization time apart.
+func TestSimLinkJitter(t *testing.T) {
+	l := bufferedLink(30e6, 80*time.Millisecond, 2)
+	l.jitter = 8 * time.Millisecond
+	serialize := time.Duration(1200 / l.rate(simStart) * float64(time.Second))
+	low, high := time.Duration(math.MaxInt64), time.Duration(0)
+	for i := range 100 {
+		now := simStart.Add(time.Duration(i) * time.Second)
+		at, _, _ := l.transmit(now, 1200, false)
+		low, high = min(low, at.Sub(now)), max(high, at.Sub(now))
+	}
+	if high-low < 2*l.jitter {
+		t.Fatalf("delays from %v to %v with a jitter of %v", low, high, l.jitter)
+	}
+	var last time.Time
+	for i := range 100 {
+		at, ok, _ := l.transmit(simStart.Add(time.Hour), 1200, false)
+		if !ok || i > 0 && at.Sub(last) < serialize {
+			t.Fatalf("packet %d of a burst: admitted %t, %v after the one before, want at least %v", i, ok, at.Sub(last), serialize)
+		}
+		last = at
 	}
 }
 
