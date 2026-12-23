@@ -6,7 +6,7 @@ Status: measured 2026-12-22 at `main` c14d382, against quic-go v0.65.0 and Hyste
 
 - **Loss barely slows photon's sustained transfers.** At 1% loss it keeps about 83% of a 200 Mbit/s link, where quic-go's default congestion control gets under 2%.
 - **Hysteria2 is faster on every link tried,** by 4–13% on most. About half of that on the clean link is the 15% margin photon's BBRv3 keeps on purpose. Hysteria2 also takes much more from other traffic.
-- **Jitter and loss together were photon's weak spot:** 12–22 Mbit/s of 30, where Hysteria2 gets 27. photon took jitter for a queue, so it never learned the link's random loss. With that fixed it gets about 24, and on a rougher link 18 instead of 7.
+- **Jitter and loss together were photon's weak spot:** 12–22 Mbit/s of 30, where Hysteria2 gets 27. photon took jitter for a queue, so it never learned the link's random loss. With that fixed it gets about 23, and on a rougher link about 22 instead of 7.
 - **New connections took a round trip longer than quic-go's,** since `Dial` waited for confirmation. #207 fixes that. The fetch times below predate it.
 
 ## Sustained speed
@@ -67,14 +67,16 @@ The same link with one thing taken away at a time, 12-second runs, twice each:
 
 Measured on one droplet, with the link emulated between two network namespaces and up to six links running at once. Median Mbit/s and range, 12 seconds a run:
 
-| 30 Mbit/s link | before (18 runs) | after | Hysteria2 |
+| 30 Mbit/s link | before | after | Hysteria2 |
 |---|---|---|---|
-| 80 ms ± 8, 1% loss | 20 (14–25) | 24 (21–25), 6 runs | 28 (27–28), 6 runs |
-| 50 ms ± 15, 2% loss | 7 (4–10) | 18 (5–24), 18 runs | 23 (19–27), 8 runs |
+| 80 ms ± 8, 1% loss | 21.4 (13–23) | 23.3 (22–25) | 27.6 (27–28) |
+| 50 ms ± 15, 2% loss | 7.0 (2–14) | 22.5 (11–23) | 23–24 (19–27) |
 
-The runs come from several batches, not all side by side. quic-go's share beside photon showed no clear change: 9.2 before and 9.4 after of 30 Mbit/s with jitter alone (4 runs each, just before the last change to the fix), and 15.2 and 18.5 before, 17.2 and 17.4 after, of 50 Mbit/s on a steady link with a 200-packet buffer (two batches of 4).
+Before and after ran side by side, 8 runs each. Hysteria2's are from earlier batches, 6 and 8 runs. Earlier versions of the fix varied more: in one set of 18 runs on the rougher link, 5 got only 5–11.
 
-It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. 5 of the 18 runs on the rougher link got only 5–11. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%. A small cost of that kind remains: in the worst of four simulated RED links, eight NewReno flows together went from 66% of the link to 62%, and on the other three lost at most half a point.
+quic-go's share beside photon showed no clear change: 8.4 before and 7.8 after of 30 Mbit/s with jitter alone, 4 runs each. On a steady 50 Mbit/s link with a 200-packet buffer, two batches of 4 with earlier versions gave 15.2 and 18.5 before, and 17.2 and 17.4 after.
+
+It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. The slowest run on the rougher link, at 11, may be one that learned late. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%. A small cost of that kind remains: in the worst of four simulated RED links, eight NewReno flows together went from 66% of the link to 62%, and on the other three lost at most half a point.
 
 ## Fetching on a new connection
 
