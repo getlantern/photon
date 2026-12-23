@@ -34,7 +34,7 @@ photon's 27 µs of send system calls run on its owners, and quic-go's on a send 
 | 4 µs | 132.6 |
 | 10 µs | 143.7 |
 
-So a saving there should come off latency at least one for one, unlike in Bulk, where the two owners overlap.
+So added work shows up in latency at least one for one, unlike in Bulk, where the two owners overlap. Whether removing work helps as much is likely but untested: it also changes when threads go idle.
 
 ## Tried and not kept
 
@@ -74,7 +74,8 @@ sudo scripts/rpc-awake.sh ./interop.test -test.run '^$' -test.bench 'ScoreRPC/ph
 | Both | 151.1 | 154.3 |
 | quic-go | 107.0 | 134.1 |
 
-- **The variants' losses disappear,** and most runs land within 2% of their median. A difference here comes from the code.
+- **The variants' large losses disappear,** and most runs land within 2% of their median. What's left between them, 1–3 µs, is too small for 6 rounds to tell from noise. The 17 µs to quic-go isn't.
+- **To judge a change of a few µs,** interleave many more rounds and compare the spread as well as the median.
 - **Everything is slower in absolute terms,** probably because the vCPUs share physical cores with the spinners. Compare only within one column.
 - **The usual row still matters.** An idle server really does halt its CPUs. A change should win with them awake, and not lose without.
 - The inline-turn and writer variants weren't rerun this way.
@@ -82,4 +83,4 @@ sudo scripts/rpc-awake.sh ./interop.test -test.run '^$' -test.bench 'ScoreRPC/ph
 ## If this is picked up again
 
 - Start from the owner's per-turn overhead, about 10 µs a request, since every request pays it four times.
-- Expect many changes of 1–2 µs. Judge them together, with the CPUs awake.
+- Expect many changes of 1–2 µs, too small to measure one at a time. Judge them together, with the CPUs awake.
