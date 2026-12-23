@@ -18,6 +18,17 @@ type networkOwner struct {
 	activationChecked bool
 }
 
+// PrimaryLocal returns the local address of c's primary path, as its socket or
+// the peer's first reply gave it, including before confirmation publishes it.
+// Owner goroutine only.
+func (e *ServerEndpoint) PrimaryLocal(c *Conn) (netip.AddrPort, bool) {
+	owner := e.networks[c]
+	if owner == nil {
+		return netip.AddrPort{}, false
+	}
+	return owner.primary.local, true
+}
+
 func newNetworkOwner(c *Conn, local, remote netip.AddrPort) (*networkOwner, error) {
 	if c == nil || c.multipath != nil {
 		return nil, errors.New("quic: invalid network owner handoff")

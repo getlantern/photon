@@ -249,6 +249,11 @@ func dialAttempt(ctx context.Context, peer netip.AddrPort, tlsConfig *tls.Config
 		if err := raw.Err(); err != nil {
 			return err
 		}
+		// Until confirmation publishes path 0's addresses, LocalAddr reports
+		// this one: on a wildcard socket, what the server's reply came to.
+		if local, ok := e.PrimaryLocal(raw); ok {
+			c.local = net.UDPAddrFromAddrPort(local)
+		}
 		c.installReceiveWindowPolicy(cfg.AllowConnectionWindowIncrease)
 		c.installOpens()
 		c.installAccepts()

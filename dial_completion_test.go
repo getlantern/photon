@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/transport"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -181,5 +182,44 @@ func TestDialReturnsBeforeConfirmation(t *testing.T) {
 				t.Fatal("AddPath didn't return after confirmation")
 			}
 		})
+	}
+}
+
+// A wildcard dial knows its concrete address from the server's first reply, so
+// LocalAddr must not report the wildcard one until confirmation.
+func TestDialLocalAddrBeforeConfirmation(t *testing.T) {
+	if !transport.SupportsPacketInfo {
+		t.Skip("needs packet info")
+	}
+	clientTLS, serverTLS := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", serverTLS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	relay, release := holdConfirmation(t, listener.Addr().(*net.UDPAddr))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, relay.String(), clientTLS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	before := client.LocalAddr().(*net.UDPAddr)
+	if _, _, ok := client.PathAddresses(0); ok || !before.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatalf("unconfirmed: path 0 published %v, local address %v", ok, before)
+	}
+	release()
+	for {
+		if _, _, ok := client.PathAddresses(0); ok {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("not confirmed after release")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if after := client.LocalAddr(); after.String() != before.String() {
+		t.Fatalf("local address changed from %v to %v", before, after)
 	}
 }

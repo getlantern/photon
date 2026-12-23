@@ -392,7 +392,8 @@ tests complete real TLS, delay confirmation beyond the absolute limit, and check
 PTO output, eventual confirmation/key discard, and idle expiry. A live v0.63.0
 peer test holds server short-header packets for 750 ms after server TLS
 completion while the independent client's absolute handshake limit is 500 ms;
-Dial succeeds after release in both versions. This does not establish complete
+Dial succeeds at completion, before release, and the connection is confirmed after
+release, in both versions. This does not establish complete
 timer-policy parity (including all pre-completion stalls and idle floors).
 Exported IdleTimeoutError and HandshakeTimeoutError implement net.Error and
 unwrap to net.ErrClosed. Their text remains local. Handshake inactivity is
