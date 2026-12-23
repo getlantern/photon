@@ -402,7 +402,9 @@ Receive credit can be configured with `Config.InitialStreamReceiveWindow` and
 `MaxConnectionReceiveWindow` select growth ceilings of 6 MiB and 15 MiB,
 respectively, raised to the initial window if necessary. Set each maximum equal
 to its initial value for fixed windows. A local consumption policy proposes
-doubling when at least half a window is read within two measured RTTs.
+doubling when at least half a window is read within two measured RTTs, or when a
+lost packet held up at least half a stream's window that the application was
+waiting for.
 Explicit maxima below initial values are rejected. Stream windows above 16 MiB
 and connection windows above the QUIC varint maximum are also rejected.
 Storage grows with the buffered span: an initial in-order byte uses a 4 KiB

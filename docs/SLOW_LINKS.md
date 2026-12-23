@@ -29,7 +29,27 @@ One flow, Mbit/s, sent to a quic-go receiver with large windows by `pathbench`. 
 
 The deep-buffer row shows the round-trip time each one caused in brackets. photon is slowest there and adds almost no delay, and quic-go triples it.
 
-**With each library at both ends and default settings,** photon falls further with loss: 169–171 Mbit/s with none, 122–130 at 1%, 76–93 at 5%, and 17–48 on the 200 ms link. quic-go gets 183, 2, 1 and 1. The gap to the table above is unexplained. Default receive windows, which loss fills with data waiting on a gap, are the first thing to check.
+**With each library at both ends and default settings,** photon falls further with loss: 169–171 Mbit/s with none, 122–130 at 1%, 76–93 at 5%, and 17–48 on the 200 ms link. quic-go gets 183, 2, 1 and 1. Receive windows explain the gap: see "Receive windows under loss".
+
+## Receive windows under loss
+
+A lost packet holds back everything after it until it is sent again, a round trip or more later. To keep the sender going meanwhile, the receiver's window must hold that data too: several times what the link has in flight when some packets are lost twice.
+
+photon's window starts at 512 KiB and may double up to 6 MiB, but it doubled only when the application read half of it within two round trips. Loss holds those reads up, so the window grew slowest when it was needed most: over 5–10 seconds, and in one run to only 2 MiB. Started at 16 MiB instead, the same link gave 170–172 Mbit/s at 5% loss in all six runs.
+
+**The fix:** a gap that held up half the window, while the application was waiting for it, now doubles the window too. Data the application is slow to read doesn't count. The limits are unchanged.
+
+photon at both ends on one droplet, the link emulated between network namespaces, 5 runs each. Median Mbit/s and range:
+
+| Link | before | after | after, with limits of 16 and 40 MiB |
+|---|---|---|---|
+| 200 Mbit/s, 100 ms, 1% loss | 115 (101–115) | 115 (113–121) | 178 (173–182) |
+| 200 Mbit/s, 100 ms, 5% loss | 67 (16–78) | 102 (90–105) | 166 (163–170) |
+| 100 Mbit/s, 200 ms, 2% loss | 23 (9–45) | 58 (20–62) | 76 (72–82) |
+
+Without loss it stays at 179.
+
+What remains is the 6 MiB limit. The larger limits took the receiving process's peak memory from about 30 MB to 50 with one connection, and each connection can use as much, so they aren't the default. In an earlier batch, one run of four at 5% loss with the larger limits got only 35, which isn't explained.
 
 ## Why Hysteria2 is faster
 
@@ -107,5 +127,5 @@ Handshake included, each library at both ends, default settings. Median and 90th
 ## What to look at next
 
 1. A real mobile network, before and after the jitter fix.
-2. photon at both ends with loss: whether default receive windows are the limit.
+2. Whether the default receive window limit, 6 MiB a stream, should be higher.
 3. The start of a connection: the remaining 1 MB gap without loss.

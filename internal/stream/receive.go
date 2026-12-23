@@ -84,6 +84,7 @@ type Receive struct {
 	drainNoted bool          // a reader has reported the stream drained
 	read       uint64        // bytes read (not reset or discarded): window growth samples these
 	buffered   uint64
+	stalled    uint64 // the longest span held behind a gap since GrowthState
 	// inOrder bytes from next are all present, and their bits stay clear:
 	// in-order data, the common case, costs no bitmap work. Bits mark only
 	// outOfOrder bytes beyond them, and never the byte at next+inOrder,
@@ -185,6 +186,18 @@ func (r *Receive) FinalSize() (uint64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.finalSizeLocked()
+}
+
+// GrowthState reports what window growth needs to know: whether the final
+// size is known, and the longest span, from the read offset to the highest
+// byte received, that waited behind a missing byte since the last call while
+// the application had read all it could. A slow application's unread data
+// never counts, only data the network held up.
+func (r *Receive) GrowthState() (final bool, stalled uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stalled, r.stalled = r.stalled, 0
+	return r.finalKnown, stalled
 }
 func (r *Receive) Complete() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.completeLocked() }
 
@@ -596,6 +609,9 @@ func (r *Receive) pushLocked(offset uint64, data []byte, fin bool) error {
 	// out-of-order run they now reach.
 	var already uint64
 	if r.outOfOrder != 0 {
+		if r.inOrder == 0 {
+			r.stalled = max(r.stalled, r.highest-r.next)
+		}
 		already = uint64(clearRing(r.present, ringSize, index, len(tail)))
 		r.outOfOrder -= already
 	}

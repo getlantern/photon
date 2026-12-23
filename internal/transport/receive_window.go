@@ -60,8 +60,18 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 			}
 		}
 	}
-	if _, final := s.receive.FinalSize(); !final {
+	leastConnection := uint64(0)
+	if final, stalled := s.receive.GrowthState(); !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
+		// Loss holds reads up, which makes the application look slow to the
+		// sample just when the window must be larger, to keep the sender going
+		// while a lost packet is sent again. So a gap that held up half the
+		// window doubles it too. The connection's window keeps half as much
+		// again as the stream's, or it would hold the stream back instead.
+		if window == s.window && stalled > 0 && stalled >= s.window/2 {
+			window += min(window, max(c.config.MaxStreamReceiveWindow, window)-window)
+			leastConnection = min(window+window/2, c.config.MaxConnectionReceiveWindow)
+		}
 		if window > s.window {
 			if err := s.receive.Grow(int(window)); err != nil {
 				return err
@@ -69,7 +79,7 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 			s.window = window
 		}
 	}
-	window := c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now)
+	window := max(c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now), leastConnection)
 	if window > c.streams.window && c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(window-c.streams.window) {
 		return nil
 	}
