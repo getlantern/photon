@@ -84,7 +84,8 @@ Handshake included, each library at both ends, default settings. Median and 90th
 
 ## Method and limits
 
-- Two DigitalOcean c-4 droplets on a private network. The link is netem on the client's incoming traffic, through an ifb device, so delay, rate and loss apply to the data direction only, per packet. The client ran with `PHOTON_DISABLE_GRO=1`, so that merged packets weren't lost together.
+- Two DigitalOcean c-4 droplets on a private network. The link is netem on the client's incoming traffic, through an ifb device, so delay, rate and loss apply to the data direction only, per packet.
+- Loss is per packet only if nothing merges packets before netem sees them. Here the kernel would merge UDP only for a socket that asks for it (UDP_GRO), since `rx-udp-gro-forwarding` and `rx-gro-list` are off. quic-go, the receiver in the sustained tests, never asks, and photon's client ran with `PHOTON_DISABLE_GRO=1`. The sender's kernel splits its batches, since the network card has no UDP segmentation (`tx-udp-segmentation: off [fixed]`). These settings were read after the runs, on the sending droplet, which has the same image and size as the receiver.
 - Two runs a row, except where marked, is enough for the large differences here, not for a few percent. The mobile rows vary the most.
 - Emulated links aren't real ones. Before tuning for jitter, check a real mobile network.
 
