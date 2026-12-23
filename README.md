@@ -429,7 +429,8 @@ receive restart it; repeated sends cannot sustain an unresponsive peer.
 zero selects twice the idle timeout, with overflow saturation. It does not bound
 the wait for handshake confirmation that follows on a dial with
 `EnableMultipath`, so give that `DialAddr` a context deadline to limit the whole
-dial. Other dials return at TLS completion. Both limits
+dial. Other dials return at TLS completion, or before it when an early dial uses
+0-RTT. Both limits
 are local and separate from the negotiated idle timeout. See the
 [API parity inventory](docs/API_PARITY.md) for remaining contract differences.
 

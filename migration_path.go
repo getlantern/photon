@@ -20,7 +20,9 @@ var ErrWildcardPathAddress = errors.New("quic: AddPath needs a Transport bound t
 // AddPath associates a Transport with this client's primary path without probing
 // or switching. The Transport must have a concrete address of the current peer's
 // address family, and the connection must already have a concrete local binding.
-// Right after a dial it waits for handshake confirmation, about a round trip.
+// Right after a dial it waits for handshake confirmation, about a round trip. On
+// an early (0-RTT) connection, wait for HandshakeComplete first: until then it
+// returns an error.
 //
 // A wildcard socket (0.0.0.0 or [::]) is refused with ErrWildcardPathAddress,
 // unlike quic-go, which takes one: photon names a handle's local address before

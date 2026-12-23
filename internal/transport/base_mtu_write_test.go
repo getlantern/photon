@@ -150,6 +150,91 @@ func testBaseLargeWriteFallback(t *testing.T, borrowed bool) {
 	}
 }
 
+// A dialed connection sends application data before confirmation. A size
+// rejection then falls back too, without the challenge confirmation must precede.
+func TestBaseLargeWriteFallbackBeforeConfirmation(t *testing.T) {
+	c, peer := testPair(t, wire.Version1, streamParameters())
+	c.config.InitialPacketSize = 1452
+	e, err := NewClientEndpoint(c, netip.MustParseAddrPort("127.0.0.1:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	now := time.Unix(100, 0)
+	toPeer := func(limit int) {
+		t.Helper()
+		for {
+			out, err := e.NextDatagram(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out == nil {
+				return
+			}
+			if len(out.Data) > limit {
+				t.Fatalf("sent %d bytes, limit %d", len(out.Data), limit)
+			}
+			if err := peer.HandleDatagram(out.Data, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	toClient := func() {
+		t.Helper()
+		for {
+			b, err := peer.NextDatagram(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b == nil {
+				return
+			}
+			if err := c.HandleDatagram(b, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 10 {
+		toPeer(1452)
+		if c.complete {
+			break
+		}
+		toClient()
+		now = now.Add(time.Millisecond)
+	}
+	if !c.complete || c.confirmed {
+		t.Fatal("want a complete, unconfirmed client", c.complete, c.confirmed)
+	}
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte{43}, 1252)
+	if n, err := c.WriteStream(id, payload, true); n != len(payload) || err != nil {
+		t.Fatal(n, err)
+	}
+	out, err := e.NextDatagram(now)
+	if err != nil || out == nil || len(out.Data) <= minimumQUICMTU {
+		t.Fatal("no large packet", err)
+	}
+	e.HandleWriteError(out, syscall.EMSGSIZE, now)
+	if c.closed || c.err != nil || c.basePacketPayloadLimit() != minimumQUICMTU || c.baseMTUNeedsValidation || c.validation.state == PathValidating {
+		t.Fatal("rejected before confirmation", c.closed, c.err, c.basePacketPayloadLimit(), c.baseMTUNeedsValidation)
+	}
+	for range 10 {
+		now = now.Add(time.Millisecond)
+		toPeer(minimumQUICMTU)
+		toClient()
+	}
+	if !c.confirmed {
+		t.Fatal("not confirmed")
+	}
+	got := make([]byte, len(payload))
+	if n, err := peer.ReadStream(id, got); n != len(payload) || !bytes.Equal(got, payload) || (err != nil && err != io.EOF) {
+		t.Fatal("delivery", n, err)
+	}
+}
+
 func TestBaseMTUChallengeBypassesFullDataQueue(t *testing.T) {
 	c, peer := testPair(t, wire.Version1, streamParameters())
 	c.config.InitialPacketSize = 1452
