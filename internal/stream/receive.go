@@ -37,6 +37,8 @@ type Flow struct {
 	limit, charged uint64
 	consumed       atomic.Uint64
 	nudgeAt        atomic.Uint64
+	heldUp         atomic.Uint64 // the sum of the streams' heldUp
+	stalled        uint64        // the most heldUp was as a gap closed, since TakeStalled; owner only
 }
 
 func NewFlow(limit uint64) (*Flow, error) {
@@ -50,6 +52,15 @@ func NewFlow(limit uint64) (*Flow, error) {
 func (f *Flow) Limit() uint64    { return f.limit }
 func (f *Flow) Charged() uint64  { return f.charged }
 func (f *Flow) Consumed() uint64 { return f.consumed.Load() }
+
+// TakeStalled returns the most bytes gaps held up at once across the
+// connection's streams, when one of the gaps closed, since the last call.
+// Owner only.
+func (f *Flow) TakeStalled() uint64 {
+	stalled := f.stalled
+	f.stalled = 0
+	return stalled
+}
 
 // SetNudge sets the consumption at which readers ask the owner for more
 // connection credit; math.MaxUint64 disables it. Owner only.
@@ -84,6 +95,9 @@ type Receive struct {
 	drainNoted bool          // a reader has reported the stream drained
 	read       uint64        // bytes read (not reset or discarded): window growth samples these
 	buffered   uint64
+	waitFor    uint64 // in-order bytes a blocked read needs; 0 once one succeeds or gives up
+	heldUp     uint64 // what flow.heldUp includes for this stream (noteHeldUpLocked)
+	stalled    uint64 // the most heldUp was as a gap closed, since GrowthState
 	// inOrder bytes from next are all present, and their bits stay clear:
 	// in-order data, the common case, costs no bitmap work. Bits mark only
 	// outOfOrder bytes beyond them, and never the byte at next+inOrder,
@@ -186,6 +200,50 @@ func (r *Receive) FinalSize() (uint64, bool) {
 	defer r.mu.Unlock()
 	return r.finalSizeLocked()
 }
+
+// noteHeldUpLocked updates the stream's and the connection's count of bytes
+// that arrived but wait behind a missing one that the application has already
+// tried to read: what the network, not the application, is holding up. Call it
+// after anything that changes waitFor, inOrder or outOfOrder.
+func (r *Receive) noteHeldUpLocked() {
+	held := uint64(0)
+	if r.inOrder < r.waitFor {
+		held = r.outOfOrder
+	}
+	if held != r.heldUp {
+		r.flow.heldUp.Add(held - r.heldUp) // wraps to subtract
+		r.heldUp = held
+	}
+}
+
+// noteReadLocked records whether a read or peek that returned err is blocked,
+// which it reports, and how many in-order bytes it then waits for.
+func (r *Receive) noteReadLocked(err error, need int) (blocked bool) {
+	r.waitFor = 0
+	if blocked = errors.Is(err, ErrWouldBlock); blocked {
+		r.waitFor = uint64(need)
+	}
+	r.noteHeldUpLocked()
+	return blocked
+}
+
+// StopWaiting says that a read ReadWait told to wait has given up.
+func (r *Receive) StopWaiting() {
+	r.mu.Lock()
+	r.waitFor = 0
+	r.noteHeldUpLocked()
+	r.mu.Unlock()
+}
+
+// GrowthState reports what window growth needs to know: whether the final
+// size is known, and the most that was held up (noteHeldUpLocked) when a
+// missing byte arrived, since the last call.
+func (r *Receive) GrowthState() (final bool, stalled uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stalled, r.stalled = r.stalled, 0
+	return r.finalKnown, stalled
+}
 func (r *Receive) Complete() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.completeLocked() }
 
 // Ended reports, as one snapshot, whether all of the stream's data has
@@ -237,6 +295,7 @@ func (r *Receive) PushState(offset uint64, data []byte, fin bool) (PushedState, 
 		err = r.pushLocked(offset, data, fin)
 		r.wakeLocked()
 	}
+	r.noteHeldUpLocked()
 	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil}
 	r.mu.Unlock()
 	return state, err
@@ -245,23 +304,29 @@ func (r *Receive) Reset(final, code uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.wakeLocked()
+	defer r.noteHeldUpLocked()
 	return r.resetLocked(final, code)
 }
 func (r *Receive) ResetAt(final, reliable, code uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.wakeLocked()
+	defer r.noteHeldUpLocked()
 	return r.resetAtLocked(final, reliable, code)
 }
 func (r *Receive) Read(dst []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.readLocked(dst)
+	n, err := r.readLocked(dst)
+	r.noteReadLocked(err, 1)
+	return n, err
 }
 func (r *Receive) Peek(dst []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.peekLocked(dst)
+	n, err := r.peekLocked(dst)
+	r.noteReadLocked(err, len(dst))
+	return n, err
 }
 func (r *Receive) DiscardComplete() error {
 	r.mu.Lock()
@@ -339,6 +404,8 @@ func (r *Receive) Cancel(err error) {
 	if r.canceled == nil {
 		r.canceled = err
 	}
+	r.waitFor = 0
+	r.noteHeldUpLocked()
 	r.wakeLocked()
 }
 
@@ -372,12 +439,14 @@ func (r *Receive) ReadWait(dst []byte, peek bool) (n int, err error, wait <-chan
 	if r.canceled != nil {
 		return 0, r.canceled, nil, false
 	}
+	need := 1
 	if peek {
+		need = len(dst)
 		n, err = r.peekLocked(dst)
 	} else {
 		n, err = r.readLocked(dst)
 	}
-	if errors.Is(err, ErrWouldBlock) {
+	if r.noteReadLocked(err, need) {
 		if r.stopped != nil {
 			return n, r.stopped, nil, false
 		}
@@ -596,6 +665,10 @@ func (r *Receive) pushLocked(offset uint64, data []byte, fin bool) error {
 	// out-of-order run they now reach.
 	var already uint64
 	if r.outOfOrder != 0 {
+		if r.heldUp != 0 {
+			r.stalled = max(r.stalled, r.heldUp)
+			r.flow.stalled = max(r.flow.stalled, r.flow.heldUp.Load())
+		}
 		already = uint64(clearRing(r.present, ringSize, index, len(tail)))
 		r.outOfOrder -= already
 	}
