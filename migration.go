@@ -31,5 +31,5 @@ func (c *Conn) Migrate(ctx context.Context, local *net.UDPAddr) error {
 	if local == nil || local.Port < 0 || local.Port > 65535 {
 		return errors.New("quic: explicit migration address required")
 	}
-	return c.server.Migrate(ctx, c.raw, local.AddrPort())
+	return c.connectionError(c.server.Migrate(ctx, c.raw, local.AddrPort()))
 }

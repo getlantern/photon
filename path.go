@@ -112,7 +112,7 @@ func (c *Conn) OpenPath(ctx context.Context, id uint64, local, remote *net.UDPAd
 	}
 	address, err := c.server.OpenPath(ctx, c.raw, id, local.AddrPort(), remote.AddrPort())
 	if err != nil {
-		return nil, err
+		return nil, c.connectionError(err)
 	}
 	return &Path{server: c.server, conn: c.raw, id: id, local: address, remote: remote.AddrPort()}, nil
 }

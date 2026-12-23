@@ -8,10 +8,19 @@ import "context"
 // for completion: an early connection's path calls still fail until then.
 // It waits unkeyed, since WaitConn would touch c before the ownership check.
 func (s *UDPServer) waitConfirmed(ctx context.Context, c *Conn) error {
+	owned := false
 	return s.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
 		if _, ok := e.router.entries[c]; !ok || e.networks[c] == nil {
-			return true, errConnectionOwner
+			if !owned {
+				return true, errConnectionOwner
+			}
+			// It ended while this waited: report why, not that it's gone.
+			if err := c.check(); err != nil {
+				return true, err
+			}
+			return true, ErrEndpointClosed
 		}
+		owned = true
 		if err := c.check(); err != nil {
 			return true, err
 		}

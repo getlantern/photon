@@ -149,7 +149,8 @@ func TestDialReturnsBeforeConfirmation(t *testing.T) {
 				t.Fatalf("read %q, %v", got, err)
 			}
 
-			// Path calls wait for confirmation instead of failing.
+			// Path calls wait for confirmation instead of failing. That AddPath is
+			// waiting, not yet to run, is checked in internal/transport.
 			short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer stop()
 			if err := client.Migrate(short, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); !errors.Is(err, context.DeadlineExceeded) {
