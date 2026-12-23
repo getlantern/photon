@@ -18,7 +18,8 @@ import (
 // about a round after the packet was sent, so it builds no queue of its
 // own, and when no other flow holds one either: neither the round's lowest
 // RTT nor the first RTT after any of its losses is above the path's
-// minimum. A clean path and an overflowing buffer show no
+// minimum, or, on a path whose delay varies, by more than that variation
+// explains (see queued). A clean path and an overflowing buffer show no
 // loss in those rounds, and a queue another flow fills keeps its rounds
 // out, so the baseline stays at zero and BBR responds as the draft has it.
 // Random loss shows in every round, and is discounted. Two costs remain. A
@@ -38,6 +39,9 @@ const (
 	// stopped losing packets at random, and the queue keeps that from
 	// showing.
 	bbrStaleBaselineRounds = 64
+	// bbrVariableDelayRounds is how many quiet rounds in a row must look
+	// queued before the path's delay is taken to vary by itself (queued).
+	bbrVariableDelayRounds = 8
 	// bbrMaxLossBaseline caps the loss discounted as random.
 	bbrMaxLossBaseline = 0.15
 	// bbrMaxLossMargin caps the allowance for a short round's sampling
@@ -56,13 +60,22 @@ type lossBaseline struct {
 	roundDelivered uint64
 	roundQuiet     bool
 	roundMinRTT    time.Duration
-	// lossPending is whether loss was declared since the last RTT sample,
+	// lossPending is the bytes declared lost since the last RTT sample,
 	// and roundLossRTT the highest first sample after a loss in the round,
 	// judged at the round's end against the path's lowest RTT by then. A
 	// round's lowest RTT can miss a queue that overflowed and drained
 	// within it, as a loss-based flow's does on a short path.
-	lossPending  bool
+	lossPending  uint64
 	roundLossRTT time.Duration
+	// The round's RTT samples, and the first ones after a loss, each
+	// weighted by the bytes lost before it, for their averages (see queued).
+	rttSum       time.Duration
+	rtts         int
+	lossRTTSum   float64
+	lossRTTBytes uint64
+	// refused counts the quiet rounds in a row whose RTTs were above the
+	// path's lowest (see queued).
+	refused int
 	// baseRTT is the path's lowest RTT, the reference for telling a queue.
 	// Unlike BBR's min_rtt it never expires: on expiry min_rtt takes a
 	// fresh sample, which another flow's standing queue can inflate, and
@@ -81,7 +94,7 @@ type lossBaseline struct {
 // noteLost adds bytes declared lost to the round in progress.
 func (l *lossBaseline) noteLost(bytes uint64) {
 	l.roundLost += bytes
-	l.lossPending = l.lossPending || bytes > 0
+	l.lossPending += bytes
 }
 
 // noteRTT notes an RTT sample from the round in progress.
@@ -95,23 +108,26 @@ func (l *lossBaseline) noteRTT(rtt time.Duration) {
 	if l.baseRTT == 0 || rtt < l.baseRTT {
 		l.baseRTT = rtt
 	}
-	if l.lossPending {
+	l.rttSum += rtt
+	l.rtts++
+	if l.lossPending > 0 {
+		l.lossRTTSum += float64(rtt) * float64(l.lossPending)
+		l.lossRTTBytes += l.lossPending
 		l.roundLossRTT = max(l.roundLossRTT, rtt)
-		l.lossPending = false
+		l.lossPending = 0
 	}
 }
 
 // endRound finishes the round in progress, at delivered bytes, and starts
 // the next. The finished round joins the baseline if BBR was quiet, not
 // probing, as it and the round before began and still is as it ends, and
-// no queue showed in it: not in the round's lowest RTT (queueing), nor
-// just after any of its losses. quietNext reports whether BBR is quiet now,
+// no queue showed in it (queued). quietNext reports whether BBR is quiet now,
 // as the next round begins. It reports whether the path has its first
 // baseline, since the connection began or its last baseline was dropped as
 // stale.
 func (l *lossBaseline) endRound(delivered uint64, quietNext bool, queueing func(time.Duration) bool) (learned bool) {
 	began := l.roundQuiet
-	if !l.prevQuiet || !quietNext || l.roundLossRTT > 0 && queueing(l.roundLossRTT) || l.roundMinRTT > 0 && queueing(l.roundMinRTT) {
+	if !began || !l.prevQuiet || !quietNext || l.queued(queueing) {
 		l.roundQuiet = false
 	}
 	sent := delivered - l.roundDelivered + l.roundLost
@@ -136,11 +152,44 @@ func (l *lossBaseline) endRound(delivered uint64, quietNext bool, queueing func(
 		}
 	}
 	l.roundLost, l.roundDelivered, l.roundQuiet, l.roundMinRTT, l.prevQuiet, l.roundLossRTT = 0, delivered, quietNext, 0, began, 0
+	l.rttSum, l.rtts, l.lossRTTSum, l.lossRTTBytes = 0, 0, 0, 0
 	if l.learned || l.rate == 0 {
 		return false
 	}
 	l.learned = true
 	return true
+}
+
+// queued reports whether the round ending, a quiet one, shows a queue that
+// its losses may have come from: its lowest RTT is above the path's
+// (queueing), or the first RTT after a loss is.
+//
+// On a path whose delay varies, as a cellular link's does, that is so in
+// nearly every round with no queue at all. So once bbrVariableDelayRounds
+// have been refused in a row, each sign can be explained by the variation.
+// The lowest RTT may be above the path's by as much again as the round's
+// average is above its lowest. And losses whose RTTs, weighted by the bytes
+// lost, average below the round's didn't come at the peak of a queue, where an overflowing buffer
+// drops: random loss falls anywhere. An AQM's drops fall below the average
+// too, which is why this waits: an AQM keeps its queue short, so rounds that
+// show none keep coming, and the count starts over at each.
+func (l *lossBaseline) queued(queueing func(time.Duration) bool) bool {
+	lowest := l.roundMinRTT > 0 && queueing(l.roundMinRTT)
+	atLoss := l.roundLossRTT > 0 && queueing(l.roundLossRTT)
+	if !lowest && !atLoss {
+		l.refused = 0
+		return false
+	}
+	if l.refused < bbrVariableDelayRounds {
+		l.refused++
+		return true
+	}
+	mean := l.rttSum / time.Duration(l.rtts)
+	// No lower than the path's lowest, since queueing takes a zero for a
+	// missing sample.
+	explained := max(l.roundMinRTT-(mean-l.roundMinRTT), l.baseRTT)
+	return lowest && queueing(explained) ||
+		atLoss && l.lossRTTSum/float64(l.lossRTTBytes) >= float64(mean)
 }
 
 // lossThresh is the share of in-flight data whose loss marks congestion:

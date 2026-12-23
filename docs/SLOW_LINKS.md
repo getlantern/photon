@@ -1,12 +1,12 @@
 # photon on slow and lossy links
 
-Status: measured 2026-12-22 at `main` c14d382, against quic-go v0.65.0 and Hysteria2 v2.14.0's congestion control. It proposes no change. It records where photon stands on links like a real user's, and what to look at next.
+Status: measured 2026-12-22 at `main` c14d382, against quic-go v0.65.0 and Hysteria2 v2.14.0's congestion control. It records where photon stands on links like a real user's, and what to look at next. The jitter fix under "The mobile link" came after, so the other tables predate it.
 
 ## Summary
 
 - **Loss barely slows photon's sustained transfers.** At 1% loss it keeps about 83% of a 200 Mbit/s link, where quic-go's default congestion control gets under 2%.
 - **Hysteria2 is faster on every link tried,** by 4–13% on most. About half of that on the clean link is the 15% margin photon's BBRv3 keeps on purpose. Hysteria2 also takes much more from other traffic.
-- **Jitter and loss together are photon's weak spot:** 12–22 Mbit/s of 30, where Hysteria2 gets 27. Either alone is fine. The cause isn't known.
+- **Jitter and loss together were photon's weak spot:** 12–22 Mbit/s of 30, where Hysteria2 gets 27. photon took jitter for a queue, so it never learned the link's random loss. With that fixed it gets about 23, and on a rougher link about 22 instead of 7.
 - **New connections took a round trip longer than quic-go's,** since `Dial` waited for confirmation. #207 fixes that. The fetch times below predate it.
 
 ## Sustained speed
@@ -61,7 +61,22 @@ The same link with one thing taken away at a time, 12-second runs, twice each:
 | loss only | 26–27 | 26–27 | 28 |
 | jitter only | 25–26 | 26 | 28 |
 
-netem's jitter also reorders packets, more than most real mobile links do, so this may overstate the problem. One idea to test first: reordering makes some packets look lost. photon discounts a path's usual loss and reads 2% beyond that as going too fast, so uneven false losses on top of real ones might pass it.
+**The cause:** photon discounts the loss a path shows when there is no queue, and it judged that by round trips close to the path's lowest. Jitter puts nearly every round above that. In one traced run, 22 of 233 quiet rounds counted, so the usual loss stayed at zero for most of it and each loss cut the sending rate. Packet reordering, the first suspect, wasn't involved: with a rate limit, netem keeps packets in order.
+
+**The fix:** once eight quiet rounds in a row look queued, photon allows for the round's own spread of round trips, and for losses that come below the round's average rather than at a queue's peak (`queued` in `internal/recovery/bbr_loss_baseline.go`).
+
+Measured on one droplet, with the link emulated between two network namespaces and up to six links running at once. Median Mbit/s and range, 12 seconds a run:
+
+| 30 Mbit/s link | before | after | Hysteria2 |
+|---|---|---|---|
+| 80 ms ± 8, 1% loss | 21.4 (13–23) | 23.3 (22–25) | 27.6 (27–28) |
+| 50 ms ± 15, 2% loss | 7.0 (2–14) | 22.5 (11–23) | 23–24 (19–27) |
+
+Before and after ran side by side, 8 runs each. Hysteria2's are from earlier batches, 6 and 8 runs. Earlier versions of the fix varied more: in one set of 18 runs on the rougher link, 5 got only 5–11.
+
+quic-go's share beside photon showed no clear change: 8.4 before and 7.8 after of 30 Mbit/s with jitter alone, 4 runs each. On a steady 50 Mbit/s link with a 200-packet buffer, two batches of 4 with earlier versions gave 15.2 and 18.5 before, and 17.2 and 17.4 after.
+
+It still takes time to learn the loss. The allowance waits for eight refused rounds in a row, and the loss needs four rounds that count, so with none counted before then that is twelve. The slowest run on the rougher link, at 11, may be one that learned late. Applying the allowance from the first round learned faster on some links, but behind a router that drops early (RED) it took such drops for random loss, and in simulation cut an ECN flow's share beside photon from 28% to 25%. A small cost of that kind remains: in the worst of four simulated RED links, eight NewReno flows together went from 66% of the link to 62%, and on the other three lost at most half a point.
 
 ## Fetching on a new connection
 
@@ -87,10 +102,10 @@ Handshake included, each library at both ends, default settings. Median and 90th
 - Two DigitalOcean c-4 droplets on a private network. The link is netem on the client's incoming traffic, through an ifb device, so delay, rate and loss apply to the data direction only, per packet.
 - Loss is per packet only if nothing merges packets before netem sees them. Here the kernel would merge UDP only for a socket that asks for it (UDP_GRO), since `rx-udp-gro-forwarding` and `rx-gro-list` are off. quic-go, the receiver in the sustained tests, never asks, and photon's client ran with `PHOTON_DISABLE_GRO=1`. The sender's kernel splits its batches, since the network card has no UDP segmentation (`tx-udp-segmentation: off [fixed]`). These settings were read after the runs, on the sending droplet, which has the same image and size as the receiver.
 - Two runs a row, except where marked, is enough for the large differences here, not for a few percent. The mobile rows vary the most.
-- Emulated links aren't real ones. Before tuning for jitter, check a real mobile network.
+- Emulated links aren't real ones. The jitter fix hasn't been tried on a real mobile network.
 
 ## What to look at next
 
-1. The mobile link: log each cut to the in-flight cap, with the loss seen and the usual loss photon was discounting.
+1. A real mobile network, before and after the jitter fix.
 2. photon at both ends with loss: whether default receive windows are the limit.
 3. The start of a connection: the remaining 1 MB gap without loss.
