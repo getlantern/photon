@@ -427,8 +427,9 @@ or independent stream-buffer growth.
 receive restart it; repeated sends cannot sustain an unresponsive peer.
 `HandshakeTimeout` separately limits total time to TLS completion;
 zero selects twice the idle timeout, with overflow saturation. It does not bound
-the wait for handshake confirmation that follows, so give `DialAddr` a context
-deadline to limit the whole dial. Both limits
+the wait for handshake confirmation that follows on a dial with
+`EnableMultipath`, so give that `DialAddr` a context deadline to limit the whole
+dial. Other dials return at TLS completion. Both limits
 are local and separate from the negotiated idle timeout. See the
 [API parity inventory](docs/API_PARITY.md) for remaining contract differences.
 

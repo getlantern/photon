@@ -30,6 +30,10 @@ func TestConcreteOrdinaryClientPathOwnership(t *testing.T) {
 			}
 			for _, conn := range []*Conn{client, server} {
 				local, remote, ok := conn.PathAddresses(0)
+				for !ok && ctx.Err() == nil { // The client's binding follows confirmation.
+					time.Sleep(time.Millisecond)
+					local, remote, ok = conn.PathAddresses(0)
+				}
 				if !ok || local.String() != conn.LocalAddr().String() || remote.String() != conn.RemoteAddr().String() || conn.ConnectionState().SupportsMultipath {
 					t.Fatal("ordinary path ownership not established")
 				}

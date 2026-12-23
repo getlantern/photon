@@ -19,6 +19,9 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	if !local.IsValid() || local.Addr().IsUnspecified() || local.Addr().IsMulticast() {
 		return errPathBinding
 	}
+	if err := s.waitConfirmed(ctx, c); err != nil {
+		return err
+	}
 	var old, preferredRemote netip.AddrPort
 	// reserved: this call holds the cross-family reservation; claimed: it
 	// also took the automatic preferred-address attempt.

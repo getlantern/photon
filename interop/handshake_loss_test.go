@@ -128,6 +128,10 @@ func TestPublicHandshakeSingleDatagramLoss(t *testing.T) {
 								t.Fatalf("dial after %d drops: %v", count.Load(), err)
 							}
 							local, remote, bound := client.PathAddresses(0)
+							for !bound && ctx.Err() == nil { // The binding follows confirmation.
+								time.Sleep(time.Millisecond)
+								local, remote, bound = client.PathAddresses(0)
+							}
 							if !bound || local.String() != client.LocalAddr().String() || remote.String() != client.RemoteAddr().String() || client.ConnectionState().SupportsMultipath {
 								t.Fatal("concrete client did not activate ordinary path ownership")
 							}

@@ -51,6 +51,7 @@ func (p *Path) RemoteAddr() net.Addr {
 // PathAddresses returns the last bound local and remote addresses for a
 // negotiated multipath path. The pair is a consistent snapshot, retained after
 // abandonment or shutdown. A found binding does not imply current reachability.
+// Path 0 has one from handshake confirmation, about a round trip after a dial.
 func (c *Conn) PathAddresses(id uint64) (local, remote net.Addr, ok bool) {
 	if c.raw == nil {
 		return nil, nil, false
