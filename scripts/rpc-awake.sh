@@ -19,7 +19,8 @@ for range in ${allowed//,/ }; do
 done
 [ ${#cpus[@]} -gt 0 ] || fail "can't read this process's CPUs"
 spinners=()
-trap 'kill "${spinners[@]}" 2>/dev/null; wait' EXIT
+# jobs, not spinners: a signal can land before a new one is recorded.
+trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 for cpu in "${cpus[@]}"; do
@@ -30,4 +31,6 @@ sleep 0.2
 for pid in "${spinners[@]}"; do
 	kill -0 "$pid" 2>/dev/null || fail "couldn't start a spinner on every CPU"
 done
-"$@"
+# As a job, so that a signal to this script ends it at once.
+"$@" <&0 &
+wait $!
