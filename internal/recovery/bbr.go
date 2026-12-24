@@ -70,8 +70,8 @@ type BBR struct {
 	// current round.
 	cwndLimited, cwndLimitedInRound bool
 	hasSeenRTT                      bool
-	// startupRestarted is whether Startup has run again since the
-	// connection's first, which ends startupWindowRate.
+	// startupRestarted is whether the connection's first Startup was left and
+	// entered again, from ProbeRTT or on a rise, which ends startupWindowRate.
 	startupRestarted bool
 
 	bwHi           [2]float64 // max bandwidth in the current and previous ProbeBW cycles
@@ -241,7 +241,8 @@ func (b *BBR) PacingRate() uint64 {
 //
 // It is for a connection's first Startup alone: when Startup runs again, the
 // window already holds twice what the path carried, and the estimate isn't
-// behind it. It ends at the first congestion, and a queue lowers it by raising the RTT.
+// behind it. It ends at the first congestion, and a queue lowers it by raising
+// the RTT.
 // It isn't part of b.pacingRate, which sizes the window (offloadBudget): each
 // would then raise the other with no bandwidth measured. A window that Careful
 // Resume's jump set is paced as its design bounds.
@@ -804,6 +805,7 @@ func (b *BBR) exitProbeRTT(now time.Time) {
 		b.startProbeBWDown()
 		b.startProbeBWCruise()
 	} else {
+		b.startupRestarted = true
 		b.enterStartup()
 	}
 }

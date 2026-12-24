@@ -327,6 +327,9 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 				if late := high.Sub(simStart); !high.IsZero() && late > 1500*time.Millisecond {
 					t.Fatalf("%s, seed %d: baseline above 8%% at %v, want only just after Startup", tc.name, seed, late)
 				}
+				if top > 0.145 { // 13.7% when written, under bbrMaxLossBaseline
+					t.Fatalf("%s, seed %d: baseline peaked at %.3f%%, want at most 14.5%%", tc.name, seed, 100*top)
+				}
 				if top = sum / float64(n); top > tc.maxTop {
 					t.Fatalf("%s, seed %d: baseline averaged %.3f%%, want at most %.1f%%", tc.name, seed, 100*top, 100*tc.maxTop)
 				}

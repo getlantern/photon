@@ -124,6 +124,10 @@ Median ms from dialing to the last byte, 7 downloads each, before / after / quic
 
 The cost is in the smallest buffers, which the faster start overflows sooner. 5 MB still takes photon about 8% longer than quic-go on average. After Startup overflows a small buffer, photon cruises below the link's rate, while quic-go keeps the buffer full and loses several times as many packets.
 
+Behind a policer, the faster start also raises what photon briefly takes for random loss. In the simulator, at 10 Mbit/s and 50 ms, that peaks near 14% (7% before) and is gone within about 1.5 s. Loss over the first 5 s and over the whole minute is still lower than before.
+
+A connection that Careful Resume has jumped keeps the old pacing, since the jump's own rate is part of its design. With a small jump it can start more slowly than a new connection.
+
 ## Why Hysteria2 is faster
 
 Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others.
