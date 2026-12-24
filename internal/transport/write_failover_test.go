@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"syscall"
@@ -127,10 +128,60 @@ func TestWriteFailureFailsOver(t *testing.T) {
 				t.Fatal("reader's error after the write's cost the surviving path")
 			}
 
+			if !errors.Is(cause, net.ErrClosed) {
+				// So does another write that was under way on the path.
+				e.HandleWriteError(&Outbound{Conn: c, Local: first, Peer: peer, Data: make([]byte, 100)}, cause, time.Unix(100, 0))
+				if c.closed || c.multipath.abandoned[1] != nil {
+					t.Fatal("a second write error on the abandoned path cost the surviving one")
+				}
+			}
+
 			e.HandleWriteError(&Outbound{Conn: c, Local: second, Peer: peer, Data: make([]byte, 100)}, cause, time.Unix(101, 0))
 			if !c.closed || len(e.conns) != 0 {
 				t.Fatal("connection kept without a usable path")
 			}
 		})
+	}
+}
+
+// A closed socket takes a surviving path's probes on it along: their writes
+// would fail next, and they belong to no path.
+func TestWriteFailureDropsProbesOnClosedSocket(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.1:443")
+	second := netip.MustParseAddrPort("192.0.2.1:444")
+	peer := netip.MustParseAddrPort("192.0.2.2:443")
+	c, _ := sendingPathPair(t, wire.Version1)
+	for id, local := range []netip.AddrPort{first, second} {
+		if err := c.bindPreparedPath(uint64(id), local, peer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := NewClientEndpoint(c, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{first, peer}, activationChecked: true}}
+	e.locals = map[netip.AddrPort]bool{first: true, second: true}
+	now := time.Unix(100, 0)
+	selection, err := newMigrationSelection(pathTuple{second, peer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func() *migrationCandidate {
+		m, err := newUncreditedMigrationCandidate(pathTuple{first, peer}, now, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	selection.candidate = probe()
+	selection.responders = []*migrationCandidate{probe()}
+	c.multipath.paths[1].application.migration = selection
+	e.HandleWriteError(&Outbound{Conn: c, Local: first, Peer: peer, Data: make([]byte, 100)}, net.ErrClosed, now)
+	if c.closed || c.multipath.abandoned[1] != nil {
+		t.Fatal("surviving path lost")
+	}
+	if selection.candidate != nil || len(selection.responders) != 0 || e.locals[first] {
+		t.Fatal("probes stay on the closed socket")
 	}
 }
