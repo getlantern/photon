@@ -10,6 +10,68 @@ import (
 	"github.com/getlantern/photon/internal/wire"
 )
 
+// Failing over from a write never picks a path whose own socket is gone, and
+// ends the connection when only such paths are left.
+func TestWriteFailureSkipsDeadPaths(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.1:443")
+	second := netip.MustParseAddrPort("192.0.2.1:444")
+	third := netip.MustParseAddrPort("192.0.2.1:445")
+	peer := netip.MustParseAddrPort("192.0.2.2:443")
+	peer2 := netip.MustParseAddrPort("192.0.2.3:443")
+	for _, tc := range []struct {
+		name  string
+		paths [3]pathTuple
+		live  []netip.AddrPort // sockets still registered
+		cause error
+		gone  [3]bool
+		ends  bool
+	}{
+		{"shares the closed socket", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, net.ErrClosed, [3]bool{true, true, false}, false},
+		{"shares a socket still open", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, syscall.ENETUNREACH, [3]bool{true, false, false}, false},
+		{"another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, syscall.ENETUNREACH, [3]bool{true, true, false}, false},
+		{"no socket left", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, syscall.ENETUNREACH, [3]bool{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := sendingPathPair(t, wire.Version1)
+			if _, err := c.multipath.issue(2); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.multipath.receiveNew(pathNew(2, 0, 0, "remote02")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.multipath.application(2); err != nil {
+				t.Fatal(err)
+			}
+			for id, tuple := range tc.paths {
+				if err := c.bindPreparedPath(uint64(id), tuple.local, tuple.remote); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e, err := NewClientEndpoint(c, peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: tc.paths[0], activationChecked: true}}
+			e.locals = map[netip.AddrPort]bool{}
+			for _, local := range tc.live {
+				e.locals[local] = true
+			}
+			e.HandleWriteError(&Outbound{Conn: c, Local: first, Peer: peer, Data: make([]byte, 100)}, tc.cause, time.Unix(100, 0))
+			if c.closed != tc.ends {
+				t.Fatalf("closed %v, want %v", c.closed, tc.ends)
+			}
+			if tc.ends {
+				return
+			}
+			for id, want := range tc.gone {
+				if got := c.multipath.abandoned[uint64(id)] != nil; got != want {
+					t.Errorf("path %d abandoned %v, want %v", id, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A write can be the first to find a path gone: its socket closed before the
 // reader's error is handled, or its network unreachable, which the reader
 // never reports. That costs the path, not a connection with another.

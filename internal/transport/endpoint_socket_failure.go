@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"time"
@@ -114,28 +116,35 @@ func (c *Conn) abandonFailedPaths(affected []uint64) bool {
 }
 
 // failOverWrite handles a write that failed for good on one of c's paths by
-// abandoning the paths on its addresses, if another path is usable. It
-// reports false, having changed nothing, if there is none: a write may be
-// the first to find a socket closed or, when an interface goes away, a
-// network unreachable, which reads never report.
+// abandoning that path, if another is usable. A write may be the first to
+// find a socket closed or, when an interface goes away, a network
+// unreachable, which reads never report. Paths whose socket is gone go with
+// it, so none of them is chosen to carry on. It reports false, having changed
+// nothing, if tuple isn't a path's or no usable path would be left.
 func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bool {
 	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {
 		return false
 	}
 	var affected []uint64
-	survivor := false
+	found, survivor := false, false
+	closed := errors.Is(cause, net.ErrClosed)
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		if app.network != nil && *app.network == tuple {
+		n := app.network
+		switch {
+		case n != nil && *n == tuple:
+			found = true
 			affected = append(affected, id)
-		} else if state.usable() {
+		case n != nil && (closed && n.local == tuple.local || !e.localSocketAvailable(c, n.local)):
+			affected = append(affected, id)
+		case state.usable():
 			survivor = true
 		}
 	}
-	if len(affected) == 0 || !survivor {
+	if !found || !survivor {
 		return false
 	}
 	e.failPaths(c, affected, cause)
