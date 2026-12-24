@@ -160,6 +160,12 @@ func (m *migrationSelection) observeProbingAuthenticated(tuple pathTuple, pn uin
 		// client can probe a spare path while it moves to the preferred
 		// address, and that probe can't commit on its own.
 		displace := preferred && !candidate.preferred && candidate.requiresNomination && !m.candidateNominated
+		// The peer is where its newest non-probing packet came from (RFC 9000
+		// §9.3), whatever tuple was nominated before. A client can move to
+		// the preferred address and at once switch to another socket: held to
+		// the first tuple, the slot would wait out a validation nobody
+		// answers, while the new tuple's responder, and its CID, expired.
+		displace = displace || preferred && nonProbing && (!m.haveNonProbing || pn > m.highestNonProbing)
 		if !displace && (preferred || candidate.preferred || !candidate.requiresNomination || m.candidateNominated || !m.haveProbePacket || pn <= m.highestProbePacket) {
 			return nil, nil
 		}
