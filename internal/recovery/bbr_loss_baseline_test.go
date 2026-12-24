@@ -615,14 +615,14 @@ func TestBBRQueueing(t *testing.T) {
 func TestBBRNetworkRTT(t *testing.T) {
 	const ms = time.Millisecond
 	b := NewBBR(1200)
-	if got := b.networkRTT(RateSample{RTT: 100 * ms, ACKDelay: 20 * ms}); got != 100*ms {
+	if got := b.networkRTT(100*ms, 20*ms); got != 100*ms {
 		t.Fatal("first sample", got)
 	}
 	b.baseline.noteRTT(100 * ms)
 	for _, tc := range []struct{ rtt, held, want time.Duration }{
 		{120 * ms, 0, 120 * ms}, {120 * ms, 15 * ms, 105 * ms}, {120 * ms, 25 * ms, 100 * ms}, {90 * ms, 25 * ms, 90 * ms},
 	} {
-		if got := b.networkRTT(RateSample{RTT: tc.rtt, ACKDelay: tc.held}); got != tc.want {
+		if got := b.networkRTT(tc.rtt, tc.held); got != tc.want {
 			t.Errorf("RTT %v with the ACK held %v: %v, want %v", tc.rtt, tc.held, got, tc.want)
 		}
 	}
@@ -642,6 +642,49 @@ func TestLossBaselineIgnoresHeldACKs(t *testing.T) {
 			Flight: 12000, Now: now})
 		if got, want := b.baseline.roundMinRTT, 120*time.Millisecond-held; got != want {
 			t.Errorf("ACK held %v: round's RTT %v, want %v", held, got, want)
+		}
+	}
+}
+
+// A probe's loss is judged by the RTT of the ACK that revealed it, not of the
+// one before, and by the last one known if a timer did. So are CE marks.
+func TestBBRProbeLossUsesItsACKsRTT(t *testing.T) {
+	const base, queue = 100 * time.Millisecond, 120 * time.Millisecond
+	now := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name            string
+		last, rtt, held time.Duration
+		ends            bool
+	}{
+		{"queue appears", base, queue, 0, true},
+		{"queue clears", queue, base, 0, false},
+		{"held ACK", queue, queue, 20 * time.Millisecond, false},
+		{"timer, queue before", queue, 0, 0, true},
+		{"timer, no queue before", base, 0, 0, false},
+	} {
+		probing := func() *BBR {
+			b := testBBR()
+			b.baseline.noteRTT(base)
+			b.baseline.rate, b.lastRTT = 0.05, tc.last
+			b.checkProbeLoss = true
+			return b
+		}
+		// 15 of 140 packets: more than 7%, but within chance.
+		b := probing()
+		b.OnLoss(LossEvent{Lost: []Packet{{Bytes: 1200, InFlight: true, SentAt: now, Delivery: DeliveryState{InFlight: 140 * 1200}}},
+			TotalLost: 15 * 1200, RTT: tc.rtt, ACKDelay: tc.held, Now: now})
+		if ended := !b.checkProbeLoss; ended != tc.ends {
+			t.Errorf("%s: loss ended the probe: %v, want %v", tc.name, ended, tc.ends)
+		}
+		if tc.rtt == 0 {
+			continue
+		}
+		b = probing()
+		b.OnACK(ACKEvent{Acked: []Packet{{Bytes: 1200, InFlight: true}},
+			Rate:   RateSample{NewlyAcked: 1200, TotalDelivered: 1200, InFlight: 140 * 1200, Lost: 15 * 1200, CE: 1200, NewCE: 1200, RTT: tc.rtt, ACKDelay: tc.held},
+			Flight: 120000, Now: now})
+		if ended := !b.checkProbeLoss; ended != tc.ends {
+			t.Errorf("%s: a mark ended the probe: %v, want %v", tc.name, ended, tc.ends)
 		}
 	}
 }

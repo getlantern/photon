@@ -185,7 +185,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	}
 	space := int(event.Space)
 	if !event.Probe {
-		c.onCongestionLoss(event.Lost, now)
+		c.onCongestionLoss(event.Lost, recovery.RateSample{}, now)
 		c.recordLost(space, event.Lost, true, noPath)
 		c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 		c.queueLost(space, event.Lost)

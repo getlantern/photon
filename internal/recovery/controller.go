@@ -87,7 +87,10 @@ type LossEvent struct {
 	TotalCE uint64
 	// Flight is the bytes in flight once these packets are removed.
 	Flight uint64
-	Now    time.Time
+	// RTT and ACKDelay are the Rate's of the ACK that revealed the loss, or
+	// zero if a timer did.
+	RTT, ACKDelay time.Duration
+	Now           time.Time
 }
 
 var _ Controller = (*NewReno)(nil)

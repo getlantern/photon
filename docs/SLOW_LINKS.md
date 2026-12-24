@@ -62,16 +62,18 @@ On the 200 Mbit/s, 100 ms link with 5% loss, about one run in ten stayed at 9–
 
 **It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss often does that by chance. Probes now get the allowance for chance that the short-term bounds had, unless the RTT shows a queue.
 
-Main and the fix side by side, one stream, 40 runs of 4 s each after 3 s:
+Main and the fix side by side, each run measured for 4 s after 3 s:
 
-| | median | lowest | runs under 50 Mbit/s |
-|---|---|---|---|
-| before | 98 | 9 | 5 |
-| after | 101 | 80 | 0 |
+| | runs each | median | mean | lowest | runs under 50 Mbit/s |
+|---|---|---|---|---|---|
+| one stream, before | 40 | 104 | 100 | 10 | 1 |
+| one stream, after | 40 | 100 | 102 | 93 | 0 |
+| four streams, before | 32 | 158 | 145 | 3 | 2 |
+| four streams, after | 32 | 154 | 147 | 110 | 0 |
 
-Without loss both give 179. Four streams show no clear difference: medians of 153 before and 150 after in 32 runs each, and 158 and 144 in 8 earlier ones. The spread, 26–170, would hide a loss of a few percent.
+The slow runs go, and the mean stays about the same. The typical run may cost a little: with four streams, the median was 2–3% lower here and in an earlier batch of 32. In three earlier batches of 40 with one stream, main had 3 to 5 runs under 60 Mbit/s and versions of the fix none, with medians 1–3% higher. Without loss both give 179.
 
-It doesn't fix slow runs on a link with 10 ms of jitter and 1% loss: 4 of 33 were under 80 Mbit/s both before and after.
+It doesn't fix slow runs on a link with 10 ms of jitter and 1% loss: 4 of 33 were under 80 Mbit/s before, and as many with an earlier version of the fix.
 
 In simulation, sharing with NewReno is unchanged, and so is Startup on links without random loss. The costs are at buffers of a tenth of the bandwidth-delay product or less, too small to show a queue. With 3% random loss, the first 3 s drop 6.8% of packets, from 5.2%. Two BBR flows sharing such a buffer lose 0.4%, from 0.3%, without random loss, and 4.0%, from 3.3%, with 3% of it. The worst of 16 runs lost 5.1%, from 3.5%. From 0.3 of the product up, median loss is the same.
 

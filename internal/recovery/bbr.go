@@ -310,6 +310,10 @@ func (b *BBR) OnPersistentCongestion() {
 func (b *BBR) OnLoss(e LossEvent) {
 	b.at(e.Now)
 	b.inflight, b.delivered = e.Flight, e.TotalDelivered
+	if e.RTT > 0 {
+		// This ACK's, not the last one's, tells whether a queue is behind it.
+		b.lastRTT = b.networkRTT(e.RTT, e.ACKDelay)
+	}
 	var batch uint64
 	for _, p := range e.Lost {
 		if p.InFlight && !p.MTUProbe {
@@ -369,6 +373,7 @@ func (b *BBR) OnACK(e ACKEvent) {
 	}
 	b.at(e.Now)
 	b.inflight, b.delivered = e.Flight, rs.TotalDelivered
+	b.lastRTT = b.networkRTT(rs.RTT, rs.ACKDelay)
 	if rs.NewCE > 0 {
 		// Marks answered as loss: a loss event, unless this ACK's loss
 		// detection already noted one, and for a probe, too much in flight if
@@ -387,7 +392,6 @@ func (b *BBR) OnACK(e ACKEvent) {
 		b.hasSeenRTT = true
 		b.pacingRate = bbrStartupPacingGain * float64(b.initialWindow) / rtt.Seconds()
 	}
-	b.lastRTT = b.networkRTT(rs)
 	b.baseline.noteRTT(b.lastRTT)
 	// UpdateModelAndState.
 	b.updateLatestDeliverySignals(rs)

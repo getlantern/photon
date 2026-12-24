@@ -264,16 +264,16 @@ func (b *BBR) inflightAtCongestion(size, txInFlight, lost, ce uint64) uint64 {
 	return inflightAtLoss(size, txInFlight, lost+ce, b.lossThresh(txInFlight))
 }
 
-// networkRTT is the sample's RTT without the time the peer held the ACK
+// networkRTT is a sample's RTT without the time the peer held the ACK
 // back, which it does for up to max_ack_delay when few packets arrive, and
 // which would otherwise pass for a queue. A peer that overstates it can't
 // take the RTT below the path's lowest, nor, as in RFC 9002, change the
 // first sample.
-func (b *BBR) networkRTT(rs RateSample) time.Duration {
+func (b *BBR) networkRTT(rtt, held time.Duration) time.Duration {
 	if b.baseline.baseRTT == 0 {
-		return rs.RTT
+		return rtt
 	}
-	return max(rs.RTT-rs.ACKDelay, min(rs.RTT, b.baseline.baseRTT))
+	return max(rtt-held, min(rtt, b.baseline.baseRTT))
 }
 
 // queueing reports whether the latest RTT shows a queue: above the path's

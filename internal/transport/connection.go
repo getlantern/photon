@@ -1506,7 +1506,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	if events.ECNCongestion {
 		c.congestion.OnECN(events.ECNSentAt, now)
 	}
-	c.onCongestionLoss(events.Lost, now)
+	c.onCongestionLoss(events.Lost, events.Rate, now)
 	c.congestion.OnACK(recovery.ACKEvent{Acked: events.Acked, Rate: events.Rate, Limited: limited, Flight: c.recovery.BytesInFlight, SmoothedRTT: c.recovery.SmoothedRTT(), Lost: len(events.Lost) > 0, Now: now})
 	if c.congestion.ForcesAppLimited() {
 		c.recovery.MarkAppLimited()
@@ -1547,7 +1547,7 @@ func (c *Conn) DetectLoss(now time.Time) error {
 	for space := range c.spaces {
 		if !c.spaces[space].discarded {
 			lost := c.recovery.DetectLoss(recovery.Space(space), now)
-			c.onCongestionLoss(lost, now)
+			c.onCongestionLoss(lost, recovery.RateSample{}, now)
 			c.recordLost(space, lost, true, noPath)
 			c.queueLost(space, lost)
 		}
