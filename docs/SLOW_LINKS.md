@@ -79,31 +79,30 @@ In simulation, sharing with NewReno is unchanged, and so is Startup on links wit
 
 ## Links under 100 Mbit/s
 
-Until 2026-12-24 photon sent well below the rate BBR asked for, most of all on slow links, even without loss or jitter. The pacer let 1 ms of credit build up at most. A packet that has to wait goes when a timer fires, often a millisecond or more late, and the rest of the time it waited earned nothing. The pacer now credits up to 2 ms of waiting. The burst after an idle time is still 1 ms.
+Until 2026-12-24 photon sent well below the rate BBR asked for, most of all on slow links, even without loss or jitter. The pacer let 1 ms of credit build up at most. A packet that has to wait goes when a timer fires, often a millisecond or more late, and the rest of the time it waited earned nothing. The pacer now credits up to 2 ms of waiting, and at most twice the usual burst. The burst after an idle time is still 1 ms, and credit doesn't outlast a cut in the rate.
 
-Median Mbit/s of 3 runs of 3 s each, after 2 s, on clean links with a 40 ms RTT, each library at both ends:
+Median Mbit/s over 3 s, after 2 s, on clean links with a 40 ms RTT, each library at both ends. 4 runs each, and 3 of quic-go:
 
 | Link | before | after | quic-go v0.65.0 |
 |---|---|---|---|
-| 10 | 10 | 10 | 10 |
-| 20 | 12 | 18 | 19 |
-| 30 | 20 | 27 | 29 |
+| 20 | 11 | 18 | 19 |
+| 30 | 20 | 28 | 29 |
 | 50 | 39 | 46 | 48 |
-| 100 | 86 | 93 | 95 |
-| 200 | 183 | 186 | 191 |
+| 100 | 86 | 92 | 95 |
+| 200 | 183 | 185 | 190 |
 
-With loss, 6 runs each, and 3 of quic-go. "Bursts" holds packets and releases them every 10-40 ms (5-15 ms at 50 Mbit/s), as a radio link does:
+With loss, 6 runs each (8 in the last row), and 3 of quic-go. "Bursts" holds packets and releases them every 10-40 ms (5-15 ms at 50 Mbit/s), as a radio link does:
 
 | Link | before | after | quic-go |
 |---|---|---|---|
-| 30 Mbit/s, 2% loss | 20 | 27 | 2 |
-| 30 Mbit/s, bursts, 2% loss | 19 | 28 | 2 |
-| 50 Mbit/s, bursts, 1% loss | 42 | 46 | 4 |
+| 30 Mbit/s, 2% loss | 20 | 27 | 3 |
+| 30 Mbit/s, bursts, 2% loss | 18 | 25 | 2 |
+| 50 Mbit/s, bursts, 1% loss | 40 | 46 | 3 |
 | 30 Mbit/s, 50 ms ± 15 a packet, 2% loss | 16 | 18 | 2 |
 
 The photon figures for links under 100 Mbit/s elsewhere in this document predate this.
 
-The last row is still photon's weakest, but the emulation is harsher than a radio link: it draws a delay for each packet and keeps them in order, so at thousands of packets a second all wait for the slowest, and the RTT stays 20 ms above its lowest. That looks the same as another flow's standing queue.
+The last row is still photon's weakest, but the emulation is harsher than a radio link: it draws a delay for each packet and keeps them in order, so at thousands of packets a second all wait for the slowest, and the RTT stays well above its lowest. That looks the same as another flow's standing queue.
 
 ## Why Hysteria2 is faster
 

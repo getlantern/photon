@@ -247,51 +247,68 @@ func TestBBRWithECNSharesAsWithDrops(t *testing.T) {
 // orders to cancel the first flow's head start, must stay near half for
 // each controller, neither order may starve either flow, and BBR's average
 // must stay within 7 points of NewReno's, the control, which a change to
-// the simulator moves alike.
+// the simulator moves alike. Each order's share is itself an average over
+// seeds: one seed's ranges from 64% to 80% for the flow that starts first,
+// so any change to pacing would move a single one across the limit.
 func TestECNFlowShareAgainstNonECN(t *testing.T) {
 	t.Parallel() // a long simulation, independent of other tests: slow under -race
-	const d, from = 40 * time.Second, 13 * time.Second
-	means := map[string]float64{}
-	for _, c := range []struct {
-		name       string
-		newA, newB func() Controller
-	}{{"BBR", newBBRFlow(3), newBBRFlow(7)}, {"NewReno", newRenoFlow, newRenoFlow}} {
-		var orders []float64
-		for _, ecnFirst := range []bool{true, false} {
-			flows := runCoexist(t, redLink(), d, from,
-				coexistFlow{newC: c.newA, ecn: ecnFirst},
-				coexistFlow{newC: c.newB, ecn: !ecnFirst, start: 2 * time.Second})
-			ecnFlow, plain := flows[0], flows[1]
-			if !ecnFirst {
-				ecnFlow, plain = flows[1], flows[0]
-			}
-			marked, dropped := ecnFlow.res.marked-ecnFlow.snapshot.marked, plain.res.dropped-plain.snapshot.dropped
-			got := float64(ecnFlow.res.delivered - ecnFlow.snapshot.delivered)
-			total := got + float64(plain.res.delivered-plain.snapshot.delivered)
-			// ECN must have been on and answered: marks applied, the path
-			// still validated at the end, and the other flow dropped.
-			if marked == 0 || ecnFlow.sent.ECNState() != ECNCapable || dropped == 0 || total == 0 {
-				state := map[ECNPathState]string{ECNDisabled: "disabled", ECNTesting: "testing", ECNUnknown: "unknown", ECNCapable: "capable", ECNFailed: "failed"}[ecnFlow.sent.ECNState()]
-				t.Errorf("%s, ECN flow first %t: %d marks on the ECN flow, its ECN path %s, %d drops of the other, %.0f bytes delivered; want marks on a capable path, drops and delivery", c.name, ecnFirst, marked, state, dropped, total)
-				continue
-			}
-			share := got / total
-			orders = append(orders, share)
-			if share < 0.25 || share > 0.75 {
-				t.Errorf("%s, ECN flow first %t: its share %.0f%%, want 25%% to 75%%", c.name, ecnFirst, 100*share)
+	const d, from, seeds = 40 * time.Second, 13 * time.Second, 6
+	controllers := []struct {
+		name string
+		new  func(seed uint64) func() Controller
+	}{{"BBR", newBBRFlow}, {"NewReno", func(uint64) func() Controller { return newRenoFlow }}}
+	var shares [2][2][seeds]float64 // by controller, start order and seed
+	t.Run("runs", func(t *testing.T) {
+		for ci, c := range controllers {
+			for order, ecnFirst := range []bool{true, false} {
+				for seed := range seeds {
+					t.Run(fmt.Sprintf("%s/ecnFirst=%t/%d", c.name, ecnFirst, seed+1), func(t *testing.T) {
+						t.Parallel()
+						link := redLink()
+						link.rng = rand.New(rand.NewPCG(uint64(seed+1), 2))
+						flows := runCoexist(t, link, d, from,
+							coexistFlow{newC: c.new(uint64(seed + 1)), ecn: ecnFirst},
+							coexistFlow{newC: c.new(uint64(seed + 101)), ecn: !ecnFirst, start: 2 * time.Second})
+						ecnFlow, plain := flows[0], flows[1]
+						if !ecnFirst {
+							ecnFlow, plain = flows[1], flows[0]
+						}
+						marked, dropped := ecnFlow.res.marked-ecnFlow.snapshot.marked, plain.res.dropped-plain.snapshot.dropped
+						got := float64(ecnFlow.res.delivered - ecnFlow.snapshot.delivered)
+						total := got + float64(plain.res.delivered-plain.snapshot.delivered)
+						// ECN must have been on and answered: marks applied, the path
+						// still validated at the end, and the other flow dropped.
+						if marked == 0 || ecnFlow.sent.ECNState() != ECNCapable || dropped == 0 || total == 0 {
+							state := map[ECNPathState]string{ECNDisabled: "disabled", ECNTesting: "testing", ECNUnknown: "unknown", ECNCapable: "capable", ECNFailed: "failed"}[ecnFlow.sent.ECNState()]
+							t.Fatalf("%d marks on the ECN flow, its ECN path %s, %d drops of the other, %.0f bytes delivered; want marks on a capable path, drops and delivery", marked, state, dropped, total)
+						}
+						shares[ci][order][seed] = got / total
+					})
+				}
 			}
 		}
-		if len(orders) != 2 {
-			continue
+	})
+	if t.Failed() {
+		return
+	}
+	var means [2]float64
+	for ci, c := range controllers {
+		var orders [2]float64
+		for order := range orders {
+			for _, share := range shares[ci][order] {
+				orders[order] += share / seeds
+			}
+			if orders[order] < 0.25 || orders[order] > 0.75 {
+				t.Errorf("%s, ECN flow first %t: its share %.0f%%, want 25%% to 75%%", c.name, order == 0, 100*orders[order])
+			}
 		}
-		mean := (orders[0] + orders[1]) / 2
-		means[c.name] = mean
-		t.Logf("%s: the ECN flow's share %.0f%% starting first, %.0f%% starting second, %.0f%% on average", c.name, 100*orders[0], 100*orders[1], 100*mean)
-		if mean < 0.38 || mean > 0.62 {
-			t.Errorf("%s: the ECN flow's average share %.0f%%, want 38%% to 62%%", c.name, 100*mean)
+		means[ci] = (orders[0] + orders[1]) / 2
+		t.Logf("%s: the ECN flow's share %.0f%% starting first, %.0f%% starting second, %.0f%% on average", c.name, 100*orders[0], 100*orders[1], 100*means[ci])
+		if means[ci] < 0.38 || means[ci] > 0.62 {
+			t.Errorf("%s: the ECN flow's average share %.0f%%, want 38%% to 62%%", c.name, 100*means[ci])
 		}
 	}
-	if bbr, reno := means["BBR"], means["NewReno"]; len(means) == 2 && math.Abs(bbr-reno) > 0.07 {
-		t.Errorf("BBR's ECN flow averages %.1f%%, NewReno's %.1f%%: %.1f points apart, want at most 7", 100*bbr, 100*reno, 100*math.Abs(bbr-reno))
+	if math.Abs(means[0]-means[1]) > 0.07 {
+		t.Errorf("BBR's ECN flow averages %.1f%%, NewReno's %.1f%%: %.1f points apart, want at most 7", 100*means[0], 100*means[1], 100*math.Abs(means[0]-means[1]))
 	}
 }
