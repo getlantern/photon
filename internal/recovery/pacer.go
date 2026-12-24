@@ -16,7 +16,15 @@ type Pacer struct {
 	last        time.Time
 	tokens      float64
 	initialized bool
+	// waiting is whether the last packet asked about had to wait.
+	waiting bool
 }
+
+// maxPacerLateness is how much waiting time earns credit beyond the bucket.
+// A packet that waits goes when a timer fires, commonly a millisecond or more
+// late. With credit for the bucket alone the rest of that time is lost, and at
+// 30 Mbit/s that cost a third of the rate.
+const maxPacerLateness = 2 * time.Millisecond
 
 func (p *Pacer) Delay(now time.Time, window uint64, rtt time.Duration, size int) time.Duration {
 	burst := float64(min(window, uint64(12000)))
@@ -46,15 +54,21 @@ func (p *Pacer) delay(now time.Time, rate, burst float64, size int) time.Duratio
 		p.initialized = true
 	}
 	if now.After(p.last) {
-		p.tokens = min(burst, p.tokens+float64(now.Sub(p.last))*rate)
+		// The bucket bounds the burst after an idle time. Time spent waiting
+		// for credit isn't idle, so it earns more. Credit already earned
+		// stays, or a late burst would lose the rest after its first packet.
+		limit := burst
+		if p.waiting {
+			limit = max(limit, rate*float64(maxPacerLateness))
+		}
+		p.tokens = max(p.tokens, min(limit, p.tokens+float64(now.Sub(p.last))*rate))
 		p.last = now
-	} else {
-		p.tokens = min(p.tokens, burst)
 	}
 	// A packet larger than the bucket needs only a full bucket: the bucket
 	// can never hold more, and its debt is repaid at the rate.
 	need := min(float64(size), max(burst, 1))
-	if p.tokens >= need {
+	p.waiting = p.tokens < need
+	if !p.waiting {
 		return 0
 	}
 	if rate <= 0 {

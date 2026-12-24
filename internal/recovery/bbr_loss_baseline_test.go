@@ -124,8 +124,8 @@ func noQueueing(time.Duration) bool { return false }
 // about half the link.
 func TestBBRHoldsLinkUnderJitterAndLoss(t *testing.T) {
 	t.Parallel() // a long simulation, independent of other tests: slow under -race
-	const d, seeds, rate = 40 * time.Second, 4, 30e6
-	total := 0.0
+	const d, seeds, rate = 40 * time.Second, 8, 30e6
+	total, learned := 0.0, 0
 	for seed := range uint64(seeds) {
 		b := newBBRFlow(seed + 1)().(*BBR)
 		top := 0.0
@@ -133,13 +133,18 @@ func TestBBRHoldsLinkUnderJitterAndLoss(t *testing.T) {
 		l.loss, l.jitter = 0.02, 15*time.Millisecond
 		got := goodput(simulate(t, b, l, d, func(time.Time) { top = max(top, b.baseline.rate) }), d) / rate
 		t.Logf("seed %d: %.0f%% of the link, baseline at most %.2f%%", seed+1, 100*got, 100*top)
-		if top == 0 {
-			t.Errorf("seed %d: never learned the random loss", seed+1)
+		if top > 0 {
+			learned++
 		}
 		total += got
 	}
-	if mean := total / seeds; mean < 0.65 {
-		t.Fatalf("goodput averaged %.0f%% of the link, want at least 65%%", 100*mean)
+	// Over 40 seeds, 38 learned it and goodput averaged 67%. Taking the
+	// variation for a queue, none did, and it averaged 49%.
+	if learned < seeds-2 {
+		t.Errorf("%d of %d seeds learned the random loss, want at least %d", learned, seeds, seeds-2)
+	}
+	if mean := total / seeds; mean < 0.6 {
+		t.Errorf("goodput averaged %.0f%% of the link, want at least 60%%", 100*mean)
 	}
 }
 

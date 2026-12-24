@@ -73,9 +73,37 @@ Main and the fix side by side, each run measured for 4 s after 3 s:
 
 The slow runs go, and the mean stays about the same. The typical run may cost a little: with four streams, the median was 2–3% lower here and in an earlier batch of 32. In three earlier batches of 40 with one stream, main had 3 to 5 runs under 60 Mbit/s and versions of the fix none, with medians 1–3% higher. Without loss both give 179.
 
-It doesn't fix slow runs on a link with 10 ms of jitter and 1% loss: 4 of 33 were under 80 Mbit/s before, and as many with an earlier version of the fix.
+It mostly fixes slow runs on a link with 10 ms of jitter and 1% loss too: 4 of 40 were under 80 Mbit/s before, and 1 of 104 after.
 
 In simulation, sharing with NewReno is unchanged, and so is Startup on links without random loss. The costs are at buffers of a tenth of the bandwidth-delay product or less, too small to show a queue. With 3% random loss, the first 3 s drop 6.8% of packets, from 5.2%. Two BBR flows sharing such a buffer lose 0.4%, from 0.3%, without random loss, and 4.0%, from 3.3%, with 3% of it. The worst of 16 runs lost 5.1%, from 3.5%. From 0.3 of the product up, median loss is the same.
+
+## Links under 100 Mbit/s
+
+Until 2026-12-24 photon sent well below the rate BBR asked for, most of all on slow links, even without loss or jitter. The pacer let 1 ms of credit build up at most. A packet that has to wait goes when a timer fires, often a millisecond or more late, and the rest of the time it waited earned nothing. The pacer now credits up to 2 ms of waiting. The burst after an idle time is still 1 ms.
+
+Median Mbit/s of 3 runs of 3 s each, after 2 s, on clean links with a 40 ms RTT, each library at both ends:
+
+| Link | before | after | quic-go v0.65.0 |
+|---|---|---|---|
+| 10 | 10 | 10 | 10 |
+| 20 | 12 | 18 | 19 |
+| 30 | 20 | 27 | 29 |
+| 50 | 39 | 46 | 48 |
+| 100 | 86 | 93 | 95 |
+| 200 | 183 | 186 | 191 |
+
+With loss, 6 runs each, and 3 of quic-go. "Bursts" holds packets and releases them every 10-40 ms (5-15 ms at 50 Mbit/s), as a radio link does:
+
+| Link | before | after | quic-go |
+|---|---|---|---|
+| 30 Mbit/s, 2% loss | 20 | 27 | 2 |
+| 30 Mbit/s, bursts, 2% loss | 19 | 28 | 2 |
+| 50 Mbit/s, bursts, 1% loss | 42 | 46 | 4 |
+| 30 Mbit/s, 50 ms ± 15 a packet, 2% loss | 16 | 18 | 2 |
+
+The photon figures for links under 100 Mbit/s elsewhere in this document predate this.
+
+The last row is still photon's weakest, but the emulation is harsher than a radio link: it draws a delay for each packet and keeps them in order, so at thousands of packets a second all wait for the slowest, and the RTT stays 20 ms above its lowest. That looks the same as another flow's standing queue.
 
 ## Why Hysteria2 is faster
 

@@ -149,3 +149,62 @@ func TestPacerZeroWindowNeverSends(t *testing.T) {
 		t.Fatal("zero window delay", d, "want never")
 	}
 }
+
+// Timers fire late, commonly by a millisecond on Linux. The time a packet
+// waited still earns credit, so the pacer holds its rate; with credit for the
+// bucket alone it held 12 Mbit/s of 20 and 20 of 30.
+func TestPacerHoldsRateWithLateTimers(t *testing.T) {
+	const size, d = 1200, 2 * time.Second
+	start := time.Unix(100, 0)
+	for _, late := range []time.Duration{0, 100 * time.Microsecond, time.Millisecond, 1500 * time.Microsecond} {
+		for _, mbit := range []uint64{5, 20, 30, 50, 100, 500} {
+			reno, _ := NewCongestion(size)
+			c := rateController{NewReno: reno, rate: mbit * 1e6 / 8}
+			var p Pacer
+			sent := 0
+			for now := start; now.Before(start.Add(d)); {
+				if wait := p.DelayFor(now, c, 50*time.Millisecond, size); wait > 0 {
+					now = now.Add(wait + late)
+					continue
+				}
+				p.Sent(size)
+				sent += size
+				now = now.Add(time.Microsecond) // sending takes time too
+			}
+			if got := float64(sent*8) / d.Seconds() / 1e6; got < 0.97*float64(mbit) || got > 1.03*float64(mbit) {
+				t.Errorf("%d Mbit/s, timers %v late: sent %.1f", mbit, late, got)
+			}
+		}
+	}
+}
+
+// A packet that waited, and then wasn't sent for long, as when the window
+// closed, leaves credit for maxPacerLateness at most, and an idle time without
+// a wait for the bucket alone.
+func TestPacerBoundsCreditAfterWait(t *testing.T) {
+	reno, _ := NewCongestion(1200)
+	c := rateController{NewReno: reno, rate: 12_000_000} // 12 kB a millisecond
+	burst := func(p *Pacer, now time.Time) (n int) {
+		for p.DelayFor(now, c, 50*time.Millisecond, 1200) == 0 {
+			p.Sent(1200)
+			n++
+		}
+		return n
+	}
+	var p Pacer
+	now := time.Unix(100, 0)
+	if n := burst(&p, now); n != 10 {
+		t.Fatal("first burst", n, "packets, want the bucket's 10")
+	}
+	if n, want := burst(&p, now.Add(time.Hour)), int(10*maxPacerLateness/time.Millisecond); n != want {
+		t.Fatal("after a wait", n, "packets, want", want)
+	}
+	p = Pacer{}
+	if p.DelayFor(now, c, 50*time.Millisecond, 1200) != 0 {
+		t.Fatal("first packet delayed")
+	}
+	p.Sent(1200)
+	if n := burst(&p, now.Add(time.Hour)); n != 10 {
+		t.Fatal("after idling without a wait", n, "packets, want 10")
+	}
+}
