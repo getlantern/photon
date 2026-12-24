@@ -32,6 +32,7 @@ func TestWriteFailureSkipsDeadPaths(t *testing.T) {
 		{"shares a socket still open", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, syscall.ENETUNREACH, [3]bool{true, false, false}, false},
 		{"another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, syscall.ENETUNREACH, [3]bool{true, true, false}, false},
 		{"shares the closed wildcard socket", [3]pathTuple{{first, peer}, {other, peer}, {second, peer}}, []netip.AddrPort{wildcard, second}, net.ErrClosed, [3]bool{true, true, false}, false},
+		{"closed, another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, net.ErrClosed, [3]bool{true, true, false}, false},
 		{"no socket left", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, syscall.ENETUNREACH, [3]bool{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

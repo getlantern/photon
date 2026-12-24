@@ -53,7 +53,10 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			e.Remove(c)
 			continue
 		}
+		// Paths whose own socket went earlier go with the ones on this, so
+		// none of them is chosen to carry on.
 		var affected []uint64
+		found := false
 		for id, state := range c.multipath.all() {
 			app := state.application
 			// Peer-initiated preferred migration can use a different local
@@ -66,11 +69,16 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			if app != nil && app.migration != nil {
 				app.migration.responders = slices.DeleteFunc(app.migration.responders, func(r *migrationCandidate) bool { return e.socketCovers(local, r.tuple.local) })
 			}
-			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && e.socketCovers(local, app.network.local) {
-				affected = append(affected, id)
+			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil {
+				if e.socketCovers(local, app.network.local) {
+					found = true
+					affected = append(affected, id)
+				} else if !e.localSocketAvailable(c, app.network.local) {
+					affected = append(affected, id)
+				}
 			}
 		}
-		if len(affected) == 0 {
+		if !found {
 			continue
 		}
 		e.failPaths(c, affected, cause)
