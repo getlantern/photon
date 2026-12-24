@@ -494,6 +494,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	}
 	// After loss detection and CE, so the sample counts this ACK's.
 	events.Rate = r.rate.sample(&sampler, now, r.RTT.Minimum, r.RTT.Sampled)
+	if largestNew && space == Application {
+		events.Rate.ACKDelay = max(min(delay, maxDelay), 0)
+	}
 	return events, nil
 }
 

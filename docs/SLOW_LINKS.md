@@ -52,7 +52,26 @@ With an earlier version of the fix, one stream stayed at 179 without loss, and a
 
 What remains for one stream is the 6 MiB limit. With limits of 16 and 40 MiB, an earlier version of the fix got 178 at 1% loss, 166 at 5% and 76 on the 200 ms link. That took the receiving process's peak memory from about 30 MB to 50 with one connection, and each busy connection could use as much more, so it isn't the default.
 
-Now and then a run at 5% loss got only about a third of the usual speed: none of the six above, but one of six with an earlier version of the fix, and one of four with the larger limits. The cause isn't known.
+Now and then a run at 5% loss got a third of the usual speed or less. That was BBR, not the window: see the next section.
+
+## Runs that start slowly under loss
+
+On the 200 Mbit/s, 100 ms link with 5% loss, about one run in ten stayed at 9–50 Mbit/s for all of its 8 s. Traces showed two causes.
+
+**BBR left Startup too early.** Loss ends Startup when a queue is behind it, which BBR told from the RTT. But that RTT included the time the receiver held the ACK back, up to 25 ms when few packets arrive, as when lost packets leave the sender short of window. The bad exits were on ACKs held 15–19 ms. A few came from the other rule, over 17% lost, on samples so small that chance gave it. BBR now takes the held time off the RTT when it looks for a queue, and allows for chance in small samples.
+
+**It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss does that by chance most of the time. Probes now get the allowance for chance that the short-term bounds had.
+
+Main and the fix side by side, one stream, 40 runs of 4 s each after 3 s:
+
+| | median | lowest | runs under 50 Mbit/s |
+|---|---|---|---|
+| before | 100 | 16 | 4 |
+| after | 101 | 82 | 0 |
+
+Four streams went from 151 (101–159) to 154 (150–161), 8 runs each. Without loss both give 179.
+
+In simulation, sharing with NewReno is unchanged, and so is Startup on links without random loss. Two costs showed. With 3% random loss and a buffer of a tenth of the bandwidth-delay product, the first 3 s drop 6.8% of packets, from 5.2%. And two BBR flows sharing a buffer that small or smaller lose more in the worst of 32 runs, 3.0% from 1.3%, with the median the same or up to 0.1 points higher.
 
 ## Why Hysteria2 is faster
 
@@ -130,5 +149,5 @@ Handshake included, each library at both ends, default settings. Median and 90th
 ## What to look at next
 
 1. A real mobile network, before and after the jitter fix.
-2. Whether the default receive window limit, 6 MiB a stream, should be higher, and why a run at 5% loss is sometimes slow.
+2. Whether the default receive window limit, 6 MiB a stream, should be higher.
 3. The start of a connection: the remaining 1 MB gap without loss.

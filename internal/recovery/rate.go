@@ -46,6 +46,10 @@ type RateSample struct {
 	// bytes in flight when it was sent.
 	RTT      time.Duration
 	InFlight uint64
+	// ACKDelay is how long the peer says it held the ACK back, at most its
+	// max_ack_delay. RTT includes it. It is zero if the ACK doesn't say, as
+	// when its largest packet had been acknowledged before.
+	ACKDelay time.Duration
 	// Lost is the in-flight bytes declared lost since the newest
 	// acknowledged packet was sent, this ACK's losses included.
 	Lost uint64

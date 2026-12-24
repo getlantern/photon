@@ -490,7 +490,8 @@ func TestBaselineDiscountsLossNotCE(t *testing.T) {
 		lost, ce uint64
 		want     bool
 	}{{60, 0, false}, {80, 0, true}, {0, 30, true}, {40, 15, false}, {40, 25, true}} {
-		if got := b.isInflightTooHigh(tc.lost, tc.ce, 1000); got != tc.want {
+		const scale = 10 * 1200 // 10,000 packets in flight, whose random loss varies little
+		if got := b.isInflightTooHigh(tc.lost*scale, tc.ce*scale, 1000*scale); got != tc.want {
 			t.Fatalf("%d lost and %d marked of 1000 at a 5%% baseline: too high %v, want %v", tc.lost, tc.ce, got, tc.want)
 		}
 	}
@@ -504,6 +505,58 @@ func TestBaselineDiscountsLossNotCE(t *testing.T) {
 	}
 }
 
+// With few packets in flight, random loss is often well above its average:
+// that isn't congestion, while loss beyond what chance explains is.
+func TestInflightLimitAllowsForChance(t *testing.T) {
+	b := NewBBR(1200)
+	for _, tc := range []struct {
+		baseline       float64
+		inflight, lost uint64 // packets
+		want           bool
+	}{
+		{0.05, 140, 15, false}, // 10.7%
+		{0.05, 140, 18, true},  // 12.9%
+		{0.05, 2000, 150, false},
+		{0.05, 2000, 180, true}, // 9%: less room for chance
+		{0, 140, 4, true},       // no random loss known: the draft's 2%
+	} {
+		b.baseline.rate = tc.baseline
+		if got := b.isInflightTooHigh(tc.lost*1200, 0, tc.inflight*1200); got != tc.want {
+			t.Errorf("%d of %d packets lost, baseline %.0f%%: too high %v, want %v", tc.lost, tc.inflight, 100*tc.baseline, got, tc.want)
+		}
+	}
+}
+
+// Startup that ends far below the link's rate, by mistake, doesn't hold BBR
+// there: its probes for bandwidth outlast the path's random loss. Without
+// room for chance in each probe's few packets it stayed at 16-72 Mbit/s.
+func TestBBRRecoversFromEarlyStartupExit(t *testing.T) {
+	t.Parallel() // a long simulation, independent of other tests: slow under -race
+	const d, half = 30 * time.Second, 15 * time.Second
+	for seed := uint64(1); seed <= 3; seed++ {
+		b := newBBRFlow(seed)().(*BBR)
+		var start time.Time
+		var early uint64
+		r := simulate(t, b, newLink(200e6, 100*time.Millisecond, 0.05), d, func(now time.Time) {
+			if start.IsZero() {
+				start = now
+			}
+			if b.state == bbrStartup && b.maxBw*8 > 20e6 {
+				b.fullBwReached = true
+				b.inflightLongterm = max(b.bdp, b.inflightLatest)
+			}
+			if now.Sub(start) < half {
+				early = b.delivered
+			}
+		})
+		g := float64(r.delivered-early) * 8 / half.Seconds()
+		t.Logf("seed %d: %.0f Mbit/s in the second half", seed, g/1e6)
+		if g < 150e6 {
+			t.Errorf("seed %d: %.0f Mbit/s, want at least 150 of 200", seed, g/1e6)
+		}
+	}
+}
+
 // The estimate of where congestion crossed the threshold discounts the
 // baseline from loss only: when the loss is within it, the marks alone
 // cross at 2%, below the flight they were seen at.
@@ -513,7 +566,8 @@ func TestInflightAtCongestion(t *testing.T) {
 	if got := b.inflightAtCongestion(1200, 120000, 0, 3600); got >= 120000 || got != inflightAtLoss(1200, 120000, 3600, bbrLossThresh) {
 		t.Fatal("marks only:", got)
 	}
-	if got := b.inflightAtCongestion(1200, 120000, 9600, 1200); got != inflightAtLoss(1200, 120000, 10800, 0.07) {
+	// The 5% baseline, 5% for so few packets' chance, and the 2%.
+	if got := b.inflightAtCongestion(1200, 120000, 14400, 1200); got != inflightAtLoss(1200, 120000, 15600, 0.12) {
 		t.Fatal("loss above the baseline:", got)
 	}
 }
@@ -545,6 +599,43 @@ func TestBBRQueueing(t *testing.T) {
 	b.baseline.noteRTT(400 * time.Millisecond)
 	if b.queueing(415*time.Millisecond) || !b.queueing(416*time.Millisecond) {
 		t.Fatal("16 ms cap")
+	}
+}
+
+// The time the peer held an ACK back is no part of the path's RTT, but a peer
+// that overstates it can't take the RTT below the path's lowest, nor raise
+// one that is lower still.
+func TestBBRNetworkRTT(t *testing.T) {
+	const ms = time.Millisecond
+	b := NewBBR(1200)
+	if got := b.networkRTT(RateSample{RTT: 100 * ms, ACKDelay: 20 * ms}); got != 100*ms {
+		t.Fatal("first sample", got)
+	}
+	b.baseline.noteRTT(100 * ms)
+	for _, tc := range []struct{ rtt, held, want time.Duration }{
+		{120 * ms, 0, 120 * ms}, {120 * ms, 15 * ms, 105 * ms}, {120 * ms, 25 * ms, 100 * ms}, {90 * ms, 25 * ms, 90 * ms},
+	} {
+		if got := b.networkRTT(RateSample{RTT: tc.rtt, ACKDelay: tc.held}); got != tc.want {
+			t.Errorf("RTT %v with the ACK held %v: %v, want %v", tc.rtt, tc.held, got, tc.want)
+		}
+	}
+}
+
+// ACKs the peer held back don't make a round look queued, so its random loss
+// still joins the baseline.
+func TestLossBaselineIgnoresHeldACKs(t *testing.T) {
+	for _, held := range []time.Duration{0, 20 * time.Millisecond} {
+		b := testBBR()
+		now := time.Unix(1, 0)
+		b.baseline.noteRTT(100 * time.Millisecond)
+		b.baseline.roundMinRTT = 0
+		b.nextRoundDelivered = 1 << 20 // the ACK is within a round
+		b.OnACK(ACKEvent{Acked: []Packet{{Bytes: 1200, InFlight: true}},
+			Rate:   RateSample{NewlyAcked: 1200, TotalDelivered: 1200, InFlight: 12000, RTT: 120 * time.Millisecond, ACKDelay: held},
+			Flight: 12000, Now: now})
+		if got, want := b.baseline.roundMinRTT, 120*time.Millisecond-held; got != want {
+			t.Errorf("ACK held %v: round's RTT %v, want %v", held, got, want)
+		}
 	}
 }
 

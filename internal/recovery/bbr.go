@@ -385,7 +385,7 @@ func (b *BBR) OnACK(e ACKEvent) {
 		b.hasSeenRTT = true
 		b.pacingRate = bbrStartupPacingGain * float64(b.initialWindow) / rtt.Seconds()
 	}
-	b.baseline.noteRTT(rs.RTT)
+	b.baseline.noteRTT(b.networkRTT(rs))
 	// UpdateModelAndState.
 	b.updateLatestDeliverySignals(rs)
 	b.updateCongestionSignals(rs)
@@ -472,7 +472,7 @@ func (b *BBR) checkStartupHighLoss(rs RateSample) {
 	// discount, as an overflowing buffer too shallow to show a queue gives.
 	lost := rs.Lost + rs.CE
 	if !b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) ||
-		rs.CE == 0 && !b.queueing(rs.RTT) && float64(lost) <= float64(rs.InFlight)*(bbrMaxLossBaseline+bbrLossThresh) {
+		rs.CE == 0 && !b.queueing(b.networkRTT(rs)) && float64(lost) <= float64(rs.InFlight)*(b.lossByChance(bbrMaxLossBaseline, rs.InFlight)+bbrLossThresh) {
 		return
 	}
 	b.fullBwReached = true

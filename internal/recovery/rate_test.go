@@ -344,3 +344,38 @@ func TestDeliveryRateCEBeyondOldPathAllowance(t *testing.T) {
 		t.Fatalf("sample %+v, total %d: want the new path's mark charged once", rs, r.CEBytes())
 	}
 }
+
+// A sample carries how long the peer held the ACK, at most its max_ack_delay,
+// and only for the application packet the delay is about.
+func TestDeliveryRateACKDelay(t *testing.T) {
+	const ms = time.Millisecond
+	start := time.Unix(100, 0)
+	ack := func(r *Sent, space Space, smallest, largest uint64, delay time.Duration) time.Duration {
+		t.Helper()
+		e, err := r.OnACK(space, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: smallest, Largest: largest}}}, start.Add(50*ms), delay, 25*ms, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Rate.ACKDelay
+	}
+	for _, tc := range []struct{ delay, want time.Duration }{{10 * ms, 10 * ms}, {40 * ms, 25 * ms}, {-ms, 0}} {
+		r, _ := NewSent(64)
+		first, last := rateFlight(t, r, start, 3, 1200, ms)
+		if got := ack(r, Application, first, last, tc.delay); got != tc.want {
+			t.Errorf("delay %v: %v, want %v", tc.delay, got, tc.want)
+		}
+	}
+	r, _ := NewSent(64)
+	first, last := rateFlight(t, r, start, 3, 1200, ms)
+	ack(r, Application, last, last, 0)
+	if got := ack(r, Application, first, last, 10*ms); got != 0 {
+		t.Error("the largest packet was acknowledged before, but its delay counted:", got)
+	}
+	r, _ = NewSent(64)
+	if err := r.OnSent(Handshake, Packet{Bytes: 1200, SentAt: start, AckEliciting: true, InFlight: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ack(r, Handshake, 0, 0, 10*ms); got != 0 {
+		t.Error("a handshake ACK's delay counted:", got)
+	}
+}

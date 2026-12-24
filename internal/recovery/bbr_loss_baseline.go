@@ -193,15 +193,33 @@ func (l *lossBaseline) queued(queueing func(time.Duration) bool) bool {
 }
 
 // lossThresh is the share of in-flight data whose loss marks congestion:
-// draft-ietf-ccwg-bbr-07's 2%, above the path's baseline.
-func (b *BBR) lossThresh() float64 { return bbrLossThresh + b.baseline.rate }
+// draft-ietf-ccwg-bbr-07's 2%, above what the path loses at random.
+func (b *BBR) lossThresh(sent uint64) float64 { return bbrLossThresh + b.randomLoss(sent) }
+
+// randomLoss is the share of sent bytes that random loss alone may take: the
+// path's baseline, and room for chance.
+func (b *BBR) randomLoss(sent uint64) float64 {
+	if b.baseline.rate == 0 {
+		return 0
+	}
+	return b.lossByChance(b.baseline.rate, sent)
+}
+
+// lossByChance is the most of sent bytes that random loss at rate p is likely
+// to take: p and three standard deviations of that many packets' loss count,
+// up to bbrMaxLossMargin. A few packets' random loss varies enough that p
+// alone would mistake it for congestion.
+func (b *BBR) lossByChance(p float64, sent uint64) float64 {
+	packets := float64(sent) / float64(max(b.smss, 1))
+	return p + min(3*math.Sqrt(p*(1-p)/max(packets, 1)), bbrMaxLossMargin)
+}
 
 // isInflightTooHigh reports whether lost and CE-marked bytes exceed
-// draft-07's 2% of what was in flight, once the path's baseline loss is
-// discounted from the lost bytes. CE marks are never random, so the
-// baseline doesn't discount them. QUIC acknowledgments are selective.
+// draft-07's 2% of what was in flight, once the path's random loss is
+// discounted from the lost bytes. CE marks are never random, so nothing
+// is discounted from them. QUIC acknowledgments are selective.
 func (b *BBR) isInflightTooHigh(lost, ce, inflight uint64) bool {
-	lostAbove := max(float64(lost)-float64(inflight)*b.baseline.rate, 0)
+	lostAbove := max(float64(lost)-float64(inflight)*b.randomLoss(inflight), 0)
 	return lostAbove+float64(ce) > float64(inflight)*bbrLossThresh
 }
 
@@ -220,30 +238,36 @@ func (b *BBR) roundCongested() bool {
 }
 
 // lossCongested reports whether lost of sent bytes marks congestion. With
-// a baseline, the loss must exceed it by the loss threshold, and by three
-// standard deviations of that many packets' loss count at the baseline
-// rate, up to bbrMaxLossMargin: a short round's random loss varies enough
-// that the threshold alone would mistake it for congestion.
+// a baseline, the loss must exceed random loss (randomLoss) by the threshold.
 func (b *BBR) lossCongested(lost, sent uint64) bool {
-	p := b.baseline.rate
-	if p == 0 || sent == 0 {
+	if b.baseline.rate == 0 || sent == 0 {
 		return true
 	}
-	packets := float64(sent) / float64(max(b.smss, 1))
-	margin := min(3*math.Sqrt(p*(1-p)/max(packets, 1)), bbrMaxLossMargin)
-	return float64(lost)/float64(sent) > b.lossThresh()+margin
+	return float64(lost)/float64(sent) > b.lossThresh(sent)
 }
 
 // inflightAtCongestion estimates the bytes in flight at which lost and
 // CE-marked bytes crossed isInflightTooHigh's threshold, within the last
-// size bytes. Once the loss exceeds the baseline's discount, the crossing
-// is the combined bytes' at the baseline plus 2%; below it, only the marks
+// size bytes. Once the loss exceeds what is discounted as random, the
+// crossing is the combined bytes' at that plus 2%; below it, only the marks
 // count, at 2%.
 func (b *BBR) inflightAtCongestion(size, txInFlight, lost, ce uint64) uint64 {
-	if float64(lost) <= float64(txInFlight)*b.baseline.rate {
+	if float64(lost) <= float64(txInFlight)*b.randomLoss(txInFlight) {
 		return inflightAtLoss(min(size, ce), txInFlight, ce, bbrLossThresh)
 	}
-	return inflightAtLoss(size, txInFlight, lost+ce, b.lossThresh())
+	return inflightAtLoss(size, txInFlight, lost+ce, b.lossThresh(txInFlight))
+}
+
+// networkRTT is the sample's RTT without the time the peer held the ACK
+// back, which it does for up to max_ack_delay when few packets arrive, and
+// which would otherwise pass for a queue. A peer that overstates it can't
+// take the RTT below the path's lowest, nor, as in RFC 9002, change the
+// first sample.
+func (b *BBR) networkRTT(rs RateSample) time.Duration {
+	if b.baseline.baseRTT == 0 {
+		return rs.RTT
+	}
+	return max(rs.RTT-rs.ACKDelay, min(rs.RTT, b.baseline.baseRTT))
 }
 
 // queueing reports whether the latest RTT shows a queue: above the path's
