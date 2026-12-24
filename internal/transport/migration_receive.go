@@ -121,7 +121,7 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	previous := app.migration.candidate
 	var candidate *migrationCandidate
 	if preferred {
-		candidate, err = app.migration.observePreferredAuthenticated(tuple, packet.number, nonProbing, datagramBytes, now, c.migrationPTO(app))
+		candidate, err = app.migration.observePreferredAuthenticated(tuple, packet.number, nonProbing, datagramBytes, now, c.migrationPTO(app), state.peer)
 	} else if probingChallenge && (app.migration.candidate == nil || app.migration.candidate.requiresNomination) {
 		candidate, err = app.migration.observeProbingAuthenticated(tuple, packet.number, false, datagramBytes, now, c.migrationPTO(app), false)
 	} else {

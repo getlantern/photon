@@ -132,10 +132,10 @@ func TestPreferredProbeDisplacesUnnominatedProbe(t *testing.T) {
 			if mode == "nominated" {
 				m.candidateNominated = true
 			}
-			if got, err := m.observePreferredAuthenticated(preferred, 10, false, 1200, now, time.Second); err != nil || got != nil || m.candidate != a {
+			if got, err := m.observePreferredAuthenticated(preferred, 10, false, 1200, now, time.Second, nil); err != nil || got != nil || m.candidate != a {
 				t.Fatal("stale preferred probe displaced the spare probe", err)
 			}
-			b, err := m.observePreferredAuthenticated(preferred, 11, false, 1200, now, time.Second)
+			b, err := m.observePreferredAuthenticated(preferred, 11, false, 1200, now, time.Second, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
