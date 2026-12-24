@@ -121,10 +121,12 @@ type BBR struct {
 	shortTermByCE           bool   // CE marks have cut the short-term bounds since their last reset
 	lossRoundLost           uint64 // bytes lost in the loss round
 	lossRoundFrom           uint64 // delivered bytes as the loss round began
-	lossEventsInRound       int
-	lossNoted               bool // OnLoss noted a loss event since the last OnACK
-	inRecovery              bool
-	recoveryStart           time.Time
+	// lastRTT is the newest sample's networkRTT.
+	lastRTT           time.Duration
+	lossEventsInRound int
+	lossNoted         bool // OnLoss noted a loss event since the last OnACK
+	inRecovery        bool
+	recoveryStart     time.Time
 
 	bwProbeStopping, checkProbeLoss          bool
 	bwProbeUpAcked, probeUpAckedPerInc       uint64
@@ -385,7 +387,8 @@ func (b *BBR) OnACK(e ACKEvent) {
 		b.hasSeenRTT = true
 		b.pacingRate = bbrStartupPacingGain * float64(b.initialWindow) / rtt.Seconds()
 	}
-	b.baseline.noteRTT(b.networkRTT(rs))
+	b.lastRTT = b.networkRTT(rs)
+	b.baseline.noteRTT(b.lastRTT)
 	// UpdateModelAndState.
 	b.updateLatestDeliverySignals(rs)
 	b.updateCongestionSignals(rs)
@@ -472,7 +475,7 @@ func (b *BBR) checkStartupHighLoss(rs RateSample) {
 	// discount, as an overflowing buffer too shallow to show a queue gives.
 	lost := rs.Lost + rs.CE
 	if !b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) ||
-		rs.CE == 0 && !b.queueing(b.networkRTT(rs)) && float64(lost) <= float64(rs.InFlight)*(b.lossByChance(bbrMaxLossBaseline, rs.InFlight)+bbrLossThresh) {
+		rs.CE == 0 && !b.queueing(b.lastRTT) && float64(lost) <= float64(rs.InFlight)*(b.lossByChance(bbrMaxLossBaseline, rs.InFlight)+bbrLossThresh) {
 		return
 	}
 	b.fullBwReached = true

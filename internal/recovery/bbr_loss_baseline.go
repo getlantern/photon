@@ -197,10 +197,14 @@ func (l *lossBaseline) queued(queueing func(time.Duration) bool) bool {
 func (b *BBR) lossThresh(sent uint64) float64 { return bbrLossThresh + b.randomLoss(sent) }
 
 // randomLoss is the share of sent bytes that random loss alone may take: the
-// path's baseline, and room for chance.
+// path's baseline, and room for chance unless a queue shows: loss with a
+// queue behind it needs no chance to explain it.
 func (b *BBR) randomLoss(sent uint64) float64 {
 	if b.baseline.rate == 0 {
 		return 0
+	}
+	if b.queueing(b.lastRTT) {
+		return b.baseline.rate
 	}
 	return b.lossByChance(b.baseline.rate, sent)
 }
@@ -238,12 +242,14 @@ func (b *BBR) roundCongested() bool {
 }
 
 // lossCongested reports whether lost of sent bytes marks congestion. With
-// a baseline, the loss must exceed random loss (randomLoss) by the threshold.
+// a baseline, the loss must exceed what random loss is likely to take of
+// that many packets (lossByChance) by the threshold. Unlike a probe's limit,
+// that holds with a queue too: jitter can pass for one all round.
 func (b *BBR) lossCongested(lost, sent uint64) bool {
 	if b.baseline.rate == 0 || sent == 0 {
 		return true
 	}
-	return float64(lost)/float64(sent) > b.lossThresh(sent)
+	return float64(lost)/float64(sent) > bbrLossThresh+b.lossByChance(b.baseline.rate, sent)
 }
 
 // inflightAtCongestion estimates the bytes in flight at which lost and

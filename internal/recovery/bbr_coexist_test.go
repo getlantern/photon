@@ -247,8 +247,7 @@ func TestBBRWithECNSharesAsWithDrops(t *testing.T) {
 // orders to cancel the first flow's head start, must stay near half for
 // each controller, neither order may starve either flow, and BBR's average
 // must stay within 7 points of NewReno's, the control, which a change to
-// the simulator moves alike. (One order's share varies by seed: 18% to 80%
-// over 60 BBR runs.)
+// the simulator moves alike.
 func TestECNFlowShareAgainstNonECN(t *testing.T) {
 	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	const d, from = 40 * time.Second, 13 * time.Second
@@ -278,8 +277,8 @@ func TestECNFlowShareAgainstNonECN(t *testing.T) {
 			}
 			share := got / total
 			orders = append(orders, share)
-			if share < 0.15 || share > 0.85 {
-				t.Errorf("%s, ECN flow first %t: its share %.0f%%, want 15%% to 85%%", c.name, ecnFirst, 100*share)
+			if share < 0.25 || share > 0.75 {
+				t.Errorf("%s, ECN flow first %t: its share %.0f%%, want 25%% to 75%%", c.name, ecnFirst, 100*share)
 			}
 		}
 		if len(orders) != 2 {

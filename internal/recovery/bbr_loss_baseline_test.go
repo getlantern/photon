@@ -508,19 +508,24 @@ func TestBaselineDiscountsLossNotCE(t *testing.T) {
 // With few packets in flight, random loss is often well above its average:
 // that isn't congestion, while loss beyond what chance explains is.
 func TestInflightLimitAllowsForChance(t *testing.T) {
+	const base, queue = 100 * time.Millisecond, 120 * time.Millisecond
 	b := NewBBR(1200)
+	b.baseline.noteRTT(base)
 	for _, tc := range []struct {
 		baseline       float64
+		rtt            time.Duration
 		inflight, lost uint64 // packets
 		want           bool
 	}{
-		{0.05, 140, 15, false}, // 10.7%
-		{0.05, 140, 18, true},  // 12.9%
-		{0.05, 2000, 150, false},
-		{0.05, 2000, 180, true}, // 9%: less room for chance
-		{0, 140, 4, true},       // no random loss known: the draft's 2%
+		{0.05, base, 140, 15, false}, // 10.7%
+		{0.05, base, 140, 18, true},  // 12.9%
+		{0.05, base, 2000, 150, false},
+		{0.05, base, 2000, 180, true}, // 9%: less room for chance
+		{0.05, queue, 140, 15, true},  // a queue explains the loss
+		{0.05, queue, 140, 9, false},  // 6.4%: within the 2%
+		{0, base, 140, 4, true},       // no random loss known: the draft's 2%
 	} {
-		b.baseline.rate = tc.baseline
+		b.baseline.rate, b.lastRTT = tc.baseline, tc.rtt
 		if got := b.isInflightTooHigh(tc.lost*1200, 0, tc.inflight*1200); got != tc.want {
 			t.Errorf("%d of %d packets lost, baseline %.0f%%: too high %v, want %v", tc.lost, tc.inflight, 100*tc.baseline, got, tc.want)
 		}
@@ -563,6 +568,8 @@ func TestBBRRecoversFromEarlyStartupExit(t *testing.T) {
 func TestInflightAtCongestion(t *testing.T) {
 	b := NewBBR(1200)
 	b.baseline.rate = 0.05
+	b.lastRTT = 100 * time.Millisecond
+	b.baseline.noteRTT(b.lastRTT)
 	if got := b.inflightAtCongestion(1200, 120000, 0, 3600); got >= 120000 || got != inflightAtLoss(1200, 120000, 3600, bbrLossThresh) {
 		t.Fatal("marks only:", got)
 	}

@@ -58,20 +58,22 @@ Now and then a run at 5% loss got a third of the usual speed or less. That was B
 
 On the 200 Mbit/s, 100 ms link with 5% loss, about one run in ten stayed at 9–50 Mbit/s for all of its 8 s. Traces showed two causes.
 
-**BBR left Startup too early.** Loss ends Startup when a queue is behind it, which BBR told from the RTT. But that RTT included the time the receiver held the ACK back, up to 25 ms when few packets arrive, as when lost packets leave the sender short of window. The bad exits were on ACKs held 15–19 ms. A few came from the other rule, over 17% lost, on samples so small that chance gave it. BBR now takes the held time off the RTT when it looks for a queue, and allows for chance in small samples.
+**BBR left Startup too early.** Loss ends Startup when a queue is behind it, which BBR told from the RTT. But that RTT included the time the receiver held the ACK back, up to 25 ms when few packets arrive, as when lost packets leave the sender short of window. The bad exits were on ACKs held 15–19 ms. A few came from the other rule, over 17% lost, on samples so small that chance gave it. BBR now takes the held time, up to 25 ms, off the RTT when it looks for a queue, and allows for chance in small samples. It can do that only when the ACK's delay is about the packet whose RTT it has, so with data going both ways some held ACKs still look like a queue.
 
-**It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss often does that by chance. Probes now get the allowance for chance that the short-term bounds had.
+**It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss often does that by chance. Probes now get the allowance for chance that the short-term bounds had, unless the RTT shows a queue.
 
 Main and the fix side by side, one stream, 40 runs of 4 s each after 3 s:
 
 | | median | lowest | runs under 50 Mbit/s |
 |---|---|---|---|
-| before | 100 | 16 | 4 |
-| after | 101 | 82 | 0 |
+| before | 98 | 9 | 5 |
+| after | 101 | 80 | 0 |
 
-Four streams went from 151 (101–159) to 154 (150–161), 8 runs each. Without loss both give 179.
+Without loss both give 179. Four streams show no clear difference: medians of 153 before and 150 after in 32 runs each, and 158 and 144 in 8 earlier ones. The spread, 26–170, would hide a loss of a few percent.
 
-In simulation, sharing with NewReno is unchanged, and so is Startup on links without random loss. Two costs showed. With 3% random loss and a buffer of a tenth of the bandwidth-delay product, the first 3 s drop 6.8% of packets, from 5.2%. And two BBR flows sharing a buffer that small or smaller lose more in the worst of 32 runs, 3.0% from 1.3%, with the median the same or up to 0.1 points higher.
+It doesn't fix slow runs on a link with 10 ms of jitter and 1% loss: 4 of 33 were under 80 Mbit/s both before and after.
+
+In simulation, sharing with NewReno is unchanged, and so is Startup on links without random loss. The costs are at buffers of a tenth of the bandwidth-delay product or less, too small to show a queue. With 3% random loss, the first 3 s drop 6.8% of packets, from 5.2%. Two BBR flows sharing such a buffer lose 0.4%, from 0.3%, without random loss, and 4.0%, from 3.3%, with 3% of it. The worst of 16 runs lost 5.1%, from 3.5%. From 0.3 of the product up, median loss is the same.
 
 ## Why Hysteria2 is faster
 

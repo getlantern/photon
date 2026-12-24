@@ -345,28 +345,44 @@ func TestDeliveryRateCEBeyondOldPathAllowance(t *testing.T) {
 	}
 }
 
-// A sample carries how long the peer held the ACK, at most its max_ack_delay,
-// and only for the application packet the delay is about.
+// A sample carries how long the peer held the ACK, at most its max_ack_delay
+// and 25 ms, and only for the application packet the delay is about.
 func TestDeliveryRateACKDelay(t *testing.T) {
 	const ms = time.Millisecond
 	start := time.Unix(100, 0)
+	maxDelay := 20 * ms
 	ack := func(r *Sent, space Space, smallest, largest uint64, delay time.Duration) time.Duration {
 		t.Helper()
-		e, err := r.OnACK(space, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: smallest, Largest: largest}}}, start.Add(50*ms), delay, 25*ms, true)
+		e, err := r.OnACK(space, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: smallest, Largest: largest}}}, start.Add(50*ms), delay, maxDelay, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return e.Rate.ACKDelay
 	}
-	for _, tc := range []struct{ delay, want time.Duration }{{10 * ms, 10 * ms}, {40 * ms, 25 * ms}, {-ms, 0}} {
+	for _, tc := range []struct{ delay, want time.Duration }{{10 * ms, 10 * ms}, {40 * ms, 20 * ms}, {-ms, 0}} {
 		r, _ := NewSent(64)
 		first, last := rateFlight(t, r, start, 3, 1200, ms)
 		if got := ack(r, Application, first, last, tc.delay); got != tc.want {
 			t.Errorf("delay %v: %v, want %v", tc.delay, got, tc.want)
 		}
 	}
+	maxDelay = 16 * time.Second
 	r, _ := NewSent(64)
 	first, last := rateFlight(t, r, start, 3, 1200, ms)
+	if got := ack(r, Application, first, last, 10*time.Second); got != 25*ms {
+		t.Error("a peer with a long max_ack_delay hid", got)
+	}
+	maxDelay = 20 * ms
+	r, _ = NewSent(64)
+	first, last = rateFlight(t, r, start, 3, 1200, ms)
+	if err := r.OnSent(Application, Packet{Number: last + 1, Bytes: 40, SentAt: start.Add(5 * ms)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ack(r, Application, first, last+1, 10*ms); got != 0 {
+		t.Error("an ACK-only packet's delay counted for a data packet's RTT:", got)
+	}
+	r, _ = NewSent(64)
+	first, last = rateFlight(t, r, start, 3, 1200, ms)
 	ack(r, Application, last, last, 0)
 	if got := ack(r, Application, first, last, 10*ms); got != 0 {
 		t.Error("the largest packet was acknowledged before, but its delay counted:", got)

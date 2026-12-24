@@ -29,6 +29,11 @@ type DeliveryState struct {
 	CE uint64
 }
 
+// maxSampleACKDelay limits RateSample.ACKDelay to RFC 9000's default
+// max_ack_delay. The peer chooses its own, up to 16 s, and could otherwise
+// hide a queue of that length from the controller.
+const maxSampleACKDelay = 25 * time.Millisecond
+
 // RateSample is one acknowledgment's measurement of the delivery rate.
 type RateSample struct {
 	// Valid is false when the ACK newly acknowledged no in-flight packet, or
@@ -46,9 +51,10 @@ type RateSample struct {
 	// bytes in flight when it was sent.
 	RTT      time.Duration
 	InFlight uint64
-	// ACKDelay is how long the peer says it held the ACK back, at most its
-	// max_ack_delay. RTT includes it. It is zero if the ACK doesn't say, as
-	// when its largest packet had been acknowledged before.
+	// ACKDelay is how long the peer says it held back the acknowledgment of
+	// RTT's packet, at most its max_ack_delay and maxSampleACKDelay. RTT
+	// includes it. It is zero if the ACK doesn't say: the delay it reports is
+	// its largest packet's, which may be another, or acknowledged before.
 	ACKDelay time.Duration
 	// Lost is the in-flight bytes declared lost since the newest
 	// acknowledged packet was sent, this ACK's losses included.
