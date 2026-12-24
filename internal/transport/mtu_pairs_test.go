@@ -215,10 +215,10 @@ func TestPathMTUTimerBlackholeForgetsAddressPair(t *testing.T) {
 		}
 	}
 	for _, size := range []int{1350, 1425} {
-		pn := a.space.nextPN
 		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != size {
 			t.Fatal("probe", len(b), size, err)
 		}
+		pn := a.space.nextPN - 1             // read after sending, which may skip a number
 		now = now.Add(50 * time.Millisecond) // an RTT, so the timer has a threshold
 		ack(pn)
 		now = now.Add(time.Second)
@@ -229,17 +229,17 @@ func TestPathMTUTimerBlackholeForgetsAddressPair(t *testing.T) {
 	// Two confirmation probes are already lost; the third is sent, then a
 	// small packet that is acknowledged, so only the timer declares it lost.
 	a.mtuBlackhole.confirming, a.mtuBlackhole.confirmLost = true, mtuProbeAttempts-1
-	probe := a.space.nextPN
 	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1425 || !a.mtuBlackhole.probing {
 		t.Fatal("confirmation probe", len(b), err)
 	}
+	probe := a.space.nextPN - 1
 	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
 		t.Fatal(err)
 	}
-	small := a.space.nextPN
 	if b, err := c.nextPacketOnPath(1, now.Add(time.Millisecond)); err != nil || b == nil || len(b) >= 1425 {
 		t.Fatal("small packet", len(b), err)
 	}
+	small := a.space.nextPN - 1
 	now = now.Add(2 * time.Millisecond)
 	ack(small)
 	if a.mtu.confirmed != 1425 || probe >= small {

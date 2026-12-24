@@ -706,6 +706,10 @@ func TestQueueACKOffloadsACKOnly(t *testing.T) {
 	for _, owned := range []bool{false, true} {
 		t.Run(map[bool]string{false: "base", true: "path"}[owned], func(t *testing.T) {
 			c, peer, e := batchTestPair(t, wire.Version1, owned)
+			// A number the peer skips looks like a lost packet, so the ACK for
+			// it goes at once, not with the DATAGRAM.
+			space, _ := batchSpace(peer)
+			space.skip.period, space.skip.at = pnSkipInitialPeriod, 1<<40
 			id, err := peer.OpenStream(false)
 			if err != nil {
 				t.Fatal(err)

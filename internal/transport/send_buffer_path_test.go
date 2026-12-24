@@ -38,8 +38,8 @@ func TestSendBufferCrossPathLateACK(t *testing.T) {
 				t.Helper()
 				s := client.multipath.paths[path].application.space
 				for attempt := 0; attempt < 16; attempt++ {
-					pn := s.nextPN
 					raw, err := client.nextPacketOnPath(path, now)
+					pn := s.nextPN - 1 // read after sending, which may skip a number
 					now = now.Add(time.Millisecond)
 					if err != nil {
 						t.Fatal(err)
