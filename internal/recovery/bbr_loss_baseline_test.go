@@ -309,10 +309,14 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 		for _, seed := range seeds {
 			b := newBBRFlow(seed)().(*BBR)
 			top, sum, n := 0.0, 0.0, 0
-			flows := []*simFlow{{c: b, observe: func(time.Time) {
+			var high time.Time // when the baseline was last above 8%
+			flows := []*simFlow{{c: b, observe: func(now time.Time) {
 				top = max(top, b.baseline.rate)
 				sum += b.baseline.rate
 				n++
+				if b.baseline.rate > 0.08 {
+					high = now
+				}
 			}}}
 			for i := range tc.renos {
 				flows = append(flows, &simFlow{c: newRenoFlow(), start: simStart.Add(3*time.Second + time.Duration(i)*100*time.Millisecond)})
@@ -320,6 +324,9 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 			simulateFlows(t, tc.link(), tc.d, flows...)
 			t.Logf("%s, seed %d: baseline at most %.3f%%, %.3f%% at the end", tc.name, seed, 100*top, 100*b.baseline.rate)
 			if tc.name == "policer" {
+				if late := high.Sub(simStart); !high.IsZero() && late > 1500*time.Millisecond {
+					t.Fatalf("%s, seed %d: baseline above 8%% at %v, want only just after Startup", tc.name, seed, late)
+				}
 				top = sum / float64(n)
 			}
 			if top > tc.maxTop {

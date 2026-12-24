@@ -25,19 +25,20 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 		// that already-buffered data arrived during a zero-length sample.
 		return current
 	}
-	// Clamp to the decision threshold so even a large application read cannot
-	// overflow the sample or trigger multiple doublings in one observation.
-	threshold := (current + 3) / 4
-	s.consumed += min(uint64(n), threshold-s.consumed)
-	if s.consumed < threshold {
+	// Decide once a quarter of the window is consumed: a sender's rate doubles
+	// each round as it starts, and a longer sample averages in the slow rounds
+	// and grows the window too late. One read can bring more, which counts up
+	// to half, so that even a large application read cannot overflow the
+	// sample or trigger multiple doublings in one observation.
+	most := current/2 + current%2
+	s.consumed += min(uint64(n), most-s.consumed)
+	if s.consumed < (current+3)/4 {
 		return current
 	}
-	elapsed := now.Sub(s.start)
+	elapsed, consumed := now.Sub(s.start), s.consumed
 	s.start, s.consumed = now, 0
-	// A quarter a round trip, not half in two: a sender's rate doubles each
-	// round as it starts, and a longer sample averages in the slow rounds and
-	// grows the window too late.
-	if elapsed > rtt {
+	// Grow at a quarter of the window a round trip or faster.
+	if float64(elapsed)*float64(current) > 4*float64(consumed)*float64(rtt) {
 		return current
 	}
 	return current + min(current, maximum-current)

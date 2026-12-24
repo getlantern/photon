@@ -226,7 +226,25 @@ func (b *BBR) PacingRate() uint64 {
 	if b.hostPacing() {
 		return uint64(bbrHostPacingGain * b.pacingRate)
 	}
-	return uint64(b.pacingRate)
+	return uint64(max(b.pacingRate, b.startupWindowRate()))
+}
+
+// startupWindowRate is the least Startup paces at, bbrStartupWindowGain
+// windows a round trip, or zero when that doesn't apply. This departs from the
+// draft, which paces at a multiple of the bandwidth estimate. While each round
+// doubles what it sends, the estimate is about a round behind the window, so
+// rounds spread out more than they need to and a short transfer ends later.
+// The window still bounds what is in flight.
+//
+// It ends at the first congestion, and a queue lowers it by raising the RTT.
+// It isn't part of b.pacingRate, which sizes the window (offloadBudget): each
+// would then raise the other with no bandwidth measured. A window that Careful
+// Resume's jump set is paced as its design bounds.
+func (b *BBR) startupWindowRate() float64 {
+	if b.state != bbrStartup || b.fullBwReached || b.congestionSeen || !b.hasSeenRTT || b.minRTT == time.Duration(math.MaxInt64) || b.cr.jump > 0 {
+		return 0
+	}
+	return bbrStartupWindowGain * float64(b.cwnd) / max(b.minRTT, b.lastRTT).Seconds()
 }
 
 // CanSend allows a packet within the window. Packets not in flight, and
@@ -1004,27 +1022,7 @@ func (b *BBR) setPacingRateWithGain(gain float64) {
 	}
 }
 
-func (b *BBR) setPacingRate() {
-	b.setPacingRateWithGain(b.pacingGain)
-	b.paceStartupFromWindow()
-}
-
-// paceStartupFromWindow keeps Startup's pacing rate to at least
-// bbrStartupWindowGain windows a round trip, until the connection's first
-// congestion. This departs from the draft, which paces at a multiple of the
-// bandwidth estimate. While each round doubles what it sends, the estimate is
-// about a round behind the window, so rounds spread out more than they need
-// to and a short transfer ends later. The window still bounds what is in
-// flight. A Careful Resume jump keeps the rate its design bounds.
-func (b *BBR) paceStartupFromWindow() {
-	if b.state != bbrStartup || b.fullBwReached || b.congestionSeen || !b.hasSeenRTT || b.minRTT == time.Duration(math.MaxInt64) ||
-		b.cr.phase == crUnvalidated || b.cr.phase == crRetreat {
-		return
-	}
-	// A queue raises the RTT, which lowers the rate.
-	rtt := max(b.minRTT, b.lastRTT)
-	b.pacingRate = max(b.pacingRate, bbrStartupWindowGain*float64(b.cwnd)/rtt.Seconds())
-}
+func (b *BBR) setPacingRate() { b.setPacingRateWithGain(b.pacingGain) }
 
 func (b *BBR) bdpMultiple(gain float64) uint64 {
 	if b.minRTT == time.Duration(math.MaxInt64) {

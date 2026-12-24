@@ -71,6 +71,22 @@ func TestReceiveWindowGrowsWithDoublingSender(t *testing.T) {
 	}
 }
 
+// Reads of half a window are judged at the same rate as smaller ones: each may
+// take two round trips.
+func TestReceiveWindowJudgesLargeReadsByRate(t *testing.T) {
+	const window, rtt = 512 << 10, 100 * time.Millisecond
+	at := time.Unix(100, 0)
+	for _, tc := range []struct {
+		every time.Duration
+		want  uint64
+	}{{3 * rtt / 2, 2 * window}, {5 * rtt / 2, window}} {
+		sample := receiveWindowSample{start: at}
+		if got := sample.consume(window/2, window, 4*window, rtt, at.Add(tc.every)); got != tc.want {
+			t.Errorf("half the window in %v: window %d, want %d", tc.every, got, tc.want)
+		}
+	}
+}
+
 func FuzzReceiveWindowConsumption(f *testing.F) {
 	f.Add(uint64(1024), uint64(4096), []byte{0, 255, 255, 255, 1})
 	f.Fuzz(func(t *testing.T, initial, maximum uint64, actions []byte) {
