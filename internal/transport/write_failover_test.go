@@ -16,6 +16,7 @@ func TestWriteFailureSkipsDeadPaths(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.1:443")
 	second := netip.MustParseAddrPort("192.0.2.1:444")
 	third := netip.MustParseAddrPort("192.0.2.1:445")
+	other, wildcard := netip.MustParseAddrPort("192.0.2.9:443"), netip.MustParseAddrPort("0.0.0.0:443")
 	peer := netip.MustParseAddrPort("192.0.2.2:443")
 	peer2 := netip.MustParseAddrPort("192.0.2.3:443")
 	for _, tc := range []struct {
@@ -29,6 +30,7 @@ func TestWriteFailureSkipsDeadPaths(t *testing.T) {
 		{"shares the closed socket", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, net.ErrClosed, [3]bool{true, true, false}, false},
 		{"shares a socket still open", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, syscall.ENETUNREACH, [3]bool{true, false, false}, false},
 		{"another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, syscall.ENETUNREACH, [3]bool{true, true, false}, false},
+		{"shares the closed wildcard socket", [3]pathTuple{{first, peer}, {other, peer}, {second, peer}}, []netip.AddrPort{wildcard, second}, net.ErrClosed, [3]bool{true, true, false}, false},
 		{"no socket left", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, syscall.ENETUNREACH, [3]bool{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

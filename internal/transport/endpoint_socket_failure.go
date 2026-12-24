@@ -127,7 +127,13 @@ func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bo
 	}
 	var affected []uint64
 	found, survivor := false, false
-	closed := errors.Is(cause, net.ErrClosed)
+	var closed netip.AddrPort // the socket, if that is what failed
+	if errors.Is(cause, net.ErrClosed) {
+		// A wildcard socket carries paths on several local addresses.
+		if closed = registeredSocket(e.locals, e.v6Only, tuple.local); !closed.IsValid() {
+			closed = tuple.local // a foreign socket
+		}
+	}
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
@@ -138,7 +144,7 @@ func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bo
 		case n != nil && *n == tuple:
 			found = true
 			affected = append(affected, id)
-		case n != nil && (closed && n.local == tuple.local || !e.localSocketAvailable(c, n.local)):
+		case n != nil && (closed.IsValid() && e.socketCovers(closed, n.local) || !e.localSocketAvailable(c, n.local)):
 			affected = append(affected, id)
 		case state.usable():
 			survivor = true
