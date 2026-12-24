@@ -45,7 +45,8 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 // Dedicated MTU probes rejected with EMSGSIZE narrow their search. Oversized
 // STREAM packets fall back to baseline validation and smaller retransmissions.
 // Oversized DATAGRAM packets are dropped and trigger the same baseline fallback.
-// Other failures retain connection removal.
+// Other failures abandon the path if another is usable, and otherwise remove
+// the connection.
 // Calls must be serialized with NextDatagram and receive processing.
 func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Time) {
 	if out == nil || err == nil {
@@ -183,7 +184,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		}
 	}
 
-	if out.Conn != nil {
+	if out.Conn != nil && !e.failOverWrite(out.Conn, pathTuple{out.Local, out.Peer}, err) {
 		e.Remove(out.Conn)
 	}
 }

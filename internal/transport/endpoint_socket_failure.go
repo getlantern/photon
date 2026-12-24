@@ -71,38 +71,73 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 		if len(affected) == 0 {
 			continue
 		}
-		failed := false
-		for _, id := range affected {
-			if _, err := c.multipath.stop(id); err != nil {
-				failed = true
-				break
-			}
-		}
-		dest, ok := c.survivingPath(^uint64(0))
-		if failed || !ok {
-			c.fail(cause)
-			e.Remove(c)
-			continue
-		}
-		for _, id := range affected {
-			if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
-				failed = true
-				break
-			}
-			if _, err := c.multipath.beginAbandon(id); err != nil {
-				failed = true
-				break
-			}
-			if err := c.evacuatePath(id); err != nil {
-				failed = true
-				break
-			}
-		}
-		if failed {
-			c.fail(cause)
-			e.Remove(c)
-			continue
-		}
-		e.sync(c)
+		e.failPaths(c, affected, cause)
 	}
+}
+
+// failPaths abandons c's affected paths, whose socket or route has failed,
+// and moves what they carried to a surviving path. Without one it removes c.
+func (e *ServerEndpoint) failPaths(c *Conn, affected []uint64, cause error) {
+	if !c.abandonFailedPaths(affected) {
+		c.fail(cause)
+		e.Remove(c)
+		return
+	}
+	e.sync(c)
+}
+
+// abandonFailedPaths reports false when no usable path is left or a path
+// can't be abandoned; the connection can't go on then.
+func (c *Conn) abandonFailedPaths(affected []uint64) bool {
+	// All stop first, so none is chosen to carry another's data.
+	for _, id := range affected {
+		if _, err := c.multipath.stop(id); err != nil {
+			return false
+		}
+	}
+	dest, ok := c.survivingPath(^uint64(0))
+	if !ok {
+		return false
+	}
+	for _, id := range affected {
+		if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
+			return false
+		}
+		if _, err := c.multipath.beginAbandon(id); err != nil {
+			return false
+		}
+		if err := c.evacuatePath(id); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// failOverWrite handles a write that failed for good on one of c's paths by
+// abandoning the paths on its addresses, if another path is usable. It
+// reports false, having changed nothing, if there is none: a write may be
+// the first to find a socket closed or, when an interface goes away, a
+// network unreachable, which reads never report.
+func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bool {
+	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {
+		return false
+	}
+	var affected []uint64
+	survivor := false
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || c.multipath.abandonment(id) != nil {
+			continue
+		}
+		if app.network != nil && *app.network == tuple {
+			affected = append(affected, id)
+		} else if state.usable() {
+			survivor = true
+		}
+	}
+	if len(affected) == 0 || !survivor {
+		return false
+	}
+	e.failPaths(c, affected, cause)
+	return true
 }
