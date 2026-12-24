@@ -126,40 +126,64 @@ func TestPreferredSelectionExpiryAndBound(t *testing.T) {
 	}
 }
 
-// A client that moves to the preferred address and then to another socket
-// takes the slot along with its first newer non-probing packet from there. A
-// probe, or an older or replayed packet, doesn't.
-func TestPreferredSelectionFollowsNewestNonProbing(t *testing.T) {
+// A client that moves to the preferred address and then switches to another
+// socket takes the slot along with its first newer non-probing packet from
+// there, if it had probed from it and was answered. Nothing else does.
+func TestPreferredSelectionFollowsProbedSwitch(t *testing.T) {
 	now := time.Unix(100, 0)
 	server, preferred := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.1:444")
 	old := pathTuple{preferred, netip.MustParseAddrPort("192.0.2.2:500")}
 	moved := pathTuple{preferred, netip.MustParseAddrPort("192.0.2.3:600")}
-	for _, ordinary := range []bool{false, true} {
-		m, err := newMigrationSelection(pathTuple{server, old.remote})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var first *migrationCandidate
-		if ordinary {
-			// Nominated by a rebinding on the server's first address.
-			first, err = m.observeAuthenticated(pathTuple{server, netip.MustParseAddrPort("192.0.2.2:501")}, 10, true, 1200, now, time.Second)
-		} else {
-			first, err = m.observePreferredAuthenticated(old, 10, true, 1200, now, time.Second)
-		}
-		if err != nil || first == nil || m.candidate != first {
-			t.Fatal("not nominated", first, err)
-		}
-		for _, packet := range []struct {
-			pn         uint64
-			nonProbing bool
-		}{{9, true}, {10, true}, {11, false}} {
-			if got, err := m.observePreferredAuthenticated(moved, packet.pn, packet.nonProbing, 1200, now, time.Second); err != nil || got != nil || m.candidate != first {
-				t.Fatalf("ordinary %v: packet %+v displaced the nominated candidate: %v", ordinary, packet, err)
+	for _, tc := range []struct {
+		name          string
+		first         pathTuple
+		probed, holds bool // moved has a responder, and it holds a CID
+		pn            uint64
+		nonProbing    bool
+		want          bool
+	}{
+		{"newest non-probing", old, true, true, 12, true, true},
+		{"older", old, true, true, 9, true, false},
+		{"replayed", old, true, true, 10, true, false},
+		{"probe", old, true, true, 12, false, false},
+		{"never probed", old, false, false, 12, true, false},
+		{"no CID to answer with", old, true, false, 12, true, false},
+		{"ordinary move under way", pathTuple{server, netip.MustParseAddrPort("192.0.2.2:501")}, true, true, 12, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := newMigrationSelection(pathTuple{server, old.remote})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		got, err := m.observePreferredAuthenticated(moved, 12, true, 1200, now, time.Second)
-		if err != nil || got == nil || got.tuple != moved || m.candidate != got || !m.candidateNominated {
-			t.Fatalf("ordinary %v: newest non-probing packet not followed: %+v %v", ordinary, got, err)
-		}
+			var first *migrationCandidate
+			if tc.first.local == preferred {
+				first, err = m.observePreferredAuthenticated(tc.first, 10, true, 1200, now, time.Second)
+			} else {
+				first, err = m.observeAuthenticated(tc.first, 10, true, 1200, now, time.Second)
+			}
+			if err != nil || first == nil || m.candidate != first {
+				t.Fatal("not nominated", first, err)
+			}
+			if tc.probed {
+				r, err := m.responder(moved, true, true, 1200, now, time.Second)
+				if err != nil || r == nil {
+					t.Fatal("no responder", err)
+				}
+				r.peerSequence, r.hasPeerSequence = 4, tc.holds
+			}
+			got, err := m.observePreferredAuthenticated(moved, tc.pn, tc.nonProbing, 1200, now, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.want {
+				if got != nil || m.candidate != first {
+					t.Fatal("displaced the nominated candidate", got)
+				}
+				return
+			}
+			if got == nil || got.tuple != moved || m.candidate != got || !m.candidateNominated {
+				t.Fatalf("not followed: %+v", got)
+			}
+		})
 	}
 }
