@@ -60,7 +60,7 @@ On the 200 Mbit/s, 100 ms link with 5% loss, about one run in ten stayed at 9–
 
 **BBR left Startup too early.** Loss ends Startup when a queue is behind it, which BBR told from the RTT. But that RTT included the time the receiver held the ACK back, up to 25 ms when few packets arrive, as when lost packets leave the sender short of window. The bad exits were on ACKs held 15–19 ms. A few came from the other rule, over 17% lost, on samples so small that chance gave it. BBR now takes the held time off the RTT when it looks for a queue, and allows for chance in small samples.
 
-**It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss does that by chance most of the time. Probes now get the allowance for chance that the short-term bounds had.
+**It couldn't climb back.** A probe for more bandwidth ends when loss passes the path's usual rate by 2%. With some 140 packets in flight, 5% random loss often does that by chance. Probes now get the allowance for chance that the short-term bounds had.
 
 Main and the fix side by side, one stream, 40 runs of 4 s each after 3 s:
 
