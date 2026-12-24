@@ -27,15 +27,17 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 	}
 	// Clamp to the decision threshold so even a large application read cannot
 	// overflow the sample or trigger multiple doublings in one observation.
-	threshold := current/2 + current%2
+	threshold := (current + 3) / 4
 	s.consumed += min(uint64(n), threshold-s.consumed)
 	if s.consumed < threshold {
 		return current
 	}
 	elapsed := now.Sub(s.start)
 	s.start, s.consumed = now, 0
-	// Avoid overflowing time.Duration when the caller supplies a large RTT.
-	if elapsed > rtt && elapsed-rtt > rtt {
+	// A quarter a round trip, not half in two: a sender's rate doubles each
+	// round as it starts, and a longer sample averages in the slow rounds and
+	// grows the window too late.
+	if elapsed > rtt {
 		return current
 	}
 	return current + min(current, maximum-current)

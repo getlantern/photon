@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"math"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -405,5 +406,34 @@ func TestBBRMaxBwFilterHoldsTwoCycles(t *testing.T) {
 	b.updateMaxBw(RateSample{Valid: true, Rate: 300})
 	if b.maxBw != 400 {
 		t.Fatal("max", b.maxBw, "after two cycles, want the previous cycle's 400")
+	}
+}
+
+// Startup paces from its window while the bandwidth estimate lags it, until
+// congestion, and never on Careful Resume's jump.
+func TestBBRStartupPacesFromWindow(t *testing.T) {
+	const rtt = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		setup func(*BBR)
+		want  float64 // windows a round trip
+	}{
+		{"starting", func(*BBR) {}, 2},
+		{"queue", func(b *BBR) { b.lastRTT = 2 * rtt }, 1},
+		{"after congestion", func(b *BBR) { b.congestionSeen = true }, 0},
+		{"bandwidth found", func(b *BBR) { b.fullBwReached = true }, 0},
+		{"draining", func(b *BBR) { b.enterDrain() }, 0},
+		{"no RTT", func(b *BBR) { b.hasSeenRTT = false }, 0},
+		{"resumed jump", func(b *BBR) { b.cr.phase = crUnvalidated }, 0},
+		{"resume retreat", func(b *BBR) { b.cr.phase = crRetreat }, 0},
+	} {
+		b := testBBR()
+		b.hasSeenRTT, b.minRTT, b.lastRTT, b.cwnd = true, rtt, rtt, 1e6
+		b.bw, b.pacingRate = 1000, 1000
+		tc.setup(b)
+		b.setPacingRate()
+		if got := b.pacingRate * rtt.Seconds() / 1e6; tc.want > 0 && math.Abs(got-tc.want) > 1e-9 || tc.want == 0 && got > 0.01 {
+			t.Errorf("%s: paced %.4f windows a round trip, want %v", tc.name, got, tc.want)
+		}
 	}
 }

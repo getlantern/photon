@@ -15,8 +15,8 @@ func TestReceiveWindowConsumptionPolicy(t *testing.T) {
 		maximum, want uint64
 	}{
 		{"fast", time.Millisecond, 4096, 2048},
-		{"boundary", 20 * time.Millisecond, 4096, 2048},
-		{"slow", 21 * time.Millisecond, 4096, 1024},
+		{"boundary", 10 * time.Millisecond, 4096, 2048},
+		{"slow", 11 * time.Millisecond, 4096, 1024},
 		{"capped", time.Millisecond, 1500, 1500},
 		{"fixed", time.Millisecond, 1024, 1024},
 	} {
@@ -25,7 +25,7 @@ func TestReceiveWindowConsumptionPolicy(t *testing.T) {
 			if got := sample.consume(4096, 1024, test.maximum, 10*time.Millisecond, at); got != 1024 {
 				t.Fatal("first read grew window", got)
 			}
-			if got := sample.consume(511, 1024, test.maximum, 10*time.Millisecond, at.Add(test.delay)); got != 1024 {
+			if got := sample.consume(255, 1024, test.maximum, 10*time.Millisecond, at.Add(test.delay)); got != 1024 {
 				t.Fatal("subthreshold growth", got)
 			}
 			if got := sample.consume(1, 1024, test.maximum, 10*time.Millisecond, at.Add(test.delay)); got != test.want {
@@ -49,6 +49,25 @@ func TestReceiveWindowConsumptionPolicy(t *testing.T) {
 	sample = receiveWindowSample{start: at}
 	if got := sample.consume(10, 3, 5, time.Duration(1<<63-1), at.Add(time.Second)); got != 5 {
 		t.Fatal("odd window or RTT overflow", got)
+	}
+}
+
+// A sender that doubles its rate each round trip consumes half the window
+// within two round trips only after slow ones, which must not hide the fast.
+func TestReceiveWindowGrowsWithDoublingSender(t *testing.T) {
+	const window, rtt = 512 << 10, 100 * time.Millisecond
+	var sample receiveWindowSample
+	at, total := time.Unix(100, 0), 0
+	for round := 40 << 10; ; round *= 2 {
+		for range 10 {
+			at, total = at.Add(rtt/10), total+round/10
+			if sample.consume(round/10, window, 2*window, rtt, at) > window {
+				return
+			}
+			if total > window*2/3 {
+				t.Fatal("no growth after", total, "of", window)
+			}
+		}
 	}
 }
 
@@ -79,7 +98,7 @@ func FuzzReceiveWindowConsumption(f *testing.F) {
 }
 
 // On a multipath connection the receive windows grow against the slowest
-// path's RTT, which they must cover: half the window consumed in 150 ms is
+// path's RTT, which they must cover: a quarter of the window consumed in 75 ms is
 // fast for a 100 ms path though slow for a 10 ms one.
 func TestMultipathReceiveWindowsCoverSlowestPath(t *testing.T) {
 	c, _ := sendingPathPair(t, wire.Version1)
@@ -101,7 +120,7 @@ func TestMultipathReceiveWindowsCoverSlowestPath(t *testing.T) {
 	if err := c.growReceiveWindows(state, 1, at); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.growReceiveWindows(state, int(max(stream, connection)), at.Add(150*time.Millisecond)); err != nil {
+	if err := c.growReceiveWindows(state, int(max(stream, connection)), at.Add(75*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	if state.window != 2*stream || c.streams.window != 2*connection {

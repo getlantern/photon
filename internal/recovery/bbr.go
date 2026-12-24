@@ -167,6 +167,7 @@ const (
 // behavior in section 5.6.1.
 const (
 	bbrStartupPacingGain   = 2.77 // 4 * ln(2)
+	bbrStartupWindowGain   = 2    // windows a round trip, as in quic-go's slow start
 	bbrDrainPacingGain     = 0.5
 	bbrDefaultCwndGain     = 2
 	bbrPacingMarginPercent = 1
@@ -1003,7 +1004,27 @@ func (b *BBR) setPacingRateWithGain(gain float64) {
 	}
 }
 
-func (b *BBR) setPacingRate() { b.setPacingRateWithGain(b.pacingGain) }
+func (b *BBR) setPacingRate() {
+	b.setPacingRateWithGain(b.pacingGain)
+	b.paceStartupFromWindow()
+}
+
+// paceStartupFromWindow keeps Startup's pacing rate to at least
+// bbrStartupWindowGain windows a round trip, until the connection's first
+// congestion. This departs from the draft, which paces at a multiple of the
+// bandwidth estimate. While each round doubles what it sends, the estimate is
+// about a round behind the window, so rounds spread out more than they need
+// to and a short transfer ends later. The window still bounds what is in
+// flight. A Careful Resume jump keeps the rate its design bounds.
+func (b *BBR) paceStartupFromWindow() {
+	if b.state != bbrStartup || b.fullBwReached || b.congestionSeen || !b.hasSeenRTT || b.minRTT == time.Duration(math.MaxInt64) ||
+		b.cr.phase == crUnvalidated || b.cr.phase == crRetreat {
+		return
+	}
+	// A queue raises the RTT, which lowers the rate.
+	rtt := max(b.minRTT, b.lastRTT)
+	b.pacingRate = max(b.pacingRate, bbrStartupWindowGain*float64(b.cwnd)/rtt.Seconds())
+}
 
 func (b *BBR) bdpMultiple(gain float64) uint64 {
 	if b.minRTT == time.Duration(math.MaxInt64) {
