@@ -14,10 +14,10 @@ func TestReceiveWindowConsumptionPolicy(t *testing.T) {
 		delay         time.Duration
 		maximum, want uint64
 	}{
-		{"fast", time.Millisecond, 4096, 2048},
+		{"fast", 3 * time.Millisecond, 4096, 2048},
 		{"boundary", 10 * time.Millisecond, 4096, 2048},
 		{"slow", 11 * time.Millisecond, 4096, 1024},
-		{"capped", time.Millisecond, 1500, 1500},
+		{"capped", 3 * time.Millisecond, 1500, 1500},
 		{"fixed", time.Millisecond, 1024, 1024},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -83,6 +83,23 @@ func TestReceiveWindowJudgesLargeReadsByRate(t *testing.T) {
 		sample := receiveWindowSample{start: at}
 		if got := sample.consume(window/2, window, 4*window, rtt, at.Add(tc.every)); got != tc.want {
 			t.Errorf("half the window in %v: window %d, want %d", tc.every, got, tc.want)
+		}
+	}
+}
+
+// A burst of under half the window now and then, however quickly it is read,
+// isn't a fast reader.
+func TestReceiveWindowIgnoresSmallBursts(t *testing.T) {
+	const window, rtt = 512 << 10, 50 * time.Millisecond
+	at := time.Unix(100, 0)
+	sample := receiveWindowSample{start: at}
+	for range 20 {
+		at = at.Add(time.Second)
+		for range 10 { // 200 KiB
+			at = at.Add(time.Millisecond)
+			if got := sample.consume(20<<10, window, 4*window, rtt, at); got != window {
+				t.Fatal("window grew to", got)
+			}
 		}
 	}
 }

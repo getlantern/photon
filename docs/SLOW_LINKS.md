@@ -109,18 +109,18 @@ The last row is still photon's weakest, but the emulation is harsher than a radi
 photon's handshake and first byte take as long as quic-go's, but it then gained speed more slowly, for two reasons:
 
 - BBR's Startup paces at 2.77 times the bandwidth it has measured, and while each round doubles what it sends, that measurement is about a round behind. quic-go paces slow start at two windows a round trip. Since 2026-12-24 photon paces Startup at least that fast until the first congestion.
-- The receive window grew once half of it was consumed within two round trips. Counted from the first byte, that includes the slow first rounds, so the sender stalled at 768 KiB. Now it is judged after a quarter, at the same rate.
+- The receive window grew once half of it was consumed within two round trips. Counted from the first byte, that includes the slow first rounds, so the sender stalled at 768 KiB. Now it is judged after a quarter, at the same rate, unless it came as a burst.
 
 Median ms from dialing to the last byte, 7 downloads each, before / after / quic-go v0.65.0:
 
 | Link | 100 KB | 1 MB | 5 MB |
 |---|---|---|---|
-| 100 Mbit/s, 100 ms, 1 BDP buffer | 358 / 347 / 341 | 747 / 666 / 662 | 1162 / 1109 / 1084 |
-| 50 Mbit/s, 200 ms, 0.6 BDP | 709 / 688 / 676 | 1476 / 1325 / 1317 | 2298 / 2206 / 2158 |
-| 100 Mbit/s, 40 ms, 0.8 BDP | 148 / 144 / 140 | 309 / 287 / 279 | 696 / 692 / 638 |
-| 100 Mbit/s, 40 ms, 0.2 BDP | 146 / 143 / 140 | 310 / 331 / 278 | 762 / 727 / 676 |
-| 30 Mbit/s, 40 ms, 1.2 BDP | 148 / 144 / 142 | 455 / 448 / 416 | 1622 / 1613 / 1538 |
-| 30 Mbit/s, 40 ms, 0.1 BDP | 149 / 145 / 142 | 481 / 514 / 468 | 2013 / 2098 / 1786 |
+| 100 Mbit/s, 100 ms, 1 BDP buffer | 357 / 348 / 341 | 746 / 665 / 662 | 1163 / 1108 / 1127 |
+| 50 Mbit/s, 200 ms, 0.6 BDP | 708 / 688 / 676 | 1476 / 1324 / 1317 | 2299 / 2207 / 2158 |
+| 100 Mbit/s, 40 ms, 0.8 BDP | 147 / 142 / 140 | 311 / 286 / 278 | 689 / 696 / 623 |
+| 100 Mbit/s, 40 ms, 0.2 BDP | 146 / 142 / 140 | 310 / 332 / 279 | 767 / 735 / 679 |
+| 30 Mbit/s, 40 ms, 1.2 BDP | 147 / 144 / 141 | 457 / 438 / 416 | 1624 / 1619 / 1537 |
+| 30 Mbit/s, 40 ms, 0.1 BDP | 148 / 145 / 142 | 483 / 517 / 468 | 2011 / 2108 / 1783 |
 
 The cost is in the smallest buffers, which the faster start overflows sooner. 5 MB still takes photon about 8% longer than quic-go on average. After Startup overflows a small buffer, photon cruises below the link's rate, while quic-go keeps the buffer full and loses several times as many packets.
 

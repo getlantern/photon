@@ -32,10 +32,12 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 	// sample or trigger multiple doublings in one observation.
 	most := current/2 + current%2
 	s.consumed += min(uint64(n), most-s.consumed)
-	if s.consumed < (current+3)/4 {
+	elapsed, consumed := now.Sub(s.start), s.consumed
+	// A quarter faster than the whole window in a round trip is a burst, which
+	// says little about the rate: wait for half.
+	if consumed < (current+3)/4 || consumed < most && elapsed < rtt/4 {
 		return current
 	}
-	elapsed, consumed := now.Sub(s.start), s.consumed
 	s.start, s.consumed = now, 0
 	// Grow at a quarter of the window a round trip or faster.
 	if float64(elapsed)*float64(current) > 4*float64(consumed)*float64(rtt) {

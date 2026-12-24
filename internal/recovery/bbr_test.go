@@ -424,6 +424,7 @@ func TestBBRStartupPacesFromWindow(t *testing.T) {
 		{"after congestion", func(b *BBR) { b.congestionSeen = true }, 0},
 		{"bandwidth found", func(b *BBR) { b.fullBwReached = true }, 0},
 		{"draining", func(b *BBR) { b.enterDrain() }, 0},
+		{"restarted", func(b *BBR) { b.restartStartup(); b.bw, b.pacingRate = 1000, 1000 }, 0},
 		{"no RTT", func(b *BBR) { b.hasSeenRTT = false }, 0},
 		{"resumed jump", func(b *BBR) { b.cr.phase, b.cr.jump = crUnvalidated, 1e6 }, 0},
 		{"jump timed out", func(b *BBR) { b.cr.phase, b.cr.jump = crOff, 1e6 }, 0},
