@@ -111,7 +111,7 @@ func TestPersistentCongestionRefreshesPathRTT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.onCongestionLoss(ev.Lost, now.Add(4*time.Second))
+	client.onCongestionLoss(ev.Lost, ev.Rate, now.Add(4*time.Second))
 	if client.congestion.Window() != 2400 {
 		t.Fatal("window not collapsed")
 	}

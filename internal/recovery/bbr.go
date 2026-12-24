@@ -121,10 +121,12 @@ type BBR struct {
 	shortTermByCE           bool   // CE marks have cut the short-term bounds since their last reset
 	lossRoundLost           uint64 // bytes lost in the loss round
 	lossRoundFrom           uint64 // delivered bytes as the loss round began
-	lossEventsInRound       int
-	lossNoted               bool // OnLoss noted a loss event since the last OnACK
-	inRecovery              bool
-	recoveryStart           time.Time
+	// lastRTT is the newest sample's networkRTT.
+	lastRTT           time.Duration
+	lossEventsInRound int
+	lossNoted         bool // OnLoss noted a loss event since the last OnACK
+	inRecovery        bool
+	recoveryStart     time.Time
 
 	bwProbeStopping, checkProbeLoss          bool
 	bwProbeUpAcked, probeUpAckedPerInc       uint64
@@ -308,6 +310,10 @@ func (b *BBR) OnPersistentCongestion() {
 func (b *BBR) OnLoss(e LossEvent) {
 	b.at(e.Now)
 	b.inflight, b.delivered = e.Flight, e.TotalDelivered
+	if e.RTT > 0 {
+		// This ACK's, not the last one's, tells whether a queue is behind it.
+		b.lastRTT = b.networkRTT(e.RTT, e.ACKDelay)
+	}
 	var batch uint64
 	for _, p := range e.Lost {
 		if p.InFlight && !p.MTUProbe {
@@ -367,6 +373,7 @@ func (b *BBR) OnACK(e ACKEvent) {
 	}
 	b.at(e.Now)
 	b.inflight, b.delivered = e.Flight, rs.TotalDelivered
+	b.lastRTT = b.networkRTT(rs.RTT, rs.ACKDelay)
 	if rs.NewCE > 0 {
 		// Marks answered as loss: a loss event, unless this ACK's loss
 		// detection already noted one, and for a probe, too much in flight if
@@ -385,7 +392,7 @@ func (b *BBR) OnACK(e ACKEvent) {
 		b.hasSeenRTT = true
 		b.pacingRate = bbrStartupPacingGain * float64(b.initialWindow) / rtt.Seconds()
 	}
-	b.baseline.noteRTT(rs.RTT)
+	b.baseline.noteRTT(b.lastRTT)
 	// UpdateModelAndState.
 	b.updateLatestDeliverySignals(rs)
 	b.updateCongestionSignals(rs)
@@ -472,7 +479,7 @@ func (b *BBR) checkStartupHighLoss(rs RateSample) {
 	// discount, as an overflowing buffer too shallow to show a queue gives.
 	lost := rs.Lost + rs.CE
 	if !b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) ||
-		rs.CE == 0 && !b.queueing(rs.RTT) && float64(lost) <= float64(rs.InFlight)*(bbrMaxLossBaseline+bbrLossThresh) {
+		rs.CE == 0 && !b.queueing(b.lastRTT) && float64(lost) <= float64(rs.InFlight)*(b.lossByChance(bbrMaxLossBaseline, rs.InFlight)+bbrLossThresh) {
 		return
 	}
 	b.fullBwReached = true

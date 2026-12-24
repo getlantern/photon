@@ -494,6 +494,11 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	}
 	// After loss detection and CE, so the sample counts this ACK's.
 	events.Rate = r.rate.sample(&sampler, now, r.RTT.Minimum, r.RTT.Sampled)
+	// The delay is the largest packet's. The sample's is another if the
+	// largest was not in flight, and how long that one was held isn't known.
+	if largestNew && space == Application && sampler.have && sampler.newest.Number == largest {
+		events.Rate.ACKDelay = max(min(delay, maxDelay, maxSampleACKDelay), 0)
+	}
 	return events, nil
 }
 

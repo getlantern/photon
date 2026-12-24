@@ -249,6 +249,43 @@ func TestBBRTreatsCEAsLossEvent(t *testing.T) {
 	}
 }
 
+// Startup ends on loss with a queue behind it, or on more loss than random
+// loss gives. An ACK the peer held back shows no queue, and a few packets
+// can lose a large share by chance.
+func TestBBRStartupLossExit(t *testing.T) {
+	const base = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name           string
+		rtt, held      time.Duration
+		inflight, lost uint64 // packets
+		exit           bool
+	}{
+		{"queue", 120 * time.Millisecond, 0, 300, 15, true},
+		{"held ACK", 120 * time.Millisecond, 19 * time.Millisecond, 300, 15, false},
+		{"queue and held ACK", 140 * time.Millisecond, 20 * time.Millisecond, 300, 15, true},
+		{"no queue", base, 0, 300, 15, false},
+		{"over random loss", base, 0, 3000, 600, true},
+		{"few packets", base, 0, 35, 7, false},
+		{"most of a few packets", base, 0, 35, 12, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testBBR()
+			start := time.Unix(1, 0)
+			b.delivered = 100000
+			b.baseline.noteRTT(base)
+			for i := range bbrStartupFullLossCnt {
+				b.OnLoss(LossEvent{Lost: []Packet{{Number: uint64(i), Bytes: 1200, InFlight: true}}, TotalLost: uint64(i+1) * 1200, TotalDelivered: b.delivered, Now: start})
+			}
+			b.OnACK(ACKEvent{Acked: []Packet{{SentAt: start.Add(-time.Millisecond), Bytes: 1200, InFlight: true}},
+				Rate:   RateSample{NewlyAcked: 1200, PriorDelivered: b.delivered, TotalDelivered: b.delivered + 1200, Lost: tc.lost * 1200, InFlight: tc.inflight * 1200, RTT: tc.rtt, ACKDelay: tc.held},
+				Flight: 100000, Now: start.Add(tc.rtt)})
+			if b.fullBwReached != tc.exit {
+				t.Fatalf("Startup ended: %v, want %v", b.fullBwReached, tc.exit)
+			}
+		})
+	}
+}
+
 // Startup exits when CE marks, as losses would, exceed the loss threshold
 // over a round with enough loss events, though marks start no recovery.
 func TestBBRStartupExitsOnHighCE(t *testing.T) {
