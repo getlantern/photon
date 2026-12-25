@@ -56,13 +56,13 @@ type streamState struct {
 	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
-	// The STREAM and DATAGRAM data the peer has sent since path zero's next
-	// packet was peerRoundPN, and what that packet was when it last sent in
-	// bulk (notePeerData).
-	peerRoundData       uint64
+	// The packets of STREAM or DATAGRAM data the peer has sent since path
+	// zero's next packet was peerRoundPN, and what that packet was when they
+	// last counted as sending (notePeerData).
+	peerRoundPackets    int
 	peerRoundPN         uint64
-	peerBulk            bool
-	peerBulkPN          uint64
+	peerSent            bool
+	peerSentPN          uint64
 	peerData            bool
 	peerDataPN          uint64
 	priorityCursor      [16]streamPriorityCursor
@@ -531,11 +531,6 @@ func streamFrameOf(f wire.Frame, data *wire.StreamFrame) wire.Frame {
 // applyStreamFrame applies a frame for stream id (receive: one the peer
 // sends on it): f, or, when f is nil, the STREAM frame data.
 func (c *Conn) applyStreamFrame(id uint64, receive bool, f wire.Frame, data *wire.StreamFrame) error {
-	if data != nil {
-		c.notePeerData(len(data.Data))
-	} else if v, ok := f.(wire.StreamFrame); ok {
-		c.notePeerData(len(v.Data))
-	}
 	peerUni := id&2 != 0
 	opened := c.streams.ids.PeerOpened(peerUni)
 	if err := c.streams.ids.Observe(id, receive); err != nil {

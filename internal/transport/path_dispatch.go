@@ -32,6 +32,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	if decoded.receipt != NewPacket {
 		return nil
 	}
+	if decoded.carriesData() {
+		c.notePeerData()
+	}
 	// A packet of STREAM frames alone (padding aside) needs none of the
 	// per-kind handling below.
 	for i := range decoded.streams {
@@ -199,7 +202,6 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				return c.fail(err)
 			}
 		case wire.DatagramFrame:
-			c.notePeerData(len(f.Data))
 			c.receiveDatagram(f.Data)
 		case wire.AckFrame, wire.PathAckFrame:
 			var acknowledgedPath uint64

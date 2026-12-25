@@ -57,7 +57,7 @@ func (a *pathApplication) packetPayloadLimit() int {
 //   - with several paths, so a frame fits any of the same size;
 //   - at the minimum size, where a larger frame would have to reserve send
 //     buffer for its splitting (streamSplitReservation);
-//   - while the peer sends in bulk too, so an ACK can ride along (bundlePathACK):
+//   - while the peer sends too, so an ACK can ride along (bundlePathACK):
 //     alone, ACKs would be later, and the peer's sending would grow more
 //     slowly.
 func (c *Conn) streamPayloadLimit(path, id, offset uint64) int {
@@ -73,34 +73,45 @@ func (c *Conn) streamPayloadLimit(path, id, offset uint64) int {
 	return limit
 }
 
-// bulkData is how much STREAM and DATAGRAM data within a round trip counts as
-// the peer sending in bulk. A request takes less, and its response is a plain
-// download.
-const bulkData = 4 * portableStreamPayload
+// sendingPackets is how many packets of STREAM or DATAGRAM data within a round
+// trip count as the peer sending: as many as make an ACK due. A request in one
+// packet doesn't count, and its response is a plain download.
+const sendingPackets = ackElicitingThreshold
 
-// notePeerData counts n bytes of STREAM or DATAGRAM data from the peer.
-func (c *Conn) notePeerData(n int) {
-	if n == 0 || c.multipath == nil {
-		return
-	}
+// notePeerData counts a packet with STREAM or DATAGRAM data from the peer.
+func (c *Conn) notePeerData() {
 	state, only := c.multipath.only()
 	if !only || state.application == nil {
 		return
 	}
 	s, next := &c.streams, state.application.space.nextPN
 	if c.roundTripSince(s.peerRoundPN) {
-		s.peerRoundData, s.peerRoundPN = 0, next
+		s.peerRoundPackets, s.peerRoundPN = 0, next
 	}
-	s.peerRoundData += uint64(n)
-	if s.peerRoundData >= bulkData {
-		s.peerBulk, s.peerBulkPN = true, next
+	s.peerRoundPackets++
+	if s.peerRoundPackets >= sendingPackets {
+		s.peerSent, s.peerSentPN = true, next
 	}
 }
 
-// peerSending reports whether the peer has sent in bulk within about a round
+// carriesData reports whether the packet has STREAM or DATAGRAM frames.
+func (p *pathPacket) carriesData() bool {
+	if len(p.streams) != 0 {
+		return true
+	}
+	for _, f := range p.frames {
+		switch f.(type) {
+		case wire.StreamFrame, wire.DatagramFrame:
+			return true
+		}
+	}
+	return false
+}
+
+// peerSending reports whether the peer has been sending within about a round
 // trip. Path zero must be the only one.
 func (c *Conn) peerSending() bool {
-	return c.streams.peerBulk && !c.roundTripSince(c.streams.peerBulkPN)
+	return c.streams.peerSent && !c.roundTripSince(c.streams.peerSentPN)
 }
 
 // roundTripSince reports whether the peer has acknowledged packet pn of path
