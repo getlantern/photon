@@ -53,7 +53,7 @@ type streamState struct {
 	receive                *stream.Receive
 	window                 uint64
 	windowSample           receiveWindowSample
-	grewInGap              bool // by growWindowsInGap, since the application last read
+	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
 	priorityCursor      [16]streamPriorityCursor
@@ -65,7 +65,8 @@ type streamSet struct {
 	}
 	window         uint64
 	windowSample   receiveWindowSample
-	grewInGap      bool // as streamState.grewInGap, for the connection window
+	read           uint64 // bytes read from all streams, as far as the owner knows
+	gapGrowAt      uint64 // as streamState.gapGrowAt, for the connection window
 	peerLimits     wire.EarlyLimits
 	havePeerLimits bool
 	closed         stream.Closed

@@ -50,7 +50,7 @@ photon at both ends on one droplet, the link emulated between network namespaces
 
 With an earlier version of the fix, one stream stayed at 179 without loss, and at about 115 with 1% loss.
 
-**Growing during the gap (2026-12-25):** a read was still what let a window grow, and no read succeeds while a gap is open, so the larger window came after the stall it was meant to prevent. Now a window also doubles, and the credit goes out, as soon as data waiting behind gaps fills a quarter of it. It does that once until the application reads again: without a limit, a sender that never filled a gap could make a connection buffer 15 MiB that nobody had read, rather than 1.5. Median ms for a 5 MB download on a new connection, 14 each, side by side:
+**Growing during the gap (2026-12-25):** a read was still what let a window grow, and no read succeeds while a gap is open, so the larger window came after the stall it was meant to prevent. Now a window also doubles, and the credit goes out, as soon as data waiting behind gaps fills a quarter of it. It does so again only once the application has read a quarter of the new window: without a limit, a sender that never filled a gap could make a connection buffer 15 MiB that nobody had read, rather than 1.5. Median ms for a 5 MB download on a new connection, 14 each, side by side:
 
 | Link | before | once a gap | no limit |
 |---|---|---|---|

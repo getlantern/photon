@@ -60,8 +60,8 @@ func TestReceiveWindowGrowsWhileGapIsOpen(t *testing.T) {
 }
 
 // A policy that refuses connection growth during a gap isn't asked again for
-// each packet the gap holds up, only once the application has read more. The
-// stream's own window grows regardless.
+// each packet the gap holds up, only once the application has read a quarter
+// of the window it refused. The stream's own window grows regardless.
 func TestReceiveWindowGapGrowthDenied(t *testing.T) {
 	const window, chunk = 8192, 512
 	server := gapServer(t, window, window, 8*window, 8*window)
@@ -82,39 +82,99 @@ func TestReceiveWindowGapGrowthDenied(t *testing.T) {
 	if got := server.streams.objects[0].window; got != 2*window {
 		t.Fatal("stream window", got)
 	}
-	if err := server.growReceiveWindows(server.streams.objects[0], 1, time.Unix(100, 0)); err != nil {
-		t.Fatal(err)
+	pushChunk(t, server, 0, 0, chunk, false)
+	readWait(t, server, 0, 8*chunk) // a quarter of twice the window
+	blockRead(t, server, 0)
+	for n := range 4 {
+		pushChunk(t, server, 0, 9+n, chunk, false)
 	}
-	before := asked
-	pushChunk(t, server, 0, 8, chunk, false)
-	if asked != before+1 {
-		t.Fatalf("asked %d more times after a read, want once", asked-before)
+	if asked != 2 {
+		t.Fatalf("asked %d times after a read, want 2", asked)
 	}
 }
 
-// Once the application has read again, a gap can double the windows again.
-func TestReceiveWindowGapGrowthResumesAfterRead(t *testing.T) {
+// Once the application has read a quarter of the new windows, a gap can double
+// them again, though the owner hasn't been told of the reads yet.
+func TestReceiveWindowGapGrowthResumesAfterReads(t *testing.T) {
+	const window, chunk = 8192, 512
+	for _, tc := range []struct {
+		name string
+		read int // chunks
+		want uint64
+	}{{"a quarter", 8, 4 * window}, {"less", 7, 2 * window}} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := gapServer(t, window, window, 16*window, 16*window)
+			s, err := server.getStream(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockRead(t, server, 0)
+			for n := range 4 {
+				pushChunk(t, server, 0, 1+n, chunk, false)
+			}
+			if s.window != 2*window || server.streams.window != 2*window {
+				t.Fatal("windows", s.window, server.streams.window)
+			}
+			pushChunk(t, server, 0, 0, chunk, false)
+			for n := 5; n < tc.read; n++ {
+				pushChunk(t, server, 0, n, chunk, false)
+			}
+			readWait(t, server, 0, tc.read*chunk)
+			if s.readSeen != 0 {
+				t.Fatal("the owner already counted the read")
+			}
+			blockRead(t, server, 0)
+			for n := range 8 {
+				pushChunk(t, server, 0, tc.read+1+n, chunk, false)
+			}
+			if s.window != tc.want || server.streams.window != tc.want {
+				t.Errorf("windows %d and %d, want %d", s.window, server.streams.window, tc.want)
+			}
+		})
+	}
+}
+
+// Neither a tiny stream the application reads to its end nor a reset that
+// claims a large final size lets gaps that never close double the connection's
+// window again.
+func TestReceiveWindowGapGrowthNeedsRealReads(t *testing.T) {
 	const window, chunk = 8192, 512
 	server := gapServer(t, window, window, 16*window, 16*window)
-	blockRead(t, server, 0)
-	for n := range 4 {
-		pushChunk(t, server, 0, 1+n, chunk, false)
+	id := uint64(0)
+	next := func() uint64 { id += 4; return id - 4 }
+	hold := func(chunks int) {
+		held := next()
+		blockRead(t, server, held)
+		for n := range chunks {
+			pushChunk(t, server, held, 1+n, chunk, false)
+		}
 	}
-	pushChunk(t, server, 0, 0, chunk, false)
-	at := time.Unix(100, 0)
-	if n, err := server.ReadStreamAt(0, make([]byte, 5*chunk), at); err != nil || n != 5*chunk {
+	hold(4)
+	if server.streams.window != 2*window {
+		t.Fatal("connection window", server.streams.window)
+	}
+	tiny := next()
+	pushChunk(t, server, tiny, 0, 1, true)
+	if n, err := server.ReadStreamAt(tiny, make([]byte, 1), time.Unix(100, 0)); n != 1 {
 		t.Fatal(n, err)
 	}
-	stream, conn := server.streams.objects[0].window, server.streams.window
-	blockRead(t, server, 0)
-	for n := range stream / 4 / chunk {
-		pushChunk(t, server, 0, 6+int(n), chunk, false)
+	reset := next()
+	if err := server.handleStreamFrame(wire.ResetStreamFrame{StreamID: reset, FinalSize: window / 2}); err != nil {
+		t.Fatal(err)
 	}
-	if got := server.streams.objects[0].window; got != 2*stream {
-		t.Errorf("stream window %d after a second gap, want %d", got, 2*stream)
+	if got := server.streams.receive.Consumed(); got < window/2 {
+		t.Fatal("the reset consumed only", got)
 	}
-	if got := server.streams.window; got != 2*conn {
-		t.Errorf("connection window %d after a second gap, want %d", got, 2*conn)
+	hold(6)
+	if got := server.streams.window; got != 2*window {
+		t.Errorf("connection window %d, want %d", got, 2*window)
+	}
+}
+
+func readWait(t *testing.T, c *Conn, id uint64, want int) {
+	t.Helper()
+	if n, err, _, _ := c.StreamReceive(id).ReadWait(make([]byte, want), false); err != nil || n != want {
+		t.Fatal(n, err)
 	}
 }
 

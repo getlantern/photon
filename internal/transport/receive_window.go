@@ -80,7 +80,7 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// packet is sent again. So a window also doubles when gaps held up half of
 	// it. growWindowsInGap does so sooner, but not if the application began to
 	// wait only once that data was there.
-	s.grewInGap, c.streams.grewInGap = false, false
+	c.streams.read += uint64(max(n, 0))
 	final, stalled := s.receive.GrowthState()
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
@@ -111,28 +111,33 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 // is open, yet the sender needs a round trip or more to fill it, and would
 // run out of credit meanwhile. id is the stream that just received data.
 //
-// Each window doubles this way once until the application reads again. That
-// covers most of what more would, and a peer that never fills a gap can't have
-// the receiver buffer the maximum windows for an application that has read
-// nothing.
+// A window doubles this way again only once the application has read a quarter
+// of its new size. Once covers most of what more would, and a peer that never
+// fills a gap can't have the receiver buffer the maximum windows for an
+// application that has read next to nothing. Only bytes read count: a reset
+// also consumes credit, for data its sender may never have sent.
 func (c *Conn) growWindowsInGap(id uint64, s *streamState, pushed stream.PushedState) error {
+	read := s.receive.Consumed()
 	window, most := s.window, c.config.MaxStreamReceiveWindow
-	if !pushed.FinalKnown && window > 0 && window < most && !s.grewInGap && pushed.HeldUp >= (window+3)/4 {
+	if !pushed.FinalKnown && window > 0 && window < most && read >= s.gapGrowAt && pushed.HeldUp >= (window+3)/4 {
 		window += min(window, most-window)
 		if err := s.receive.Grow(int(window)); err != nil {
 			return c.fail(err)
 		}
-		s.window, s.grewInGap = window, true
+		s.window, s.gapGrowAt = window, read+window/4
 		if err := c.advertiseStreamWindow(id, s, 1); err != nil {
 			return err
 		}
 	}
+	// The owner learns of reads late, at the reader's next nudge: count this
+	// stream's now.
+	read = c.streams.read + read - s.readSeen
 	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
-	if window > 0 && window < most && !c.streams.grewInGap && c.streams.receive.HeldUp() >= (window+3)/4 {
-		// Set even if the policy refuses: it is asked again after a read, not
-		// for every packet the gap holds up.
-		c.streams.grewInGap = true
+	if window > 0 && window < most && read >= c.streams.gapGrowAt && c.streams.receive.HeldUp() >= (window+3)/4 {
 		more := min(window, most-window)
+		// Even if the policy refuses: it isn't asked for every packet the gap
+		// holds up.
+		c.streams.gapGrowAt = read + (window+more)/4
 		if c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(more) {
 			return nil
 		}
