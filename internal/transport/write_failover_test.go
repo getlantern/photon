@@ -223,6 +223,35 @@ func TestWriteFailureDuringShutdown(t *testing.T) {
 	}
 }
 
+// Nor does a write that shutdown interrupted on a borrowed socket cost a path,
+// which could end the connection when there is no room to move its data.
+func TestWriteDeadlineDuringShutdownKeepsPaths(t *testing.T) {
+	first, second := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.1:444")
+	peer := netip.MustParseAddrPort("192.0.2.2:443")
+	for _, stopping := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		for id, local := range []netip.AddrPort{first, second} {
+			if err := c.bindPreparedPath(uint64(id), local, peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e, err := NewClientEndpoint(c, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{first, peer}, activationChecked: true}}
+		e.locals = map[netip.AddrPort]bool{first: true, second: true}
+		e.runtime = &UDPServer{stop: make(chan struct{})}
+		if stopping {
+			close(e.runtime.stop)
+		}
+		e.HandleWriteError(&Outbound{Conn: c, Local: first, Peer: peer, Data: make([]byte, 100)}, os.ErrDeadlineExceeded, time.Unix(100, 0))
+		if lost := c.multipath.abandoned[0] != nil; lost == stopping || c.closed {
+			t.Errorf("stopping %v: path abandoned %v, connection closed %v", stopping, lost, c.closed)
+		}
+	}
+}
+
 // Nor is a read that shutdown interrupted, on a socket it closed or on a
 // borrowed one, which it leaves open but gives a deadline.
 func TestReadFailureDuringShutdown(t *testing.T) {
