@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"time"
@@ -51,7 +53,10 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			e.Remove(c)
 			continue
 		}
+		// Paths whose own socket went earlier go with the ones on this, so
+		// none of them is chosen to carry on.
 		var affected []uint64
+		found := false
 		for id, state := range c.multipath.all() {
 			app := state.application
 			// Peer-initiated preferred migration can use a different local
@@ -64,45 +69,106 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 			if app != nil && app.migration != nil {
 				app.migration.responders = slices.DeleteFunc(app.migration.responders, func(r *migrationCandidate) bool { return e.socketCovers(local, r.tuple.local) })
 			}
-			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil && e.socketCovers(local, app.network.local) {
-				affected = append(affected, id)
+			if c.multipath.abandonment(id) == nil && app != nil && app.network != nil {
+				if e.socketCovers(local, app.network.local) {
+					found = true
+					affected = append(affected, id)
+				} else if !e.localSocketAvailable(c, app.network.local) {
+					affected = append(affected, id)
+				}
 			}
 		}
-		if len(affected) == 0 {
+		if !found {
 			continue
 		}
-		failed := false
-		for _, id := range affected {
-			if _, err := c.multipath.stop(id); err != nil {
-				failed = true
-				break
-			}
-		}
-		dest, ok := c.survivingPath(^uint64(0))
-		if failed || !ok {
-			c.fail(cause)
-			e.Remove(c)
-			continue
-		}
-		for _, id := range affected {
-			if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
-				failed = true
-				break
-			}
-			if _, err := c.multipath.beginAbandon(id); err != nil {
-				failed = true
-				break
-			}
-			if err := c.evacuatePath(id); err != nil {
-				failed = true
-				break
-			}
-		}
-		if failed {
-			c.fail(cause)
-			e.Remove(c)
-			continue
-		}
-		e.sync(c)
+		e.failPaths(c, affected, cause)
 	}
+}
+
+// failPaths abandons c's affected paths, whose socket or route has failed,
+// and moves what they carried to a surviving path. Without one it removes c.
+func (e *ServerEndpoint) failPaths(c *Conn, affected []uint64, cause error) {
+	if !c.abandonFailedPaths(affected) {
+		c.fail(cause)
+		e.Remove(c)
+		return
+	}
+	e.sync(c)
+}
+
+// abandonFailedPaths reports false when no usable path is left or a path
+// can't be abandoned; the connection can't go on then.
+func (c *Conn) abandonFailedPaths(affected []uint64) bool {
+	// All stop first, so none is chosen to carry another's data.
+	for _, id := range affected {
+		if _, err := c.multipath.stop(id); err != nil {
+			return false
+		}
+	}
+	dest, ok := c.survivingPath(^uint64(0))
+	if !ok {
+		return false
+	}
+	for _, id := range affected {
+		if err := c.queueFrameOnPath(dest, wire.PathAbandonFrame{PathID: id, ErrorCode: wire.PathAbandonUnstable}); err != nil {
+			return false
+		}
+		if _, err := c.multipath.beginAbandon(id); err != nil {
+			return false
+		}
+		if err := c.evacuatePath(id); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// failOverWrite handles a write from tuple that failed for good, keeping c if
+// another path is usable. A write may be the first to find a socket closed
+// or, when an interface goes away, a network unreachable, which reads never
+// report. It reports false, having changed nothing, if the write wasn't on
+// one of c's paths or no usable path would be left.
+func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bool {
+	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {
+		return false
+	}
+	closed := errors.Is(cause, net.ErrClosed)
+	if closed {
+		if socket := registeredSocket(e.locals, e.v6Only, tuple.local); socket.IsValid() {
+			// What the reader is about to report, for every connection on
+			// the socket. Its probes and responders go too: a write of
+			// theirs would fail next.
+			e.failLocalSocket(socket, cause)
+			return true
+		}
+	}
+	// Paths whose socket is gone go with the failed one, so none of them is
+	// chosen to carry on.
+	var affected []uint64
+	found, survivor := false, false
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil {
+			continue
+		}
+		n := app.network
+		if n != nil && *n == tuple {
+			found = true
+		}
+		switch {
+		case c.multipath.abandonment(id) != nil:
+			// A write already under way when its path was abandoned.
+		case n != nil && (*n == tuple || closed && n.local == tuple.local || !e.localSocketAvailable(c, n.local)):
+			affected = append(affected, id)
+		case state.usable():
+			survivor = true
+		}
+	}
+	if !found || !survivor {
+		return false
+	}
+	if len(affected) != 0 {
+		e.failPaths(c, affected, cause)
+	}
+	return true
 }
