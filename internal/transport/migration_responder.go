@@ -53,6 +53,14 @@ func (m *migrationSelection) responder(tuple pathTuple, create, freshCID bool, b
 	return r, nil
 }
 
+// respondsWithCID reports whether tuple has a responder holding a peer CID the
+// peer hasn't retired, which a candidate for the tuple would take over (promoteResponder).
+func (m *migrationSelection) respondsWithCID(tuple pathTuple, peers *peerIDs) bool {
+	return slices.ContainsFunc(m.responders, func(r *migrationCandidate) bool {
+		return r.tuple == tuple && r.hasPeerSequence && !peers.migrationRevoked(r)
+	})
+}
+
 // adoptResponder keeps a candidate displaced from the slot answering on its
 // tuple, with the peer CID it holds, when the peer probed that tuple or it
 // owes responses. Retiring at once a CID that just carried a response would
