@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
@@ -96,8 +97,10 @@ func (c *Conn) notePeerData() {
 
 // ackCannotRide reports whether an ACK owed to a sending peer has no room beside
 // the next queued data, which was sized before the peer started to send. Such
-// an ACK goes out first, rather than wait for its deadline behind the backlog.
-func (c *Conn) ackCannotRide(app *pathApplication, cidLen int) bool {
+// an ACK goes out first, rather than wait for its deadline behind the backlog,
+// but only when the data could leave now, as the ACK would have with it: ACKs
+// aren't congestion controlled, and would otherwise answer every packet.
+func (c *Conn) ackCannotRide(app *pathApplication, cidLen int, now time.Time) bool {
 	if app.space.unackedEliciting == 0 {
 		return false
 	}
@@ -105,7 +108,12 @@ func (c *Conn) ackCannotRide(app *pathApplication, cidLen int) bool {
 		return false
 	}
 	f, ok := app.space.queue[0].frame.(wire.StreamFrame)
-	return ok && len(f.Data)+minACKSize > app.streamRoom(cidLen, f.StreamID, f.Offset)
+	if !ok || len(f.Data)+minACKSize <= app.streamRoom(cidLen, f.StreamID, f.Offset) {
+		return false
+	}
+	size := app.packetPayloadLimit()
+	return app.budget.CanSend(size) && app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) &&
+		app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0
 }
 
 // carriesData reports whether the packet has STREAM or DATAGRAM frames.

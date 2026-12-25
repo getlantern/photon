@@ -136,25 +136,43 @@ func TestStreamPayloadBacklogLetsACKPass(t *testing.T) {
 	}
 	receive(1001)
 	receive(1002)
+	inFlight, open := app.sent.BytesInFlight, app.congestion
+	app.sent.BytesInFlight, app.congestion = 1<<30, open.(openController).Controller
+	app.space.unackedEliciting, app.space.ackDueAt = 1, now.Add(time.Hour)
+	if packet, err := c.nextPacketOnPath(0, now); err != nil || packet != nil {
+		t.Fatal("an ACK went ahead of data that couldn't leave", err)
+	}
+	app.sent.BytesInFlight, app.congestion = inFlight, open
 	if !next() {
 		t.Fatal("the ACK waited behind queued data")
 	}
 	if app.space.unackedEliciting != 0 {
 		t.Fatal("ACK still owed")
 	}
+	// Data queued since leaves the ACK room, and carries it.
+	if packet, err := c.nextPacketOnPath(0, now); err != nil || packet == nil || len(app.space.queue) != 0 {
+		t.Fatal("backlog not sent", err)
+	}
+	writeFrame(t, c, id)
+	if next() || app.space.unackedEliciting != 0 {
+		t.Fatal("the ACK didn't ride along with data that had room")
+	}
 }
 
 // Requests a round trip apart don't add up, and DATAGRAMs count too.
 func TestStreamPayloadCountsPeerPackets(t *testing.T) {
 	c, app, id := fitTestPath(t)
-	receive := func() {
+	receive := func(acks ...wire.Frame) {
 		t.Helper()
-		if err := c.dispatchMultipathPacket(&pathPacket{receipt: NewPacket, frames: []wire.Frame{wire.DatagramFrame{Data: []byte("data")}}}, time.Unix(200, 0)); err != nil {
+		frames := append(acks, wire.DatagramFrame{Data: []byte("data")})
+		if err := c.dispatchMultipathPacket(&pathPacket{receipt: NewPacket, frames: frames}, time.Unix(200, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Each request carries the ACK of the last response.
+	var acks []wire.Frame
 	for i := range 5 {
-		receive()
+		receive(acks...)
 		if c.peerSending() {
 			t.Fatal("sending after request", i)
 		}
@@ -163,12 +181,9 @@ func TestStreamPayloadCountsPeerPackets(t *testing.T) {
 		if packet, err := c.nextPacketOnPath(0, now); err != nil || packet == nil {
 			t.Fatal(packet, err)
 		}
-		ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}
-		if _, err := app.sent.OnACK(recovery.Application, ack, now.Add(time.Millisecond), 0, 0, true); err != nil {
-			t.Fatal(err)
-		}
+		acks = []wire.Frame{wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}}
 	}
-	receive()
+	receive(acks...)
 	receive()
 	if !c.peerSending() {
 		t.Fatal("two packets of DATAGRAMs in a round trip not counted")
