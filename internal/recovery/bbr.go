@@ -665,9 +665,17 @@ func (b *BBR) isTimeToGoDown(rs RateSample) bool {
 	return false
 }
 
+// inflightWithHeadroom is what cruising keeps in flight: inflight_longterm
+// less the room BBR leaves for other flows. This departs from the draft,
+// which always leaves it: until congestion strikes after Startup, nothing
+// shows that there are other flows. Behind a small buffer Startup's own
+// overflow sets inflight_longterm near the BDP, and the room left unused then
+// kept a new connection below the link's rate until its first probe, seconds
+// later, longer than most downloads. If the limit is too high or another flow
+// arrives, the losses bring the room back for as long as the model lasts.
 func (b *BBR) inflightWithHeadroom() uint64 {
-	if b.inflightLongterm == bbrInfinity {
-		return bbrInfinity
+	if b.inflightLongterm == bbrInfinity || b.mini.congestedAt.IsZero() {
+		return b.inflightLongterm
 	}
 	headroom := max(b.smss, uint64(bbrHeadroom*float64(b.inflightLongterm)))
 	if headroom >= b.inflightLongterm {

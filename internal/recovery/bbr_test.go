@@ -447,3 +447,50 @@ func TestBBRStartupPacesFromWindow(t *testing.T) {
 		}
 	}
 }
+
+// Cruising leaves room for other flows once congestion since Startup shows
+// there may be some, and until then uses the whole in-flight limit.
+func TestBBRHeadroomNeedsCongestion(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, state := range []bbrState{bbrProbeBWCruise, bbrProbeRTT} {
+		b := cruising(now)
+		b.state, b.cwnd = state, 1_000_000
+		b.boundCwndForModel()
+		if b.cwnd != b.inflightLongterm {
+			t.Fatalf("state %d: window %d with no congestion, want the limit, %d", state, b.cwnd, b.inflightLongterm)
+		}
+		b.mini.congestedAt = now
+		for range 2 {
+			b.boundCwndForModel()
+			if b.cwnd != 85_000 {
+				t.Fatalf("state %d: window %d after congestion, want 85000", state, b.cwnd)
+			}
+			b.now = now.Add(time.Hour) // it stays
+			b.cwnd = 1_000_000
+		}
+	}
+	if b := NewBBR(1200); b.inflightWithHeadroom() != bbrInfinity {
+		t.Fatal("an unset limit bounds the window")
+	}
+}
+
+// Behind a small buffer, which Startup overflows, a new connection uses the
+// link before its first bandwidth probe is due. Always leaving headroom used
+// 67% of it here.
+func TestBBRUsesSmallBufferLinkEarly(t *testing.T) {
+	const rate, d = 100e6, 1500 * time.Millisecond
+	used := 0.0
+	seeds := []uint64{3, 7, 11}
+	for _, seed := range seeds {
+		b := newBBRFlow(seed)().(*BBR)
+		res := simulate(t, b, bufferedLink(rate, 40*time.Millisecond, 0.1), d, nil)
+		if b.inflightLongterm == bbrInfinity {
+			t.Fatal("Startup didn't overflow the buffer")
+		}
+		used += float64(res.delivered) * 8 / d.Seconds() / rate / float64(len(seeds))
+	}
+	t.Logf("used %.1f%% of the link", 100*used)
+	if used < 0.72 {
+		t.Fatalf("used %.1f%% of the link, want at least 72%%", 100*used)
+	}
+}
