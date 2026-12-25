@@ -100,6 +100,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	ackApp := ackState.application
 	ackApp.space.expireACKDelay(now) // a send at or after the deadline carries the ACK
+	if ackPath == id && haveQueued && c.ackCannotRide(ackApp, len(peer.cid)) {
+		ackApp.space.ackPending = true
+	}
 	if ackPath != id && !ackApp.space.ackPending {
 		return nil, nil
 	}

@@ -308,8 +308,9 @@ reserved with several paths, so a frame fits any of the same size; at the minimu
 packet size, where a larger frame would have to reserve send buffer for
 splitting; and while the peer sends two or more packets of data a round trip, so
 an ACK can ride along. That is decided as data is queued: data already waiting
-when the peer starts to send keeps its size. A frame that no longer fits, after a
-longer connection ID or a smaller path, is split as above.
+when the peer starts to send keeps its size, and an ACK goes ahead of it
+(ackCannotRide). A frame that no longer fits, after a longer connection ID or a
+smaller path, is split as above.
 
 Before consuming stream/connection credit it reserves all portable-split nodes,
 coverage storage and branch bookkeeping. Splitting consumes that reservation

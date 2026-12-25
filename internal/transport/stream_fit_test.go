@@ -106,6 +106,44 @@ func TestStreamPayloadLeavesRoomForACK(t *testing.T) {
 	}
 }
 
+// An ACK owed to a peer that starts to send goes ahead of data already queued
+// with no room for it. One owed for a request waits.
+func TestStreamPayloadBacklogLetsACKPass(t *testing.T) {
+	c, app, id := fitTestPath(t)
+	now := time.Unix(200, 0)
+	writeFrame(t, c, id)
+	writeFrame(t, c, id)
+	next := func() bool {
+		t.Helper()
+		app.space.ackPending, app.space.unackedEliciting, app.space.ackDueAt = false, 1, now.Add(time.Hour)
+		queued := len(app.space.queue)
+		if packet, err := c.nextPacketOnPath(0, now); err != nil || packet == nil {
+			t.Fatal(packet, err)
+		}
+		return len(app.space.queue) == queued
+	}
+	receive := func(pn uint64) {
+		if _, err := app.space.received.Record(pn, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.dispatchMultipathPacket(&pathPacket{receipt: NewPacket, number: pn, frames: []wire.Frame{wire.DatagramFrame{Data: []byte("data")}}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(1000)
+	if next() {
+		t.Fatal("the ACK of a request went ahead of data")
+	}
+	receive(1001)
+	receive(1002)
+	if !next() {
+		t.Fatal("the ACK waited behind queued data")
+	}
+	if app.space.unackedEliciting != 0 {
+		t.Fatal("ACK still owed")
+	}
+}
+
 // Requests a round trip apart don't add up, and DATAGRAMs count too.
 func TestStreamPayloadCountsPeerPackets(t *testing.T) {
 	c, app, id := fitTestPath(t)

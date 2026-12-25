@@ -94,6 +94,20 @@ func (c *Conn) notePeerData() {
 	}
 }
 
+// ackCannotRide reports whether an ACK owed to a sending peer has no room beside
+// the next queued data, which was sized before the peer started to send. Such
+// an ACK goes out first, rather than wait for its deadline behind the backlog.
+func (c *Conn) ackCannotRide(app *pathApplication, cidLen int) bool {
+	if app.space.unackedEliciting == 0 {
+		return false
+	}
+	if _, only := c.multipath.only(); !only || !c.peerSending() {
+		return false
+	}
+	f, ok := app.space.queue[0].frame.(wire.StreamFrame)
+	return ok && len(f.Data)+minACKSize > app.streamRoom(cidLen, f.StreamID, f.Offset)
+}
+
 // carriesData reports whether the packet has STREAM or DATAGRAM frames.
 func (p *pathPacket) carriesData() bool {
 	if len(p.streams) != 0 {
