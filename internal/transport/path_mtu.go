@@ -107,12 +107,15 @@ func (c *Conn) ackCannotRide(app *pathApplication, cidLen int, now time.Time) bo
 	if _, only := c.multipath.only(); !only || !c.peerSending() {
 		return false
 	}
+	if app.mtuNeedsValidation && app.validation.state != PathValidated {
+		return false // the data waits for the path to be validated again
+	}
 	f, ok := app.space.queue[0].frame.(wire.StreamFrame)
 	if !ok {
 		return false
 	}
 	// A frame too large for the path, after its size dropped, is split into
-	// ones that leave the ACK room, once the path is validated again.
+	// ones that leave the ACK room.
 	room := app.streamRoom(cidLen, f.StreamID, f.Offset)
 	if len(f.Data) > room || len(f.Data)+minACKSize <= room {
 		return false
