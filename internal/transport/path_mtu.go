@@ -1,5 +1,7 @@
 package transport
 
+import "github.com/getlantern/photon/internal/wire"
+
 import "errors"
 
 const defaultPathMTUCeiling = 1452
@@ -45,12 +47,34 @@ func (a *pathApplication) packetPayloadLimit() int {
 	}
 	return minimumQUICMTU
 }
-func (a *pathApplication) streamPayloadLimit() int {
-	limit := a.packetPayloadLimit() - (minimumQUICMTU - portableStreamPayload)
-	if limit >= 1<<14 {
-		limit -= 2
-	} // STREAM length grows from two to four bytes.
-	return limit
+
+// streamPayloadLimit is the most STREAM data at offset of stream id that fits
+// a packet to a peer CID of cidLen bytes, alone. A longer CID later, or a
+// smaller path, splits it (splitQueuedStream).
+func (a *pathApplication) streamPayloadLimit(cidLen int, id, offset uint64) int {
+	limit := a.packetPayloadLimit() - (1 + cidLen + 4 + 16) - (1 + wire.VarintLen(id))
+	if offset != 0 {
+		limit -= wire.VarintLen(offset)
+	}
+	return limit - wire.VarintLen(uint64(limit))
+}
+
+// bundledACKRoom is left in full packets while the peer is sending too, so an
+// ACK can ride along with the data (bundlePathACK): alone, ACKs would be fewer
+// and later, and the peer's sending would grow more slowly.
+const bundledACKRoom = 24
+
+func (a *pathApplication) streamFits(cidLen int, f wire.StreamFrame) bool {
+	return len(f.Data) <= a.streamPayloadLimit(cidLen, f.StreamID, f.Offset)
+}
+
+// sendingCIDLen is the length of the CID the path's packets now carry, or
+// the longest there is if it has none.
+func (s *pathCIDState) sendingCIDLen() int {
+	if _, peer := s.sendingID(); len(peer.cid) != 0 {
+		return len(peer.cid)
+	}
+	return 20
 }
 
 // Start lazily at output selection, including paths validated after handshake.

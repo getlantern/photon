@@ -85,7 +85,7 @@ func TestLargeStreamPayloadIncludesLengthWidth(t *testing.T) {
 		m, _ := newMTUSearch(limit)
 		m.confirmed = limit
 		a.mtu = &m
-		payload := a.streamPayloadLimit()
+		payload := a.streamPayloadLimit(20, wire.MaxVarint, wire.MaxVarint-70000)
 		frame := wire.StreamFrame{StreamID: wire.MaxVarint, Offset: wire.MaxVarint - uint64(payload), Data: make([]byte, payload)}
 		encoded, err := frame.Append(nil)
 		if err != nil || len(encoded)+41 > limit {

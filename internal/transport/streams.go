@@ -335,8 +335,13 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		payloadLimit = portableEarlyStreamPayload
 	} // Worst-case 0-RTT header and STREAM encodings.
 	if c.multipath != nil && c.confirmed {
-		if id, ok := c.applicationEnqueuePath(); ok {
-			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
+		if path, ok := c.applicationEnqueuePath(); ok {
+			state := c.multipath.path(path)
+			app := state.application
+			payloadLimit = app.streamPayloadLimit(state.sendingCIDLen(), id, s.send.Offset())
+			if app.space.ackPending || app.space.unackedEliciting > 0 {
+				payloadLimit -= bundledACKRoom
+			}
 		}
 	}
 	reserve := 0

@@ -24,10 +24,10 @@ import (
 // 20 KiB, and left Bulk and RPC as they were (docs/LINUX_IO.md).
 const maxBatchBytes = 63 << 10
 
-// fullPacketSlack is the space a full-size packet may leave unused: stream
-// data is queued in pieces sized for the largest headers a packet could
-// need (portableStreamPayload), so a full packet's size varies by up to this
-// much with its connection IDs, stream offset and any bundled ACK. GSO needs
+// fullPacketSlack is the most space a full-size packet may leave unused. The
+// path engine sizes stream data to fill a packet (streamPayloadLimit), but for
+// room it leaves for an ACK while the peer sends too. The base path sizes it
+// for the largest headers a packet could need (portableStreamPayload). GSO needs
 // equal segments, so on a GSO socket packets within it of the limit are
 // padded to the limit (Conn.padFullPackets): at most these bytes per packet,
 // for a batch rather than a system call per packet.

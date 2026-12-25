@@ -170,7 +170,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || challenge || pathResponse) {
 		return c.declineForBatch() // probes and responses are sent alone
 	}
-	if frame, ok := f.(wire.StreamFrame); ok && len(frame.Data) > app.streamPayloadLimit() {
+	if frame, ok := f.(wire.StreamFrame); ok && !app.streamFits(len(peer.cid), frame) {
 		if err := c.splitQueuedStream(s, 0, portableStreamPayload); err != nil {
 			return nil, c.fail(err)
 		}
