@@ -108,11 +108,18 @@ func (c *Conn) ackCannotRide(app *pathApplication, cidLen int, now time.Time) bo
 		return false
 	}
 	f, ok := app.space.queue[0].frame.(wire.StreamFrame)
-	if !ok || len(f.Data)+minACKSize <= app.streamRoom(cidLen, f.StreamID, f.Offset) {
+	if !ok {
+		return false
+	}
+	// A frame too large for the path, after its size dropped, is split into
+	// ones that leave the ACK room, once the path is validated again.
+	room := app.streamRoom(cidLen, f.StreamID, f.Offset)
+	if len(f.Data) > room || len(f.Data)+minACKSize <= room {
 		return false
 	}
 	size := app.packetPayloadLimit()
-	return app.budget.CanSend(size) && app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) &&
+	return app.budget.CanSend(size) && app.sent.CanRecord(recovery.Application, true) && app.sent.Outstanding(recovery.Application) < maxSentPackets &&
+		app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) &&
 		app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0
 }
 

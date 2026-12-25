@@ -143,6 +143,11 @@ func TestStreamPayloadBacklogLetsACKPass(t *testing.T) {
 		t.Fatal("an ACK went ahead of data that couldn't leave", err)
 	}
 	app.sent.BytesInFlight, app.congestion = inFlight, open
+	app.mtu.confirmed = minimumQUICMTU
+	if c.ackCannotRide(app, c.multipath.zero.sendingCIDLen(), now) {
+		t.Fatal("an ACK would go ahead of data to be split")
+	}
+	app.mtu.confirmed = 1452
 	if !next() {
 		t.Fatal("the ACK waited behind queued data")
 	}
