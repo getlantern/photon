@@ -56,6 +56,10 @@ type streamState struct {
 	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
+	// peerData: the peer has sent bulk STREAM data, last when path zero's next
+	// packet was peerDataPN (peerSending).
+	peerData            bool
+	peerDataPN          uint64
 	priorityCursor      [16]streamPriorityCursor
 	dataBlockedCount    int
 	dataBlockedNotified bool
@@ -336,14 +340,7 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 	} // Worst-case 0-RTT header and STREAM encodings.
 	if c.multipath != nil && c.confirmed {
 		if path, ok := c.applicationEnqueuePath(); ok {
-			state := c.multipath.path(path)
-			app := state.application
-			payloadLimit = app.streamPayloadLimit(state.sendingCIDLen(), id, s.send.Offset())
-			if app.space.ackPending || app.space.unackedEliciting > 0 {
-				// Never less than a chunk of TryWriteStreamAll's, whose
-				// writes must not fall short.
-				payloadLimit = max(payloadLimit-bundledACKRoom, portableStreamPayload)
-			}
+			payloadLimit = c.streamPayloadLimit(path, id, s.send.Offset())
 		}
 	}
 	reserve := 0
@@ -529,6 +526,11 @@ func streamFrameOf(f wire.Frame, data *wire.StreamFrame) wire.Frame {
 // applyStreamFrame applies a frame for stream id (receive: one the peer
 // sends on it): f, or, when f is nil, the STREAM frame data.
 func (c *Conn) applyStreamFrame(id uint64, receive bool, f wire.Frame, data *wire.StreamFrame) error {
+	if data != nil {
+		c.notePeerData(len(data.Data))
+	} else if v, ok := f.(wire.StreamFrame); ok {
+		c.notePeerData(len(v.Data))
+	}
 	peerUni := id&2 != 0
 	opened := c.streams.ids.PeerOpened(peerUni)
 	if err := c.streams.ids.Observe(id, receive); err != nil {

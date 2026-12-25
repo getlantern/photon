@@ -1,8 +1,11 @@
 package transport
 
-import "github.com/getlantern/photon/internal/wire"
+import (
+	"errors"
 
-import "errors"
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
 
 const defaultPathMTUCeiling = 1452
 
@@ -48,10 +51,58 @@ func (a *pathApplication) packetPayloadLimit() int {
 	return minimumQUICMTU
 }
 
-// streamPayloadLimit is the most STREAM data at offset of stream id that fits
-// a packet to a peer CID of cidLen bytes, alone. A longer CID later, or a
-// smaller path, splits it (splitQueuedStream).
-func (a *pathApplication) streamPayloadLimit(cidLen int, id, offset uint64) int {
+// streamPayloadLimit is how much STREAM data at offset of stream id a write
+// queues in one frame for path. A plain upload or download fills its packets.
+// Otherwise the largest headers a packet could need are allowed for:
+//   - with several paths, so a frame fits any of the same size;
+//   - at the minimum size, where a larger frame would have to reserve send
+//     buffer for its splitting (streamSplitReservation);
+//   - while the peer sends in bulk too, so an ACK can ride along (bundlePathACK):
+//     alone, ACKs would be later, and the peer's sending would grow more
+//     slowly.
+func (c *Conn) streamPayloadLimit(path, id, offset uint64) int {
+	state := c.multipath.path(path)
+	app := state.application
+	if _, only := c.multipath.only(); only && app.packetPayloadLimit() > minimumQUICMTU && !c.peerSending() {
+		return app.streamRoom(state.sendingCIDLen(), id, offset)
+	}
+	limit := app.packetPayloadLimit() - (minimumQUICMTU - portableStreamPayload)
+	if limit >= 1<<14 {
+		limit -= 2
+	} // STREAM length grows from two to four bytes.
+	return limit
+}
+
+// bulkFrame is the least STREAM data in a frame that counts as the peer sending
+// in bulk. A request that fits a smaller one doesn't: its response is a plain
+// download.
+const bulkFrame = portableStreamPayload / 2
+
+// notePeerData records that the peer sent a STREAM frame of n bytes.
+func (c *Conn) notePeerData(n int) {
+	if n < bulkFrame || c.multipath == nil {
+		return
+	}
+	if state, only := c.multipath.only(); only && state.application != nil {
+		c.streams.peerData, c.streams.peerDataPN = true, state.application.space.nextPN
+	}
+}
+
+// peerSending reports whether the peer sent bulk data within about a round
+// trip: it has yet to acknowledge a packet sent since. Path zero must be the
+// only one.
+func (c *Conn) peerSending() bool {
+	if !c.streams.peerData {
+		return false
+	}
+	largest, ok := c.multipath.zero.application.sent.LargestAcked(recovery.Application)
+	return !ok || largest < c.streams.peerDataPN
+}
+
+// streamRoom is the most STREAM data at offset of stream id that fits a packet
+// to a peer CID of cidLen bytes, alone. If the CID is longer by the time it is
+// sent, or the path smaller, the frame is split (splitQueuedStream).
+func (a *pathApplication) streamRoom(cidLen int, id, offset uint64) int {
 	limit := a.packetPayloadLimit() - (1 + cidLen + 4 + 16) - (1 + wire.VarintLen(id))
 	if offset != 0 {
 		limit -= wire.VarintLen(offset)
@@ -59,13 +110,8 @@ func (a *pathApplication) streamPayloadLimit(cidLen int, id, offset uint64) int 
 	return limit - wire.VarintLen(uint64(limit))
 }
 
-// bundledACKRoom is left in full packets while the peer is sending too, so an
-// ACK can ride along with the data (bundlePathACK): alone, ACKs would be fewer
-// and later, and the peer's sending would grow more slowly.
-const bundledACKRoom = 24
-
 func (a *pathApplication) streamFits(cidLen int, f wire.StreamFrame) bool {
-	return len(f.Data) <= a.streamPayloadLimit(cidLen, f.StreamID, f.Offset)
+	return len(f.Data) <= a.streamRoom(cidLen, f.StreamID, f.Offset)
 }
 
 // sendingCIDLen is the length of the CID the path's packets now carry, or

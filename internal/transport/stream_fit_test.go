@@ -20,7 +20,7 @@ func TestStreamPayloadFillsPacket(t *testing.T) {
 		for _, cidLen := range []int{1, 4, 8, 20} {
 			for _, id := range []uint64{0, 64, 1 << 14, 1 << 30} {
 				for _, offset := range []uint64{0, 1, 64, 1 << 14, 1 << 30} {
-					f := wire.StreamFrame{StreamID: id, Offset: offset, Data: make([]byte, a.streamPayloadLimit(cidLen, id, offset))}
+					f := wire.StreamFrame{StreamID: id, Offset: offset, Data: make([]byte, a.streamRoom(cidLen, id, offset))}
 					encoded, err := f.Append(nil)
 					if err != nil {
 						t.Fatal(err)
@@ -38,14 +38,13 @@ func TestStreamPayloadFillsPacket(t *testing.T) {
 	}
 }
 
-// fitTestPath is a pair whose client c sends on path 1, with packets of 1452.
+// fitTestPath is a settled pair whose client c sends packets of 1452 through
+// the path engine, on path zero alone.
 func fitTestPath(t *testing.T) (c *Conn, app *pathApplication, id uint64) {
 	t.Helper()
-	c, _ = sendingPathPair(t, wire.Version1)
-	app = c.multipath.paths[1].application
-	app.validation.state = PathValidated
-	app.budget.Validate()
-	c.multipath.paths[0].backup = true
+	c, _, _ = batchTestPair(t, wire.Version1, true)
+	openWindow(c)
+	app = c.multipath.zero.application
 	m, _ := newMTUSearch(1452)
 	m.confirmed = 1452
 	app.mtu = &m
@@ -56,20 +55,76 @@ func fitTestPath(t *testing.T) (c *Conn, app *pathApplication, id uint64) {
 	return c, app, id
 }
 
-// While the peer sends too, full packets leave room for an ACK.
+func writeFrame(t *testing.T, c *Conn, id uint64) int {
+	t.Helper()
+	n, err := c.WriteStream(id, make([]byte, 2000), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// While the peer sends too, full packets leave room for an ACK, until it has
+// acknowledged a packet sent since its last data.
 func TestStreamPayloadLeavesRoomForACK(t *testing.T) {
 	c, app, id := fitTestPath(t)
-	cidLen := c.multipath.paths[1].sendingCIDLen()
-	app.space.unackedEliciting = 1
-	n, err := c.WriteStream(id, make([]byte, 2000), false)
-	if want := app.streamPayloadLimit(cidLen, id, 0) - bundledACKRoom; err != nil || n != want {
-		t.Fatal("receiving: wrote", n, err, "want", want)
+	const roomy = 1452 - (minimumQUICMTU - portableStreamPayload)
+	cidLen := c.multipath.zero.sendingCIDLen()
+	if n, want := writeFrame(t, c, id), app.streamRoom(cidLen, id, 0); n != want || n <= roomy {
+		t.Fatal("only sending: wrote", n, "want", want)
 	}
-	app.space.unackedEliciting = 0
-	offset := uint64(n)
-	n, err = c.WriteStream(id, make([]byte, 2000), false)
-	if want := app.streamPayloadLimit(cidLen, id, offset); err != nil || n != want {
-		t.Fatal("only sending: wrote", n, err, "want", want)
+	now := time.Unix(200, 0)
+	if err := c.handleStreamData(&wire.StreamFrame{StreamID: id, Data: []byte("a request")}); err != nil {
+		t.Fatal(err)
+	}
+	offset := c.streams.objects[id].send.Offset()
+	if n, want := writeFrame(t, c, id), app.streamRoom(cidLen, id, offset); n != want {
+		t.Fatal("after a small frame: wrote", n, "want", want)
+	}
+	if err := c.handleStreamData(&wire.StreamFrame{StreamID: id, Offset: 9, Data: make([]byte, 1000)}); err != nil {
+		t.Fatal(err)
+	}
+	if n := writeFrame(t, c, id); n != roomy {
+		t.Fatal("receiving: wrote", n, "want", roomy)
+	}
+	pn := app.space.nextPN
+	if packet, err := c.nextPacketOnPath(0, now); err != nil || packet == nil {
+		t.Fatal(packet, err)
+	}
+	if n := writeFrame(t, c, id); n != roomy {
+		t.Fatal("before the acknowledgment: wrote", n, "want", roomy)
+	}
+	ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}
+	if _, err := app.sent.OnACK(recovery.Application, ack, now.Add(time.Millisecond), 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	offset = c.streams.objects[id].send.Offset()
+	if n, want := writeFrame(t, c, id), app.streamRoom(cidLen, id, offset); n != want {
+		t.Fatal("a round trip after its data: wrote", n, "want", want)
+	}
+}
+
+// At the minimum packet size, and with several paths, frames stay portable.
+// Whole writes go out in portable chunks, and fail the connection if one falls
+// short.
+func TestStreamPayloadStaysPortable(t *testing.T) {
+	c, app, id := fitTestPath(t)
+	app.mtu.confirmed = minimumQUICMTU
+	if n := writeFrame(t, c, id); n != portableStreamPayload || c.queuedBytes >= 2*portableStreamPayload {
+		t.Fatal("minimum size: wrote", n, "charged", c.queuedBytes)
+	}
+	if err := c.TryWriteStreamAll(id, make([]byte, 3*portableStreamPayload)); err != nil || c.err != nil {
+		t.Fatal(err, c.err)
+	}
+
+	c, _ = sendingPathPair(t, wire.Version1)
+	c.multipath.paths[0].application.mtu = &mtuSearch{confirmed: 1452}
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, want := writeFrame(t, c, id), 1452-(minimumQUICMTU-portableStreamPayload); n != want {
+		t.Fatal("two paths: wrote", n, "want", want)
 	}
 }
 
@@ -82,24 +137,20 @@ func TestStreamPayloadSplitsForLongerCID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := c.multipath.paths[1].peer
-	longer := peer.active[peer.current]
-	if len(longer.cid) >= 20 {
-		t.Fatal("peer CID already the longest")
-	}
+	peer := c.multipath.zero.peer
+	longer := peer.currentID()
 	longer.cid = bytes.Repeat([]byte{9}, 20)
 	peer.setActive(peer.current, longer)
 	if app.streamFits(20, app.space.queue[0].frame.(wire.StreamFrame)) {
 		t.Fatal("still fits: nothing to split")
 	}
 	for i := 0; len(app.space.queue) != 0; i++ {
-		packet, err := c.nextPacketOnPathMode(1, 1, time.Unix(100+int64(i), 0), false)
+		packet, err := c.nextPacketOnPathMode(0, 0, time.Unix(200+int64(i), 0), false)
 		if err != nil || packet == nil || len(packet) > 1452 {
 			t.Fatal("packet", i, len(packet), err)
 		}
 	}
-	got := make([]byte, n)
-	sent := 0
+	got, sent := make([]byte, n), 0
 	for number, ok := app.space.sent.first(); ok; number, ok = app.space.sent.after(number) {
 		if f, ok := app.space.sent.get(number).frame.(wire.StreamFrame); ok {
 			sent += copy(got[f.Offset:], f.Data)
@@ -107,26 +158,5 @@ func TestStreamPayloadSplitsForLongerCID(t *testing.T) {
 	}
 	if sent != n || !bytes.Equal(got, data[:n]) {
 		t.Fatal("sent", sent, "bytes of", n)
-	}
-}
-
-// Room for an ACK never takes a frame below the portable payload, which every
-// path carries: a write admitted whole goes out in pieces of that size, and
-// fails the connection if one falls short.
-func TestStreamPayloadACKRoomKeepsPortableChunks(t *testing.T) {
-	c, app, id := fitTestPath(t)
-	app.mtu.confirmed = minimumQUICMTU
-	peer := c.multipath.paths[1].peer
-	longest := peer.active[peer.current]
-	longest.cid = bytes.Repeat([]byte{9}, 20)
-	peer.setActive(peer.current, longest)
-	app.space.unackedEliciting = 1
-	if err := c.TryWriteStreamAll(id, make([]byte, 3*portableStreamPayload)); err != nil || c.err != nil {
-		t.Fatal(err, c.err)
-	}
-	for _, item := range app.space.queue {
-		if n := len(item.frame.(wire.StreamFrame).Data); n != portableStreamPayload {
-			t.Errorf("frame of %d, want %d", n, portableStreamPayload)
-		}
 	}
 }

@@ -302,11 +302,13 @@ its actual stream completion barrier.
 WriteStream sizes data by the chosen path's confirmed size and the headers the
 packet will have: the peer's current connection ID, and the stream's ID, offset
 and length. Reserving the largest possible headers left about 23 bytes unused in
-every full packet, which a GSO sender filled with padding. On clean 30 and
-100 Mbit/s links, sizing by the real ones sent 1.0–1.5% fewer bytes (2026-12-25).
-While the peer is sending too, 24 bytes stay free so an ACK can ride along. A
-frame that no longer fits, after a longer connection ID or a smaller path, is
-split as above.
+every full packet, which a GSO sender filled with padding: 1.3–1.8% of the bytes
+a download sent on clean 30 and 100 Mbit/s links (2026-12-25). They are
+still reserved with several paths, so a frame fits any of the same size; at the
+minimum packet size, where a larger frame would have to reserve send buffer for
+splitting; and until a round trip after the peer last sent a large STREAM frame, so an
+ACK can ride along (a small one, such as a request, doesn't count). A frame that no longer fits, after a longer connection ID or a
+smaller path, is split as above.
 
 Before consuming stream/connection credit it reserves all portable-split nodes,
 coverage storage and branch bookkeeping. Splitting consumes that reservation
