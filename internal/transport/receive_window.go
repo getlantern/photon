@@ -80,7 +80,7 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// packet is sent again. So a window also doubles when gaps held up half of
 	// it. growWindowsInGap does so sooner, but not if the application began to
 	// wait only once that data was there.
-	c.streams.gapGrowthDenied = false
+	s.grewInGap, c.streams.grewInGap = false, false
 	final, stalled := s.receive.GrowthState()
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
@@ -110,30 +110,36 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 // behind gaps fills a quarter of it. No read can grow the window while a gap
 // is open, yet the sender needs a round trip or more to fill it, and would
 // run out of credit meanwhile. id is the stream that just received data.
+//
+// Each window doubles this way once until the application reads again. That
+// covers most of what more would, and a peer that never fills a gap can't have
+// the receiver buffer the maximum windows for an application that has read
+// nothing.
 func (c *Conn) growWindowsInGap(id uint64, s *streamState, pushed stream.PushedState) error {
-	grew := false
 	window, most := s.window, c.config.MaxStreamReceiveWindow
-	if !pushed.FinalKnown && window > 0 && window < most && pushed.HeldUp >= (window+3)/4 {
+	if !pushed.FinalKnown && window > 0 && window < most && !s.grewInGap && pushed.HeldUp >= (window+3)/4 {
 		window += min(window, most-window)
 		if err := s.receive.Grow(int(window)); err != nil {
 			return c.fail(err)
 		}
-		s.window, grew = window, true
-	}
-	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
-	if window > 0 && window < most && !c.streams.gapGrowthDenied && c.streams.receive.HeldUp() >= (window+3)/4 {
-		more := min(window, most-window)
-		if c.allowConnectionWindowIncrease == nil || c.allowConnectionWindowIncrease(more) {
-			c.streams.window, grew = window+more, true
-		} else {
-			// Ask again after a read, not for every packet the gap holds up.
-			c.streams.gapGrowthDenied = true
+		s.window, s.grewInGap = window, true
+		if err := c.advertiseStreamWindow(id, s, 1); err != nil {
+			return err
 		}
 	}
-	if !grew {
-		return nil
+	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
+	if window > 0 && window < most && !c.streams.grewInGap && c.streams.receive.HeldUp() >= (window+3)/4 {
+		// Set even if the policy refuses: it is asked again after a read, not
+		// for every packet the gap holds up.
+		c.streams.grewInGap = true
+		more := min(window, most-window)
+		if c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(more) {
+			return nil
+		}
+		c.streams.window = window + more
+		return c.advertiseConnectionWindow(s, 1)
 	}
-	return c.updateReceiveCredit(id, s)
+	return nil
 }
 
 // SetConnectionWindowPolicy must run on the serialized connection owner.

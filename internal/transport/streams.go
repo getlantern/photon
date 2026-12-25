@@ -53,6 +53,7 @@ type streamState struct {
 	receive                *stream.Receive
 	window                 uint64
 	windowSample           receiveWindowSample
+	grewInGap              bool // by growWindowsInGap, since the application last read
 }
 type streamSet struct {
 	priorityCursor      [16]streamPriorityCursor
@@ -62,13 +63,13 @@ type streamSet struct {
 		limit    uint64
 		notified bool
 	}
-	window          uint64
-	windowSample    receiveWindowSample
-	gapGrowthDenied bool // the policy refused growWindowsInGap since the last read
-	peerLimits      wire.EarlyLimits
-	havePeerLimits  bool
-	closed          stream.Closed
-	partialClosed   *partialResetHistory
+	window         uint64
+	windowSample   receiveWindowSample
+	grewInGap      bool // as streamState.grewInGap, for the connection window
+	peerLimits     wire.EarlyLimits
+	havePeerLimits bool
+	closed         stream.Closed
+	partialClosed  *partialResetHistory
 	// Released peer streams whose credit awaits ReleaseStreamCredit. Each entry
 	// holds one unreturned credit, so the peer's stream limit bounds the set.
 	creditWithheld map[uint64]struct{}
@@ -628,9 +629,18 @@ func creditTarget(consumed, window uint64) uint64 {
 	return consumed + min(window, wire.MaxVarint-consumed)
 }
 func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
+	if err := c.advertiseStreamWindow(id, s, max(1, s.window/2)); err != nil {
+		return err
+	}
+	return c.updateConnectionReceiveCredit(s)
+}
+
+// advertiseStreamWindow advertises stream id's window if that is least or more
+// beyond the credit it has.
+func (c *Conn) advertiseStreamWindow(id uint64, s *streamState, least uint64) error {
 	if _, final := s.receive.FinalSize(); !final {
 		target := creditTarget(s.receive.Offset(), s.window)
-		if target-s.receive.Limit() >= max(uint64(1), s.window/2) {
+		if target-s.receive.Limit() >= least {
 			if err := c.queueCredit(wire.MaxStreamDataFrame{StreamID: id, Maximum: target}); err != nil {
 				return err
 			}
@@ -639,19 +649,28 @@ func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
 			}
 		}
 	}
-	return c.updateConnectionReceiveCredit(s)
+	return nil
 }
 
 // updateConnectionReceiveCredit is updateReceiveCredit's connection half,
 // then republishes the read targets (s's too, when not nil).
 func (c *Conn) updateConnectionReceiveCredit(s *streamState) error {
-	flow := c.streams.receive
-	window := c.streams.window
-	if window == 0 {
-		window = c.config.Parameters.InitialMaxData
+	return c.advertiseConnectionWindow(s, max(1, c.connectionReceiveWindow()/2))
+}
+
+func (c *Conn) connectionReceiveWindow() uint64 {
+	if c.streams.window == 0 {
+		return c.config.Parameters.InitialMaxData
 	}
-	target := creditTarget(flow.Consumed(), window)
-	if target-flow.Limit() >= max(uint64(1), window/2) {
+	return c.streams.window
+}
+
+// advertiseConnectionWindow is updateConnectionReceiveCredit for a window that is
+// least or more beyond the credit advertised.
+func (c *Conn) advertiseConnectionWindow(s *streamState, least uint64) error {
+	flow := c.streams.receive
+	target := creditTarget(flow.Consumed(), c.connectionReceiveWindow())
+	if target-flow.Limit() >= least {
 		if err := c.queueCredit(wire.MaxDataFrame{Maximum: target}); err != nil {
 			return err
 		}

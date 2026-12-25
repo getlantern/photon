@@ -10,8 +10,8 @@ import (
 )
 
 // While a gap holds up a waiting reader, a window doubles, and grants the
-// credit, each time what the gap holds fills a quarter of it: a stream's for
-// its own gap, the connection's for all its streams'.
+// credit, once what the gap holds fills a quarter of it: a stream's for its
+// own gap, the connection's for all its streams'.
 func TestReceiveWindowGrowsWhileGapIsOpen(t *testing.T) {
 	const window, chunk = 8192, 512
 	for _, tc := range []struct {
@@ -24,7 +24,7 @@ func TestReceiveWindowGrowsWhileGapIsOpen(t *testing.T) {
 	}{
 		{"a quarter of both", window, []int{4}, false, false, 8 * window, 8 * window, 2 * window, 2 * window},
 		{"less than a quarter", window, []int{3}, false, false, 8 * window, 8 * window, window, window},
-		{"twice", window, []int{8}, false, false, 8 * window, 8 * window, 4 * window, 4 * window},
+		{"no more than once", window, []int{12}, false, false, 8 * window, 8 * window, 2 * window, 2 * window},
 		{"the stream's only", 2 * window, []int{4}, false, false, 8 * window, 8 * window, 2 * window, 2 * window},
 		{"the connection's, across streams", window, []int{2, 2}, false, false, 8 * window, 8 * window, window, 2 * window},
 		{"busy application", window, []int{8}, true, false, 8 * window, 8 * window, window, window},
@@ -47,11 +47,12 @@ func TestReceiveWindowGrowsWhileGapIsOpen(t *testing.T) {
 			if s.window != tc.wantStream || server.streams.window != tc.wantConn {
 				t.Errorf("windows %d and %d, want %d and %d", s.window, server.streams.window, tc.wantStream, tc.wantConn)
 			}
-			// Nothing was read, so a doubled window is all new credit.
-			if tc.wantStream >= 2*window && s.receive.Limit() != tc.wantStream {
+			// Nothing was read, so the credit is the whole window, even after
+			// a last step to the maximum that is less than a doubling.
+			if s.receive.Limit() != tc.wantStream {
 				t.Errorf("stream credit to %d, want %d", s.receive.Limit(), tc.wantStream)
 			}
-			if tc.wantConn >= 2*tc.initConn && server.streams.receive.Limit() != tc.wantConn {
+			if server.streams.receive.Limit() != tc.wantConn {
 				t.Errorf("connection credit to %d, want %d", server.streams.receive.Limit(), tc.wantConn)
 			}
 		})
@@ -88,6 +89,32 @@ func TestReceiveWindowGapGrowthDenied(t *testing.T) {
 	pushChunk(t, server, 0, 8, chunk, false)
 	if asked != before+1 {
 		t.Fatalf("asked %d more times after a read, want once", asked-before)
+	}
+}
+
+// Once the application has read again, a gap can double the windows again.
+func TestReceiveWindowGapGrowthResumesAfterRead(t *testing.T) {
+	const window, chunk = 8192, 512
+	server := gapServer(t, window, window, 16*window, 16*window)
+	blockRead(t, server, 0)
+	for n := range 4 {
+		pushChunk(t, server, 0, 1+n, chunk, false)
+	}
+	pushChunk(t, server, 0, 0, chunk, false)
+	at := time.Unix(100, 0)
+	if n, err := server.ReadStreamAt(0, make([]byte, 5*chunk), at); err != nil || n != 5*chunk {
+		t.Fatal(n, err)
+	}
+	stream, conn := server.streams.objects[0].window, server.streams.window
+	blockRead(t, server, 0)
+	for n := range stream / 4 / chunk {
+		pushChunk(t, server, 0, 6+int(n), chunk, false)
+	}
+	if got := server.streams.objects[0].window; got != 2*stream {
+		t.Errorf("stream window %d after a second gap, want %d", got, 2*stream)
+	}
+	if got := server.streams.window; got != 2*conn {
+		t.Errorf("connection window %d after a second gap, want %d", got, 2*conn)
 	}
 }
 
