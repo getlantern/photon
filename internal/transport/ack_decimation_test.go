@@ -8,7 +8,7 @@ import (
 )
 
 // Past ackDecimationAfter packets, an application space acknowledges every
-// ackDecimationThreshold-th packet, or after a quarter of the minimum RTT
+// ackDecimationThreshold-th packet, or after a sixteenth of the minimum RTT
 // (at least ackDecimationMinDelay, at most the advertised delay); before
 // that, every second. Out-of-order and CE-marked packets are acknowledged at
 // once throughout, and other spaces never decimate.
@@ -49,10 +49,10 @@ func TestACKDecimation(t *testing.T) {
 	pn += ackDecimationThreshold
 	s.clearACK()
 
-	// The delay is a quarter of the minimum RTT, within its bounds.
+	// The delay is a sixteenth of the minimum RTT, within its bounds.
 	for _, tc := range []struct{ minRTT, want time.Duration }{
 		{0, delay},
-		{40 * time.Millisecond, 10 * time.Millisecond},
+		{40 * time.Millisecond, 2500 * time.Microsecond},
 		{time.Millisecond, ackDecimationMinDelay},
 		{time.Second, delay},
 	} {
