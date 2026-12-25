@@ -109,3 +109,24 @@ func TestStreamPayloadSplitsForLongerCID(t *testing.T) {
 		t.Fatal("sent", sent, "bytes of", n)
 	}
 }
+
+// Room for an ACK never takes a frame below the portable payload, which every
+// path carries: a write admitted whole goes out in pieces of that size, and
+// fails the connection if one falls short.
+func TestStreamPayloadACKRoomKeepsPortableChunks(t *testing.T) {
+	c, app, id := fitTestPath(t)
+	app.mtu.confirmed = minimumQUICMTU
+	peer := c.multipath.paths[1].peer
+	longest := peer.active[peer.current]
+	longest.cid = bytes.Repeat([]byte{9}, 20)
+	peer.setActive(peer.current, longest)
+	app.space.unackedEliciting = 1
+	if err := c.TryWriteStreamAll(id, make([]byte, 3*portableStreamPayload)); err != nil || c.err != nil {
+		t.Fatal(err, c.err)
+	}
+	for _, item := range app.space.queue {
+		if n := len(item.frame.(wire.StreamFrame).Data); n != portableStreamPayload {
+			t.Errorf("frame of %d, want %d", n, portableStreamPayload)
+		}
+	}
+}

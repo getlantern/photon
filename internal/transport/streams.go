@@ -340,7 +340,9 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 			app := state.application
 			payloadLimit = app.streamPayloadLimit(state.sendingCIDLen(), id, s.send.Offset())
 			if app.space.ackPending || app.space.unackedEliciting > 0 {
-				payloadLimit -= bundledACKRoom
+				// Never less than a chunk of TryWriteStreamAll's, whose
+				// writes must not fall short.
+				payloadLimit = max(payloadLimit-bundledACKRoom, portableStreamPayload)
 			}
 		}
 	}
