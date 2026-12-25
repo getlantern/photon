@@ -8,7 +8,7 @@ import (
 )
 
 // Past ackDecimationAfter packets, an application space acknowledges every
-// ackDecimationThreshold-th packet, or after a sixteenth of the minimum RTT
+// ackDecimationThreshold-th packet, or after a quarter of the minimum RTT, a sixteenth from the second packet
 // (at least ackDecimationMinDelay, at most the advertised delay); before
 // that, every second. Out-of-order and CE-marked packets are acknowledged at
 // once throughout, and other spaces never decimate.
@@ -49,17 +49,20 @@ func TestACKDecimation(t *testing.T) {
 	pn += ackDecimationThreshold
 	s.clearACK()
 
-	// The delay is a sixteenth of the minimum RTT, within its bounds.
-	for _, tc := range []struct{ minRTT, want time.Duration }{
-		{0, delay},
-		{40 * time.Millisecond, 2500 * time.Microsecond},
-		{time.Millisecond, ackDecimationMinDelay},
-		{time.Second, delay},
+	// The delay is a quarter of the minimum RTT for one packet and a
+	// sixteenth for more, within its bounds.
+	for _, tc := range []struct{ minRTT, one, two time.Duration }{
+		{0, delay, delay},
+		{40 * time.Millisecond, 10 * time.Millisecond, 2500 * time.Microsecond},
+		{time.Millisecond, ackDecimationMinDelay, ackDecimationMinDelay},
+		{time.Second, delay, delay},
 	} {
-		deliver(&s, applicationSpace, pn, 1, tc.minRTT)
-		pn++
-		if got := s.ackDueAt.Sub(now); got != tc.want {
-			t.Fatalf("minRTT %v: ACK due after %v, want %v", tc.minRTT, got, tc.want)
+		for i, want := range []time.Duration{tc.one, tc.two} {
+			deliver(&s, applicationSpace, pn, 1, tc.minRTT)
+			pn++
+			if got := s.ackDueAt.Sub(now); got != want {
+				t.Fatalf("minRTT %v, packet %d: ACK due after %v, want %v", tc.minRTT, i+1, got, want)
+			}
 		}
 		s.clearACK()
 	}

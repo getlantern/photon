@@ -23,9 +23,10 @@ const ackElicitingThreshold = 2
 // three times as many ACKs as quic-go, whose run loop drains up to 32 queued
 // packets before it sends. So, as Chromium's QUIC does (ACK decimation), once
 // ackDecimationAfter ack-eliciting packets have arrived in the application
-// space, the threshold is ackDecimationThreshold and an ACK waits at most
-// 1/ackDecimationRTTs of the minimum RTT (within ackDecimationMinDelay and
-// the max_ack_delay this endpoint advertises). RFC 9000 section 13.2.2 permits
+// space, the threshold is ackDecimationThreshold and an ACK waits at most a
+// quarter of the minimum RTT, or a sixteenth once it covers
+// ackElicitingThreshold packets (within ackDecimationMinDelay and the
+// max_ack_delay this endpoint advertises). RFC 9000 section 13.2.2 permits
 // this; out-of-order and ECN-CE packets are still acknowledged at once, so
 // loss and congestion signals are not delayed, and the sender paces rather
 // than bursting on the rarer ACKs. The first ackDecimationAfter packets,
@@ -38,11 +39,12 @@ const ackElicitingThreshold = 2
 // take 8 ms. Chromium's quarter of an RTT there leaves a sender whose window
 // is near the path's capacity, as after a small buffer overflows, with nothing
 // to send until each ACK. A sixteenth keeps it sending, and costs no CPU
-// where that matters, since fast links reach the count first.
+// where that matters, since fast links reach the count first. A lone packet
+// still waits the quarter, for a second one or a response to carry its ACK:
+// otherwise a link slower than a packet per wait would get an ACK for each.
 const (
 	ackDecimationAfter     = 100
 	ackDecimationThreshold = 20
-	ackDecimationRTTs      = 16
 	ackDecimationMinDelay  = time.Millisecond
 )
 
@@ -99,7 +101,11 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 	if decimate {
 		threshold = ackDecimationThreshold
 		if minRTT > 0 {
-			delay = min(delay, max(minRTT/ackDecimationRTTs, ackDecimationMinDelay))
+			wait := minRTT / 4
+			if s.unackedEliciting >= ackElicitingThreshold {
+				wait = minRTT / 16
+			}
+			delay = min(delay, max(wait, ackDecimationMinDelay))
 		}
 	}
 	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= threshold {
