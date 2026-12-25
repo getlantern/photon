@@ -1,0 +1,490 @@
+package transport
+
+import (
+	"bytes"
+	"net"
+	"net/netip"
+	"slices"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
+
+// Anyone who sees a peer's packet can copy it from an address the server can't
+// send to. The failed write there ends the move, not the path or connection.
+func TestWriteFailureOnUnprovenAddress(t *testing.T) {
+	type fixture struct {
+		*provisionalFixture
+		e *ServerEndpoint
+	}
+	setup := func(t *testing.T) fixture {
+		f := newProvisionalFixture(t)
+		r, err := NewRouter(len(f.server.config.LocalCID), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Add(f.server, f.old); err != nil {
+			t.Fatal(err)
+		}
+		e := &ServerEndpoint{router: r, conns: []*Conn{f.server}, local: f.local, locals: map[netip.AddrPort]bool{f.local: true}, networks: map[*Conn]*networkOwner{f.server: {conn: f.server, primary: pathTuple{f.local, f.old}, activationChecked: true}}, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}
+		if _, err := f.server.multipath.beginAbandon(0); err != nil { // path 1 is the only one
+			t.Fatal(err)
+		}
+		f.send(f.old, wire.PingFrame{})
+		return fixture{f, e}
+	}
+	fail := func(f fixture, remote netip.AddrPort, err error) {
+		f.e.HandleWriteError(&Outbound{Conn: f.server, Local: f.local, Peer: remote, Data: make([]byte, 100)}, err, f.now)
+	}
+	failPacket := func(f fixture, remote netip.AddrPort, id, number uint64) {
+		f.e.HandleWriteError(&Outbound{Conn: f.server, Local: f.local, Peer: remote, Data: make([]byte, 100), pathID: id, number: number, pathPacket: true}, syscall.EPERM, f.now)
+	}
+	kept := func(t *testing.T, f fixture) {
+		t.Helper()
+		if f.server.closed || len(f.e.conns) != 1 || f.server.multipath.abandoned[1] != nil {
+			t.Fatal("cost the connection or its path")
+		}
+		if f.a.network.remote != f.old || !f.a.budget.Validated() || f.a.migration.provisional != nil {
+			t.Fatal("not sending to the validated address", f.a.network.remote)
+		}
+	}
+	for _, addr := range []string{"192.0.2.1:445", "198.51.100.1:444"} {
+		for _, cause := range []error{syscall.ENETUNREACH, syscall.EPERM, syscall.EACCES, syscall.EINVAL} {
+			t.Run("move/"+addr+"/"+cause.Error(), func(t *testing.T) {
+				f := setup(t)
+				f.server.config.allowIPMigration = true
+				moved := netip.MustParseAddrPort(addr)
+				challenge := wire.PathChallengeFrame{Data: [8]byte{1}}
+				f.send(moved, wire.PingFrame{}, challenge)
+				if f.a.network.remote != moved {
+					t.Fatal("not sending to the new address")
+				}
+				fail(f, moved, cause)
+				kept(t, f)
+				if f.a.migration.candidate != nil || len(f.a.migration.responders) != 0 {
+					t.Fatal("still sending to the address")
+				}
+				// Another write there was under way.
+				fail(f, moved, cause)
+				kept(t, f)
+				// A newer packet from there is a new move, which can complete.
+				f.now = f.now.Add(f.server.migrationPTO(f.a) * 4)
+				f.send(moved, wire.PingFrame{})
+				if f.a.network.remote != moved {
+					t.Fatal("a later move refused")
+				}
+			})
+		}
+	}
+	t.Run("fresh-cid", func(t *testing.T) {
+		f := setup(t)
+		candidate, home := f.freshProvisional()
+		seq := candidate.peerSequence
+		f.sendProvisional()
+		fail(f, f.newer, syscall.EPERM)
+		kept(t, f)
+		peers := f.server.multipath.paths[1].peer
+		if got, _ := f.server.multipath.paths[1].sendingID(); got != home {
+			t.Fatal("not back on the established CID")
+		}
+		if _, _, err := f.server.nextMigrationProbe(1, f.now); err != nil {
+			t.Fatal(err)
+		}
+		if _, held := peers.active[seq]; held {
+			t.Fatal("the move's CID not retired")
+		}
+	})
+	t.Run("responder", func(t *testing.T) {
+		f := setup(t)
+		f.server.config.allowFreshCIDMigration = true
+		f.send(f.newer, wire.PingFrame{})
+		probed := netip.MustParseAddrPort("192.0.2.1:446")
+		f.send(probed, wire.PathChallengeFrame{Data: [8]byte{2}})
+		if len(f.a.migration.responders) != 1 {
+			t.Fatal("no responder")
+		}
+		candidate := f.a.migration.candidate
+		fail(f, probed, syscall.EPERM)
+		if f.server.closed || len(f.a.migration.responders) != 0 || f.a.migration.candidate != candidate || f.a.network.remote != f.newer {
+			t.Fatal("want the responder alone dropped")
+		}
+	})
+	t.Run("validated", func(t *testing.T) {
+		// Also while sending to a new address: the validated one is the
+		// only address known to be the peer's.
+		for _, moving := range []bool{false, true} {
+			f := setup(t)
+			if moving {
+				f.send(f.newer, wire.PingFrame{})
+			}
+			fail(f, f.old, syscall.ENETUNREACH)
+			if !f.server.closed {
+				t.Fatal("kept without a usable path; moving:", moving)
+			}
+		}
+	})
+	t.Run("closed-socket", func(t *testing.T) {
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		delete(f.e.locals, f.local)
+		fail(f, f.newer, net.ErrClosed)
+		if !f.server.closed {
+			t.Fatal("kept on a closed socket")
+		}
+	})
+	t.Run("recovery", func(t *testing.T) {
+		// The packet that never left isn't the validated address's loss: its
+		// data goes again there, and its timer runs for what is in flight.
+		f := setup(t)
+		queue := func() *sendItem {
+			t.Helper()
+			if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+				t.Fatal(err)
+			}
+			q := f.a.space.queue
+			return q[len(q)-1]
+		}
+		queue()
+		if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+			t.Fatal("nothing sent", err)
+		}
+		flight := f.a.sent.BytesInFlight
+		f.send(f.newer, wire.PingFrame{})
+		item := queue()
+		if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+			t.Fatal("nothing sent", err)
+		}
+		if f.a.sent.BytesInFlight <= flight {
+			t.Fatal("packet not in flight")
+		}
+		*f.a.timer = recovery.Timer{} // as out of the address's credit
+		failPacket(f, f.newer, 1, f.a.space.nextPN-1)
+		kept(t, f)
+		if f.a.sent.BytesInFlight != flight {
+			t.Fatal("the unsent packet still in flight")
+		}
+		if !slices.Contains(f.a.space.queue, item) {
+			t.Fatal("its frame not queued again")
+		}
+		if f.a.timer.Deadline().IsZero() {
+			t.Fatal("no timer for the packet in flight")
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		first, err := f.server.nextClosingDatagram(f.now)
+		if err != nil || first == nil || f.server.closing.network.remote != f.newer {
+			t.Fatal("no close to the new address", err)
+		}
+		fail(f, f.newer, syscall.EPERM)
+		if f.server.closed || f.server.closing.network.remote != f.old {
+			t.Fatal("close not turned to the validated address")
+		}
+		again, err := f.server.nextClosingDatagram(f.now)
+		if err != nil || !bytes.Equal(again, first) {
+			t.Fatal("close not sent again", err)
+		}
+		// A packet from there is answered with the close, as any closing
+		// connection's is.
+		f.now = f.server.closing.nextResponse
+		f.send2(f.old)
+		if raw, err := f.server.nextClosingDatagram(f.now); err != nil || raw == nil {
+			t.Fatal("a packet from the validated address not answered", err)
+		}
+		fail(f, f.old, syscall.EPERM)
+		if !f.server.closed {
+			t.Fatal("kept with nowhere to send the close")
+		}
+	})
+	t.Run("close/heard", func(t *testing.T) {
+		// Writes to the new address succeed, but the peer may still be at the
+		// validated one: both get the close when heard from, in any order.
+		for _, fresh := range []bool{false, true} {
+			f := setup(t)
+			delayed := f.pn // its original may come after the copy that moved sending
+			f.pn++
+			if fresh {
+				f.freshProvisional()
+			} else {
+				f.send(f.newer, wire.PingFrame{})
+			}
+			if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+				t.Fatal(err)
+			}
+			closeTo := func(want netip.AddrPort) {
+				t.Helper()
+				_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+				if err != nil || raw == nil || tuple.remote != want {
+					t.Fatal("no close to", want, tuple.remote, len(raw), err)
+				}
+			}
+			none := func() {
+				t.Helper()
+				if _, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw != nil {
+					t.Fatal("another close to", tuple.remote, err)
+				}
+			}
+			closeTo(f.newer)
+			none()
+			next := f.pn
+			f.pn = delayed
+			f.send2(f.old)
+			f.pn = next
+			closeTo(f.old)
+			none()
+			f.send2(f.old) // too soon for another
+			none()
+			f.now = f.now.Add(f.server.closing.interval)
+			f.send2(f.old)
+			closeTo(f.old)
+			f.send2(f.newer)
+			closeTo(f.newer)
+			none()
+			// The validated address failing costs only its answers.
+			fail(f, f.old, syscall.EPERM)
+			f.now = f.now.Add(f.server.closing.interval)
+			f.send2(f.old)
+			none()
+			f.send2(f.newer)
+			closeTo(f.newer)
+		}
+	})
+	t.Run("close/no-second", func(t *testing.T) {
+		// With no CID for the validated address, closing still completes.
+		f := setup(t)
+		f.freshProvisional()
+		peers := f.server.multipath.paths[1].peer
+		id := peers.currentID()
+		id.cid = nil
+		peers.setActive(peers.current, id)
+		f.server.err = errMigrationState // as closing after a protocol error
+		if err := f.server.startClosing(wire.ConnectionCloseFrame{ErrorCode: 1}, f.now, errMigrationState); err != nil {
+			t.Fatal(err)
+		}
+		if f.server.closing == nil || f.server.closing.validated != nil || f.a.migration != nil {
+			t.Fatal("closing not completed")
+		}
+	})
+	t.Run("mtu-probe", func(t *testing.T) {
+		for _, confirm := range []bool{false, true} {
+			f := setup(t)
+			search, err := newMTUSearch(1452)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.a.mtu = &search
+			number := f.a.space.nextPN
+			f.a.space.nextPN++
+			if err := f.a.sent.OnSent(recovery.Application, recovery.Packet{Number: number, SentAt: f.now, Bytes: 1300, AckEliciting: true, InFlight: true, MTUProbe: true}); err != nil {
+				t.Fatal(err)
+			}
+			if confirm {
+				f.a.mtuBlackhole.confirming = true
+				f.a.sentBlackholeProbe(number)
+			} else if size, _ := search.next(); f.a.mtu.sent(number, size) != nil {
+				t.Fatal("probe not recorded")
+			}
+			f.send(f.newer, wire.PingFrame{})
+			failPacket(f, f.newer, 1, number)
+			kept(t, f)
+			if _, due := f.a.blackholeProbeDue(); due != confirm || f.a.mtuBlackhole.sent != 0 {
+				t.Fatal("confirmation probe not due again", confirm)
+			}
+			if _, due := f.a.mtu.next(); !due || f.a.mtu.attempts != 0 {
+				t.Fatal("search not free to probe again", confirm)
+			}
+		}
+	})
+	t.Run("close/fresh-cid", func(t *testing.T) {
+		// The CID the new address was sent isn't used at the validated one.
+		f := setup(t)
+		f.freshProvisional()
+		state := f.server.multipath.paths[1]
+		home := state.peer.currentID()
+		_, away := state.sendingID()
+		if bytes.Equal(home.cid, away.cid) {
+			t.Fatal("not on a fresh CID")
+		}
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		remote := f.server.closing.network.remote
+		first, err := f.server.nextClosingDatagram(f.now)
+		if err != nil || !bytes.HasPrefix(first[1:], away.cid) {
+			t.Fatal("close to the new address not on its CID", err)
+		}
+		fail(f, remote, syscall.EPERM)
+		again, err := f.server.nextClosingDatagram(f.now)
+		if err != nil || f.server.closing.network.remote != f.old || !bytes.HasPrefix(again[1:], home.cid) {
+			t.Fatal("close to the validated address not on its own CID", err)
+		}
+		if bytes.Equal(first[1+len(away.cid):][:4], again[1+len(home.cid):][:4]) {
+			t.Fatal("two packets with one number")
+		}
+	})
+	t.Run("ack-only", func(t *testing.T) {
+		// An ACK that never left is owed again.
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		f.now = f.now.Add(time.Second)
+		raw, err := f.server.nextPacketOnPath(1, f.now)
+		number := f.a.space.nextPN - 1
+		if err != nil || raw == nil || f.a.space.sent.get(number) != nil || !f.server.lastPathACKProbe(1, number).ack {
+			t.Fatal("no ACK-only packet", err)
+		}
+		failPacket(f, f.newer, 1, number)
+		kept(t, f)
+		if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil || !f.server.lastPathACKProbe(1, f.a.space.nextPN-1).ack {
+			t.Fatal("ACK not sent again", err)
+		}
+	})
+	t.Run("own-packet", func(t *testing.T) {
+		// Only the packet that failed is withdrawn, not a newer one that left.
+		f := setup(t)
+		var numbers []uint64
+		for range 2 {
+			if err := f.server.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := f.server.nextPacketOnPath(1, f.now); err != nil || raw == nil {
+				t.Fatal("nothing sent", err)
+			}
+			numbers = append(numbers, f.a.space.nextPN-1)
+		}
+		f.send(f.newer, wire.PingFrame{})
+		failPacket(f, f.newer, 1, numbers[0])
+		kept(t, f)
+		if f.a.space.sent.get(numbers[0]) != nil || f.a.space.sent.get(numbers[1]) == nil {
+			t.Fatal("withdrew the wrong packet")
+		}
+	})
+	t.Run("own-migration", func(t *testing.T) {
+		client, _ := sendingPathPair(t, wire.Version1)
+		first, second, peer := netip.MustParseAddrPort("192.0.2.1:444"), netip.MustParseAddrPort("192.0.2.9:444"), netip.MustParseAddrPort("192.0.2.2:443")
+		if err := client.bindPreparedPath(1, first, peer); err != nil {
+			t.Fatal(err)
+		}
+		app := client.multipath.paths[1].application
+		app.validation.state = PathValidated
+		app.budget.Validate()
+		if _, err := client.multipath.beginAbandon(0); err != nil {
+			t.Fatal(err)
+		}
+		e, err := NewClientEndpoint(client, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks = map[*Conn]*networkOwner{client: {conn: client, primary: pathTuple{first, peer}, activationChecked: true}}
+		e.locals = map[netip.AddrPort]bool{first: true, second: true}
+		now := time.Unix(101, 0)
+		candidate, err := client.prepareLocalMigration(1, second, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, _, err := client.nextLocalMigrationProbe(1, now); err != nil || raw == nil {
+			t.Fatal("no probe", err)
+		}
+		e.HandleWriteError(&Outbound{Conn: client, Local: second, Peer: peer, Data: make([]byte, 1200)}, syscall.ENETUNREACH, now)
+		if client.closed || client.multipath.abandoned[1] != nil || app.network.local != first {
+			t.Fatal("cost the established path")
+		}
+		if len(app.localMigrations) != 0 || candidate.failure != syscall.ENETUNREACH || candidate.validation.state != PathValidationFailed {
+			t.Fatal("migration not ended with the write's error", candidate.failure)
+		}
+	})
+}
+
+// send2 is send to a closing server.
+func (f *provisionalFixture) send2(remote netip.AddrPort) {
+	f.t.Helper()
+	state := f.client.multipath.paths[f.id]
+	raw := sealPathPayload(f.t, f.client.writeKeys(applicationSpace), state.peer.active[state.peer.current].cid, uint32(f.id), f.pn, append([]byte{1}, make([]byte, 100)...))
+	f.pn++
+	f.server.handleBoundMultipathPacket(raw, f.local, remote, f.now)
+}
+
+// A packet handed to the socket owner names itself, for its write's failure.
+func TestOutboundNamesPathPacket(t *testing.T) {
+	c, _, e := batchTestPair(t, wire.Version1, true)
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, []byte("hello"), false)
+	out, err := e.NextDatagram(time.Unix(101, 0))
+	if err != nil || out == nil {
+		t.Fatal("no packet", err)
+	}
+	if !out.pathPacket || out.pathID != 0 || out.number != c.batchPath().space.nextPN-1 {
+		t.Fatal("packet not named", out.pathPacket, out.pathID, out.number)
+	}
+}
+
+// The same, for a write whose failure the socket's writer reports later.
+func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
+	setup := func(t *testing.T) (c *Conn, s *UDPServer, entry *writeEntry, home pathTuple, now time.Time) {
+		c, _, e := batchTestPair(t, wire.Version1, true)
+		openWindow(c)
+		id, err := c.OpenStream(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeQueued(t, c, id, make([]byte, 20*1400), false)
+		now = time.Unix(101, 0)
+		entry = queuedBatch(t, c, e, now)
+		// As if the write went to an address the peer had just moved to.
+		app := c.batchPath()
+		home = pathTuple{app.network.local, netip.MustParseAddrPort("127.0.0.1:444")}
+		moved := &migrationCandidate{tuple: *app.network}
+		app.migration = &migrationSelection{validated: home, validatedBudget: *app.budget, candidate: moved, provisional: moved}
+		return c, pipelineTestServer(e), entry, home, now
+	}
+	t.Run("move", func(t *testing.T) {
+		c, s, entry, home, now := setup(t)
+		app := c.batchPath()
+		if app.sent.BytesInFlight == 0 {
+			t.Fatal("nothing in flight")
+		}
+		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
+			t.Fatal("cost the connection")
+		}
+		if *app.network != home || app.migration.candidate != nil {
+			t.Fatal("not sending to the validated address", *app.network)
+		}
+		if app.sent.BytesInFlight != 0 {
+			t.Fatal("the unsent batch still in flight")
+		}
+		if !c.moreToSend() {
+			t.Fatal("its data not queued again")
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		c, s, entry, home, now := setup(t)
+		if err := c.CloseWithError(1, "bye", now); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
+			t.Fatal("no close", err)
+		}
+		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed || *c.closing.network != home {
+			t.Fatal("close not turned to the validated address")
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
+			t.Fatal("close not sent again", err)
+		}
+	})
+	t.Run("validated", func(t *testing.T) {
+		c, s, entry, _, now := setup(t)
+		c.batchPath().migration = nil // the write went to the path's own address
+		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || !c.closed {
+			t.Fatal("kept a path that can't be sent on")
+		}
+	})
+}

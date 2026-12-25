@@ -216,8 +216,9 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		// Closing or draining has already let go of the recovery state a
 		// result would settle, and the connection's remaining job, its
 		// close packets or its quiet wait, doesn't depend on what this
-		// write did. Removing it now would cut that short.
-		return false
+		// write did. Removing it now would cut that short. A close packet's
+		// own failure can send it to another address.
+		return done.err != nil && e.network != nil && c.closeToValidated(pathTuple{e.network.local, e.peer})
 	}
 	if done.partial {
 		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole
@@ -238,6 +239,14 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		if len(e.packets) != 0 {
 			e.sent.WithdrawECNRange(e.first, len(e.packets), current)
 		}
+		return true
+	}
+	if e.pathEntry && e.network != nil && (!errors.Is(done.err, syscall.EMSGSIZE) || e.segment <= minimumQUICMTU) && s.endpoint.unproven(c, pathTuple{e.network.local, e.peer}) {
+		if len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {
+			c.refreshMetrics()
+			requeueRejected(c, space, e.packets)
+		}
+		s.endpoint.dropUnproven(c, pathTuple{e.network.local, e.peer}, done.err, now)
 		return true
 	}
 	if !errors.Is(done.err, syscall.EMSGSIZE) || len(e.packets) == 0 || !e.sent.CancelSentRange(e.first, len(e.packets)) {

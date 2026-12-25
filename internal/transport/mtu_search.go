@@ -103,6 +103,16 @@ func (m *mtuSearch) lost(number uint64) bool {
 	return true
 }
 
+// withdrawn takes back an attempt whose packet never left: it says nothing
+// about the size.
+func (m *mtuSearch) withdrawn(number uint64) {
+	if m.pending && m.attempts != 0 && m.numbers[m.attempts-1] == number {
+		m.pending = false
+		m.attempts--
+		m.numbers[m.attempts] = 0
+	}
+}
+
 // clearAttempts ends a size's attempts: confirmed, narrowed below, rejected
 // locally or reset. A hint is tried once, so it goes too, and an upward
 // recheck bisects rather than retrying a size that failed here.

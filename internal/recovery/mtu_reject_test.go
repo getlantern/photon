@@ -42,8 +42,8 @@ func TestRejectMTUProbe(t *testing.T) {
 		t.Fatal("second rejection")
 	}
 	send(3, true)
-	if r.RejectMTUProbe(3) || r.BytesInFlight != 1300 {
-		t.Fatal("bounded ledger failure not atomic")
+	if s := &r.spaces[Application]; !r.RejectMTUProbe(3) || r.BytesInFlight != 0 || s.rejected.total != 2 || s.rejected.contains(1) {
+		t.Fatal("a full ledger didn't make room")
 	}
 }
 

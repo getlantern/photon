@@ -185,7 +185,8 @@ func TestWithdrawECNRangeBelowNewerPackets(t *testing.T) {
 }
 
 // The rejected set is bounded like the ledger: a cancel that would take it
-// past capacity is refused, changing nothing.
+// past capacity forgets the oldest numbers, and one longer than capacity is
+// refused, changing nothing.
 func TestCancelSentRangeRespectsCapacity(t *testing.T) {
 	r, _ := NewSent(3)
 	at := time.Unix(1000, 0)
@@ -196,9 +197,15 @@ func TestCancelSentRangeRespectsCapacity(t *testing.T) {
 		t.Fatal("refused within capacity")
 	}
 	sendTest(t, r, Packet{SentAt: at, Bytes: 1400, AckEliciting: true, InFlight: true})
+	if s := &r.spaces[Application]; !r.CancelSentRange(2, 2) || s.rejected.total != 3 || s.rejected.contains(0) || !s.rejected.contains(1) {
+		t.Fatal("no room made for a cancel")
+	}
+	for range 4 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 100})
+	}
 	before := snapshotSent(r)
-	if r.CancelSentRange(2, 2) {
-		t.Fatal("cancelled past the rejected set's capacity")
+	if r.CancelSentRange(4, 4) {
+		t.Fatal("cancelled more than the rejected set's capacity")
 	}
 	if snapshotSent(r) != before {
 		t.Fatal("a refusal changed state")

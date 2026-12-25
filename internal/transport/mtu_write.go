@@ -46,7 +46,8 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 // STREAM packets fall back to baseline validation and smaller retransmissions.
 // Oversized DATAGRAM packets are dropped and trigger the same baseline fallback.
 // Other failures abandon the path if another is usable, and otherwise remove
-// the connection.
+// the connection, except on an address no path has validated: they end the
+// move or probe there.
 // Calls must be serialized with NextDatagram and receive processing.
 func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Time) {
 	if out == nil || err == nil {
@@ -184,7 +185,7 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		}
 	}
 
-	if out.Conn != nil && !e.failOverWrite(out.Conn, pathTuple{out.Local, out.Peer}, err) {
+	if out.Conn != nil && !e.failOverWrite(out, err, now) {
 		e.Remove(out.Conn)
 	}
 }

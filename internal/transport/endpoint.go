@@ -34,6 +34,10 @@ type Outbound struct {
 	// idleBefore is the connection's idle activity before this packet, for
 	// rolling back a GSO batch it opens.
 	idleBefore idleActivity
+	// pathID and number are the packet's, if a path-engine path built it
+	// (pathPacket), for withdrawing it when its write fails.
+	pathID, number uint64
+	pathPacket     bool
 }
 
 // ServerEndpoint combines fixed-path routing, Retry admission and scheduling.
@@ -384,6 +388,11 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 				out = new(Outbound)
 			}
 			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore}
+			if c.multipath != nil && !c.Closing() {
+				if state := c.multipath.path(pathID); state != nil && state.application != nil && state.application.space.nextPN > 0 {
+					out.pathID, out.number, out.pathPacket = pathID, state.application.space.nextPN-1, true
+				}
+			}
 			out.previous = c.outboundPrevious(pathID, tuple)
 			out.mtu = c.outboundMTUProbe(pathID, len(data))
 			if out.mtu != nil {

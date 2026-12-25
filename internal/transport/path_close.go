@@ -17,32 +17,38 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	if !ok {
 		return 0, nil, &TransportError{Code: 0x10, Reason: "no viable path for connection close"}
 	}
+	packet, err := c.sealCloseOnPath(id, frame)
+	return id, packet, err
+}
+
+// sealCloseOnPath seals frame on path id with the CID it sends with.
+func (c *Conn) sealCloseOnPath(id uint64, frame wire.ConnectionCloseFrame) ([]byte, error) {
 	app := c.multipath.path(id).application
 	if err := c.prepareApplicationKeys(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	keys := c.writeKeys(applicationSpace)
 	if keys == nil {
-		return 0, nil, ErrHandshakeUnconfirmed
+		return nil, ErrHandshakeUnconfirmed
 	}
 	limit, _ := keys.UsageLimits()
 	if c.sealed[applicationSpace] >= limit {
-		return 0, nil, c.fail(aeadLimitError())
+		return nil, c.fail(aeadLimitError())
 	}
 	pn := app.space.nextPN
 	if pn >= wire.MaxVarint {
-		return 0, nil, c.exhaustPacketNumbers()
+		return nil, c.exhaustPacketNumbers()
 	}
 	payload, err := frame.Append(nil)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	state := c.multipath.path(id)
 	sequence, peer := state.sendingID()
 	if len(peer.cid) == 0 {
 		// Sending hasn't settled after the peer retired the CID it used
 		// (usable): a zero-length DCID couldn't be routed.
-		return 0, nil, &TransportError{Code: 0x10, Reason: "no viable path for connection close"}
+		return nil, &TransportError{Code: 0x10, Reason: "no viable path for connection close"}
 	}
 	first := c.greaseQUICBit(0x43)
 	if c.applicationKeys.phase {
@@ -52,13 +58,13 @@ func (c *Conn) sealMultipathClose(frame wire.ConnectionCloseFrame) (uint64, []by
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
 	b, err := keys.SealPath(header, payload, pn, uint32(id))
 	if err != nil {
-		return 0, nil, c.fail(err)
+		return nil, c.fail(err)
 	}
 	c.sealed[applicationSpace]++
 	app.space.nextPN++
 	peer.used = true
 	state.peer.setActive(sequence, peer)
-	return id, b, nil
+	return b, nil
 }
 
 // receiveClosingMultipath only authenticates bound paths and recognizes a
@@ -84,7 +90,15 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 		return c.err
 	}
 	app := c.multipath.path(id).application
-	if app == nil || app.network == nil || *app.network != tuple || app.space.received == nil {
+	if app == nil || app.network == nil || app.space.received == nil {
+		return c.err
+	}
+	// The path may send to an address the peer never validated, named by a
+	// copied packet: the peer may still be at the validated one, and is
+	// answered there too.
+	s := c.closing
+	validated := s.validated != nil && id == s.pathID && tuple == *s.validated
+	if *app.network != tuple && !validated {
 		return c.err
 	}
 	keys := c.readKeys(applicationSpace)
@@ -111,8 +125,12 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 	}
 	c.authenticatedPackets++
 	// Credit belongs to the arriving path, even if the cached close uses another.
-	app.budget.Received(len(raw))
-	c.closing.responseCredit.Received(len(raw))
+	if validated {
+		s.validatedBudget.Received(len(raw))
+	} else {
+		app.budget.Received(len(raw))
+		s.responseCredit.Received(len(raw))
+	}
 	app.space.received.Record(pn, now)
 	frames, _, err := parsePacketFrames(plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
 	if err == nil {
@@ -121,6 +139,10 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 				return c.beginDraining(ErrPeerClosed, now)
 			}
 		}
+	}
+	if validated {
+		s.answerValidated = s.answerValidated || !now.Before(s.validatedNext)
+		return c.err
 	}
 	if !now.Before(c.closing.nextResponse) {
 		c.closing.pending = true

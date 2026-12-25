@@ -102,6 +102,18 @@ func (a *pathApplication) sentBlackholeProbe(number uint64) {
 	b.sent++
 }
 
+// withdrawMTUProbe takes back a probe of either kind whose packet never left,
+// so another can go: neither an ACK nor a loss will settle it.
+func (a *pathApplication) withdrawMTUProbe(number uint64) {
+	if b := &a.mtuBlackhole; b.probing && b.probe == number {
+		b.probing = false
+		b.sent--
+		b.probes[b.sent] = 0
+	} else if a.mtu != nil {
+		a.mtu.withdrawn(number)
+	}
+}
+
 // blackholeProbeAcknowledged clears a suspicion when ack covers any
 // confirmation probe sent for it, including one declared lost already.
 func (a *pathApplication) blackholeProbeAcknowledged(acknowledges func(uint64) bool) {

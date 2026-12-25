@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -123,12 +124,17 @@ func (c *Conn) abandonFailedPaths(affected []uint64) bool {
 	return true
 }
 
-// failOverWrite handles a write from tuple that failed for good, keeping c if
+// failOverWrite handles out, whose write failed for good, keeping c if
 // another path is usable. A write may be the first to find a socket closed
 // or, when an interface goes away, a network unreachable, which reads never
-// report. It reports false, having changed nothing, if the write wasn't on
-// one of c's paths or no usable path would be left.
-func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bool {
+// report. A write to an address no path has validated costs only that address
+// (dropUnproven). It reports false, having changed nothing, if it
+// wasn't on one of its connection's paths or no usable path would be left.
+func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time) bool {
+	c, tuple := out.Conn, pathTuple{out.Local, out.Peer}
+	if c.closeToValidated(tuple) {
+		return true
+	}
 	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {
 		return false
 	}
@@ -141,6 +147,13 @@ func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bo
 			e.failLocalSocket(socket, cause)
 			return true
 		}
+	}
+	if e.unproven(c, tuple) {
+		if out.pathPacket {
+			c.withdrawUnsent(out.pathID, out.number)
+		}
+		e.dropUnproven(c, tuple, cause, now)
+		return true
 	}
 	// Paths whose socket is gone go with the failed one, so none of them is
 	// chosen to carry on.
@@ -171,4 +184,98 @@ func (e *ServerEndpoint) failOverWrite(c *Conn, tuple pathTuple, cause error) bo
 		e.failPaths(c, affected, cause)
 	}
 	return true
+}
+
+// unproven reports whether tuple is no path's sending address but one a peer's
+// packet named, or none, while a path has another address on a live socket. A
+// server sends to an address the peer moves to before validating it, but
+// anyone who sees a packet can copy it from an address the server can't send
+// to. So a write failing there says nothing about the peer or its paths. It
+// may also have been under way since before the path left tuple.
+//
+// A new path counts as having the address its first packet came from: it has
+// no other to go back to.
+func (e *ServerEndpoint) unproven(c *Conn, tuple pathTuple) bool {
+	home := false
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || app.network == nil || c.multipath.abandonment(id) != nil {
+			continue
+		}
+		validated := *app.network
+		if m := app.migration; m != nil && m.provisional != nil {
+			validated = m.validated
+		}
+		if validated == tuple {
+			return false
+		}
+		home = home || e.localSocketAvailable(c, validated.local)
+	}
+	return home
+}
+
+// dropUnproven ends every move, probe and answer owed on tuple, which is
+// unproven, after a write there failed with cause, as if its validation had
+// failed (RFC 9000 §9.3.2).
+func (e *ServerEndpoint) dropUnproven(c *Conn, tuple pathTuple, cause error, now time.Time) {
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || c.multipath.abandonment(id) != nil {
+			continue
+		}
+		for _, candidate := range slices.Clone(app.localMigrations) {
+			if candidate.tuple == tuple {
+				candidate.failure = cause
+				candidate.validation.state = PathValidationFailed
+				candidate.responsePending = nil
+				candidate.responseTail = pathResponseQueue{}
+				// Under queue pressure it stays, failed, to be retired by
+				// the migration service (serviceLocalMigrations).
+				_ = c.cancelLocalMigration(id, candidate)
+			}
+		}
+		if m := app.migration; m != nil {
+			if m.candidate != nil && m.candidate.tuple == tuple {
+				m.candidate = nil
+			}
+			// Going back hands answers the path owes on tuple to a responder
+			// there, so the responders go after it. The probe scheduler
+			// retires the CIDs they and the candidate held.
+			c.settlePeerAddress(id, app, now)
+			m.responders = slices.DeleteFunc(m.responders, func(r *migrationCandidate) bool { return r.tuple == tuple })
+		}
+		// The address may have been out of credit, which stops the timer.
+		c.armPathRecovery(id, now)
+	}
+	e.sync(c)
+}
+
+// withdrawUnsent takes path id's packet number, whose write failed, out of the
+// path's recovery, queues its frames again and owes its ACK again: a loss at
+// that address isn't the validated one's.
+func (c *Conn) withdrawUnsent(id, number uint64) {
+	state := c.multipath.path(id)
+	if state == nil || state.application == nil || c.multipath.abandonment(id) != nil {
+		return
+	}
+	app := state.application
+	switch {
+	case app.sent.RejectMigrationProbe(number), app.sent.CancelSentRange(number, 1):
+		// An ordinary packet, or one that newer ones followed or that is
+		// only an ACK.
+	case app.sent.RejectMTUProbe(number):
+		app.withdrawMTUProbe(number)
+	default:
+		return
+	}
+	if app.space.sent.get(number) != nil {
+		c.noteReinjectSurvivor(queueLostItems(app.space, app.space, []recovery.Packet{{Number: number}}))
+		app.space.sent.remove(number)
+		delete(app.space.untracked, number)
+	}
+	if last := c.lastPathACK; last.bundled && last.pathID == id && last.number == number {
+		if from := c.multipath.path(last.ackPath); from != nil && from.application != nil {
+			c.restoreBundledACK(from.application.space, last.ackSent, last.generation)
+		}
+	}
 }

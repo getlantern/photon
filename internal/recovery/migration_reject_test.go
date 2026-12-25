@@ -29,7 +29,7 @@ func TestRejectMigrationProbe(t *testing.T) {
 		if err := r.OnSent(Application, Packet{Number: number, SentAt: now.Add(time.Duration(number) * time.Second), Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
 			t.Fatal(err)
 		}
-		if rejected := r.RejectMigrationProbe(number); rejected != (number == 2) {
+		if !r.RejectMigrationProbe(number) || r.spaces[Application].rejected.total > 2 || !r.spaces[Application].rejected.contains(number) {
 			t.Fatal("rejection ledger not bounded")
 		}
 	}

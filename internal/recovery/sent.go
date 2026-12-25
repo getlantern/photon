@@ -690,7 +690,6 @@ func (r *Sent) ResetForPathChange() [3][]Packet {
 // RejectMTUProbe cancels the latest committed application packet after a local
 // EMSGSIZE rejection. The owner must call it synchronously before another send
 // or receive. It preserves the packet number and rejects future ACKs for it.
-// A bounded ledger exhaustion returns false so the owner can fail the connection.
 func (r *Sent) RejectMTUProbe(number uint64) bool {
 	return r.rejectLocalPacket(number, true, false)
 }
@@ -715,9 +714,10 @@ func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
 	}
 	s := &r.spaces[Application]
 	p, ok := s.ledger.packet(number)
-	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
+	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next {
 		return false
 	}
+	s.rejected.makeRoom(1, r.capacity)
 	s.rejected.add(number, number)
 	if marking, ok := s.ecnGet(number); ok {
 		s.ecnSent[marking.marking.index()]--

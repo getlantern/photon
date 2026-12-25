@@ -13,7 +13,7 @@ import (
 // with a running count. That makes the two questions recovery asks of it,
 // whether an ACK names a rejected number and how many lie between two
 // packets, logarithmic in the number of rejections rather than linear: the
-// set is never pruned and can hold a ledger's worth of numbers.
+// set can hold a ledger's worth of numbers.
 type rejectedNumbers struct {
 	ranges []rejectedRange
 	total  int
@@ -63,6 +63,38 @@ func (s *rejectedNumbers) add(lo, hi uint64) {
 		s.ranges[j].before = before
 		before += int(s.ranges[j].hi - s.ranges[j].lo + 1)
 	}
+}
+
+// makeRoom makes sure n more numbers fit in limit, forgetting the oldest
+// ranges, at least a quarter of limit at a time, if they don't. An ACK for a
+// forgotten number passes as a late one for a packet long gone, as for the
+// oldest skipped numbers. It reports false if n alone exceeds limit.
+func (s *rejectedNumbers) makeRoom(n, limit int) bool {
+	if n > limit {
+		return false
+	}
+	if s.total+n <= limit {
+		return true
+	}
+	need, gone, i := max(s.total+n-limit, limit/4), 0, 0
+	for ; i < len(s.ranges) && gone < need; i++ {
+		r := &s.ranges[i]
+		size := int(r.hi - r.lo + 1)
+		if left := need - gone; size > left {
+			// Part of a long range is enough.
+			r.lo += uint64(left)
+			r.before += left
+			gone += left
+			break
+		}
+		gone += size
+	}
+	s.ranges = slices.Delete(s.ranges, 0, i)
+	for j := range s.ranges {
+		s.ranges[j].before -= gone
+	}
+	s.total -= gone
+	return true
 }
 
 // first returns the index of the first range ending at or above pn.

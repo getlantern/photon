@@ -24,6 +24,15 @@ type closingState struct {
 	until, nextResponse time.Time
 	interval            time.Duration
 	pending             bool
+	// validated is the path's validated address, with its budget, while
+	// network is one the peer moved to that isn't (closeToValidated).
+	validated        *pathTuple
+	validatedBudget  Amplification
+	validatedPackets [][]byte
+	// answerValidated: a packet came from validated since the close last
+	// went there, no sooner than validatedNext.
+	answerValidated bool
+	validatedNext   time.Time
 }
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
@@ -123,6 +132,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	var packets [][]byte
 	highest := initialSpace
 	var closePath uint64
+	var validatedPackets [][]byte
 	if c.multipath != nil && c.confirmed {
 		id, packet, err := c.sealMultipathClose(frame)
 		if err != nil {
@@ -131,6 +141,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		closePath = id
 		packets = append(packets, packet)
 		highest = applicationSpace
+		validatedPackets = c.validatedClosePackets(id, packets, frame)
 	}
 	for space := initialSpace; c.multipath == nil && space <= applicationSpace; space++ {
 		if (c.confirmed && space != applicationSpace) || c.writeKeys(space) == nil {
@@ -159,6 +170,10 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	if c.multipath != nil {
 		app := c.multipath.path(closePath).application
 		c.closing.pathID, c.closing.network, c.closing.budget = closePath, app.network, app.budget
+		if validatedPackets != nil {
+			validated := app.migration.validated
+			c.closing.validated, c.closing.validatedBudget, c.closing.validatedPackets = &validated, app.migration.validatedBudget, validatedPackets
+		}
 		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil {
 				app.space.releaseQueue()
@@ -203,6 +218,85 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	c.timer.DiscardKeys()
 	return nil
 }
+
+// validatedClosePackets returns the close for path id's validated address if
+// the path sends to one that isn't, given packets sealed for that. It returns
+// nil if there's none to send, which doesn't stop the connection closing.
+func (c *Conn) validatedClosePackets(id uint64, packets [][]byte, frame wire.ConnectionCloseFrame) [][]byte {
+	state := c.multipath.path(id)
+	m := state.application.migration
+	if m == nil || m.provisional == nil {
+		return nil
+	}
+	if !m.provisional.freshCID {
+		return packets
+	}
+	// The CID used at the new address isn't for the validated one (RFC 9000
+	// §9.5). Another packet must be within the limits: reaching one would
+	// fail the connection, which has its close.
+	keys := c.writeKeys(applicationSpace)
+	if keys == nil || len(state.peer.currentID().cid) == 0 || state.application.space.nextPN >= wire.MaxVarint {
+		return nil
+	}
+	if limit, _ := keys.UsageLimits(); c.sealed[applicationSpace] >= limit {
+		return nil
+	}
+	provisional := m.provisional
+	m.provisional = nil
+	packet, err := c.sealCloseOnPath(id, frame)
+	m.provisional = provisional
+	if err != nil {
+		return nil
+	}
+	return [][]byte{packet}
+}
+
+// closeToValidated sends the close to the path's validated address after a
+// write to tuple, an address the peer moved to but never validated, failed.
+// If the write was to the validated address, the close goes on without it.
+// It reports false if c isn't closing towards tuple or has no such address.
+func (c *Conn) closeToValidated(tuple pathTuple) bool {
+	s := c.closing
+	if !c.Closing() || s.validated == nil || s.network == nil {
+		return false
+	}
+	if *s.validated == tuple {
+		s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
+		return true
+	}
+	if *s.network != tuple {
+		return false
+	}
+	// The path goes back too: it answers what arrives from there
+	// (receiveClosingMultipath).
+	app := c.multipath.path(s.pathID).application
+	app.network, *app.budget = s.validated, s.validatedBudget
+	s.network, s.budget, s.packets = app.network, app.budget, s.validatedPackets
+	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
+	s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
+	return true
+}
+
+// closeAnswersValidated reports whether the next closing datagram goes to the
+// path's validated address, where the peer was heard while the close goes to
+// one it never validated: either may be where it is.
+func (s *closingState) closeAnswersValidated(now time.Time) bool {
+	return s.validated != nil && s.answerValidated && now.Before(s.until) && s.validatedBudget.CanSend(len(s.validatedPackets[0]))
+}
+
+// nextValidatedClose returns that datagram (closeAnswersValidated).
+func (c *Conn) nextValidatedClose(now time.Time) ([]byte, error) {
+	s := c.closing
+	packet := s.validatedPackets[0]
+	if err := s.validatedBudget.Sent(len(packet)); err != nil {
+		return nil, err
+	}
+	s.answerValidated, s.validatedNext = false, now.Add(s.interval)
+	c.sentTotals.emitted(len(packet))
+	c.publishStatistics()
+	return clone(packet), nil
+}
+
 func (c *Conn) nextClosingDatagram(now time.Time) ([]byte, error) {
 	s := c.closing
 	if !now.Before(s.until) {

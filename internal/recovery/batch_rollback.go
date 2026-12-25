@@ -55,7 +55,7 @@ func (r *Sent) batchRange(n int) (uint64, bool) {
 func (r *Sent) RejectBatch(n int) bool {
 	from, ok := r.batchRange(n)
 	s := &r.spaces[Application]
-	if !ok || s.rejected.total+n > r.capacity {
+	if !ok || !s.rejected.makeRoom(n, r.capacity) {
 		return false
 	}
 	r.cancelRange(from, s.next)
@@ -93,11 +93,11 @@ func (r *Sent) RejectBatchECN(n int) bool {
 // accepted: its numbers are recorded, and what is still tracked cancelled.
 // It changes nothing and reports false if the range runs past the space's
 // packets, holds an MTU probe, a skipped or detached number or a number already
-// rejected, or would take the rejected set past capacity.
+// rejected, or is longer than capacity.
 func (r *Sent) CancelSentRange(first uint64, n int) bool {
 	end, ok := r.sentRange(first, n)
 	s := &r.spaces[Application]
-	if !ok || s.rejected.total+n > r.capacity {
+	if !ok || n > r.capacity {
 		return false
 	}
 	for pn := first; pn < end; pn++ {
@@ -105,6 +105,7 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 			return false
 		}
 	}
+	s.rejected.makeRoom(n, r.capacity)
 	r.cancelRange(first, end)
 	return true
 }
