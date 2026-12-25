@@ -304,9 +304,9 @@ packet will have: the peer's current connection ID, and the stream's ID, offset
 and length. Reserving the largest possible headers left about 23 bytes unused in
 every full packet, which a GSO sender filled with padding. On clean 30 and
 100 Mbit/s links, sizing by the real ones sent 1.0–1.5% fewer bytes (2026-12-25).
-While the peer
-is sending too, 24 bytes stay free so an ACK can ride along. A frame that no
-longer fits, after a longer connection ID or a smaller path, is split as above.
+While the peer is sending too, 24 bytes stay free so an ACK can ride along. A
+frame that no longer fits, after a longer connection ID or a smaller path, is
+split as above.
 
 Before consuming stream/connection credit it reserves all portable-split nodes,
 coverage storage and branch bookkeeping. Splitting consumes that reservation

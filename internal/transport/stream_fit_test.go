@@ -88,7 +88,10 @@ func TestStreamPayloadSplitsForLongerCID(t *testing.T) {
 		t.Fatal("peer CID already the longest")
 	}
 	longer.cid = bytes.Repeat([]byte{9}, 20)
-	peer.active[peer.current] = longer
+	peer.setActive(peer.current, longer)
+	if app.streamFits(20, app.space.queue[0].frame.(wire.StreamFrame)) {
+		t.Fatal("still fits: nothing to split")
+	}
 	for i := 0; len(app.space.queue) != 0; i++ {
 		packet, err := c.nextPacketOnPathMode(1, 1, time.Unix(100+int64(i), 0), false)
 		if err != nil || packet == nil || len(packet) > 1452 {
