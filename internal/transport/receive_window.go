@@ -1,6 +1,10 @@
 package transport
 
-import "time"
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/stream"
+)
 
 // receiveWindowSample tracks application consumption, never RESET_STREAM credit
 // release. Its owner supplies validated current/maximum windows and a measured
@@ -74,7 +78,9 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// Loss holds reads up, which makes the application look slow to the samples
 	// just when a window must be larger, to keep the sender going while a lost
 	// packet is sent again. So a window also doubles when gaps held up half of
-	// it.
+	// it. growWindowsInGap does so sooner, but not if the application began to
+	// wait only once that data was there.
+	c.streams.gapGrowthDenied = false
 	final, stalled := s.receive.GrowthState()
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
@@ -98,6 +104,36 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	}
 	c.streams.window = window
 	return nil
+}
+
+// growWindowsInGap doubles a window, and grants the credit, once data waiting
+// behind gaps fills a quarter of it. No read can grow the window while a gap
+// is open, yet the sender needs a round trip or more to fill it, and would
+// run out of credit meanwhile. id is the stream that just received data.
+func (c *Conn) growWindowsInGap(id uint64, s *streamState, pushed stream.PushedState) error {
+	grew := false
+	window, most := s.window, c.config.MaxStreamReceiveWindow
+	if !pushed.FinalKnown && window > 0 && window < most && pushed.HeldUp >= (window+3)/4 {
+		window += min(window, most-window)
+		if err := s.receive.Grow(int(window)); err != nil {
+			return c.fail(err)
+		}
+		s.window, grew = window, true
+	}
+	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
+	if window > 0 && window < most && !c.streams.gapGrowthDenied && c.streams.receive.HeldUp() >= (window+3)/4 {
+		more := min(window, most-window)
+		if c.allowConnectionWindowIncrease == nil || c.allowConnectionWindowIncrease(more) {
+			c.streams.window, grew = window+more, true
+		} else {
+			// Ask again after a read, not for every packet the gap holds up.
+			c.streams.gapGrowthDenied = true
+		}
+	}
+	if !grew {
+		return nil
+	}
+	return c.updateReceiveCredit(id, s)
 }
 
 // SetConnectionWindowPolicy must run on the serialized connection owner.

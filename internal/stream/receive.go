@@ -53,6 +53,9 @@ func (f *Flow) Limit() uint64    { return f.limit }
 func (f *Flow) Charged() uint64  { return f.charged }
 func (f *Flow) Consumed() uint64 { return f.consumed.Load() }
 
+// HeldUp returns the bytes gaps now hold up across the connection's streams.
+func (f *Flow) HeldUp() uint64 { return f.heldUp.Load() }
+
 // TakeStalled returns the most bytes gaps held up at once across the
 // connection's streams, when one of the gaps closed, since the last call.
 // Owner only.
@@ -278,6 +281,7 @@ type PushedState struct {
 	Final                uint64
 	FinalKnown, Complete bool
 	Exact                bool
+	HeldUp               uint64 // bytes a gap holds up a waiting reader from
 }
 
 // PushState is Push, also reporting the stream's state after it.
@@ -296,7 +300,7 @@ func (r *Receive) PushState(offset uint64, data []byte, fin bool) (PushedState, 
 		r.wakeLocked()
 	}
 	r.noteHeldUpLocked()
-	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil}
+	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil, HeldUp: r.heldUp}
 	r.mu.Unlock()
 	return state, err
 }

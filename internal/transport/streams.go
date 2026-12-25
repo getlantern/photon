@@ -62,12 +62,13 @@ type streamSet struct {
 		limit    uint64
 		notified bool
 	}
-	window         uint64
-	windowSample   receiveWindowSample
-	peerLimits     wire.EarlyLimits
-	havePeerLimits bool
-	closed         stream.Closed
-	partialClosed  *partialResetHistory
+	window          uint64
+	windowSample    receiveWindowSample
+	gapGrowthDenied bool // the policy refused growWindowsInGap since the last read
+	peerLimits      wire.EarlyLimits
+	havePeerLimits  bool
+	closed          stream.Closed
+	partialClosed   *partialResetHistory
 	// Released peer streams whose credit awaits ReleaseStreamCredit. Each entry
 	// holds one unreturned credit, so the peer's stream limit bounds the set.
 	creditWithheld map[uint64]struct{}
@@ -564,6 +565,11 @@ func (c *Conn) applyStreamFrame(id uint64, receive bool, f wire.Frame, data *wir
 	}
 	if err != nil {
 		return c.streamFailure(streamFrameOf(f, data), err)
+	}
+	if pushed.HeldUp > 0 {
+		if err := c.growWindowsInGap(id, s, pushed); err != nil {
+			return err
+		}
 	}
 	// The final size and a reset change only here, on the owner. Reading
 	// moves data from buffered to read without changing how much arrived, so
