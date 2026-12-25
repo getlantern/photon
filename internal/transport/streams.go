@@ -56,8 +56,13 @@ type streamState struct {
 	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
-	// peerData: the peer has sent bulk STREAM data, last when path zero's next
-	// packet was peerDataPN (peerSending).
+	// The STREAM and DATAGRAM data the peer has sent since path zero's next
+	// packet was peerRoundPN, and what that packet was when it last sent in
+	// bulk (notePeerData).
+	peerRoundData       uint64
+	peerRoundPN         uint64
+	peerBulk            bool
+	peerBulkPN          uint64
 	peerData            bool
 	peerDataPN          uint64
 	priorityCursor      [16]streamPriorityCursor

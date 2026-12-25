@@ -199,6 +199,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				return c.fail(err)
 			}
 		case wire.DatagramFrame:
+			c.notePeerData(len(f.Data))
 			c.receiveDatagram(f.Data)
 		case wire.AckFrame, wire.PathAckFrame:
 			var acknowledgedPath uint64

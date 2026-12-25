@@ -73,30 +73,42 @@ func (c *Conn) streamPayloadLimit(path, id, offset uint64) int {
 	return limit
 }
 
-// bulkFrame is the least STREAM data in a frame that counts as the peer sending
-// in bulk. A request that fits a smaller one doesn't: its response is a plain
+// bulkData is how much STREAM and DATAGRAM data within a round trip counts as
+// the peer sending in bulk. A request takes less, and its response is a plain
 // download.
-const bulkFrame = portableStreamPayload / 2
+const bulkData = 4 * portableStreamPayload
 
-// notePeerData records that the peer sent a STREAM frame of n bytes.
+// notePeerData counts n bytes of STREAM or DATAGRAM data from the peer.
 func (c *Conn) notePeerData(n int) {
-	if n < bulkFrame || c.multipath == nil {
+	if n == 0 || c.multipath == nil {
 		return
 	}
-	if state, only := c.multipath.only(); only && state.application != nil {
-		c.streams.peerData, c.streams.peerDataPN = true, state.application.space.nextPN
+	state, only := c.multipath.only()
+	if !only || state.application == nil {
+		return
+	}
+	s, next := &c.streams, state.application.space.nextPN
+	if c.roundTripSince(s.peerRoundPN) {
+		s.peerRoundData, s.peerRoundPN = 0, next
+	}
+	s.peerRoundData += uint64(n)
+	if s.peerRoundData >= bulkData {
+		s.peerBulk, s.peerBulkPN = true, next
 	}
 }
 
-// peerSending reports whether the peer sent bulk data within about a round
-// trip: it has yet to acknowledge a packet sent since. Path zero must be the
-// only one.
+// peerSending reports whether the peer has sent in bulk within about a round
+// trip. Path zero must be the only one.
 func (c *Conn) peerSending() bool {
-	if !c.streams.peerData {
-		return false
-	}
+	return c.streams.peerBulk && !c.roundTripSince(c.streams.peerBulkPN)
+}
+
+// roundTripSince reports whether the peer has acknowledged packet pn of path
+// zero, the next to be sent at some moment, or a later one: at least a round
+// trip has passed since then.
+func (c *Conn) roundTripSince(pn uint64) bool {
 	largest, ok := c.multipath.zero.application.sent.LargestAcked(recovery.Application)
-	return !ok || largest < c.streams.peerDataPN
+	return ok && largest >= pn
 }
 
 // streamRoom is the most STREAM data at offset of stream id that fits a packet

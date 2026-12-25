@@ -81,8 +81,11 @@ func TestStreamPayloadLeavesRoomForACK(t *testing.T) {
 	if n, want := writeFrame(t, c, id), app.streamRoom(cidLen, id, offset); n != want {
 		t.Fatal("after a small frame: wrote", n, "want", want)
 	}
-	if err := c.handleStreamData(&wire.StreamFrame{StreamID: id, Offset: 9, Data: make([]byte, 1000)}); err != nil {
-		t.Fatal(err)
+	// However it sends: here in frames smaller than that request's packet.
+	for sent := uint64(0); sent < bulkData; sent += 500 {
+		if err := c.handleStreamData(&wire.StreamFrame{StreamID: id, Offset: 9 + sent, Data: make([]byte, 500)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := writeFrame(t, c, id); n != roomy {
 		t.Fatal("receiving: wrote", n, "want", roomy)
@@ -101,6 +104,35 @@ func TestStreamPayloadLeavesRoomForACK(t *testing.T) {
 	offset = c.streams.objects[id].send.Offset()
 	if n, want := writeFrame(t, c, id), app.streamRoom(cidLen, id, offset); n != want {
 		t.Fatal("a round trip after its data: wrote", n, "want", want)
+	}
+}
+
+// DATAGRAM data counts too, and small requests don't add up over many round
+// trips.
+func TestStreamPayloadCountsPeerData(t *testing.T) {
+	c, app, id := fitTestPath(t)
+	for i := range 20 {
+		c.notePeerData(1000)
+		if c.peerSending() {
+			t.Fatal("sending in bulk after request", i)
+		}
+		writeFrame(t, c, id)
+		pn, now := app.space.nextPN, time.Unix(200+int64(i), 0)
+		if packet, err := c.nextPacketOnPath(0, now); err != nil || packet == nil {
+			t.Fatal(packet, err)
+		}
+		ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}
+		if _, err := app.sent.OnACK(recovery.Application, ack, now.Add(time.Millisecond), 0, 0, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 5 {
+		if err := c.dispatchMultipathPacket(&pathPacket{receipt: NewPacket, frames: []wire.Frame{wire.DatagramFrame{Data: make([]byte, 1000)}}}, time.Unix(300, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !c.peerSending() {
+		t.Fatal("5000 bytes of DATAGRAM data in a round trip not counted")
 	}
 }
 

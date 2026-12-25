@@ -256,6 +256,11 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 	return payload, 0, false, err
 }
 
+// minACKSize is the least an ACK frame takes: its type, largest number, delay,
+// range count and first range. A packet without room for it isn't rebuilt to
+// see whether the ACK fits.
+const minACKSize = 5
+
 // bundledSizeLimit caps a packet grown by a bundled ACK, where alone is the
 // packet's size without the ACK. A packet within the minimum QUIC MTU, which
 // every path supports, must stay within it unless its frame is STREAM data

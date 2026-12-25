@@ -306,8 +306,9 @@ every full packet, which a GSO sender filled with padding: 1.3–1.8% of the byt
 a download sent on clean 30 and 100 Mbit/s links (2026-12-25). They are
 still reserved with several paths, so a frame fits any of the same size; at the
 minimum packet size, where a larger frame would have to reserve send buffer for
-splitting; and until a round trip after the peer last sent a large STREAM frame, so an
-ACK can ride along (a small one, such as a request, doesn't count). A frame that no longer fits, after a longer connection ID or a
+splitting; and while the peer sends more than a few packets of data a round trip, so an ACK
+can ride along. That is decided as data is queued: data already waiting when the
+peer starts to send keeps its size. A frame that no longer fits, after a longer connection ID or a
 smaller path, is split as above.
 
 Before consuming stream/connection credit it reserves all portable-split nodes,

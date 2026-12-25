@@ -234,7 +234,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	inFlight := wire.InFlightFrame(f)
 	probe := app.probePending && wire.AckEliciting(f)
 	bundled, bundledLargest := false, uint64(0)
-	if mtuSize == 0 && ackPath == id && ackBundleable(ackApp.space, item, f) {
+	if mtuSize == 0 && ackPath == id && ackBundleable(ackApp.space, item, f) && len(header)+len(payload)+minACKSize+16 <= app.packetPayloadLimit() {
 		if payload, bundledLargest, bundled, err = c.bundlePathACK(app, ackPath, f, len(header), inFlight, probe, now); err != nil {
 			return nil, c.fail(err)
 		}
