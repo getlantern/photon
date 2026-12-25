@@ -83,7 +83,11 @@ type BBR struct {
 	minRTT         time.Duration
 	// congestionSeen is set by the first loss event and never cleared: it
 	// ends the host-dominated gain (bbrHostCwndGain).
-	congestionSeen      bool
+	congestionSeen bool
+	// shared is whether congestion since Startup, in a probe or out of one,
+	// has shown that other flows may be on the path. From then on cruising
+	// leaves headroom for them (inflightWithHeadroom).
+	shared              bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
 	bdp                 uint64
@@ -327,6 +331,7 @@ func (b *BBR) OnPersistentCongestion() {
 	// congested: it keeps the draft's gain (bbrHostCwndGain). A new network
 	// path, whose reset doesn't come through here, starts without the mark.
 	b.congestionSeen = true
+	b.shared = true
 }
 
 // OnLoss runs HandleLostPacket for each lost in-flight packet, entering Fast
@@ -674,7 +679,7 @@ func (b *BBR) isTimeToGoDown(rs RateSample) bool {
 // later, longer than most downloads. If the limit is too high or another flow
 // arrives, the losses bring the room back for as long as the model lasts.
 func (b *BBR) inflightWithHeadroom() uint64 {
-	if b.inflightLongterm == bbrInfinity || b.mini.congestedAt.IsZero() {
+	if b.inflightLongterm == bbrInfinity || !b.shared {
 		return b.inflightLongterm
 	}
 	headroom := max(b.smss, uint64(bbrHeadroom*float64(b.inflightLongterm)))
@@ -894,6 +899,7 @@ func (b *BBR) updateACKAggregation(rs RateSample, now time.Time) {
 func (b *BBR) handleInflightTooHigh(appLimited bool, txInFlight uint64) {
 	b.prevProbeTooHigh = true
 	b.checkProbeLoss = false
+	b.shared = true
 	if !appLimited {
 		b.inflightLongterm = max(txInFlight, uint64(float64(b.targetInflight())*bbrBeta))
 	}
@@ -980,6 +986,10 @@ func (b *BBR) updateCongestionSignals(rs RateSample) {
 }
 
 func (b *BBR) adaptLowerBoundsFromCongestion() {
+	sinceStartup := b.lostSinceStartup || b.ceInRound && b.lossRoundAfterStartup
+	if b.lossInRound && sinceStartup && b.roundCongested() {
+		b.shared = true
+	}
 	if b.isProbingBW() {
 		return
 	}
@@ -995,7 +1005,7 @@ func (b *BBR) adaptLowerBoundsFromCongestion() {
 		b.bwShortterm = max(b.bwLatest, bbrBeta*b.bwShortterm)
 		b.inflightShortterm = max(b.inflightLatest, uint64(bbrBeta*float64(b.inflightShortterm)))
 		b.shortTermByCE = b.shortTermByCE || b.ceInRound
-		if b.lostSinceStartup || b.ceInRound && b.lossRoundAfterStartup {
+		if sinceStartup {
 			b.mini.congestedAt = b.now
 		}
 	}

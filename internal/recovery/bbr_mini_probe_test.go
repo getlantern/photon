@@ -199,7 +199,7 @@ func TestMiniProbeRoundsAreProbes(t *testing.T) {
 	}{{miniOff, 85_000}, {miniUp, 100_000}} {
 		b := cruising(now)
 		b.mini.phase, b.cwnd = tc.phase, 1_000_000
-		b.mini.congestedAt = now.Add(-2 * bbrMiniProbeQuiet) // so cruising leaves headroom
+		b.shared = true // so cruising leaves headroom
 		b.boundCwndForModel()
 		if b.cwnd != tc.want {
 			t.Fatalf("mini-probe phase %d: window %d, want %d", tc.phase, b.cwnd, tc.want)

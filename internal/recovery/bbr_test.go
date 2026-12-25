@@ -451,26 +451,56 @@ func TestBBRStartupPacesFromWindow(t *testing.T) {
 // Cruising leaves room for other flows once congestion since Startup shows
 // there may be some, and until then uses the whole in-flight limit.
 func TestBBRHeadroomNeedsCongestion(t *testing.T) {
-	now := time.Unix(100, 0)
 	for _, state := range []bbrState{bbrProbeBWCruise, bbrProbeRTT} {
-		b := cruising(now)
-		b.state, b.cwnd = state, 1_000_000
-		b.boundCwndForModel()
-		if b.cwnd != b.inflightLongterm {
-			t.Fatalf("state %d: window %d with no congestion, want the limit, %d", state, b.cwnd, b.inflightLongterm)
-		}
-		b.mini.congestedAt = now
-		for range 2 {
+		for shared, want := range map[bool]uint64{false: 100_000, true: 85_000} {
+			b := cruising(time.Unix(100, 0))
+			b.state, b.cwnd, b.shared = state, 1_000_000, shared
 			b.boundCwndForModel()
-			if b.cwnd != 85_000 {
-				t.Fatalf("state %d: window %d after congestion, want 85000", state, b.cwnd)
+			if b.cwnd != want {
+				t.Fatalf("state %d, shared %v: window %d, want %d", state, shared, b.cwnd, want)
 			}
-			b.now = now.Add(time.Hour) // it stays
-			b.cwnd = 1_000_000
 		}
 	}
 	if b := NewBBR(1200); b.inflightWithHeadroom() != bbrInfinity {
 		t.Fatal("an unset limit bounds the window")
+	}
+}
+
+// What shows that other flows may be on the path: congestion that strikes
+// packets sent since Startup, whether BBR is cruising or probing, a probe
+// that ends on loss, and persistent congestion, whose reset otherwise starts
+// the model over. Startup's own losses and a new path don't.
+func TestBBRSharedPathSignals(t *testing.T) {
+	now := time.Unix(100, 0)
+	lossRound := func(b *BBR, sinceStartup bool) {
+		b.lossInRound, b.lostSinceStartup = true, sinceStartup
+		b.adaptLowerBoundsFromCongestion()
+	}
+	for _, tc := range []struct {
+		name string
+		do   func(*BBR)
+		want bool
+	}{
+		{"nothing", func(*BBR) {}, false},
+		{"Startup's losses", func(b *BBR) { lossRound(b, false) }, false},
+		{"loss while cruising", func(b *BBR) { lossRound(b, true) }, true},
+		{"loss while probing", func(b *BBR) { b.state = bbrProbeBWUp; lossRound(b, true) }, true},
+		{"CE while probing", func(b *BBR) {
+			b.state, b.ceInRound, b.lossRoundAfterStartup = bbrProbeBWUp, true, true
+			lossRound(b, false)
+		}, true},
+		{"a probe's loss", func(b *BBR) {
+			b.state = bbrProbeBWUp
+			b.handleInflightTooHigh(false, 90_000)
+		}, true},
+		{"persistent congestion", func(b *BBR) { b.OnPersistentCongestion() }, true},
+		{"a new path", func(b *BBR) { b.shared = true; b.Reset(1200) }, false},
+	} {
+		b := cruising(now)
+		tc.do(b)
+		if b.shared != tc.want {
+			t.Errorf("%s: shared %v, want %v", tc.name, b.shared, tc.want)
+		}
 	}
 }
 
