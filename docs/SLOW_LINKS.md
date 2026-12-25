@@ -50,14 +50,16 @@ photon at both ends on one droplet, the link emulated between network namespaces
 
 With an earlier version of the fix, one stream stayed at 179 without loss, and at about 115 with 1% loss.
 
-**Growing during the gap (2026-12-25):** a read was still what let a window grow, and no read succeeds while a gap is open, so the larger window came after the stall it was meant to prevent. Now a window also doubles, and the credit goes out, as soon as data waiting behind gaps fills a quarter of it. It does so again only once the application has read a quarter of the new window: without a limit, a sender that never filled a gap could make a connection buffer 15 MiB that nobody had read, rather than 1.5. Median ms for a 5 MB download on a new connection, 14 each, side by side:
+**Growing during the gap (2026-12-25):** a read was still what let a window grow, and no read succeeds while a gap is open, so the larger window came after the stall it was meant to prevent. Now a window also doubles, and the credit goes out, as soon as data waiting behind gaps fills a quarter of it. It does so again only once the application has read a quarter of the new window: without a limit, a sender that never filled a gap could make a connection buffer 15 MiB that nobody had read, rather than 1.5. The connection's growth when a gap closes, above, now needs those reads too: a tiny gap closing in one stream could set it off for what an open gap held up in another. Median ms for a 5 MB download on a new connection, side by side (20 downloads each in the first and third rows, 7 in the others):
 
-| Link | before | once a gap | no limit |
+| Link | before | after | quic-go v0.65.0 |
 |---|---|---|---|
-| 100 Mbit/s, 100 ms, 1% loss | 1638 | 1332 | 1275 |
-| 100 Mbit/s, 40 ms, 450-packet buffer | 734 | 666 | 666 |
-| 100 Mbit/s, 40 ms, 600-packet buffer | 692 | 642 | 642 |
-| 200 Mbit/s, 20 ms, 700-packet buffer | 337 | 324 | 323 |
+| 100 Mbit/s, 100 ms, 1% loss | 1626 | 1256 | not run |
+| 100 Mbit/s, 40 ms, 450-packet buffer | 731 | 674 | 677 |
+| 100 Mbit/s, 40 ms, 600-packet buffer | 691 | 644 | 623 |
+| 200 Mbit/s, 20 ms, 700-packet buffer | 332 | 323 | 312 |
+
+Letting a window double as often as the gap's data allowed was at most about 4% faster, on the link with loss.
 
 What remains for one stream is the 6 MiB limit. With limits of 16 and 40 MiB, an earlier version of the fix got 178 at 1% loss, 166 at 5% and 76 on the 200 ms link. That took the receiving process's peak memory from about 30 MB to 50 with one connection, and each busy connection could use as much more, so it isn't the default.
 

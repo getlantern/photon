@@ -80,7 +80,6 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// packet is sent again. So a window also doubles when gaps held up half of
 	// it. growWindowsInGap does so sooner, but not if the application began to
 	// wait only once that data was there.
-	c.streams.read += uint64(max(n, 0))
 	final, stalled := s.receive.GrowthState()
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
@@ -95,12 +94,21 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 		}
 	}
 	window := c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now)
-	stalled = c.streams.receive.TakeStalled() // across all its streams
-	if window == c.streams.window && stalled > 0 && stalled >= window/2 {
-		window += min(window, max(c.config.MaxConnectionReceiveWindow, window)-window)
+	// Any stream's gap closing counts what gaps in all of them held up, so
+	// this needs reads as growWindowsInGap does.
+	read, byStall := c.streams.receive.Read(), false
+	if read >= c.streams.gapGrowAt {
+		stalled = c.streams.receive.TakeStalled() // across all its streams
+		if window == c.streams.window && stalled > 0 && stalled >= window/2 {
+			window += min(window, max(c.config.MaxConnectionReceiveWindow, window)-window)
+			byStall = window > c.streams.window
+		}
 	}
 	if window > c.streams.window && c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(window-c.streams.window) {
 		return nil
+	}
+	if byStall {
+		c.streams.gapGrowAt = read + window/4
 	}
 	c.streams.window = window
 	return nil
@@ -129,9 +137,7 @@ func (c *Conn) growWindowsInGap(id uint64, s *streamState, pushed stream.PushedS
 			return err
 		}
 	}
-	// The owner learns of reads late, at the reader's next nudge: count this
-	// stream's now.
-	read = c.streams.read + read - s.readSeen
+	read = c.streams.receive.Read()
 	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
 	if window > 0 && window < most && read >= c.streams.gapGrowAt && c.streams.receive.HeldUp() >= (window+3)/4 {
 		more := min(window, most-window)

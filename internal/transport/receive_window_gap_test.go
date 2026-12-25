@@ -171,6 +171,93 @@ func TestReceiveWindowGapGrowthNeedsRealReads(t *testing.T) {
 	}
 }
 
+// The connection's window grows again by what the application read from all its
+// streams, though none has read enough yet for the owner to be told.
+func TestReceiveWindowGapGrowthCountsAllStreams(t *testing.T) {
+	const window, chunk = 8192, 512
+	server := gapServer(t, window, 4*window, 16*window, 16*window)
+	blockRead(t, server, 0)
+	for n := range 4 {
+		pushChunk(t, server, 0, 1+n, chunk, false)
+	}
+	if server.streams.window != 2*window {
+		t.Fatal("connection window", server.streams.window)
+	}
+	for id := uint64(4); id <= 12; id += 4 {
+		for n := range 3 {
+			pushChunk(t, server, id, n, chunk, false)
+		}
+		readWait(t, server, id, 3*chunk)
+	}
+	for n := range 4 {
+		pushChunk(t, server, 0, 5+n, chunk, false)
+	}
+	if got := server.streams.window; got != 4*window {
+		t.Errorf("connection window %d, want %d", got, 4*window)
+	}
+}
+
+// Closing a tiny gap in one stream, for the few bytes the application then
+// reads, doesn't let what an open gap holds up in another double the
+// connection's window again. Real reads then do.
+func TestReceiveWindowTinyGapDoesNotGrowConnection(t *testing.T) {
+	const window, chunk = 8192, 512
+	server := gapServer(t, window, 4*window, 16*window, 16*window)
+	blockRead(t, server, 0)
+	for n := range 16 {
+		pushChunk(t, server, 0, 1+n, chunk, false)
+	}
+	if server.streams.window != 2*window {
+		t.Fatal("connection window", server.streams.window)
+	}
+	blockRead(t, server, 4)
+	pushChunk(t, server, 4, 1, 1, false)
+	pushChunk(t, server, 4, 0, 1, false)
+	at := time.Unix(100, 0)
+	if n, err := server.ReadStreamAt(4, make([]byte, 2), at); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if got := server.streams.window; got != 2*window {
+		t.Errorf("connection window %d after reading two bytes, want %d", got, 2*window)
+	}
+	pushChunk(t, server, 0, 0, chunk, false)
+	if n, err := server.ReadStreamAt(0, make([]byte, 17*chunk), at); err != nil || n != 17*chunk {
+		t.Fatal(n, err)
+	}
+	if got := server.streams.window; got != 4*window {
+		t.Errorf("connection window %d after reading what the gap held up, want %d", got, 4*window)
+	}
+}
+
+// Growth when a gap closes counts too: with nothing more read, what gaps hold
+// up can't double the connection's window a second time.
+func TestReceiveWindowGrowthAtGapCloseNeedsReads(t *testing.T) {
+	const window, chunk = 8192, 512
+	server := gapServer(t, window, 4*window, 16*window, 16*window)
+	if _, err := server.getStream(0); err != nil {
+		t.Fatal(err)
+	}
+	for n := range 12 {
+		pushChunk(t, server, 0, 1+n, chunk, false)
+	}
+	blockRead(t, server, 0) // too late for the window to grow as data arrives
+	pushChunk(t, server, 4, 1, 1, false)
+	blockRead(t, server, 4)
+	pushChunk(t, server, 4, 0, 1, false)
+	if n, err := server.ReadStreamAt(4, make([]byte, 2), time.Unix(100, 0)); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if server.streams.window != 2*window {
+		t.Fatal("connection window", server.streams.window)
+	}
+	for n := range 8 {
+		pushChunk(t, server, 0, 13+n, chunk, false)
+	}
+	if got := server.streams.window; got != 2*window {
+		t.Errorf("connection window %d with two bytes read, want %d", got, 2*window)
+	}
+}
+
 func readWait(t *testing.T, c *Conn, id uint64, want int) {
 	t.Helper()
 	if n, err, _, _ := c.StreamReceive(id).ReadWait(make([]byte, want), false); err != nil || n != want {

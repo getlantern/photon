@@ -65,7 +65,6 @@ type streamSet struct {
 	}
 	window         uint64
 	windowSample   receiveWindowSample
-	read           uint64 // bytes read from all streams, as far as the owner knows
 	gapGrowAt      uint64 // as streamState.gapGrowAt, for the connection window
 	peerLimits     wire.EarlyLimits
 	havePeerLimits bool
