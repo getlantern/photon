@@ -122,6 +122,7 @@ type UDPServer struct {
 	commands               chan serverCommand
 	stop, done, readerDone chan struct{}
 	once                   sync.Once
+	socketsOnce            sync.Once
 	nonQUIC                *nonQUICQueue
 	// largeReads: raw (non-QUIC) reception is enabled, so readers take
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
@@ -1399,8 +1400,21 @@ func (s *UDPServer) Done() <-chan struct{} { return s.done }
 // stopRuntime stops this owner and, when sharded, every shard sharing its
 // socket: the socket and its reader are shared, so one cannot outlive the rest.
 func (s *UDPServer) stopRuntime() {
+	// All stop first: a shard may be writing on a socket another one closes.
 	for _, shard := range s.group() {
-		shard.once.Do(func() { close(shard.stop); shard.closeSockets() })
+		shard.once.Do(func() { close(shard.stop) })
+	}
+	for _, shard := range s.group() {
+		shard.socketsOnce.Do(shard.closeSockets)
+	}
+}
+
+func (s *UDPServer) stopping() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
 	}
 }
 

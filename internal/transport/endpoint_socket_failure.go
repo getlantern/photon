@@ -14,6 +14,9 @@ import (
 // affected paths are stopped before evacuation, so data cannot move from one
 // failed path onto another path backed by the same failed socket.
 func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
+	if errors.Is(cause, net.ErrClosed) && e.runtime != nil && e.runtime.stopping() {
+		return // Shutdown closed it: the connections end without a failure.
+	}
 	local = canonicalPeer(local)
 	if e.networks != nil && !e.locals[local] {
 		return // An explicit removal may precede its reader's terminal event.

@@ -186,3 +186,36 @@ func TestWriteFailureDropsProbesOnClosedSocket(t *testing.T) {
 		t.Fatal("probes stay on the closed socket")
 	}
 }
+
+// A write that finds its socket closed by the endpoint's own shutdown isn't a
+// failure of the connection: it ends as any other the endpoint closes.
+func TestWriteFailureDuringShutdown(t *testing.T) {
+	local, peer := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:443")
+	for _, stopping := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		for id := range uint64(2) {
+			if err := c.bindPreparedPath(id, local, peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e, err := NewClientEndpoint(c, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{local, peer}, activationChecked: true}}
+		e.locals = map[netip.AddrPort]bool{local: true}
+		e.runtime = &UDPServer{stop: make(chan struct{})}
+		if stopping {
+			close(e.runtime.stop)
+		}
+		e.HandleWriteError(&Outbound{Conn: c, Local: local, Peer: peer, Data: make([]byte, 100)}, net.ErrClosed, time.Unix(100, 0))
+		e.Close()
+		want := net.ErrClosed
+		if stopping {
+			want = ErrEndpointClosed
+		}
+		if got := c.Ended(); !errors.Is(got, want) || errors.Is(got, ErrEndpointClosed) != stopping {
+			t.Errorf("stopping %v: connection ended with %v, want %v", stopping, got, want)
+		}
+	}
+}
