@@ -33,8 +33,8 @@ func TestCarefulResumeIsFaster(t *testing.T) {
 	b.Resume(saved, 0)
 	resumed := deliverTime(t, b, bufferedLink(100e6, 100*time.Millisecond, 1), n, 10*time.Second)
 	t.Logf("20 MB: %v fresh, %v resumed", fresh, resumed)
-	if resumed > fresh-150*time.Millisecond {
-		t.Fatalf("resumed %v, fresh %v: want at least one and a half RTTs sooner", resumed, fresh)
+	if resumed > fresh-100*time.Millisecond {
+		t.Fatalf("resumed %v, fresh %v: want at least an RTT sooner", resumed, fresh)
 	}
 	if b.ResumeFailed() {
 		t.Fatal("a jump to half the saved window failed on the same path")

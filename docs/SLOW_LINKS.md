@@ -104,6 +104,30 @@ The photon figures for links under 100 Mbit/s elsewhere in this document predate
 
 The last row is still photon's weakest, but the emulation is harsher than a radio link: it draws a delay for each packet and keeps them in order, so at thousands of packets a second all wait for the slowest, and the RTT stays well above its lowest. That looks the same as another flow's standing queue.
 
+## Short downloads on a new connection
+
+photon's handshake and first byte take as long as quic-go's, but it then gained speed more slowly, for two reasons:
+
+- BBR's Startup paces at 2.77 times the bandwidth it has measured, and while each round doubles what it sends, that measurement is about a round behind. quic-go paces slow start at two windows a round trip. Since 2026-12-24 photon paces Startup at least that fast until the first congestion.
+- The receive window grew once half of it was consumed within two round trips. Counted from the first byte, that includes the slow first rounds, so the sender stalled at 768 KiB. Now it is judged after a quarter, at the same rate, unless it came as a burst.
+
+Median ms from dialing to the last byte, 7 downloads each, before / after / quic-go v0.65.0:
+
+| Link | 100 KB | 1 MB | 5 MB |
+|---|---|---|---|
+| 100 Mbit/s, 100 ms, 1 BDP buffer | 357 / 348 / 341 | 746 / 665 / 662 | 1163 / 1108 / 1127 |
+| 50 Mbit/s, 200 ms, 0.6 BDP | 708 / 688 / 676 | 1476 / 1324 / 1317 | 2299 / 2207 / 2158 |
+| 100 Mbit/s, 40 ms, 0.8 BDP | 147 / 142 / 140 | 311 / 286 / 278 | 689 / 696 / 623 |
+| 100 Mbit/s, 40 ms, 0.2 BDP | 146 / 142 / 140 | 310 / 332 / 279 | 767 / 735 / 679 |
+| 30 Mbit/s, 40 ms, 1.2 BDP | 147 / 144 / 141 | 457 / 438 / 416 | 1624 / 1619 / 1537 |
+| 30 Mbit/s, 40 ms, 0.1 BDP | 148 / 145 / 142 | 483 / 517 / 468 | 2011 / 2108 / 1783 |
+
+The cost is in the smallest buffers, which the faster start overflows sooner. 5 MB still takes photon about 8% longer than quic-go on average. After Startup overflows a small buffer, photon cruises below the link's rate, while quic-go keeps the buffer full and loses several times as many packets.
+
+Behind a policer, the faster start also raises what photon briefly takes for random loss. In the simulator, at 10 Mbit/s and 50 ms, that peaks near 14% (7% before) and is gone within about 1.5 s. Loss over the first 5 s and over the whole minute is still lower than before.
+
+A connection that Careful Resume has jumped keeps the old pacing, since the jump's own rate is part of its design. With a small jump it can start more slowly than a new connection.
+
 ## Why Hysteria2 is faster
 
 Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others.

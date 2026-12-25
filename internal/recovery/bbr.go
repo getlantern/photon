@@ -70,6 +70,9 @@ type BBR struct {
 	// current round.
 	cwndLimited, cwndLimitedInRound bool
 	hasSeenRTT                      bool
+	// startupRestarted is whether the connection's first Startup was left and
+	// entered again, from ProbeRTT or on a rise, which ends startupWindowRate.
+	startupRestarted bool
 
 	bwHi           [2]float64 // max bandwidth in the current and previous ProbeBW cycles
 	cycleCount     uint64
@@ -167,6 +170,7 @@ const (
 // behavior in section 5.6.1.
 const (
 	bbrStartupPacingGain   = 2.77 // 4 * ln(2)
+	bbrStartupWindowGain   = 2    // windows a round trip, as in quic-go's slow start
 	bbrDrainPacingGain     = 0.5
 	bbrDefaultCwndGain     = 2
 	bbrPacingMarginPercent = 1
@@ -225,7 +229,28 @@ func (b *BBR) PacingRate() uint64 {
 	if b.hostPacing() {
 		return uint64(bbrHostPacingGain * b.pacingRate)
 	}
-	return uint64(b.pacingRate)
+	return uint64(max(b.pacingRate, b.startupWindowRate()))
+}
+
+// startupWindowRate is the least Startup paces at, bbrStartupWindowGain
+// windows a round trip, or zero when that doesn't apply. This departs from the
+// draft, which paces at a multiple of the bandwidth estimate. While each round
+// doubles what it sends, the estimate is about a round behind the window, so
+// rounds spread out more than they need to and a short transfer ends later.
+// The window still bounds what is in flight.
+//
+// It is for a connection's first Startup alone: when Startup runs again, the
+// window already holds twice what the path carried, and the estimate isn't
+// behind it. It ends at the first congestion, and a queue lowers it by raising
+// the RTT.
+// It isn't part of b.pacingRate, which sizes the window (offloadBudget): each
+// would then raise the other with no bandwidth measured. A window that Careful
+// Resume's jump set is paced as its design bounds.
+func (b *BBR) startupWindowRate() float64 {
+	if b.state != bbrStartup || b.startupRestarted || b.fullBwReached || b.congestionSeen || !b.hasSeenRTT || b.minRTT == time.Duration(math.MaxInt64) || b.cr.jump > 0 {
+		return 0
+	}
+	return bbrStartupWindowGain * float64(b.cwnd) / max(b.minRTT, b.lastRTT).Seconds()
 }
 
 // CanSend allows a packet within the window. Packets not in flight, and
@@ -780,6 +805,7 @@ func (b *BBR) exitProbeRTT(now time.Time) {
 		b.startProbeBWDown()
 		b.startProbeBWCruise()
 	} else {
+		b.startupRestarted = true
 		b.enterStartup()
 	}
 }

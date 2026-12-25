@@ -269,7 +269,9 @@ func TestSimLinkJitter(t *testing.T) {
 // out, even when sixteen of them hold it standing past min_rtt's expiry. A
 // policer is the exception it tolerates: cruising at the policed rate, BBR
 // overruns the bucket now and then with no queue to show it, and learns a
-// baseline that averages about 1% and peaks near 7%.
+// baseline that averages about 1%. It peaks near 14% for a moment after
+// Startup, whose bandwidth estimate the policer's burst inflates, and is back
+// to zero about a second later, so there the average is what counts.
 func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 	t.Parallel() // a long simulation, independent of other tests: slow under -race
 	for _, tc := range []struct {
@@ -277,15 +279,15 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 		link   func() *simLink
 		renos  int
 		d      time.Duration
-		seeds  uint64 // BBR seeds 1 to this, or just 3 if 0
-		maxTop float64
+		seeds  uint64  // BBR seeds 1 to this, or just 3 if 0
+		maxTop float64 // the highest baseline allowed, or for the policer, the highest average
 	}{
 		{"clean", func() *simLink { return bufferedLink(100e6, 50*time.Millisecond, 1) }, 0, 60 * time.Second, 0, 0.002},
 		{"policer", func() *simLink {
 			l := bufferedLink(100e6, 50*time.Millisecond, 1)
 			l.policer = &simPolicer{rate: 10e6 / 8, burst: 64 * 1024}
 			return l
-		}, 0, 60 * time.Second, 0, 0.08},
+		}, 0, 60 * time.Second, 0, 0.015},
 		{"shallow buffer", func() *simLink { return bufferedLink(100e6, 50*time.Millisecond, 0.1) }, 0, 60 * time.Second, 0, 0.002},
 		// On a path this short, a round spans NewReno's sawtooth: its queue
 		// overflows and drains within the round.
@@ -306,13 +308,32 @@ func TestLossBaselineStaysZeroUnderCongestion(t *testing.T) {
 		}
 		for _, seed := range seeds {
 			b := newBBRFlow(seed)().(*BBR)
-			top := 0.0
-			flows := []*simFlow{{c: b, observe: func(time.Time) { top = max(top, b.baseline.rate) }}}
+			top, sum, n := 0.0, 0.0, 0
+			var high time.Time // when the baseline was last above 8%
+			flows := []*simFlow{{c: b, observe: func(now time.Time) {
+				top = max(top, b.baseline.rate)
+				sum += b.baseline.rate
+				n++
+				if b.baseline.rate > 0.08 {
+					high = now
+				}
+			}}}
 			for i := range tc.renos {
 				flows = append(flows, &simFlow{c: newRenoFlow(), start: simStart.Add(3*time.Second + time.Duration(i)*100*time.Millisecond)})
 			}
 			simulateFlows(t, tc.link(), tc.d, flows...)
 			t.Logf("%s, seed %d: baseline at most %.3f%%, %.3f%% at the end", tc.name, seed, 100*top, 100*b.baseline.rate)
+			if tc.name == "policer" {
+				if late := high.Sub(simStart); !high.IsZero() && late > 1500*time.Millisecond {
+					t.Fatalf("%s, seed %d: baseline above 8%% at %v, want only just after Startup", tc.name, seed, late)
+				}
+				if top > 0.145 { // 13.7% when written, under bbrMaxLossBaseline
+					t.Fatalf("%s, seed %d: baseline peaked at %.3f%%, want at most 14.5%%", tc.name, seed, 100*top)
+				}
+				if top = sum / float64(n); top > tc.maxTop {
+					t.Fatalf("%s, seed %d: baseline averaged %.3f%%, want at most %.1f%%", tc.name, seed, 100*top, 100*tc.maxTop)
+				}
+			}
 			if top > tc.maxTop {
 				t.Fatalf("%s, seed %d: baseline reached %.3f%%, want at most %.1f%%", tc.name, seed, 100*top, 100*tc.maxTop)
 			}
