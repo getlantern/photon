@@ -63,8 +63,6 @@ type streamSet struct {
 	peerRoundPN         uint64
 	peerSent            bool
 	peerSentPN          uint64
-	peerData            bool
-	peerDataPN          uint64
 	priorityCursor      [16]streamPriorityCursor
 	dataBlockedCount    int
 	dataBlockedNotified bool
