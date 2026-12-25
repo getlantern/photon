@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 // affected paths are stopped before evacuation, so data cannot move from one
 // failed path onto another path backed by the same failed socket.
 func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
-	if errors.Is(cause, net.ErrClosed) && e.runtime != nil && e.runtime.stopping() {
-		return // Shutdown closed it: the connections end without a failure.
+	// Shutdown closes the sockets, or ends a borrowed one's calls with a
+	// deadline: the connections then end without a failure.
+	if (errors.Is(cause, net.ErrClosed) || errors.Is(cause, os.ErrDeadlineExceeded)) && e.runtime != nil && e.runtime.stopping() {
+		return
 	}
 	local = canonicalPeer(local)
 	if e.networks != nil && !e.locals[local] {
