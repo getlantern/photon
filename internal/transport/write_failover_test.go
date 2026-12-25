@@ -219,3 +219,35 @@ func TestWriteFailureDuringShutdown(t *testing.T) {
 		}
 	}
 }
+
+type closeCheckSocket struct {
+	net.PacketConn
+	onClose func()
+}
+
+func (s closeCheckSocket) Close() error { s.onClose(); return nil }
+
+// Every shard stops before any of their sockets closes, since a shard may be
+// writing on a socket another closes, and each shard closes its own only once.
+func TestStopRuntimeStopsShardsBeforeClosingSockets(t *testing.T) {
+	closes := 0
+	group := []*UDPServer{{stop: make(chan struct{})}, {stop: make(chan struct{})}}
+	socket := closeCheckSocket{onClose: func() {
+		closes++
+		for i, shard := range group {
+			if !shard.stopping() {
+				t.Errorf("close %d: shard %d not stopped yet", closes, i)
+			}
+		}
+	}}
+	shards := &serverShards{servers: group}
+	for i, shard := range group {
+		shard.shards = shards
+		shard.sockets = map[netip.AddrPort]net.PacketConn{netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(i+1)): socket}
+	}
+	group[1].stopRuntime()
+	group[0].stopRuntime()
+	if closes != len(group) {
+		t.Errorf("sockets closed %d times, want %d", closes, len(group))
+	}
+}
