@@ -34,13 +34,13 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 	most := current/2 + current%2
 	s.consumed += min(uint64(n), most-s.consumed)
 	elapsed, consumed := now.Sub(s.start), s.consumed
-	// A quarter faster than the whole window in a round trip is a burst, which
+	// Reads faster than the whole window in a round trip are a burst, which
 	// says little about the rate: wait for half, however long that takes, or
 	// the next small read would pass the burst off as a rate.
 	if consumed < (current+3)/4 {
 		return current
 	}
-	s.burst = s.burst || elapsed < rtt/4
+	s.burst = s.burst || float64(elapsed)*float64(current) < float64(consumed)*float64(rtt)
 	if s.burst && consumed < most {
 		return current
 	}

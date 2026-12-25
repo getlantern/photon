@@ -180,3 +180,26 @@ func TestReceiveWindowHoldsBurstPastTrickle(t *testing.T) {
 		}
 	}
 }
+
+// How fast a sample was read decides whether it is a burst, not only how soon.
+func TestReceiveWindowMeasuresBurstByRate(t *testing.T) {
+	const window, rtt = 512 << 10, 100 * time.Millisecond
+	start := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name  string
+		n     int
+		after time.Duration
+		want  uint64
+	}{
+		{"faster than a window a round trip", 200 << 10, 30 * time.Millisecond, window},
+		{"slower than that", 200 << 10, 45 * time.Millisecond, 2 * window},
+		{"half the window", 256 << 10, 30 * time.Millisecond, 2 * window},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sample := receiveWindowSample{start: start}
+			if got := sample.consume(tc.n, window, 4*window, rtt, start.Add(tc.after)); got != tc.want {
+				t.Fatalf("window %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
