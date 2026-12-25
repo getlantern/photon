@@ -80,11 +80,18 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// packet is sent again. So a window also doubles when gaps held up half of
 	// it. growWindowsInGap does so sooner, but not if the application began to
 	// wait only once that data was there.
-	final, stalled := s.receive.GrowthState()
+	// Such growth needs reads as growWindowsInGap does: a gap may have closed
+	// only in part, or in another stream.
+	read, stalled := s.receive.Consumed(), uint64(0)
+	_, final := s.receive.FinalSize()
+	if read >= s.gapGrowAt {
+		final, stalled = s.receive.GrowthState()
+	}
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
 		if window == s.window && stalled > 0 && stalled >= window/2 {
 			window += min(window, max(c.config.MaxStreamReceiveWindow, window)-window)
+			s.gapGrowAt = read + window/4
 		}
 		if window > s.window {
 			if err := s.receive.Grow(int(window)); err != nil {
@@ -94,9 +101,8 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 		}
 	}
 	window := c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now)
-	// Any stream's gap closing counts what gaps in all of them held up, so
-	// this needs reads as growWindowsInGap does.
-	read, byStall := c.streams.receive.Read(), false
+	read = c.streams.receive.Read()
+	byStall := false
 	if read >= c.streams.gapGrowAt {
 		stalled = c.streams.receive.TakeStalled() // across all its streams
 		if window == c.streams.window && stalled > 0 && stalled >= window/2 {
