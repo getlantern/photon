@@ -9,6 +9,7 @@ import "time"
 type receiveWindowSample struct {
 	start    time.Time
 	consumed uint64
+	burst    bool // a quarter came too fast to be a rate: decide at half
 }
 
 func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.Duration, now time.Time) uint64 {
@@ -20,7 +21,7 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 		return current
 	}
 	if s.start.IsZero() || now.Before(s.start) {
-		s.start, s.consumed = now, 0
+		*s = receiveWindowSample{start: now}
 		// The first read establishes the observation epoch, rather than claiming
 		// that already-buffered data arrived during a zero-length sample.
 		return current
@@ -34,11 +35,16 @@ func (s *receiveWindowSample) consume(n int, current, maximum uint64, rtt time.D
 	s.consumed += min(uint64(n), most-s.consumed)
 	elapsed, consumed := now.Sub(s.start), s.consumed
 	// A quarter faster than the whole window in a round trip is a burst, which
-	// says little about the rate: wait for half.
-	if consumed < (current+3)/4 || consumed < most && elapsed < rtt/4 {
+	// says little about the rate: wait for half, however long that takes, or
+	// the next small read would pass the burst off as a rate.
+	if consumed < (current+3)/4 {
 		return current
 	}
-	s.start, s.consumed = now, 0
+	s.burst = s.burst || elapsed < rtt/4
+	if s.burst && consumed < most {
+		return current
+	}
+	*s = receiveWindowSample{start: now}
 	// Grow at a quarter of the window a round trip or faster.
 	if float64(elapsed)*float64(current) > 4*float64(consumed)*float64(rtt) {
 		return current

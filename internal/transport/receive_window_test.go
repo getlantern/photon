@@ -160,3 +160,23 @@ func TestMultipathReceiveWindowsCoverSlowestPath(t *testing.T) {
 		t.Fatal("windows did not grow", state.window, stream, c.streams.window, connection)
 	}
 }
+
+// A burst held at a quarter isn't taken for a rate by what is read after it.
+func TestReceiveWindowHoldsBurstPastTrickle(t *testing.T) {
+	const window, rtt = 512 << 10, 50 * time.Millisecond
+	at := time.Unix(100, 0)
+	sample := receiveWindowSample{start: at}
+	for range 20 {
+		at = at.Add(time.Second)
+		for range 10 { // 200 KiB in 10 ms
+			at = at.Add(time.Millisecond)
+			if got := sample.consume(20<<10, window, 4*window, rtt, at); got != window {
+				t.Fatal("window grew to", got, "in the burst")
+			}
+		}
+		at = at.Add(10 * time.Millisecond)
+		if got := sample.consume(1, window, 4*window, rtt, at); got != window {
+			t.Fatal("window grew to", got, "on one byte after the burst")
+		}
+	}
+}
