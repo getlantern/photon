@@ -620,6 +620,42 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("close not sent again", err)
 		}
 	})
+	t.Run("close-both-queued", func(t *testing.T) {
+		// The close is queued to both addresses, and refused at both: the
+		// second refusal has it sent to the validated address again, once.
+		c, s, entry, home, now := setup(t)
+		if err := c.CloseWithError(1, "bye", now); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
+			t.Fatal("no close", err)
+		}
+		if raw, err := c.nextValidatedClose(now); err != nil || raw == nil {
+			t.Fatal("no close to the validated address", err)
+		}
+		c.queuedWrites = 2
+		refuse := func(to pathTuple) bool {
+			entry.network, entry.peer = &to, to.remote
+			again := s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now)
+			c.queuedWrites--
+			return again
+		}
+		if !refuse(*c.closing.network) || c.closed || *c.closing.network != home {
+			t.Fatal("close not turned to the validated address")
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw != nil {
+			t.Fatal("sent again before the queued one failed", err)
+		}
+		if !refuse(home) || c.closed {
+			t.Fatal("a refused close not noticed")
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
+			t.Fatal("close not sent again", err)
+		}
+		if refuse(home) || c.closed {
+			t.Fatal("sent again more than once")
+		}
+	})
 	t.Run("idle", func(t *testing.T) {
 		// Three writes queued, some refused, settled in order: the idle timeout
 		// is as if the refused ones had never been built. The path's recovery

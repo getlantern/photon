@@ -26,10 +26,13 @@ type closingState struct {
 	pending             bool
 	// validated is the path's validated address, with its budget, while
 	// network is one the peer moved to that isn't (closeToValidated).
-	validated        *pathTuple
-	validatedBudget  Amplification
-	validatedCredit  Amplification // as responseCredit, for what validated sends
-	validatedSent    bool
+	validated       *pathTuple
+	validatedBudget Amplification
+	validatedCredit Amplification // as responseCredit, for what validated sends
+	validatedSent   bool
+	// unsettled: the close falling back to validated found sent there may be
+	// in the socket writer's queue still (closeToValidated).
+	unsettled        bool
 	validatedPackets [][]byte
 	// answerValidated: a packet came from validated since the close last
 	// went there, no sooner than validatedNext.
@@ -259,7 +262,16 @@ func (c *Conn) validatedClosePackets(id uint64, packets [][]byte, frame wire.Con
 // It reports false if c isn't closing towards tuple or has no such address.
 func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	s := c.closing
-	if !c.Closing() || s.validated == nil || s.network == nil {
+	if !c.Closing() || s.network == nil {
+		return false
+	}
+	if s.unsettled && *s.network == tuple {
+		// That close never left, so it's sent again, once.
+		s.unsettled = false
+		s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
+		return true
+	}
+	if s.validated == nil {
 		return false
 	}
 	if *s.validated == tuple {
@@ -277,6 +289,7 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	// The limits on its answers stay as they were there.
 	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent, s.validatedNext
 	s.nextPacket, s.pending = 0, !s.validatedSent || s.answerValidated
+	s.unsettled = s.validatedSent && c.queuedWrites > 0
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
 	return true
 }
