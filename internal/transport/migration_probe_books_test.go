@@ -130,3 +130,66 @@ func TestMigrationProbeIsNotPathRTT(t *testing.T) {
 		t.Fatal("probe's round trip changed the path's RTT", before.Smoothed, "->", p.app.sent.RTT.Smoothed)
 	}
 }
+
+// An unanswered probe of another address doesn't put off the path's
+// keepalive: no PTO follows it, so the path would stay silent and time out.
+func TestUnansweredProbeKeepsKeepAlive(t *testing.T) {
+	p := newProbing(t, true)
+	p.client.config.KeepAlivePeriod = time.Second
+	before := p.client.keepAliveDeadline()
+	if raw, _, err := p.client.nextLocalMigrationProbe(0, p.now); err != nil || raw == nil {
+		t.Fatal(raw != nil, err)
+	}
+	if got := p.client.keepAliveDeadline(); before.IsZero() || got != before {
+		t.Fatal("keepalive deadline", before, "->", got)
+	}
+}
+
+// Answers to another address go out past a full window, but only so many at
+// once and per round trip, and the owner wakes for the next.
+func TestOffPathResponsesArePaced(t *testing.T) {
+	p := newProbing(t, true)
+	if err := p.app.sent.OnSent(recovery.Application, recovery.Packet{Number: p.app.space.nextPN, SentAt: p.now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+		t.Fatal(err)
+	}
+	p.app.space.nextPN++
+	p.app.sent.BytesInFlight = p.app.congestion.Window()
+	p.app.sent.RTT.Smoothed = 100 * time.Millisecond
+	candidate := p.app.localMigrations[0]
+	answers := func(now time.Time) (n int) {
+		t.Helper()
+		for range 100 {
+			if candidate.responsePending == nil {
+				if err := candidate.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, _, err := p.client.sealMigrationProbe(0, candidate, now, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw == nil {
+				return n
+			}
+			n++
+		}
+		return n
+	}
+	if n := answers(p.now); n != responsePaceBurst {
+		t.Fatal("answers at once", n)
+	}
+	if want := p.now.Add(10 * time.Millisecond); candidate.pacingAt != want || p.client.multipathPathsDeadline() != want {
+		t.Fatal("next answer at", candidate.pacingAt, "timer", p.client.multipathPathsDeadline(), "want", want)
+	}
+	if n := answers(p.now.Add(10 * time.Millisecond)); n != 1 {
+		t.Fatal("answers a tenth of a round trip later", n)
+	}
+	if n := answers(p.now.Add(time.Second)); n != responsePaceBurst {
+		t.Fatal("answers after a pause", n)
+	}
+	// A challenge of the client's own isn't held by them.
+	candidate.responsePending = nil
+	if raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now.Add(time.Second), true); err != nil || raw == nil {
+		t.Fatal("own challenge held by the answers' limit", err)
+	}
+}

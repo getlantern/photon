@@ -75,8 +75,8 @@ func (c *Conn) commitPeerRebinding(id uint64, candidate *migrationCandidate, now
 		app.migration.previous = nil
 	}
 	// §9.4: reset on confirming another IP, even after a provisional switch
-	// reset it already: answers to challenges from old go there on the
-	// path's recovery, so it isn't next's alone.
+	// reset it already: what the path learned since was of an address not yet
+	// proven.
 	if ipChanged || old.local != next.local {
 		c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	}

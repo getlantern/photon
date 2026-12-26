@@ -158,3 +158,33 @@ func TestACKOldPathCEWithNewLargestIsNotCongestion(t *testing.T) {
 		t.Fatal("the old packet's CE started recovery on the new path", ev, err)
 	}
 }
+
+// A mark on the path's packet is its congestion even when the same ACK's
+// largest number went to another address.
+func TestACKDetachedLargestKeepsPathMark(t *testing.T) {
+	r := tracker(t)
+	r.EnableECN()
+	at := time.Unix(100, 0)
+	for pn := uint64(0); pn < 2; pn++ {
+		if err := r.OnSent(Application, Packet{Number: pn, ECN: ECT0, SentAt: at, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
+			t.Fatal(err)
+		}
+		if pn == 0 {
+			frame := ack(0, 0)
+			frame.ECN = &[3]uint64{1, 0, 0}
+			if _, err := r.OnACK(Application, frame, at.Add(time.Millisecond), 0, 0, true); err != nil || r.ECNState() != ECNCapable {
+				t.Fatal("path not validated", err)
+			}
+		}
+		at = at.Add(2 * time.Millisecond)
+	}
+	if _, err := r.Detach(Application); err != nil {
+		t.Fatal(err)
+	}
+	frame := ack(1, 2)
+	frame.ECN = &[3]uint64{1, 0, 1}
+	ev, err := r.OnACK(Application, frame, at.Add(time.Millisecond), 0, 0, true)
+	if err != nil || !ev.ECNCongestion || ev.ECNSentAt != at.Add(-2*time.Millisecond) {
+		t.Fatal("mark lost behind a detached number", ev, err)
+	}
+}

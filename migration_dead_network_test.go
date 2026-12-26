@@ -29,7 +29,9 @@ func newSilencingRelay(t *testing.T, server string) *silencingRelay {
 	}
 	r := &silencingRelay{conn: conn, server: netip.MustParseAddrPort(server), out: map[netip.AddrPort]*net.UDPConn{}}
 	var wg sync.WaitGroup
-	wg.Go(func() {
+	forwarded := make(chan struct{})
+	go func() {
+		defer close(forwarded)
 		buf := make([]byte, 65536)
 		for {
 			n, from, err := conn.ReadFromUDPAddrPort(buf)
@@ -49,14 +51,13 @@ func newSilencingRelay(t *testing.T, server string) *silencingRelay {
 				out.WriteToUDPAddrPort(buf[:n], r.server)
 			}
 		}
-	})
+	}()
 	t.Cleanup(func() {
 		conn.Close()
-		r.mu.Lock()
+		<-forwarded // it opens the sockets closed next
 		for _, out := range r.out {
 			out.Close()
 		}
-		r.mu.Unlock()
 		wg.Wait()
 	})
 	return r
@@ -84,75 +85,97 @@ func (r *silencingRelay) silence(client netip.AddrPort) {
 	r.mu.Unlock()
 }
 
-// A client whose network dies in the middle of an upload has a full window of
-// packets nobody will acknowledge. Migrating to another address must work
-// all the same: that is when it matters most.
-func TestMigrateFromDeadNetwork(t *testing.T) {
-	for _, mp := range []bool{false, true} {
-		name := "single path"
-		if mp {
-			name = "multipath"
+// A client's network can die with a full window of packets on it that nobody
+// will acknowledge, the client's own in an upload, the server's in a download.
+// Moving to another address must work all the same: that is when it matters
+// most.
+func TestMoveFromDeadNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		mp, down, staged bool
+	}{
+		{name: "upload"},
+		{name: "upload, multipath", mp: true},
+		{name: "upload, AddPath", staged: true},
+		{name: "download", down: true},
+		{name: "download, AddPath", down: true, staged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testMoveFromDeadNetwork(t, tc.mp, tc.down, tc.staged) })
+	}
+}
+
+func testMoveFromDeadNetwork(t *testing.T, mp, down, staged bool) {
+	const size, before = 64 << 20, 4 << 20
+	ct, st := dialTLS(t)
+	listener, err := ListenAddr("127.0.0.1:0", st, &Config{EnableMultipath: mp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	relay := newSilencingRelay(t, listener.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, relay.conn.LocalAddr(), ct, &Config{EnableMultipath: mp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := listener.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := client, server
+	if down {
+		from, to = server, client
+	}
+	stream, err := from.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		_, err := stream.Write(make([]byte, size))
+		if err == nil {
+			err = stream.Close()
 		}
-		t.Run(name, func(t *testing.T) {
-			ct, st := dialTLS(t)
-			listener, err := ListenAddr("127.0.0.1:0", st, &Config{EnableMultipath: mp})
-			if err != nil {
-				t.Fatal(err)
+		sent <- err
+	}()
+	received, err := to.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(io.Discard, received, before); err != nil {
+		t.Fatal(err)
+	}
+	relay.silence(netip.MustParseAddrPort(client.LocalAddr().String()))
+	rest := make(chan error, 1)
+	go func() {
+		n, err := io.Copy(io.Discard, received)
+		if err == nil && n != size-before {
+			err = io.ErrUnexpectedEOF
+		}
+		rest <- err
+	}()
+	// Long enough to fill the window.
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	if staged {
+		var path *Path
+		if path, err = client.AddPath(migrationTransport(t)); err == nil {
+			if err = path.Probe(ctx); err == nil {
+				err = path.Switch()
 			}
-			defer listener.Close()
-			relay := newSilencingRelay(t, listener.Addr().String())
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			client, err := DialAddr(ctx, relay.conn.LocalAddr().String(), ct, &Config{EnableMultipath: mp, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseWithError(0, "")
-			server, err := listener.Accept(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream, err := client.OpenStreamSync(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const size = 64 << 20
-			sent := make(chan error, 1)
-			go func() {
-				_, err := stream.Write(make([]byte, size))
-				if err == nil {
-					err = stream.Close()
-				}
-				sent <- err
-			}()
-			received, err := server.AcceptStream(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := io.CopyN(io.Discard, received, 4<<20); err != nil {
-				t.Fatal(err)
-			}
-			relay.silence(netip.MustParseAddrPort(client.LocalAddr().String()))
-			rest := make(chan error, 1)
-			go func() {
-				n, err := io.Copy(io.Discard, received)
-				if err == nil && n != size-4<<20 {
-					err = io.ErrUnexpectedEOF
-				}
-				rest <- err
-			}()
-			// Long enough to fill the window.
-			time.Sleep(300 * time.Millisecond)
-			start := time.Now()
-			if err := client.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
-				t.Fatal("migrating off the dead network after ", time.Since(start), ": ", err)
-			}
-			t.Log("migrated in", time.Since(start))
-			for _, done := range []chan error{sent, rest} {
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
+		}
+	} else {
+		err = client.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	}
+	if err != nil {
+		t.Fatal("moving off the dead network, after ", time.Since(start), ": ", err)
+	}
+	t.Log("moved in", time.Since(start))
+	for _, done := range []chan error{sent, rest} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

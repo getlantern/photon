@@ -402,36 +402,6 @@ func lastMetrics(t *testing.T, log *eventLog) qlog.MetricsUpdated {
 	return qlog.MetricsUpdated{}
 }
 
-// A migration probe to the address the path sends to, provisionally or already,
-// is the path's, and records what it put in flight.
-func TestMigrationProbeRecordsMetrics(t *testing.T) {
-	c, _ := sendingPathPair(t, wire.Version1)
-	log := &eventLog{}
-	c.qlog = log
-	id, ok := c.survivingPath(^uint64(0))
-	if !ok {
-		t.Fatal("no path")
-	}
-	now := time.Unix(101, 0)
-	tuple := pathTuple{netip.MustParseAddrPort("192.0.2.1:445"), netip.MustParseAddrPort("192.0.2.2:443")}
-	candidate, err := newUncreditedMigrationCandidate(tuple, now, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate.budget.Validate()
-	if err := c.bindPreparedPath(id, tuple.local, tuple.remote); err != nil {
-		t.Fatal(err)
-	}
-	data, _, err := c.sealMigrationProbe(id, candidate, now, true)
-	if err != nil || len(data) == 0 {
-		t.Fatal("no probe", err)
-	}
-	app := c.multipath.path(id).application
-	if got := lastMetrics(t, log); got.BytesInFlight == 0 || uint64(got.BytesInFlight) != app.sent.BytesInFlight {
-		t.Fatalf("metrics %+v, ledger has %d bytes in flight", got, app.sent.BytesInFlight)
-	}
-}
-
 // After a write rejected with EMSGSIZE takes its batch back out of flight,
 // the trace's metrics match the ledger again.
 func TestRejectedWriteRefreshesMetrics(t *testing.T) {
