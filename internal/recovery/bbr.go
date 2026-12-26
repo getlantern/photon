@@ -348,6 +348,7 @@ func (b *BBR) OnLoss(e LossEvent) {
 		b.lastRTT = b.networkRTT(e.RTT, e.ACKDelay)
 	}
 	var batch uint64
+	shared := b.shared
 	for _, p := range e.Lost {
 		if p.InFlight && !p.MTUProbe {
 			batch += uint64(p.Bytes)
@@ -385,9 +386,9 @@ func (b *BBR) OnLoss(e LossEvent) {
 		lost += uint64(p.Bytes)
 		b.handleLostPacket(p, lost, e.TotalCE)
 	}
-	if b.state != state || mini != miniOff {
-		// A probe or mini-probe ended: apply its successor's pacing rate and
-		// window now, since a timer-detected loss can be followed by sends
+	if b.state != state || mini != miniOff || b.shared != shared {
+		// A probe or mini-probe ended, or cruising must leave headroom from
+		// here on: apply the pacing rate and window that follow now, since a timer-detected loss can be followed by sends
 		// with no ACK.
 		b.setPacingRate()
 		b.boundCwndForModel()

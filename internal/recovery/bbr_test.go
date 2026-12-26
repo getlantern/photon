@@ -508,6 +508,18 @@ func TestBBRSharedPathSignals(t *testing.T) {
 	}
 }
 
+// The first loss since Startup brings the headroom back at once, without
+// waiting for an ACK: a timer can detect it, and sends may follow.
+func TestBBRLossBringsHeadroomBack(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := cruising(now)
+	b.startupDoneAt, b.cwnd = now.Add(-time.Second), b.inflightLongterm
+	b.OnLoss(LossEvent{Now: now, Lost: []Packet{{SentAt: now, Bytes: 1200, InFlight: true}}, Flight: 50_000, TotalDelivered: 1_000_000, TotalLost: 1200})
+	if want := b.inflightWithHeadroom(); b.cwnd != want || want >= b.inflightLongterm {
+		t.Fatal("window", b.cwnd, "after the loss, want", want)
+	}
+}
+
 // Behind a small buffer, which Startup overflows, a new connection uses the
 // link before its first bandwidth probe is due. Always leaving headroom used
 // 67% of it here.
