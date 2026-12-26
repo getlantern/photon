@@ -37,15 +37,15 @@ func TestLocalMigrationProbeOutputAndExpiry(t *testing.T) {
 				app := client.multipath.paths[0].application
 				peers := client.multipath.paths[0].peer
 				pn, seals := app.space.nextPN, client.sealed[applicationSpace]
-				oldFlight := app.sent.BytesInFlight
-				app.sent.BytesInFlight = app.congestion.Window()
+				budget := candidate.budget
+				candidate.budget = Amplification{}
 				if packet, _, err := client.nextLocalMigrationProbe(0, now); err != nil || packet != nil {
-					t.Fatal("congestion-blocked probe sent", err)
+					t.Fatal("probe sent beyond its address's budget", err)
 				}
 				if app.space.nextPN != pn || client.sealed[applicationSpace] != seals || peers.active[candidate.peerSequence].used || len(candidate.validation.probes) != 0 {
 					t.Fatal("blocked probe consumed state")
 				}
-				app.sent.BytesInFlight = oldFlight
+				candidate.budget = budget
 				id, tuple, packet, err := client.nextBoundMultipathPacket(now)
 				if err != nil || id != 0 || tuple != (pathTuple{next, remote}) || len(packet) != 1200 {
 					t.Fatal("incorrect candidate output", id, tuple, len(packet), err)

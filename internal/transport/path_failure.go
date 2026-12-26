@@ -184,6 +184,8 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 			if !v.pending && len(v.probes) < 3 {
 				add(v.next)
 			}
+		} else if m != nil && m.candidate != nil && m.candidate.responsePending != nil {
+			add(m.candidate.pacingAt)
 		}
 		if m := state.application.migration; m != nil {
 			for _, r := range m.responders {

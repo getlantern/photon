@@ -10,7 +10,8 @@ import (
 // nominated tuple, and response proof on other local tuples with the same peer.
 // It does not record/ACK or dispatch application frames before
 // the socket owner commits migration. A bounded response FIFO limits
-// authenticated challenge floods; output uses candidate CID/credit/pacing gates.
+// authenticated challenge floods; output uses the candidate's CID and credit,
+// and answers a pace of their own (probePace).
 func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now time.Time) error {
 	if c.config.Server {
 		return nil

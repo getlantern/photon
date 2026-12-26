@@ -5,14 +5,20 @@ import (
 	"errors"
 	"time"
 
-	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
 // nextMigrationProbe shares the path's nonce/packet-number/key-usage domain,
-// but sends to and charges the candidate tuple. Until migration commit has
-// separate recovery treatment, probes conservatively use established congestion
-// and pacing limits as well. They are tracked in flight, never as reliable data.
+// but sends to and charges the candidate tuple. Like the previous-path probe
+// (migration_previous.go), probes and answers are kept off the path's books:
+// their loss and round trip say nothing about the path (RFC 9000 §9.4), and
+// the path's window must not hold them back. If the path's network has died,
+// that window is full of packets nobody will acknowledge, and the probe is the
+// way out. That goes for a peer's new address the path already sends to
+// provisionally, too: a new port keeps the old one's window, and left
+// unproven, sending goes back to the dead address. The candidate's own budget
+// and timers limit its probes, and probePace what the peer's probes and moves
+// make the path send.
 func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
 	state := c.multipath.path(id)
 	app := state.application
@@ -93,11 +99,29 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	app := state.application
 	candidate.pacingAt = time.Time{}
 	var frame wire.Frame
-	challengePacket := candidate.responsePending == nil
-	if challengePacket {
-		challenge, ready, err := candidate.challenge(now)
-		if err != nil || !ready {
+	delay := app.peerProbes.delay(now, app.sent.RTT.Smoothed)
+	// Prepared even if an answer goes first: whatever holds the answer, a due
+	// retry then waits for the next send, not on a timer already past.
+	var challenge wire.PathChallengeFrame
+	var ready bool
+	if !candidate.respondOnly {
+		var err error
+		if challenge, ready, err = candidate.challenge(now); err != nil {
 			return nil, pathTuple{}, err
+		}
+	}
+	// An answer that must wait doesn't hold the candidate's own challenge.
+	challengePacket := candidate.responsePending == nil || delay > 0
+	if challengePacket {
+		if candidate.responsePending != nil {
+			candidate.pacingAt = now.Add(delay)
+		}
+		if !ready {
+			return nil, pathTuple{}, nil
+		}
+		if !local && delay > 0 {
+			candidate.pacingAt = now.Add(delay)
+			return nil, pathTuple{}, nil
 		}
 		frame = challenge
 	} else {
@@ -173,11 +197,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.budget.CanSend(1200) {
 		size = 1200
 	}
-	if !candidate.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) || !app.sent.CanRecord(recovery.Application, true) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
-		return nil, pathTuple{}, nil
-	}
-	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
-		candidate.pacingAt = now.Add(delay)
+	if !candidate.budget.CanSend(size) {
 		return nil, pathTuple{}, nil
 	}
 	if c.packetRoutes != nil && !c.packetRoutes.reserve(candidate.tuple) {
@@ -205,16 +225,15 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if shared {
 		*app.budget = candidate.budget
 	}
-	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
+	if err := app.detachPacketNumber(pn); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	if c.metricsPath(id) {
-		c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+	if !challengePacket || !local {
+		app.peerProbes.sent(now, app.sent.RTT.Smoothed)
 	}
-	app.pacer.Sent(len(out))
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)
-	c.sentIdleActivity(now, true)
+	c.probedIdleActivity(now)
 	c.armPathRecovery(id, now)
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()
