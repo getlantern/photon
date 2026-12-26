@@ -34,9 +34,9 @@ func (c *Conn) outboundMigration(id uint64, tuple pathTuple, route *handoffRoute
 }
 
 // rejectForeignMigration isolates an uncommitted alternative's write failure.
-// Zero-byte rejection removes its latest probe from recovery before resuming the
-// established path. Positive byte counts remain in recovery: they are not proof
-// that no packet reached the peer. Never revoke a replacement registration or
+// Zero-byte rejection makes its latest probe's number unACKable before resuming
+// the established path. After a positive byte count it stays ACKable: that is
+// not proof that no packet reached the peer. Never revoke a replacement registration or
 // cancel a newer candidate because an old write completed late.
 func (e *ServerEndpoint) rejectForeignMigration(out *Outbound, result foreignWriteResult, now time.Time) bool {
 	if out == nil || out.migration == nil || out.Conn == nil {

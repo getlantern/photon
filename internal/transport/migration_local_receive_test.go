@@ -96,10 +96,10 @@ func TestLocalMigrationMutualValidationBeforeCommit(t *testing.T) {
 								t.Fatal("local replay changed response/admission state")
 							}
 
-							flight := app.sent.BytesInFlight
-							app.sent.BytesInFlight = app.congestion.Window()
+							budget := candidate.budget
+							candidate.budget = Amplification{}
 							blocked, _, err := client.nextLocalMigrationProbe(0, now)
-							app.sent.BytesInFlight = flight
+							candidate.budget = budget
 							if err != nil || blocked != nil || candidate.responsePending != pending || app.space.nextPN != pn {
 								t.Fatal("blocked response consumed pending work", err)
 							}

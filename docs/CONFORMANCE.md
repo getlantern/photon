@@ -406,6 +406,14 @@ away without the check ever starting. For other moves it is the commit.
   Acknowledged as an ACK's largest, it isn't the path's largest acknowledged
   packet, so neither threshold judges the path's packets by it.
   The window and pacer neither gate nor count it (§9.4).
+  A migration's probes of a new address, and answers to the peer's probes of
+  one, are kept off the books the same way, until sending moves there. Their
+  own address's amplification budget and retry timers limit them. The path's
+  window must not: if its network has died in the middle of an upload, the
+  window is full of packets nobody will acknowledge, and the probe is the way
+  out (`TestMigrateFromDeadNetwork`). Nor is their loss the path's, or their
+  round trip (`TestLostMigrationProbeIsNotPathLoss`,
+  `TestMigrationProbeIsNotPathRTT`).
 - **No batching:** a GSO batch ends before a due probe. The check uses the
   time the next packet is built at, so it can't go stale.
 

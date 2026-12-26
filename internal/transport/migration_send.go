@@ -10,9 +10,12 @@ import (
 )
 
 // nextMigrationProbe shares the path's nonce/packet-number/key-usage domain,
-// but sends to and charges the candidate tuple. Until migration commit has
-// separate recovery treatment, probes conservatively use established congestion
-// and pacing limits as well. They are tracked in flight, never as reliable data.
+// but sends to and charges the candidate tuple. A probe to an address the path
+// doesn't send to is kept off the path's books, as the previous-path probe is
+// (migration_previous.go): its loss and round trip say nothing about the path
+// (RFC 9000 §9.4), and the path's window must not hold it back. If the path's
+// network has died, that window is full of packets nobody will acknowledge,
+// and the probe is the way out. The candidate's own budget and timers limit it.
 func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
 	state := c.multipath.path(id)
 	app := state.application
@@ -173,12 +176,18 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if candidate.budget.CanSend(1200) {
 		size = 1200
 	}
-	if !candidate.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) || !app.sent.CanRecord(recovery.Application, true) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+	if !candidate.budget.CanSend(size) {
 		return nil, pathTuple{}, nil
 	}
-	if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
-		candidate.pacingAt = now.Add(delay)
-		return nil, pathTuple{}, nil
+	onPath := shared || (app.network != nil && *app.network == candidate.tuple)
+	if onPath {
+		if !app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) || !app.sent.CanRecord(recovery.Application, true) || app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+			return nil, pathTuple{}, nil
+		}
+		if delay := app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size); delay > 0 {
+			candidate.pacingAt = now.Add(delay)
+			return nil, pathTuple{}, nil
+		}
 	}
 	if c.packetRoutes != nil && !c.packetRoutes.reserve(candidate.tuple) {
 		return nil, pathTuple{}, nil
@@ -205,13 +214,19 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if shared {
 		*app.budget = candidate.budget
 	}
-	if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
-		return nil, pathTuple{}, c.fail(err)
+	if !onPath {
+		if err := app.detachPacketNumber(pn); err != nil {
+			return nil, pathTuple{}, c.fail(err)
+		}
+	} else {
+		if err := app.recordSent(recovery.Packet{Number: pn, SentAt: now, Bytes: len(out), AckEliciting: true, InFlight: true}); err != nil {
+			return nil, pathTuple{}, c.fail(err)
+		}
+		if c.metricsPath(id) {
+			c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
+		}
+		app.pacer.Sent(len(out))
 	}
-	if c.metricsPath(id) {
-		c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
-	}
-	app.pacer.Sent(len(out))
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)
 	c.sentIdleActivity(now, true)

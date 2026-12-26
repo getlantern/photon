@@ -402,7 +402,8 @@ func lastMetrics(t *testing.T, log *eventLog) qlog.MetricsUpdated {
 	return qlog.MetricsUpdated{}
 }
 
-// A migration probe on the path metrics follow records what it put in flight.
+// A migration probe to the address the path sends to, provisionally or already,
+// is the path's, and records what it put in flight.
 func TestMigrationProbeRecordsMetrics(t *testing.T) {
 	c, _ := sendingPathPair(t, wire.Version1)
 	log := &eventLog{}
@@ -418,6 +419,9 @@ func TestMigrationProbeRecordsMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate.budget.Validate()
+	if err := c.bindPreparedPath(id, tuple.local, tuple.remote); err != nil {
+		t.Fatal(err)
+	}
 	data, _, err := c.sealMigrationProbe(id, candidate, now, true)
 	if err != nil || len(data) == 0 {
 		t.Fatal("no probe", err)

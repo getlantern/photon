@@ -156,8 +156,8 @@ func (r *Sent) CanRecord(space Space, inFlight bool) bool {
 // OnSent requires contiguous packet numbers starting at zero in each space,
 // apart from those Skip and Detach consume. This makes ACK-of-unsent
 // validation exact but for detached numbers, which are ACKable: one whose
-// packet failed to write, or one no longer remembered, can be acknowledged
-// without error.
+// packet failed to write and wasn't rejected (RejectMigrationProbe), or one no
+// longer remembered, can be acknowledged without error.
 func (r *Sent) OnSent(space Space, p Packet) error {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
@@ -264,8 +264,8 @@ func (r *Sent) Skip(space Space) (uint64, error) {
 const maxDetached = 32
 
 // Detach consumes the next application packet number for a packet that goes
-// to an address other than the path's: RFC 9000 Section 9.3.3's challenge of
-// the address a peer left. The peer may acknowledge it, but recovery keeps
+// to an address other than the path's: a migration's probe of a new address,
+// or RFC 9000 Section 9.3.3's challenge of the one a peer left. The peer may acknowledge it, but recovery keeps
 // no record of it: it is neither in flight nor ack-eliciting, gives no RTT
 // sample, and stays out of the reordering gap, as a skipped number does, so
 // the path's own packets are judged by the path's own packets alone.
@@ -698,30 +698,38 @@ func (r *Sent) ResetForPathChange() [3][]Packet {
 // or receive. It preserves the packet number and rejects future ACKs for it.
 // A bounded ledger exhaustion returns false so the owner can fail the connection.
 func (r *Sent) RejectMTUProbe(number uint64) bool {
-	return r.rejectLocalPacket(number, true, false)
+	return r.rejectLocalPacket(number, true)
 }
 
 // RejectLargePacket cancels a locally rejected oversized ordinary application
 // packet under the same synchronous send-result contract as RejectMTUProbe.
 func (r *Sent) RejectLargePacket(number uint64) bool {
-	return r.rejectLocalPacket(number, false, true)
+	return r.rejectLocalPacket(number, false)
 }
 
-// RejectMigrationProbe cancels a latest ordinary application packet that the
-// owner identifies as a migration probe rejected with zero bytes written. The
-// owner must prevent subsequent sends until completion. Failure requires the
-// caller to retain its ordinary fatal-error policy; packet numbers are never reused.
+// RejectMigrationProbe cancels the latest application packet number, detached
+// for a migration probe that was then rejected with zero bytes written: an ACK
+// of it is one of an unsent packet. The owner must prevent subsequent sends
+// until completion. Failure requires the caller to retain its ordinary
+// fatal-error policy; packet numbers are never reused.
 func (r *Sent) RejectMigrationProbe(number uint64) bool {
-	return r.rejectLocalPacket(number, false, false)
+	s := &r.spaces[Application]
+	last := len(s.detached) - 1
+	if last < 0 || s.detached[last] != number || number+1 != s.next || s.rejected.total >= r.capacity {
+		return false
+	}
+	s.detached = s.detached[:last]
+	s.rejected.add(number, number)
+	return true
 }
 
-func (r *Sent) rejectLocalPacket(number uint64, probe, requireLarge bool) bool {
+func (r *Sent) rejectLocalPacket(number uint64, probe bool) bool {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
 	}
 	s := &r.spaces[Application]
 	p, ok := s.ledger.packet(number)
-	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (requireLarge && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
+	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (!probe && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
 		return false
 	}
 	s.rejected.add(number, number)

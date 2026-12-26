@@ -252,9 +252,9 @@ func TestUnframedPacketsFillPathLedger(t *testing.T) {
 	}
 }
 
-// Migration PATH_CHALLENGEs are ordinary in-flight packets too: at a full
-// ledger they wait rather than take the probe headroom.
-func TestFullLedgerHoldsMigrationProbe(t *testing.T) {
+// A migration's PATH_CHALLENGE to another address takes no ledger entry, so a
+// full ledger doesn't hold it, nor does it take the probe headroom.
+func TestMigrationProbeNeedsNoLedgerEntry(t *testing.T) {
 	client, server := testPair(t, wire.Version1, streamParameters())
 	drivePair(t, client, server, false, false)
 	local := netip.MustParseAddrPort("192.0.2.1:443")
@@ -282,8 +282,11 @@ func TestFullLedgerHoldsMigrationProbe(t *testing.T) {
 		app.space.nextPN++
 	}
 	pn := app.space.nextPN
-	if packet, _, err := client.nextLocalMigrationProbe(0, now); err != nil || packet != nil || app.space.nextPN != pn {
-		t.Fatal("migration probe sent into the probe headroom", err)
+	if packet, _, err := client.nextLocalMigrationProbe(0, now); err != nil || packet == nil || app.space.nextPN != pn+1 {
+		t.Fatal("migration probe held back by a full ledger", packet != nil, err)
+	}
+	if n := app.sent.Outstanding(recovery.Application); n != maxSentPackets {
+		t.Fatal("migration probe took a ledger entry", n)
 	}
 }
 

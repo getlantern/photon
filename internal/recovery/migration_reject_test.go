@@ -11,26 +11,39 @@ import (
 func TestRejectMigrationProbe(t *testing.T) {
 	r, _ := NewSent(2)
 	now := time.Unix(100, 0)
-	for number := uint64(0); number < 2; number++ {
-		if err := r.OnSent(Application, Packet{Number: number, SentAt: now.Add(time.Duration(number) * time.Second), Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
-			t.Fatal(err)
+	if err := r.OnSent(Application, Packet{SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+		t.Fatal(err)
+	}
+	detach := func(want uint64) {
+		t.Helper()
+		if number, err := r.Detach(Application); err != nil || number != want {
+			t.Fatal("detached", number, err)
 		}
 	}
-	if r.RejectMigrationProbe(0) || !r.RejectMigrationProbe(1) || r.RejectMigrationProbe(1) {
-		t.Fatal("latest packet rejection not single use")
+	detach(1)
+	detach(2)
+	if r.RejectMigrationProbe(0) || r.RejectMigrationProbe(1) || !r.RejectMigrationProbe(2) || r.RejectMigrationProbe(2) {
+		t.Fatal("rejection not of the latest probe, once")
 	}
 	if r.BytesInFlight != 1200 || r.spaces[Application].lastEliciting != now || r.history.order.Len() != 1 {
-		t.Fatal("probe retained flight/PTO/congestion state")
+		t.Fatal("probe left flight, PTO or history state")
 	}
-	if _, err := r.OnACK(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 1, Largest: 1}}}, now.Add(2*time.Second), 0, 0, true); !errors.Is(err, ErrACK) {
-		t.Fatal("unsent packet accepted", err)
+	ack := func(number uint64) error {
+		_, err := r.OnACK(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: number, Largest: number}}}, now.Add(time.Second), 0, 0, true)
+		return err
 	}
-	for number := uint64(2); number < 4; number++ {
-		if err := r.OnSent(Application, Packet{Number: number, SentAt: now.Add(time.Duration(number) * time.Second), Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
-			t.Fatal(err)
-		}
-		if rejected := r.RejectMigrationProbe(number); rejected != (number == 2) {
-			t.Fatal("rejection ledger not bounded")
-		}
+	if err := ack(2); !errors.Is(err, ErrACK) {
+		t.Fatal("ACK of an unsent probe accepted", err)
+	}
+	if err := ack(1); err != nil {
+		t.Fatal("ACK of a sent probe refused", err)
+	}
+	detach(3)
+	if !r.RejectMigrationProbe(3) {
+		t.Fatal("rejection refused within capacity")
+	}
+	detach(4)
+	if r.RejectMigrationProbe(4) {
+		t.Fatal("rejection ledger not bounded")
 	}
 }

@@ -50,12 +50,8 @@ func TestForeignMigrationWriteFailurePreservesPrimary(t *testing.T) {
 				if out == nil || out.Local != old.local {
 					t.Fatal("primary output did not resume")
 				}
-				expected := uint64(len(out.Data))
-				if n != 0 {
-					expected += uint64(len(request.data))
-				}
-				if app.sent.BytesInFlight != expected {
-					t.Fatal("incorrect send rollback", app.sent.BytesInFlight, expected)
+				if app.sent.BytesInFlight != uint64(len(out.Data)) {
+					t.Fatal("alternative's probe counted in the path's flight", app.sent.BytesInFlight, len(out.Data))
 				}
 				_, ackErr := app.sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, time.Unix(102, 0), 0, 0, true)
 				if n == 0 && !errors.Is(ackErr, recovery.ErrACK) {
