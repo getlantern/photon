@@ -56,6 +56,13 @@ type streamState struct {
 	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
+	// The packets of STREAM or DATAGRAM data the peer has sent since path
+	// zero's next packet was peerRoundPN, and what that packet was when they
+	// last counted as sending (notePeerData).
+	peerRoundPackets    int
+	peerRoundPN         uint64
+	peerSent            bool
+	peerSentPN          uint64
 	priorityCursor      [16]streamPriorityCursor
 	dataBlockedCount    int
 	dataBlockedNotified bool
@@ -335,8 +342,8 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		payloadLimit = portableEarlyStreamPayload
 	} // Worst-case 0-RTT header and STREAM encodings.
 	if c.multipath != nil && c.confirmed {
-		if id, ok := c.applicationEnqueuePath(); ok {
-			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
+		if path, ok := c.applicationEnqueuePath(); ok {
+			payloadLimit = c.streamPayloadLimit(path, id, s.send.Offset())
 		}
 	}
 	reserve := 0

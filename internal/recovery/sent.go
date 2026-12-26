@@ -118,6 +118,12 @@ func NewSent(capacity int) (*Sent, error) {
 	return &Sent{RTT: NewRTT(), capacity: capacity, history: congestionHistory{capacity: 6 * capacity}}, nil
 }
 
+// LargestAcked returns the largest packet number the peer has acknowledged.
+func (r *Sent) LargestAcked(space Space) (uint64, bool) {
+	s := &r.spaces[space]
+	return s.largestAcked, s.hasAck
+}
+
 // SentAt reports when packet number in space was sent, if it is tracked.
 func (r *Sent) SentAt(space Space, number uint64) (time.Time, bool) {
 	if s := r.spaces[space].ledger.get(number); s != nil {
