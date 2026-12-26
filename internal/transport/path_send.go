@@ -100,6 +100,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	ackApp := ackState.application
 	ackApp.space.expireACKDelay(now) // a send at or after the deadline carries the ACK
+	if ackPath == id && haveQueued && c.ackCannotRide(ackApp, len(peer.cid), now) {
+		ackApp.space.ackPending = true
+	}
 	if ackPath != id && !ackApp.space.ackPending {
 		return nil, nil
 	}
@@ -170,7 +173,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if c.batch.open && (ackPath != id || response || reservedResponse || mtuSize != 0 || challenge || pathResponse) {
 		return c.declineForBatch() // probes and responses are sent alone
 	}
-	if frame, ok := f.(wire.StreamFrame); ok && len(frame.Data) > app.streamPayloadLimit() {
+	if frame, ok := f.(wire.StreamFrame); ok && !app.streamFits(len(peer.cid), frame) {
 		if err := c.splitQueuedStream(s, 0, portableStreamPayload); err != nil {
 			return nil, c.fail(err)
 		}
@@ -234,7 +237,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	inFlight := wire.InFlightFrame(f)
 	probe := app.probePending && wire.AckEliciting(f)
 	bundled, bundledLargest := false, uint64(0)
-	if mtuSize == 0 && ackPath == id && ackBundleable(ackApp.space, item, f) {
+	if mtuSize == 0 && ackPath == id && ackBundleable(ackApp.space, item, f) && len(header)+len(payload)+minACKSize+16 <= app.packetPayloadLimit() {
 		if payload, bundledLargest, bundled, err = c.bundlePathACK(app, ackPath, f, len(header), inFlight, probe, now); err != nil {
 			return nil, c.fail(err)
 		}

@@ -13,6 +13,7 @@ import (
 func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]byte, error) {
 	p := c.multipath
 	target := p.path(dest).application
+	targetCIDLen := p.path(dest).sendingCIDLen()
 	// An ACK owed, or the path's own work, goes first.
 	if !c.mayBorrow(dest) || target.space.ackPending || len(target.space.queue) != 0 {
 		return nil, nil
@@ -39,7 +40,7 @@ func (c *Conn) nextSharedPathData(dest uint64, ids []uint64, now time.Time) ([]b
 			}
 			// Split in the source queue before borrowing. Otherwise a blocked
 			// destination could discard the new tail during rollback.
-			if frame, ok := item.frame.(wire.StreamFrame); ok && len(frame.Data) > target.streamPayloadLimit() {
+			if frame, ok := item.frame.(wire.StreamFrame); ok && !target.streamFits(targetCIDLen, frame) {
 				if err := c.splitQueuedStream(queue, index, portableStreamPayload); err != nil {
 					return nil, err
 				}

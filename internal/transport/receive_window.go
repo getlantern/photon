@@ -1,6 +1,10 @@
 package transport
 
-import "time"
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/stream"
+)
 
 // receiveWindowSample tracks application consumption, never RESET_STREAM credit
 // release. Its owner supplies validated current/maximum windows and a measured
@@ -74,12 +78,20 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 	// Loss holds reads up, which makes the application look slow to the samples
 	// just when a window must be larger, to keep the sender going while a lost
 	// packet is sent again. So a window also doubles when gaps held up half of
-	// it.
-	final, stalled := s.receive.GrowthState()
+	// it. growWindowsInGap does so sooner, but not if the application began to
+	// wait only once that data was there.
+	// Such growth needs reads as growWindowsInGap does: a gap may have closed
+	// only in part, or in another stream.
+	read, stalled := s.receive.Consumed(), uint64(0)
+	_, final := s.receive.FinalSize()
+	if read >= s.gapGrowAt {
+		final, stalled = s.receive.GrowthState()
+	}
 	if !final {
 		window := s.windowSample.consume(n, s.window, c.config.MaxStreamReceiveWindow, rtt, now)
 		if window == s.window && stalled > 0 && stalled >= window/2 {
 			window += min(window, max(c.config.MaxStreamReceiveWindow, window)-window)
+			s.gapGrowAt = read + window/4
 		}
 		if window > s.window {
 			if err := s.receive.Grow(int(window)); err != nil {
@@ -89,14 +101,61 @@ func (c *Conn) growReceiveWindows(s *streamState, n int, now time.Time) error {
 		}
 	}
 	window := c.streams.windowSample.consume(n, c.streams.window, c.config.MaxConnectionReceiveWindow, rtt, now)
-	stalled = c.streams.receive.TakeStalled() // across all its streams
-	if window == c.streams.window && stalled > 0 && stalled >= window/2 {
-		window += min(window, max(c.config.MaxConnectionReceiveWindow, window)-window)
+	read = c.streams.receive.Read()
+	byStall := false
+	if read >= c.streams.gapGrowAt {
+		stalled = c.streams.receive.TakeStalled() // across all its streams
+		if window == c.streams.window && stalled > 0 && stalled >= window/2 {
+			window += min(window, max(c.config.MaxConnectionReceiveWindow, window)-window)
+			byStall = window > c.streams.window
+		}
 	}
 	if window > c.streams.window && c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(window-c.streams.window) {
 		return nil
 	}
+	if byStall {
+		c.streams.gapGrowAt = read + window/4
+	}
 	c.streams.window = window
+	return nil
+}
+
+// growWindowsInGap doubles a window, and grants the credit, once data waiting
+// behind gaps fills a quarter of it. No read can grow the window while a gap
+// is open, yet the sender needs a round trip or more to fill it, and would
+// run out of credit meanwhile. id is the stream that just received data.
+//
+// A window doubles this way again only once the application has read a quarter
+// of its new size. Once covers most of what more would, and a peer that never
+// fills a gap can't have the receiver buffer the maximum windows for an
+// application that has read next to nothing. Only bytes read count: a reset
+// also consumes credit, for data its sender may never have sent.
+func (c *Conn) growWindowsInGap(id uint64, s *streamState, pushed stream.PushedState) error {
+	read := s.receive.Consumed()
+	window, most := s.window, c.config.MaxStreamReceiveWindow
+	if !pushed.FinalKnown && window > 0 && window < most && read >= s.gapGrowAt && pushed.HeldUp >= (window+3)/4 {
+		window += min(window, most-window)
+		if err := s.receive.Grow(int(window)); err != nil {
+			return c.fail(err)
+		}
+		s.window, s.gapGrowAt = window, read+window/4
+		if err := c.advertiseStreamWindow(id, s, 1); err != nil {
+			return err
+		}
+	}
+	read = c.streams.receive.Read()
+	window, most = c.streams.window, c.config.MaxConnectionReceiveWindow
+	if window > 0 && window < most && read >= c.streams.gapGrowAt && c.streams.receive.HeldUp() >= (window+3)/4 {
+		more := min(window, most-window)
+		// Even if the policy refuses: it isn't asked for every packet the gap
+		// holds up.
+		c.streams.gapGrowAt = read + (window+more)/4
+		if c.allowConnectionWindowIncrease != nil && !c.allowConnectionWindowIncrease(more) {
+			return nil
+		}
+		c.streams.window = window + more
+		return c.advertiseConnectionWindow(s, 1)
+	}
 	return nil
 }
 

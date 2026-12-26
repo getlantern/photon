@@ -101,7 +101,7 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 		return false
 	}
 	for pn := first; pn < end; pn++ {
-		if s.rejected.contains(pn) || slices.Contains(s.skipped, pn) || slices.Contains(s.detached, pn) {
+		if s.rejected.contains(pn) || slices.Contains(s.skipped, pn) || s.detached.contains(pn) {
 			return false
 		}
 	}

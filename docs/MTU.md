@@ -299,7 +299,19 @@ small retransmissions, reassembly and exactly-once completion with both fragment
 ACKs and a late original ACK. These tests now use WriteStream admission, including
 its actual stream completion barrier.
 
-WriteStream can select a larger payload using the chosen path's confirmed size.
+WriteStream sizes data by the chosen path's confirmed size and the headers the
+packet will have: the peer's current connection ID, and the stream's ID, offset
+and length. Reserving the largest possible headers left about 23 bytes unused in
+every full packet, which a GSO sender filled with padding: 1.3–1.8% of the bytes
+a download sent on clean 30 and 100 Mbit/s links (2026-12-25). They are still
+reserved with several paths, so a frame fits any of the same size; at the minimum
+packet size, where a larger frame would have to reserve send buffer for
+splitting; and while the peer sends two or more packets of data a round trip, so
+an ACK can ride along. That is decided as data is queued: data already waiting
+when the peer starts to send keeps its size, and an ACK goes ahead of it
+(ackCannotRide). A frame that no longer fits, after a longer connection ID or a
+smaller path, is split as above.
+
 Before consuming stream/connection credit it reserves all portable-split nodes,
 coverage storage and branch bookkeeping. Splitting consumes that reservation
 without requiring spare send-buffer capacity. Completion or cancellation refunds

@@ -48,10 +48,19 @@ func TestRejectionsKeepWorkingPastCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for pn := range uint64(100) {
-		if err := r.OnSent(Application, Packet{Number: pn, Bytes: 1300, AckEliciting: true, InFlight: true}); err != nil {
-			t.Fatal(err)
+		rejected := false
+		if pn%2 == 0 {
+			if _, err := r.Detach(Application); err != nil {
+				t.Fatal(err)
+			}
+			rejected = r.RejectMigrationProbe(pn)
+		} else {
+			if err := r.OnSent(Application, Packet{Number: pn, Bytes: 1300, AckEliciting: true, InFlight: true}); err != nil {
+				t.Fatal(err)
+			}
+			rejected = r.CancelSentRange(pn, 1)
 		}
-		if !r.RejectMigrationProbe(pn) || r.BytesInFlight != 0 {
+		if !rejected || r.BytesInFlight != 0 || !r.spaces[Application].rejected.contains(pn) {
 			t.Fatal("rejection refused at", pn)
 		}
 	}

@@ -50,6 +50,17 @@ photon at both ends on one droplet, the link emulated between network namespaces
 
 With an earlier version of the fix, one stream stayed at 179 without loss, and at about 115 with 1% loss.
 
+**Growing during the gap (2026-12-25):** a read was still what let a window grow, and no read succeeds while a gap is open, so the larger window came after the stall it was meant to prevent. Now a window also doubles, and the credit goes out, as soon as data waiting behind gaps fills a quarter of it. It does so again only once the application has read a quarter of the new window: without a limit, a sender that never filled a gap could make a connection buffer 15 MiB that nobody had read, rather than 1.5. The connection's growth when a gap closes, above, now needs those reads too: a tiny gap closing in one stream could set it off for what an open gap held up in another. Median ms for a 5 MB download on a new connection, side by side (20 downloads each in the first and third rows, 7 in the others):
+
+| Link | before | after | quic-go v0.65.0 |
+|---|---|---|---|
+| 100 Mbit/s, 100 ms, 1% loss | 1626 | 1256 | not run |
+| 100 Mbit/s, 40 ms, 450-packet buffer | 731 | 674 | 677 |
+| 100 Mbit/s, 40 ms, 600-packet buffer | 691 | 644 | 623 |
+| 200 Mbit/s, 20 ms, 700-packet buffer | 332 | 323 | 312 |
+
+Letting a window double as often as the gap's data allowed was at most about 4% faster, on the link with loss.
+
 What remains for one stream is the 6 MiB limit. With limits of 16 and 40 MiB, an earlier version of the fix got 178 at 1% loss, 166 at 5% and 76 on the 200 ms link. That took the receiving process's peak memory from about 30 MB to 50 with one connection, and each busy connection could use as much more, so it isn't the default.
 
 Now and then a run at 5% loss got a third of the usual speed or less. That was BBR, not the window: see the next section.
@@ -124,13 +135,15 @@ Median ms from dialing to the last byte, 7 downloads each, before / after / quic
 
 The cost is in the smallest buffers, which the faster start overflows sooner. 5 MB still takes photon about 8% longer than quic-go on average. After Startup overflows a small buffer, photon cruises below the link's rate, while quic-go keeps the buffer full and loses several times as many packets.
 
+Part of that was the 15% BBR leaves for other flows, which left about one BDP in flight, so any ACK delay idled the link. Since 2026-12-25 a new connection leaves it only once something shows that others may be there: a packet sent after Startup is lost or ECN-marked, congestion persists, or the path's rate rises enough to restart Startup. 5 MB over 30 Mbit/s and 40 ms, mean of 40 downloads, before / after: 2338 / 2249 ms with a 90-packet limit in netem, 1945 / 1850 with 110, 1702 / 1604 with 130. Leaving no room at all closes the gap to quic-go there, but another flow then gets 8.5 Mbit/s on average instead of 12.
+
 Behind a policer, the faster start also raises what photon briefly takes for random loss. In the simulator, at 10 Mbit/s and 50 ms, that peaks near 14% (7% before) and is gone within about 1.5 s. Loss over the first 5 s and over the whole minute is still lower than before.
 
 A connection that Careful Resume has jumped keeps the old pacing, since the jump's own rate is part of its design. With a small jump it can start more slowly than a new connection.
 
 ## Why Hysteria2 is faster
 
-Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others.
+Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others. (Since 2026-12-25 a new connection uses the whole cap until the first sign that others may be there, usually the loss of a packet sent after Startup.)
 
 Turning that 15% off (a scratch build), in Mbit/s:
 

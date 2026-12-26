@@ -259,6 +259,10 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			return c.fail(fmt.Errorf("%w: multipath 0x%x", ErrUnsupportedFrame, f.Type()))
 		}
 	}
+	// After the packet's ACK, which can end the round trip counted so far.
+	if decoded.carriesData() {
+		c.notePeerData()
+	}
 	return nil
 }
 

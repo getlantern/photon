@@ -88,7 +88,7 @@ Bulk with `CongestionControlNewReno` instead of BBR, interleaved over four round
 
 ### 4. ACK frequency: not the cause
 
-ACK decimation already exists (`ack_delay.go`). After 100 ack-eliciting packets, the receiver acknowledges every 20th one. It holds an ACK for at most `max(minRTT/4, 1 ms)`, and never past the `max_ack_delay` it advertises.
+ACK decimation already exists (`ack_delay.go`). After 100 ack-eliciting packets, the receiver acknowledges every 20th one. It holds an ACK for at most `max(minRTT/4, 1 ms)` (since then, `minRTT/16` once it covers two packets), and never past the `max_ack_delay` it advertises.
 
 Counted over one run, across both ends of the process, immediate ACKs came from:
 - the 20-packet threshold: 17,075, about 1 per 20 of 343,000 packets;

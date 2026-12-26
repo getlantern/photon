@@ -36,6 +36,7 @@ func (e *ResetError) Error() string { return "quic: stream reset by peer" }
 type Flow struct {
 	limit, charged uint64
 	consumed       atomic.Uint64
+	read           atomic.Uint64 // consumed without what resets and discards skipped
 	nudgeAt        atomic.Uint64
 	heldUp         atomic.Uint64 // the sum of the streams' heldUp
 	stalled        uint64        // the most heldUp was as a gap closed, since TakeStalled; owner only
@@ -52,6 +53,13 @@ func NewFlow(limit uint64) (*Flow, error) {
 func (f *Flow) Limit() uint64    { return f.limit }
 func (f *Flow) Charged() uint64  { return f.charged }
 func (f *Flow) Consumed() uint64 { return f.consumed.Load() }
+
+// Read returns the bytes read from the connection's streams, excluding those
+// resets and discards skipped.
+func (f *Flow) Read() uint64 { return f.read.Load() }
+
+// HeldUp returns the bytes gaps now hold up across the connection's streams.
+func (f *Flow) HeldUp() uint64 { return f.heldUp.Load() }
 
 // TakeStalled returns the most bytes gaps held up at once across the
 // connection's streams, when one of the gaps closed, since the last call.
@@ -278,6 +286,7 @@ type PushedState struct {
 	Final                uint64
 	FinalKnown, Complete bool
 	Exact                bool
+	HeldUp               uint64 // bytes a gap holds up a waiting reader from
 }
 
 // PushState is Push, also reporting the stream's state after it.
@@ -296,7 +305,7 @@ func (r *Receive) PushState(offset uint64, data []byte, fin bool) (PushedState, 
 		r.wakeLocked()
 	}
 	r.noteHeldUpLocked()
-	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil}
+	state := PushedState{Final: r.final, FinalKnown: r.finalKnown, Complete: r.completeLocked(), Exact: r.reset == nil, HeldUp: r.heldUp}
 	r.mu.Unlock()
 	return state, err
 }
@@ -779,6 +788,7 @@ func (r *Receive) readLocked(dst []byte) (int, error) {
 
 	r.flow.consumed.Add(uint64(n))
 	r.read += uint64(n)
+	r.flow.read.Add(uint64(n))
 	if r.reset != nil && !r.resetSuppressed && r.next >= r.reliable {
 		r.finishReset()
 		return n, r.reset

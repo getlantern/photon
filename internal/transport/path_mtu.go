@@ -1,6 +1,12 @@
 package transport
 
-import "errors"
+import (
+	"errors"
+	"time"
+
+	"github.com/getlantern/photon/internal/recovery"
+	"github.com/getlantern/photon/internal/wire"
+)
 
 const defaultPathMTUCeiling = 1452
 
@@ -45,12 +51,131 @@ func (a *pathApplication) packetPayloadLimit() int {
 	}
 	return minimumQUICMTU
 }
-func (a *pathApplication) streamPayloadLimit() int {
-	limit := a.packetPayloadLimit() - (minimumQUICMTU - portableStreamPayload)
+
+// streamPayloadLimit is how much STREAM data at offset of stream id a write
+// queues in one frame for path. A plain upload or download fills its packets.
+// Otherwise the largest headers a packet could need are allowed for:
+//   - with several paths, so a frame fits any of the same size;
+//   - at the minimum size, where a larger frame would have to reserve send
+//     buffer for its splitting (streamSplitReservation);
+//   - while the peer sends too, so an ACK can ride along (bundlePathACK):
+//     alone, ACKs would be later, and the peer's sending would grow more
+//     slowly.
+func (c *Conn) streamPayloadLimit(path, id, offset uint64) int {
+	state := c.multipath.path(path)
+	app := state.application
+	if _, only := c.multipath.only(); only && app.packetPayloadLimit() > minimumQUICMTU && !c.peerSending() {
+		return app.streamRoom(state.sendingCIDLen(), id, offset)
+	}
+	limit := app.packetPayloadLimit() - (minimumQUICMTU - portableStreamPayload)
 	if limit >= 1<<14 {
 		limit -= 2
 	} // STREAM length grows from two to four bytes.
 	return limit
+}
+
+// sendingPackets is how many packets of STREAM or DATAGRAM data within a round
+// trip count as the peer sending: as many as make an ACK due. A request in one
+// packet doesn't count, and its response is a plain download.
+const sendingPackets = ackElicitingThreshold
+
+// notePeerData counts a packet with STREAM or DATAGRAM data from the peer.
+func (c *Conn) notePeerData() {
+	state, only := c.multipath.only()
+	if !only || state.application == nil {
+		return
+	}
+	s, next := &c.streams, state.application.space.nextPN
+	if c.roundTripSince(s.peerRoundPN) {
+		s.peerRoundPackets, s.peerRoundPN = 0, next
+	}
+	s.peerRoundPackets++
+	if s.peerRoundPackets >= sendingPackets {
+		s.peerSent, s.peerSentPN = true, next
+	}
+}
+
+// ackCannotRide reports whether an ACK owed to a sending peer has no room beside
+// the next queued data, which was sized before the peer started to send. Such
+// an ACK goes out first, rather than wait for its deadline behind the backlog,
+// but only when the data could leave now, as the ACK would have with it: ACKs
+// aren't congestion controlled, and would otherwise answer every packet.
+func (c *Conn) ackCannotRide(app *pathApplication, cidLen int, now time.Time) bool {
+	if app.space.unackedEliciting == 0 {
+		return false
+	}
+	if _, only := c.multipath.only(); !only || !c.peerSending() {
+		return false
+	}
+	if app.mtuNeedsValidation && app.validation.state != PathValidated {
+		return false // the data waits for the path to be validated again
+	}
+	f, ok := app.space.queue[0].frame.(wire.StreamFrame)
+	if !ok {
+		return false
+	}
+	// A frame too large for the path, after its size dropped, is split into
+	// ones that leave the ACK room.
+	room := app.streamRoom(cidLen, f.StreamID, f.Offset)
+	if len(f.Data) > room || len(f.Data)+minACKSize <= room {
+		return false
+	}
+	size := app.packetPayloadLimit()
+	return app.budget.CanSend(size) && app.sent.CanRecord(recovery.Application, true) && app.sent.Outstanding(recovery.Application) < maxSentPackets &&
+		app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) &&
+		app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0
+}
+
+// carriesData reports whether the packet has STREAM or DATAGRAM frames.
+func (p *pathPacket) carriesData() bool {
+	if len(p.streams) != 0 {
+		return true
+	}
+	for _, f := range p.frames {
+		switch f.(type) {
+		case wire.StreamFrame, wire.DatagramFrame:
+			return true
+		}
+	}
+	return false
+}
+
+// peerSending reports whether the peer has been sending within about a round
+// trip. Path zero must be the only one.
+func (c *Conn) peerSending() bool {
+	return c.streams.peerSent && !c.roundTripSince(c.streams.peerSentPN)
+}
+
+// roundTripSince reports whether the peer has acknowledged packet pn of path
+// zero, the next to be sent at some moment, or a later one: at least a round
+// trip has passed since then.
+func (c *Conn) roundTripSince(pn uint64) bool {
+	largest, ok := c.multipath.zero.application.sent.LargestAcked(recovery.Application)
+	return ok && largest >= pn
+}
+
+// streamRoom is the most STREAM data at offset of stream id that fits a packet
+// to a peer CID of cidLen bytes, alone. If the CID is longer by the time it is
+// sent, or the path smaller, the frame is split (splitQueuedStream).
+func (a *pathApplication) streamRoom(cidLen int, id, offset uint64) int {
+	limit := a.packetPayloadLimit() - (1 + cidLen + 4 + 16) - (1 + wire.VarintLen(id))
+	if offset != 0 {
+		limit -= wire.VarintLen(offset)
+	}
+	return limit - wire.VarintLen(uint64(limit))
+}
+
+func (a *pathApplication) streamFits(cidLen int, f wire.StreamFrame) bool {
+	return len(f.Data) <= a.streamRoom(cidLen, f.StreamID, f.Offset)
+}
+
+// sendingCIDLen is the length of the CID the path's packets now carry, or
+// the longest there is if it has none.
+func (s *pathCIDState) sendingCIDLen() int {
+	if _, peer := s.sendingID(); len(peer.cid) != 0 {
+		return len(peer.cid)
+	}
+	return 20
 }
 
 // Start lazily at output selection, including paths validated after handshake.

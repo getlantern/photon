@@ -130,17 +130,28 @@ func (r *Sent) ECNMarkingAt(space Space, now time.Time) ECNMark {
 	return r.ECNMarking(space)
 }
 
+// newestMarked is the latest marked packet an ACK tells of, if any.
+type newestMarked struct {
+	number uint64
+	sentAt time.Time
+	ok     bool
+}
+
 // ackECN is called only after ACK range/unsent validation. acked are the
 // packets f newly acknowledges that recovery still tracks; marks of packets it
 // no longer tracks are found through ecnLost and ecnDropped by f's ranges. Neither
-// enumerates a peer-supplied range or scans the retained evidence.
-func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint64) {
+// enumerates a peer-supplied range or scans the retained evidence. newest is
+// the latest of them sent on the current path.
+func (s *packetSpace) ackECN(frame wire.AckFrame, acked []Packet) (newly [2]uint64, newest newestMarked) {
 	if s.ecnCount() == 0 {
 		return
 	}
 	count := func(pn uint64) bool {
 		if evidence, ok := s.ecnGet(pn); ok {
 			newly[evidence.marking.index()]++
+			if evidence.currentPath && (!newest.ok || pn > newest.number) {
+				newest = newestMarked{number: pn, sentAt: evidence.sentAt, ok: true}
+			}
 			s.ecnDelete(pn)
 		}
 		return true

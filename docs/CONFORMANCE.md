@@ -261,9 +261,8 @@ used or a fresh one, the nominating packet now moves sending there at once
   congestion controller, RTT estimator and pacer go back to initial values,
   what was in flight is queued again, and the path's MTU search restarts,
   seeded from the address pair's known size. The commit resets recovery
-  again, as §9.4 asks "on confirming" the address: while sending was
-  provisional, answers to challenges from the old address went out on the
-  path's recovery, so it isn't the new address's alone. The MTU search,
+  again, as §9.4 asks "on confirming" the address: what the path learned
+  since the switch was of an address not yet proven. The MTU search,
   which probes only the address the path sends to, keeps what it found
   there, but forgets its probes and any black-hole confirmation probe in
   flight, which the recovery reset discarded. A black-hole fallback's
@@ -402,10 +401,23 @@ away without the check ever starting. For other moves it is the commit.
   in flight nor ack-eliciting, gives no RTT sample, doesn't reset PTO
   backoff, and stays out of the packet-threshold gap, as skipped numbers do.
   Recovery remembers a detached number while any tracked packet is older,
-  the only packets it can affect.
+  the only packets it can affect. It keeps at most 32 ranges, merging the
+  oldest two past that, which can delay a loss verdict but not cause one.
   Acknowledged as an ACK's largest, it isn't the path's largest acknowledged
   packet, so neither threshold judges the path's packets by it.
   The window and pacer neither gate nor count it (§9.4).
+  A migration's probes of a new address, and answers to the peer's probes of
+  one, are kept off the books the same way. The new address's amplification
+  budget limits both, and retry timers the probes. What the peer's own probes
+  and moves make the path send, answers and the first challenge to each new
+  address, has a limit too, across candidates: 10 at once, then 10 per round
+  trip (`probePace`). A probe restarts the idle timeout as §10.1 says, but
+  doesn't put off the path's keepalive. The path's window must not gate them:
+  if its network has died in the middle of a transfer, that window is full of
+  packets nobody will acknowledge, and the probe, or the answer to it, is the
+  way out (`TestMoveFromDeadNetwork`). Nor is their loss the path's, or their
+  round trip (`TestLostMigrationProbeIsNotPathLoss`,
+  `TestMigrationProbeIsNotPathRTT`).
 - **No batching:** a GSO batch ends before a due probe. The check uses the
   time the next packet is built at, so it can't go stale.
 

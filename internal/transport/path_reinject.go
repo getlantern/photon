@@ -20,6 +20,7 @@ import (
 func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]byte, error) {
 	p := c.multipath
 	target := p.path(dest).application
+	targetCIDLen := p.path(dest).sendingCIDLen()
 	if !c.mayBorrow(dest) || target.space.ackPending || len(target.space.queue) != 0 || !target.sent.RTT.Sampled {
 		return nil, nil
 	}
@@ -60,7 +61,7 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 			visitSendLeaves(s.sent.get(number), func(item *sendItem) bool {
 				// One already reinjected, from a slower path still, has its
 				// copy in flight.
-				if frame, ok := item.frame.(wire.StreamFrame); ok && !item.queued && !item.reinjected && len(frame.Data) <= target.streamPayloadLimit() {
+				if frame, ok := item.frame.(wire.StreamFrame); ok && !item.queued && !item.reinjected && target.streamFits(targetCIDLen, frame) {
 					candidate = item
 					return true
 				}

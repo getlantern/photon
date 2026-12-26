@@ -122,6 +122,7 @@ type UDPServer struct {
 	commands               chan serverCommand
 	stop, done, readerDone chan struct{}
 	once                   sync.Once
+	socketsOnce            sync.Once
 	nonQUIC                *nonQUICQueue
 	// largeReads: raw (non-QUIC) reception is enabled, so readers take
 	// datagrams of any size, not only up to MaxReceivedUDPPayload.
@@ -700,6 +701,8 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// replied records that a parked command completed since it was cleared:
 	// its goroutine is ready (see the receive burst below).
 	replied := false
+	// unkeyedDone records the same of an unkeyed command (see the send pass).
+	unkeyedDone := false
 	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if parked.has(c) {
@@ -741,6 +744,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				touch(pc.conn)
 			} else {
 				wakeAll = true
+				unkeyedDone = true
 			}
 		}
 		pc.state.Store(parkDone)
@@ -792,6 +796,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		// and wake its writers: nothing else will drain it again.
 		drains.add(c)
 	}
+	// The writer's notice comes before the send pass that settles the write,
+	// so a wait for it must run again after that pass, even if the pass had
+	// nothing to send.
+	s.endpoint.onForeignWrite = touch
 	var outbound Outbound
 	var baseStorage outboundBaseLarge
 	// Typical MTU packets reuse this storage; larger packets allocate in SealInto.
@@ -858,7 +866,14 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			more = true
 		}
 		if len(dirty) != 0 || activity {
+			unkeyedDone = false
 			signal()
+			// An unkeyed command that completed only now may have left
+			// something to send, as Path.Switch frees a whole window on the
+			// new path, and the send pass is over: go round again for it too.
+			if unkeyedDone {
+				more = true
+			}
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
@@ -1399,8 +1414,21 @@ func (s *UDPServer) Done() <-chan struct{} { return s.done }
 // stopRuntime stops this owner and, when sharded, every shard sharing its
 // socket: the socket and its reader are shared, so one cannot outlive the rest.
 func (s *UDPServer) stopRuntime() {
+	// All stop first: a shard may be writing on a socket another one closes.
 	for _, shard := range s.group() {
-		shard.once.Do(func() { close(shard.stop); shard.closeSockets() })
+		shard.once.Do(func() { close(shard.stop) })
+	}
+	for _, shard := range s.group() {
+		shard.socketsOnce.Do(shard.closeSockets)
+	}
+}
+
+func (s *UDPServer) stopping() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
 	}
 }
 

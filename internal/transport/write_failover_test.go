@@ -4,6 +4,9 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -184,5 +187,162 @@ func TestWriteFailureDropsProbesOnClosedSocket(t *testing.T) {
 	}
 	if selection.candidate != nil || len(selection.responders) != 0 || e.locals[first] {
 		t.Fatal("probes stay on the closed socket")
+	}
+}
+
+// A write that finds its socket closed by the endpoint's own shutdown isn't a
+// failure of the connection: it ends as any other the endpoint closes.
+func TestWriteFailureDuringShutdown(t *testing.T) {
+	local, peer := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:443")
+	for _, stopping := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		for id := range uint64(2) {
+			if err := c.bindPreparedPath(id, local, peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e, err := NewClientEndpoint(c, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{local, peer}, activationChecked: true}}
+		e.locals = map[netip.AddrPort]bool{local: true}
+		e.runtime = &UDPServer{stop: make(chan struct{})}
+		if stopping {
+			close(e.runtime.stop)
+		}
+		e.HandleWriteError(&Outbound{Conn: c, Local: local, Peer: peer, Data: make([]byte, 100)}, net.ErrClosed, time.Unix(100, 0))
+		e.Close()
+		want := net.ErrClosed
+		if stopping {
+			want = ErrEndpointClosed
+		}
+		if got := c.Ended(); !errors.Is(got, want) || errors.Is(got, ErrEndpointClosed) != stopping {
+			t.Errorf("stopping %v: connection ended with %v, want %v", stopping, got, want)
+		}
+	}
+}
+
+// Nor does a write that shutdown interrupted on a borrowed socket cost a path,
+// which could end the connection when there is no room to move its data.
+func TestWriteDeadlineDuringShutdownKeepsPaths(t *testing.T) {
+	first, second := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.1:444")
+	peer := netip.MustParseAddrPort("192.0.2.2:443")
+	for _, stopping := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		for id, local := range []netip.AddrPort{first, second} {
+			if err := c.bindPreparedPath(uint64(id), local, peer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e, err := NewClientEndpoint(c, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{first, peer}, activationChecked: true}}
+		e.locals = map[netip.AddrPort]bool{first: true, second: true}
+		e.runtime = &UDPServer{stop: make(chan struct{})}
+		if stopping {
+			close(e.runtime.stop)
+		}
+		e.HandleWriteError(&Outbound{Conn: c, Local: first, Peer: peer, Data: make([]byte, 100)}, os.ErrDeadlineExceeded, time.Unix(100, 0))
+		if lost := c.multipath.abandoned[0] != nil; lost == stopping || c.closed {
+			t.Errorf("stopping %v: path abandoned %v, connection closed %v", stopping, lost, c.closed)
+		}
+	}
+}
+
+// Nor is a read that shutdown interrupted, on a socket it closed or on a
+// borrowed one, which it leaves open but gives a deadline.
+func TestReadFailureDuringShutdown(t *testing.T) {
+	local, peer := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:443")
+	for _, cause := range []error{net.ErrClosed, os.ErrDeadlineExceeded, syscall.ENETDOWN} {
+		for _, stopping := range []bool{false, true} {
+			c, _ := sendingPathPair(t, wire.Version1)
+			for id := range uint64(2) {
+				if err := c.bindPreparedPath(id, local, peer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e, err := NewClientEndpoint(c, peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.networks = map[*Conn]*networkOwner{c: {conn: c, primary: pathTuple{local, peer}, activationChecked: true}}
+			e.locals = map[netip.AddrPort]bool{local: true}
+			e.runtime = &UDPServer{stop: make(chan struct{})}
+			if stopping {
+				close(e.runtime.stop)
+			}
+			e.failLocalSocket(local, &net.OpError{Op: "read", Net: "udp", Err: cause})
+			e.Close()
+			ordinary := stopping && cause != syscall.ENETDOWN
+			if got := c.Ended(); errors.Is(got, ErrEndpointClosed) != ordinary {
+				t.Errorf("%v, stopping %v: connection ended with %v", cause, stopping, got)
+			}
+		}
+	}
+}
+
+type closeCheckSocket struct {
+	net.PacketConn
+	onClose func()
+}
+
+func (s closeCheckSocket) Close() error { s.onClose(); return nil }
+
+// Every shard stops before any of their sockets closes, since a shard may be
+// writing on a socket another closes, and each shard closes its own only once.
+func TestStopRuntimeStopsShardsBeforeClosingSockets(t *testing.T) {
+	closes := 0
+	group := []*UDPServer{{stop: make(chan struct{})}, {stop: make(chan struct{})}}
+	socket := closeCheckSocket{onClose: func() {
+		closes++
+		for i, shard := range group {
+			if !shard.stopping() {
+				t.Errorf("close %d: shard %d not stopped yet", closes, i)
+			}
+		}
+	}}
+	shards := &serverShards{servers: group}
+	for i, shard := range group {
+		shard.shards = shards
+		shard.sockets = map[netip.AddrPort]net.PacketConn{netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(i+1)): socket}
+	}
+	group[1].stopRuntime()
+	group[0].stopRuntime()
+	if closes != len(group) {
+		t.Errorf("sockets closed %d times, want %d", closes, len(group))
+	}
+}
+
+// The same holds when several shards end at once: each caller stops every
+// shard, or waits for whoever is stopping it, before it closes any socket.
+func TestStopRuntimeConcurrentCallers(t *testing.T) {
+	for range 500 {
+		var group []*UDPServer
+		var early atomic.Int32
+		socket := closeCheckSocket{onClose: func() {
+			for _, shard := range group {
+				if !shard.stopping() {
+					early.Add(1)
+				}
+			}
+		}}
+		for range 4 {
+			group = append(group, &UDPServer{stop: make(chan struct{}), sockets: map[netip.AddrPort]net.PacketConn{{}: socket}})
+		}
+		shards := &serverShards{servers: group}
+		for _, shard := range group {
+			shard.shards = shards
+		}
+		var wg sync.WaitGroup
+		for _, shard := range group {
+			wg.Go(shard.stopRuntime)
+		}
+		wg.Wait()
+		if early.Load() != 0 {
+			t.Fatal("a socket closed before every shard stopped")
+		}
 	}
 }

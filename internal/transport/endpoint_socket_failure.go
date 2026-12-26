@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"time"
 
@@ -11,10 +12,20 @@ import (
 	"github.com/getlantern/photon/internal/wire"
 )
 
+// shutDown reports whether cause is the endpoint's own shutdown, which closes
+// the sockets, or ends a borrowed one's calls with a deadline. The connections
+// then end without a failure.
+func (e *ServerEndpoint) shutDown(cause error) bool {
+	return (errors.Is(cause, net.ErrClosed) || errors.Is(cause, os.ErrDeadlineExceeded)) && e.runtime != nil && e.runtime.stopping()
+}
+
 // failLocalSocket runs on the serialized owner after a reader terminates. All
 // affected paths are stopped before evacuation, so data cannot move from one
 // failed path onto another path backed by the same failed socket.
 func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
+	if e.shutDown(cause) {
+		return
+	}
 	local = canonicalPeer(local)
 	if e.networks != nil && !e.locals[local] {
 		return // An explicit removal may precede its reader's terminal event.
@@ -137,6 +148,9 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 	}
 	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {
 		return false
+	}
+	if e.shutDown(cause) {
+		return true // its paths needn't fail over: Close ends it
 	}
 	closed := errors.Is(cause, net.ErrClosed)
 	if closed {

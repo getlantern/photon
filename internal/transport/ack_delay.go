@@ -24,7 +24,8 @@ const ackElicitingThreshold = 2
 // packets before it sends. So, as Chromium's QUIC does (ACK decimation), once
 // ackDecimationAfter ack-eliciting packets have arrived in the application
 // space, the threshold is ackDecimationThreshold and an ACK waits at most a
-// quarter of the minimum RTT (within ackDecimationMinDelay and the
+// quarter of the minimum RTT, or a sixteenth once it covers
+// ackElicitingThreshold packets (within ackDecimationMinDelay and the
 // max_ack_delay this endpoint advertises). RFC 9000 section 13.2.2 permits
 // this; out-of-order and ECN-CE packets are still acknowledged at once, so
 // loss and congestion signals are not delayed, and the sender paces rather
@@ -33,6 +34,14 @@ const ackElicitingThreshold = 2
 // than Chromium's 10th: on a 4-vCPU Linux host that cut a further 4% of
 // Bulk's CPU and 4% of 100 connections', and photon still sent more ACKs
 // than quic-go's 1 in 27.
+//
+// On a slow link the wait decides, not the count: at 30 Mbit/s, 20 packets
+// take 8 ms. Chromium's quarter of an RTT there leaves a sender whose window
+// is near the path's capacity, as after a small buffer overflows, with nothing
+// to send until each ACK. A sixteenth keeps it sending, and costs no CPU
+// where that matters, since fast links reach the count first. A lone packet
+// still waits the quarter, for a second one or a response to carry its ACK:
+// otherwise a link slower than a packet per wait would get an ACK for each.
 const (
 	ackDecimationAfter     = 100
 	ackDecimationThreshold = 20
@@ -92,7 +101,11 @@ func (s *numberSpace) scheduleACK(space int, pn, previous uint64, hadPrevious bo
 	if decimate {
 		threshold = ackDecimationThreshold
 		if minRTT > 0 {
-			delay = min(delay, max(minRTT/4, ackDecimationMinDelay))
+			wait := minRTT / 4
+			if s.unackedEliciting >= ackElicitingThreshold {
+				wait = minRTT / 16
+			}
+			delay = min(delay, max(wait, ackDecimationMinDelay))
 		}
 	}
 	if space != applicationSpace || outOfOrder || marking == ECNCE || s.unackedEliciting >= threshold {
@@ -242,6 +255,11 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 	payload, err = f.Append(c.payloadBuffer())
 	return payload, 0, false, err
 }
+
+// minACKSize is the least an ACK frame takes: its type, largest number, delay,
+// range count and first range. A packet without room for it isn't rebuilt to
+// see whether the ACK fits.
+const minACKSize = 5
 
 // bundledSizeLimit caps a packet grown by a bundled ACK, where alone is the
 // packet's size without the ACK. A packet within the minimum QUIC MTU, which

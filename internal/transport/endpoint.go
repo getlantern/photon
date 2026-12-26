@@ -64,7 +64,10 @@ type ServerEndpoint struct {
 	// (syncNeeded). Owner only.
 	syncsSkipped uint64
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
-	onRemove           func(*Conn)
+	onRemove func(*Conn)
+	// onForeignWrite, set by it too, runs once a write on another owner's
+	// socket is settled: Path.Switch, for one, waits for that.
+	onForeignWrite     func(*Conn)
 	publicationWake    chan<- struct{}
 	foreignWriters     map[*Conn]map[netip.AddrPort]foreignPacketRoute
 	foreignWriterCount int
@@ -343,6 +346,9 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 		if c.pendingWrite != nil {
 			pending := c.pendingWrite
 			completed, result, ready := pending.poll()
+			if ready && e.onForeignWrite != nil {
+				e.onForeignWrite(c)
+			}
 			if ready && result.err != nil && !e.rejectForeignMigration(completed, result, now) {
 				if result.n == 0 {
 					e.HandleWriteError(completed, result.err, now)

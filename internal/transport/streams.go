@@ -53,8 +53,16 @@ type streamState struct {
 	receive                *stream.Receive
 	window                 uint64
 	windowSample           receiveWindowSample
+	gapGrowAt              uint64 // bytes read at which growWindowsInGap may grow window again
 }
 type streamSet struct {
+	// The packets of STREAM or DATAGRAM data the peer has sent since path
+	// zero's next packet was peerRoundPN, and what that packet was when they
+	// last counted as sending (notePeerData).
+	peerRoundPackets    int
+	peerRoundPN         uint64
+	peerSent            bool
+	peerSentPN          uint64
 	priorityCursor      [16]streamPriorityCursor
 	dataBlockedCount    int
 	dataBlockedNotified bool
@@ -64,6 +72,7 @@ type streamSet struct {
 	}
 	window         uint64
 	windowSample   receiveWindowSample
+	gapGrowAt      uint64 // as streamState.gapGrowAt, for the connection window
 	peerLimits     wire.EarlyLimits
 	havePeerLimits bool
 	closed         stream.Closed
@@ -333,8 +342,8 @@ func (c *Conn) writeStream(id uint64, data []byte, fin bool, limiter func(int) i
 		payloadLimit = portableEarlyStreamPayload
 	} // Worst-case 0-RTT header and STREAM encodings.
 	if c.multipath != nil && c.confirmed {
-		if id, ok := c.applicationEnqueuePath(); ok {
-			payloadLimit = c.multipath.path(id).application.streamPayloadLimit()
+		if path, ok := c.applicationEnqueuePath(); ok {
+			payloadLimit = c.streamPayloadLimit(path, id, s.send.Offset())
 		}
 	}
 	reserve := 0
@@ -565,6 +574,11 @@ func (c *Conn) applyStreamFrame(id uint64, receive bool, f wire.Frame, data *wir
 	if err != nil {
 		return c.streamFailure(streamFrameOf(f, data), err)
 	}
+	if pushed.HeldUp > 0 {
+		if err := c.growWindowsInGap(id, s, pushed); err != nil {
+			return err
+		}
+	}
 	// The final size and a reset change only here, on the owner. Reading
 	// moves data from buffered to read without changing how much arrived, so
 	// what the callbacks below do can't change completeness either. After a
@@ -622,9 +636,18 @@ func creditTarget(consumed, window uint64) uint64 {
 	return consumed + min(window, wire.MaxVarint-consumed)
 }
 func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
+	if err := c.advertiseStreamWindow(id, s, max(1, s.window/2)); err != nil {
+		return err
+	}
+	return c.updateConnectionReceiveCredit(s)
+}
+
+// advertiseStreamWindow advertises stream id's window if that is least or more
+// beyond the credit it has.
+func (c *Conn) advertiseStreamWindow(id uint64, s *streamState, least uint64) error {
 	if _, final := s.receive.FinalSize(); !final {
 		target := creditTarget(s.receive.Offset(), s.window)
-		if target-s.receive.Limit() >= max(uint64(1), s.window/2) {
+		if target-s.receive.Limit() >= least {
 			if err := c.queueCredit(wire.MaxStreamDataFrame{StreamID: id, Maximum: target}); err != nil {
 				return err
 			}
@@ -633,19 +656,28 @@ func (c *Conn) updateReceiveCredit(id uint64, s *streamState) error {
 			}
 		}
 	}
-	return c.updateConnectionReceiveCredit(s)
+	return nil
 }
 
 // updateConnectionReceiveCredit is updateReceiveCredit's connection half,
 // then republishes the read targets (s's too, when not nil).
 func (c *Conn) updateConnectionReceiveCredit(s *streamState) error {
-	flow := c.streams.receive
-	window := c.streams.window
-	if window == 0 {
-		window = c.config.Parameters.InitialMaxData
+	return c.advertiseConnectionWindow(s, max(1, c.connectionReceiveWindow()/2))
+}
+
+func (c *Conn) connectionReceiveWindow() uint64 {
+	if c.streams.window == 0 {
+		return c.config.Parameters.InitialMaxData
 	}
-	target := creditTarget(flow.Consumed(), window)
-	if target-flow.Limit() >= max(uint64(1), window/2) {
+	return c.streams.window
+}
+
+// advertiseConnectionWindow is updateConnectionReceiveCredit for a window that is
+// least or more beyond the credit advertised.
+func (c *Conn) advertiseConnectionWindow(s *streamState, least uint64) error {
+	flow := c.streams.receive
+	target := creditTarget(flow.Consumed(), c.connectionReceiveWindow())
+	if target-flow.Limit() >= least {
 		if err := c.queueCredit(wire.MaxDataFrame{Maximum: target}); err != nil {
 			return err
 		}
