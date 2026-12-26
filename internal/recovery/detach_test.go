@@ -217,7 +217,7 @@ func TestDetachedNumbersMatchSet(t *testing.T) {
 						break
 					}
 				}
-				if got, ok := d.largestAcked(ranges([2]uint64{lo, hi})); ok != found || got != want {
+				if got, ok := (&packetSpace{detached: d}).largestPathAcked(ranges([2]uint64{lo, hi})); ok != found || got != want {
 					t.Fatal("largest acknowledged of", lo, hi, got, ok, "want", want, found, d)
 				}
 			}

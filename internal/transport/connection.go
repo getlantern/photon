@@ -362,6 +362,7 @@ type Conn struct {
 		bundled, ackSent           bool // bundled: the packet carried an ACK
 		batchable                  bool // the packet may open or join a GSO batch
 		pathID, number, generation uint64
+		ackPath                    uint64 // the path whose packets the ACK is for
 	}
 
 	allowConnectionWindowIncrease   func(uint64) bool
@@ -423,6 +424,9 @@ type Conn struct {
 	failedAuth, integrityLimit uint64
 	idle                       idleActivity
 	idleRevision               uint64
+	idleCorrected              correctedIdle
+	lastSentAt                 time.Time // of the last packet in idle
+	elicitedRevision           uint64    // idleRevision after the last ack-eliciting packet
 	pendingWrite               *pendingForeignWrite
 	packetRoutes               *packetRouteReservations // scoped to serialized packet construction
 	keepAliveAttempt           time.Time

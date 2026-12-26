@@ -275,6 +275,11 @@ func (c *Conn) nextBoundMultipathPacket(now time.Time) (uint64, pathTuple, []byt
 		if s.network == nil {
 			return 0, pathTuple{}, nil, errPathBinding
 		}
+		if s.closeAnswersValidated(now) && (c.packetRoutes == nil || c.packetRoutes.reserve(*s.validated)) {
+			tuple := *s.validated
+			b, err := c.nextValidatedClose(now)
+			return s.pathID, tuple, b, err
+		}
 		if c.packetRoutes != nil && !c.packetRoutes.reserve(*s.network) {
 			return 0, pathTuple{}, nil, nil
 		}

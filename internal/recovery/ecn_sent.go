@@ -115,8 +115,46 @@ func (r *Sent) RejectECNMarking(space Space, number uint64) bool {
 	if slot := s.ledger.get(number); slot != nil {
 		slot.packet.ECN = NotECT
 	}
-	r.ecnPath.state = ECNFailed
+	if space == Application {
+		r.rejectECNPath(number, number+1)
+	} else {
+		r.ecnPath.state = ECNFailed
+	}
 	return true
+}
+
+// ecnRejection is the latest local rejection of ECN marking: the application
+// packets from first up to end, and the path's state before it.
+type ecnRejection struct {
+	first, end uint64
+	state      ECNPathState
+}
+
+// rejectECNPath fails ECN on the path because a marked write of the packets
+// from first up to end was refused.
+func (r *Sent) rejectECNPath(first, end uint64) {
+	if r.ecnPath.state != ECNFailed {
+		r.ecnRejection = ecnRejection{first, end, r.ecnPath.state}
+	}
+	r.ecnPath.state = ECNFailed
+}
+
+// undoECNRejection gives the path its ECN state back if packets cancelled,
+// from first up to end, are ones whose marking was rejected: written again
+// unmarked they were refused too, so the marking wasn't what was wrong. The
+// same error can mean an address there is no route to.
+func (r *Sent) undoECNRejection(first, end uint64) {
+	e := r.ecnRejection
+	if e.end == 0 || first >= e.end || end <= e.first {
+		return
+	}
+	r.ecnRejection = ecnRejection{}
+	r.ecnPath.state = e.state
+	for i := r.ecnPath.count - 1; i >= 0; i-- {
+		if p := r.ecnPath.probes[i]; p.space == Application && p.number >= e.first && p.number < e.end {
+			r.ecnPath.forget(Application, p.number)
+		}
+	}
 }
 
 // ECNMarkingAt bounds testing by three base PTO durations without exponential backoff measured

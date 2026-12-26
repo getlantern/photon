@@ -43,7 +43,7 @@ func TestRejectMigrationProbe(t *testing.T) {
 		t.Fatal("rejection refused within capacity")
 	}
 	detach(4)
-	if r.RejectMigrationProbe(4) {
+	if rejected := &r.spaces[Application].rejected; !r.RejectMigrationProbe(4) || rejected.total > 2 || !rejected.contains(4) {
 		t.Fatal("rejection ledger not bounded")
 	}
 }

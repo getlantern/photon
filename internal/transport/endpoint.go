@@ -32,8 +32,15 @@ type Outbound struct {
 	Peer      netip.AddrPort
 	Data      []byte
 	// idleBefore is the connection's idle activity before this packet, for
-	// rolling back a GSO batch it opens.
+	// rolling it back, or a GSO batch it opens, if the write fails.
 	idleBefore idleActivity
+	// idleFrom and idleRevision are the connection's idle revisions before and
+	// after this packet: a later send or receive stands (restoreIdleActivity).
+	idleFrom, idleRevision uint64
+	// pathID and number are the packet's, if a path-engine path built it
+	// (pathPacket), for withdrawing it when its write fails.
+	pathID, number uint64
+	pathPacket     bool
 }
 
 // ServerEndpoint combines fixed-path routing, Retry admission and scheduling.
@@ -361,7 +368,7 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 		}
 		c.datagramECN = recovery.NotECT
 		var data []byte
-		idleBefore := c.idle
+		idleBefore, idleFrom := c.idle, c.idleRevision
 		var pathID uint64
 		var err error
 		var tuple pathTuple
@@ -389,7 +396,12 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			if out == nil {
 				out = new(Outbound)
 			}
-			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore}
+			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore, idleFrom: idleFrom, idleRevision: c.idleRevision}
+			if c.multipath != nil && !c.Closing() {
+				if state := c.multipath.path(pathID); state != nil && state.application != nil && state.application.space.nextPN > 0 {
+					out.pathID, out.number, out.pathPacket = pathID, state.application.space.nextPN-1, true
+				}
+			}
 			out.previous = c.outboundPrevious(pathID, tuple)
 			out.mtu = c.outboundMTUProbe(pathID, len(data))
 			if out.mtu != nil {

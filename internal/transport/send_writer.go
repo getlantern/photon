@@ -35,7 +35,9 @@ type writeEntry struct {
 	storage *batchBuffers // pooled; holds data and packets
 	data    []byte
 	segment int
+	local   netip.AddrPort // as built; network, when set, names it too
 	peer    netip.AddrPort
+	closing bool         // a CONNECTION_CLOSE, all a closing connection sends
 	src     packetSource // set when a wildcard socket must name the source
 	marking recovery.ECNMark
 
@@ -48,6 +50,13 @@ type writeEntry struct {
 	sent      *recovery.Sent
 	network   *pathTuple
 	pathEntry bool // built on the path engine's path zero, not the base path
+	// The connection's idle activity and revision before the first packet, and
+	// its revision after the last (Outbound).
+	idleBefore             idleActivity
+	idleFrom, idleRevision uint64
+	// When it was built, and whether any of it is ack-eliciting.
+	sentAt    time.Time
+	eliciting bool
 }
 
 // writeCompletion is a result the writer posts for an entry. An entry gets

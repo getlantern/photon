@@ -336,10 +336,15 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	ackSent := c.applicationKeys.ackSent // before an ACK-only packet marks it
 	c.noteKeyPhaseACK(f)
-	_, ackOnly := f.(wire.AckFrame)
+	ackOnly := false
+	switch f.(type) {
+	case wire.AckFrame, wire.PathAckFrame:
+		ackOnly = true
+	}
 	// The ACK an ACK-only packet carries is owed again if a write rejects it,
 	// just as a bundled one is.
 	c.lastPathACK.bundled, c.lastPathACK.ackSent, c.lastPathACK.pathID, c.lastPathACK.number, c.lastPathACK.generation = bundled || ackOnly, ackSent, id, pn, c.applicationKeys.generation
+	c.lastPathACK.ackPath = ackPath
 	c.lastPathACK.batchable = mtuSize == 0 && !response && !reservedResponse && !challenge && !pathResponse
 	if bundled {
 		ackApp.space.clearACK()

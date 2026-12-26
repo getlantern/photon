@@ -205,3 +205,25 @@ func (l *packetLedger) after(number uint64) (uint64, bool) {
 	}
 	return 0, false
 }
+
+// newestEliciting returns the newest tracked ack-eliciting packet's slot, or
+// nil. It drops the empty slots at the ring's end, so repeating it as the
+// newest packets are cancelled doesn't walk them again.
+func (l *packetLedger) newestEliciting() *ledgerSlot {
+	if l.ringCount() != 0 {
+		for !l.slot(l.base + uint64(l.span-1)).present {
+			l.span--
+		}
+		for i := l.span; i > 0; i-- {
+			if s := l.slot(l.base + uint64(i-1)); s.present && s.packet.AckEliciting {
+				return s
+			}
+		}
+	}
+	for i := len(l.old) - 1; i >= 0; i-- {
+		if s := &l.old[i]; s.packet.AckEliciting {
+			return s
+		}
+	}
+	return nil
+}

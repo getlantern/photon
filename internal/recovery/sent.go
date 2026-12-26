@@ -87,6 +87,7 @@ type packetSpace struct {
 	lossTime          time.Time
 	lastEliciting     time.Time
 	previousEliciting time.Time // timestamp before the latest eliciting commit
+	departedEliciting time.Time // of the newest ack-eliciting packet acknowledged, lost or evicted
 }
 
 // Sent tracks packets, not frame delivery. Multiple packet transmissions can
@@ -100,6 +101,7 @@ type Sent struct {
 	ecnChecks     uint64
 	ecnTestUntil  time.Time
 	ecnPath       ECNPath
+	ecnRejection  ecnRejection
 	history       congestionHistory
 	rate          deliveryRate
 	RTT           RTT
@@ -335,6 +337,7 @@ func validACK(f wire.AckFrame) bool {
 // fields are read first.
 func (r *Sent) remove(s *packetSpace, p *Packet) {
 	number, eliciting, inFlight, bytes := p.Number, p.AckEliciting, p.InFlight, p.Bytes
+	sentAt := p.SentAt
 	if slot := s.ledger.get(number); slot != nil {
 		if slot.ackNode != nil {
 			s.ackOnly.Remove(slot.ackNode)
@@ -351,10 +354,20 @@ func (r *Sent) remove(s *packetSpace, p *Packet) {
 	}
 	if eliciting {
 		s.eliciting--
+		if sentAt.After(s.departedEliciting) {
+			s.departedEliciting = sentAt
+		}
 	}
 	if inFlight {
 		r.BytesInFlight -= uint64(bytes)
 	}
+}
+
+// removeUnsent is remove for a packet that never left.
+func (r *Sent) removeUnsent(s *packetSpace, p *Packet) {
+	departed := s.departedEliciting
+	r.remove(s, p)
+	s.departedEliciting = departed
 }
 
 // OnACK samples only the ACK frame's largest newly acknowledged packet and
@@ -393,7 +406,7 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// Loss detection judges the path's packets by the path's: a detached
 	// number, sent to another address, may be the largest acknowledged
 	// without being a packet the path sent after any of them.
-	pathLargest, havePathLargest := s.detached.largestAcked(f)
+	pathLargest, havePathLargest := s.largestPathAcked(f)
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
 	// unacknowledged among them, which loss detection then settles. A
@@ -410,6 +423,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	events.ECN = s.ecnFeedback.Check(largest, f.ECN, s.ecnSent, events.NewlyECT)
 	path := s.pathECN(events.ECN)
 	r.ecnPath.ACK(space, f, path)
+	if path.Failed {
+		r.ecnRejection = ecnRejection{} // failed in its own right: nothing to undo
+	}
 	// Congestion for NewReno's recovery epoch, under the gates BBR's marks
 	// have: only this path's share, and only once the path has passed
 	// validation, so a path remarking every probe CE fails before it halves
@@ -581,7 +597,7 @@ func (r *Sent) Discard(space Space) {
 // ResetForRetry forgets recovery evidence and timers but preserves packet-number
 // continuity. A Retry is not an acknowledgment of any individual packet.
 func (r *Sent) ResetForRetry() {
-	previousECN := r.ecnPath.State()
+	previousECN, rejection := r.ecnPath.State(), r.ecnRejection
 	var rejected [3]rejectedNumbers
 	var skipped [3][]uint64
 	var detached [3]detachedNumbers
@@ -599,6 +615,10 @@ func (r *Sent) ResetForRetry() {
 	}
 	if previousECN == ECNFailed {
 		r.ecnPath.state = ECNFailed
+		if rejection.end != 0 {
+			rejection.state = ECNTesting // undone, it leaves a path not tested yet
+			r.ecnRejection = rejection
+		}
 	}
 	for i := range r.spaces {
 		r.spaces[i].next = next[i]
@@ -668,7 +688,6 @@ func (r *Sent) ResetForPathChange() [3][]Packet {
 // RejectMTUProbe cancels the latest committed application packet after a local
 // EMSGSIZE rejection. The owner must call it synchronously before another send
 // or receive. It preserves the packet number and rejects future ACKs for it.
-// A bounded ledger exhaustion returns false so the owner can fail the connection.
 func (r *Sent) RejectMTUProbe(number uint64) bool {
 	return r.rejectLocalPacket(number, true)
 }
@@ -686,9 +705,10 @@ func (r *Sent) RejectLargePacket(number uint64) bool {
 // fatal-error policy; packet numbers are never reused.
 func (r *Sent) RejectMigrationProbe(number uint64) bool {
 	s := &r.spaces[Application]
-	if number+1 != s.next || s.rejected.total >= r.capacity || !s.detached.removeLast(number) {
+	if number+1 != s.next || !s.detached.removeLast(number) {
 		return false
 	}
+	s.makeRejectionRoom(1, r.capacity)
 	s.rejected.add(number, number)
 	return true
 }
@@ -699,20 +719,22 @@ func (r *Sent) rejectLocalPacket(number uint64, probe bool) bool {
 	}
 	s := &r.spaces[Application]
 	p, ok := s.ledger.packet(number)
-	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (!probe && p.Bytes <= 1200) || number+1 != s.next || s.rejected.total >= r.capacity {
+	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (!probe && p.Bytes <= 1200) || number+1 != s.next {
 		return false
 	}
+	s.makeRejectionRoom(1, r.capacity)
 	s.rejected.add(number, number)
 	if marking, ok := s.ecnGet(number); ok {
 		s.ecnSent[marking.marking.index()]--
 		r.ecnPath.forget(Application, number)
 		s.ecnDelete(number)
 	}
-	r.remove(s, &p)
+	r.removeUnsent(s, &p)
 	if e := r.history.lookup(transmissionID{Application, number}); e != nil {
 		r.history.forget(e)
 	}
 	s.lastEliciting = s.previousEliciting
+	r.undoECNRejection(number, number+1)
 	// The newest packet cannot contribute to lossTime: no larger packet has
 	// been acknowledged before this synchronous send-result callback.
 	return true
