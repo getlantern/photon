@@ -88,7 +88,8 @@ type BBR struct {
 	// flows may be on the path. From then on cruising leaves headroom for
 	// them (inflightWithHeadroom). Any loss counts, even one the baseline
 	// takes for chance: too shallow a buffer to show a queue loses packets
-	// to another flow just as chance does.
+	// to another flow just as chance does. So does a rise in the path's rate
+	// (restartStartup): another flow may just have left.
 	shared              bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
@@ -350,7 +351,7 @@ func (b *BBR) OnLoss(e LossEvent) {
 	for _, p := range e.Lost {
 		if p.InFlight && !p.MTUProbe {
 			batch += uint64(p.Bytes)
-			if !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt) {
+			if b.sentSinceStartup(&p) {
 				b.lostSinceStartup, b.shared = true, true
 			}
 		}
@@ -393,6 +394,12 @@ func (b *BBR) OnLoss(e LossEvent) {
 	}
 }
 
+// sentSinceStartup reports whether p left after Startup and Drain, so that its
+// loss or mark isn't of their making.
+func (b *BBR) sentSinceStartup(p *Packet) bool {
+	return !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt)
+}
+
 // OnACK is the draft's UpdateOnACK, for an ACK that acknowledged in-flight
 // data.
 func (b *BBR) OnACK(e ACKEvent) {
@@ -414,7 +421,9 @@ func (b *BBR) OnACK(e ACKEvent) {
 			b.noteLoss()
 		}
 		b.ceInRound = true
-		b.shared = b.shared || b.lossRoundAfterStartup
+		for i := range e.Acked {
+			b.shared = b.shared || b.sentSinceStartup(&e.Acked[i])
+		}
 		if congested := rs.Lost + rs.CE; b.checkProbeLoss && b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) {
 			b.handleInflightTooHigh(rs.AppLimited, b.inflightAtCongestion(min(rs.NewCE, congested), rs.InFlight, rs.Lost, rs.CE))
 		}

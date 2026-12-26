@@ -468,7 +468,8 @@ func TestBBRHeadroomNeedsCongestion(t *testing.T) {
 
 // What shows that other flows may be on the path: a packet sent since Startup
 // that is lost or marked, in whatever state and however likely by chance, and
-// persistent congestion, whose reset otherwise starts the model over.
+// persistent congestion, whose reset otherwise starts the model over. So may
+// a rise in the path's rate: another flow may have left.
 // Startup's own losses, a lost MTU probe and a new path don't.
 func TestBBRSharedPathSignals(t *testing.T) {
 	now := time.Unix(100, 0)
@@ -476,8 +477,8 @@ func TestBBRSharedPathSignals(t *testing.T) {
 		p.Bytes, p.InFlight = 1200, true
 		b.OnLoss(LossEvent{Now: now, Lost: []Packet{p}, Flight: 50_000, TotalDelivered: 1_000_000, TotalLost: 1200})
 	}
-	mark := func(b *BBR) {
-		b.OnACK(ACKEvent{Now: now, Flight: 50_000, Rate: RateSample{NewlyAcked: 1200, TotalDelivered: 1_001_200, NewCE: 1200, CE: 1200, InFlight: 50_000}})
+	mark := func(b *BBR, p Packet) {
+		b.OnACK(ACKEvent{Now: now, Acked: []Packet{p}, Flight: 50_000, Rate: RateSample{NewlyAcked: 1200, TotalDelivered: 1_001_200, NewCE: 1200, CE: 1200, InFlight: 50_000}})
 	}
 	before, since := Packet{SentAt: now.Add(-2 * time.Second)}, Packet{SentAt: now}
 	for _, tc := range []struct {
@@ -491,8 +492,10 @@ func TestBBRSharedPathSignals(t *testing.T) {
 		{"loss while cruising", func(b *BBR) { lose(b, since) }, true},
 		{"loss as a probe ends", func(b *BBR) { b.state = bbrProbeBWUp; lose(b, since); b.startProbeBWDown() }, true},
 		{"loss taken for chance", func(b *BBR) { b.baseline.rate = 0.1; lose(b, since) }, true},
-		{"Startup's marks", func(b *BBR) { b.state, b.startupDoneAt = bbrDrain, time.Time{}; mark(b) }, false},
-		{"marks while probing", func(b *BBR) { b.state, b.lossRoundAfterStartup = bbrProbeBWUp, true; mark(b) }, true},
+		{"marks in Drain", func(b *BBR) { b.state, b.startupDoneAt = bbrDrain, time.Time{}; mark(b, since) }, false},
+		{"Startup's marks, late", func(b *BBR) { mark(b, before) }, false},
+		{"marks while probing", func(b *BBR) { b.state = bbrProbeBWUp; mark(b, since) }, true},
+		{"a rise in the path's rate", func(b *BBR) { b.restartStartup() }, true},
 		{"persistent congestion", func(b *BBR) { b.OnPersistentCongestion() }, true},
 		{"a new path", func(b *BBR) { b.shared = true; b.Reset(1200) }, false},
 	} {
