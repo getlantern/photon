@@ -274,9 +274,10 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	app := c.multipath.path(s.pathID).application
 	app.network, *app.budget = s.validated, s.validatedBudget
 	s.network, s.budget, s.packets = app.network, app.budget, s.validatedPackets
-	s.responseCredit = s.validatedCredit
+	// The limits on its answers stay as they were there.
+	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent, s.validatedNext
+	s.nextPacket, s.pending = 0, !s.validatedSent || s.answerValidated
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
-	s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
 	return true
 }
 

@@ -339,6 +339,60 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			closeTo(f.newer)
 		}
 	})
+	t.Run("close/heard-then-failed", func(t *testing.T) {
+		// The validated address was sent the close already: falling back to it
+		// is no reason to send another, nor to forget its limits.
+		for _, answering := range []bool{false, true} {
+			f := setup(t)
+			f.send(f.newer, wire.PingFrame{})
+			if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+				t.Fatal(err)
+			}
+			next := func() (to netip.AddrPort) {
+				t.Helper()
+				_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raw != nil {
+					to = tuple.remote
+				}
+				return to
+			}
+			f.send2(f.old)
+			if a, b := next(), next(); a != f.old || b != f.newer {
+				t.Fatal("fixture: closes to", a, b)
+			}
+			s := f.server.closing
+			interval := s.validatedNext
+			if answering {
+				f.now = interval
+				s.validatedCredit = Amplification{}
+				s.responseCredit = Amplification{credit: 5000} // the other address's
+				s.answerValidated = true
+			}
+			fail(f, f.newer, syscall.EPERM)
+			if to := next(); f.server.closed || to.IsValid() {
+				t.Fatal("another close to", to)
+			}
+			if !answering {
+				f.send2(f.old) // too soon
+				if to := next(); to.IsValid() {
+					t.Fatal("too soon a close to", to)
+				}
+				f.now = interval
+				if to := next(); to.IsValid() {
+					t.Fatal("unasked, a close to", to)
+				}
+				f.send2(f.old)
+			} else {
+				s.responseCredit = Amplification{credit: 5000} // the answer still due goes now
+			}
+			if to := next(); to != f.old {
+				t.Fatal("no close to the validated address", to)
+			}
+		}
+	})
 	t.Run("close/no-second", func(t *testing.T) {
 		// With no CID for the validated address, closing still completes.
 		f := setup(t)
