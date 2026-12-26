@@ -390,26 +390,10 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 		return events, ErrACK
 	}
 	largestPacket, largestNew := s.ledger.packet(largest)
-	// Loss detection and ECN judge the path's packets by the path's: a
-	// detached number, sent to another address, may be the largest
-	// acknowledged without being a packet the path sent after any of them.
+	// Loss detection judges the path's packets by the path's: a detached
+	// number, sent to another address, may be the largest acknowledged
+	// without being a packet the path sent after any of them.
 	pathLargest, havePathLargest := s.detached.largestAcked(f)
-	var ecnPacket ecnTransmission
-	var haveECNPacket bool
-	if havePathLargest {
-		ecnPacket, haveECNPacket = s.ecnGet(pathLargest)
-	}
-	if !havePathLargest || pathLargest != largest {
-		// Merged detached ranges can hide a packet of the path's above
-		// pathLargest. No detached number has ECN evidence, so what is kept
-		// for packets out of the ledger tells; events.Acked has the rest.
-		above := pathLargest
-		for pn, e := range s.ecnPending {
-			if e.currentPath && f.Acknowledges(pn) && (!haveECNPacket && !havePathLargest || pn > above) {
-				ecnPacket, haveECNPacket, above = e, true, pn
-			}
-		}
-	}
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
 	// unacknowledged among them, which loss detection then settles. A
@@ -421,7 +405,8 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 			events.Acked = append(events.Acked, s.ledger.get(pn).packet)
 		}
 	}
-	events.NewlyECT = s.ackECN(f, events.Acked)
+	var marked newestMarked
+	events.NewlyECT, marked = s.ackECN(f, events.Acked)
 	events.ECN = s.ecnFeedback.Check(largest, f.ECN, s.ecnSent, events.NewlyECT)
 	path := s.pathECN(events.ECN)
 	r.ecnPath.ACK(space, f, path)
@@ -430,14 +415,14 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// validation, so a path remarking every probe CE fails before it halves
 	// the window.
 	if path.CE > 0 && r.ecnPath.State() == ECNCapable {
-		// The newest packet acknowledged can be above pathLargest: merged
-		// detached ranges take in some of the path's own packets.
-		if n := len(events.Acked); n > 0 && (!havePathLargest || events.Acked[n-1].Number >= pathLargest) {
+		// By the newest of the path's packets this ACK tells of: one still
+		// tracked, or a marked one that no longer is.
+		if n := len(events.Acked); n > 0 && (!marked.ok || events.Acked[n-1].Number >= marked.number) {
 			events.ECNCongestion = true
 			events.ECNSentAt = events.Acked[n-1].SentAt
-		} else if haveECNPacket && ecnPacket.currentPath {
+		} else if marked.ok {
 			events.ECNCongestion = true
-			events.ECNSentAt = ecnPacket.sentAt
+			events.ECNSentAt = marked.sentAt
 		}
 	}
 	events.RecoveredPackets, events.RecoveredBytes = r.history.ack(space, f, events.Acked)

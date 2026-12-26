@@ -230,9 +230,11 @@ func TestACKMarkInsideMergedDetachedRange(t *testing.T) {
 }
 
 // The same for a marked packet whose ledger entry is gone, its marking and
-// send time kept aside, whatever detached numbers the ACK covers with it.
+// send time kept aside, whatever else the ACK covers: detached numbers, or an
+// older packet still tracked, whose send time would put the mark in an
+// earlier recovery period.
 func TestACKMarkEvictedInsideMergedDetachedRange(t *testing.T) {
-	for _, covered := range [][2]uint64{{2, 2}, {2, 3}, {1, 3}} {
+	for _, covered := range [][2]uint64{{2, 2}, {2, 3}, {1, 3}, {0, 3}} {
 		r, err := NewSent(100)
 		if err != nil {
 			t.Fatal(err)
@@ -251,12 +253,51 @@ func TestACKMarkEvictedInsideMergedDetachedRange(t *testing.T) {
 		}
 		s.detached = detachedNumbers{{1, 3}}
 		s.ecnPending = map[uint64]ecnTransmission{2: {marking: ECT0, sentAt: at.Add(time.Millisecond), currentPath: true}}
+		s.ecnDropped.add(2)
 		s.ecnSent[0]++
 		frame := ack(covered[0], covered[1])
 		frame.ECN = &[3]uint64{0, 0, 1}
+		if covered[0] == 0 {
+			frame.ECN[0] = 1
+		}
 		ev, err := r.OnACK(Application, frame, at.Add(time.Second), 0, 0, true)
 		if err != nil || !ev.ECNCongestion || ev.ECNSentAt != at.Add(time.Millisecond) {
 			t.Fatal("mark missed by ACK of", covered, ev.ECNCongestion, ev.ECNSentAt, err)
 		}
+	}
+}
+
+// A detached number can be forgotten, every tracked packet being newer, while
+// evidence of an older evicted packet stays. Its mark counts all the same.
+func TestACKMarkOutlivesDetachedNumber(t *testing.T) {
+	r, err := NewSent(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnableECN()
+	r.ecnPath.state = ECNCapable
+	at := time.Unix(100, 0)
+	detach := func() {
+		t.Helper()
+		if _, err := r.Detach(Application); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.OnSent(Application, Packet{Number: 0, ECN: ECT0, SentAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	detach()
+	if err := r.OnSent(Application, Packet{Number: 2, SentAt: at.Add(time.Millisecond)}); err != nil {
+		t.Fatal(err)
+	}
+	detach()
+	if r.spaces[Application].detached.contains(1) || r.spaces[Application].ledger.get(0) != nil {
+		t.Fatal("fixture: nothing forgotten")
+	}
+	frame := ack(0, 1)
+	frame.ECN = &[3]uint64{0, 0, 1}
+	ev, err := r.OnACK(Application, frame, at.Add(time.Second), 0, 0, true)
+	if err != nil || !ev.ECNCongestion || ev.ECNSentAt != at {
+		t.Fatal("mark missed", ev.ECNCongestion, ev.ECNSentAt, err)
 	}
 }

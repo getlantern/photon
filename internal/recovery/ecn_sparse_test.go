@@ -57,11 +57,11 @@ func TestECNACKRangeBoundaryWorkIsBounded(t *testing.T) {
 	}}
 	s.ecnLost.add(0)
 	s.ecnLost.add(wire.MaxVarint)
-	if got := s.ackECN(ack(wire.MaxVarint, wire.MaxVarint), nil); got != [2]uint64{1, 0} {
+	if got, _ := s.ackECN(ack(wire.MaxVarint, wire.MaxVarint), nil); got != [2]uint64{1, 0} {
 		t.Fatal("maximum PN lookup", got)
 	}
 	// This range must find the one remaining entry, never enumerate 2^62 PNs.
-	if got := s.ackECN(ack(0, wire.MaxVarint), nil); got != [2]uint64{0, 1} {
+	if got, _ := s.ackECN(ack(0, wire.MaxVarint), nil); got != [2]uint64{0, 1} {
 		t.Fatal("wide ACK scan", got)
 	}
 	if s.ecnCount() != 0 {
