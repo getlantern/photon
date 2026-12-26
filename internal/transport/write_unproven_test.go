@@ -126,6 +126,37 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			}
 		}
 	})
+	t.Run("another-path's-address", func(t *testing.T) {
+		// Path 0's own address, and one path 1 was only seen to move to:
+		// path 0 fails, path 1 goes back to its own.
+		f := newProvisionalFixture(t)
+		if err := f.server.bindPreparedPath(0, f.local, f.newer); err != nil {
+			t.Fatal(err)
+		}
+		other := f.server.multipath.path(0).application
+		other.validation.state = PathValidated
+		other.budget.Validate()
+		r, err := NewRouter(len(f.server.config.LocalCID), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Add(f.server, f.old); err != nil {
+			t.Fatal(err)
+		}
+		e := &ServerEndpoint{router: r, conns: []*Conn{f.server}, local: f.local, locals: map[netip.AddrPort]bool{f.local: true}, networks: map[*Conn]*networkOwner{f.server: {conn: f.server, primary: pathTuple{f.local, f.newer}, activationChecked: true}}, accepts: newAcceptQueue(0), announced: make(map[*Conn]bool)}
+		f.send(f.old, wire.PingFrame{})
+		f.send(f.newer, wire.PingFrame{})
+		if f.a.network.remote != f.newer || f.a.migration.provisional == nil {
+			t.Fatal("fixture: path 1 not on path 0's address")
+		}
+		e.HandleWriteError(&Outbound{Conn: f.server, Local: f.local, Peer: f.newer, Data: make([]byte, 100)}, syscall.ENETUNREACH, f.now)
+		if f.server.closed || f.server.multipath.abandoned[1] != nil || f.a.network.remote != f.old || f.a.migration.provisional != nil {
+			t.Fatal("path 1 not back on its own address; closed:", f.server.closed)
+		}
+		if f.server.multipath.abandonment(0) == nil {
+			t.Fatal("path 0 kept on an address that can't be sent to")
+		}
+	})
 	t.Run("closed-socket", func(t *testing.T) {
 		f := setup(t)
 		f.send(f.newer, wire.PingFrame{})
@@ -478,6 +509,21 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
 			t.Fatal("close not sent again", err)
+		}
+	})
+	t.Run("close-after-large-data", func(t *testing.T) {
+		// Data too large for the link says nothing about the close.
+		c, s, entry, home, now := setup(t)
+		if err := c.CloseWithError(1, "bye", now); err != nil {
+			t.Fatal(err)
+		}
+		entry.segment = minimumQUICMTU + 1
+		for _, to := range []pathTuple{*c.closing.network, home} {
+			entry.network, entry.peer = &to, to.remote
+			at := *c.closing.network
+			if s.settleWrite(writeCompletion{entry: entry, err: syscall.EMSGSIZE, final: true}, now) || c.closing.validated == nil || *c.closing.network != at {
+				t.Fatal("close changed by a failed data write to", to)
+			}
 		}
 	})
 	t.Run("validated", func(t *testing.T) {

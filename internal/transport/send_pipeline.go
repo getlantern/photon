@@ -217,8 +217,10 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		// result would settle, and the connection's remaining job, its
 		// close packets or its quiet wait, doesn't depend on what this
 		// write did. Removing it now would cut that short. A close packet's
-		// own failure can send it to another address.
-		return done.err != nil && e.network != nil && c.closeToValidated(pathTuple{e.network.local, e.peer})
+		// own failure can send it to another address, but not that of data
+		// queued before it, too large for a link that may carry the close.
+		tooLarge := errors.Is(done.err, syscall.EMSGSIZE) && e.segment > minimumQUICMTU
+		return done.err != nil && !tooLarge && e.network != nil && c.closeToValidated(pathTuple{e.network.local, e.peer})
 	}
 	if done.partial {
 		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole

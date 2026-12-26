@@ -86,7 +86,8 @@ func (r *Sent) RejectBatchECN(n int) bool {
 // reordering gap. Each packet still tracked leaves bytes in flight, its ECN
 // evidence and the congestion history, so the loss counts as neither
 // congestion nor persistent congestion. The newer packets, and the eliciting
-// timestamps they set, stand.
+// timestamps they set, stand; without newer ones, the PTO goes back to the
+// newest ack-eliciting packet still in flight.
 //
 // The owner settles a write's completion before anything could retire its
 // packets, but as a backstop a range part of which has left the ledger is
@@ -184,6 +185,7 @@ func (r *Sent) cancelRange(first, end uint64) {
 	}
 	s := &r.spaces[Application]
 	s.rejected.add(first, end-1)
+	var newest time.Time // of the ack-eliciting packets cancelled
 	for pn := end; pn > first; {
 		pn--
 		// A packet declared lost has left the ledger but keeps its ECN
@@ -204,9 +206,32 @@ func (r *Sent) cancelRange(first, end uint64) {
 		}
 		if p, tracked := s.ledger.packet(pn); tracked {
 			r.remove(s, &p)
+			if p.AckEliciting && p.SentAt.After(newest) {
+				newest = p.SentAt
+			}
 		}
 		if e := r.history.lookup(transmissionID{Application, pn}); e != nil {
 			r.history.forget(e)
+		}
+	}
+	if !newest.IsZero() && newest.Equal(s.lastEliciting) {
+		s.restoreEliciting()
+	}
+	r.undoECNRejection(first, end)
+}
+
+// restoreEliciting dates the PTO by the newest ack-eliciting packet still in
+// flight, once a later one turns out never to have left.
+func (s *packetSpace) restoreEliciting() {
+	oldest, ok := s.ledger.first()
+	if !ok {
+		return
+	}
+	for pn := s.next; pn > oldest; {
+		pn--
+		if slot := s.ledger.get(pn); slot != nil && slot.packet.AckEliciting {
+			s.lastEliciting, s.previousEliciting = slot.packet.SentAt, slot.packet.SentAt
+			return
 		}
 	}
 }
@@ -237,6 +262,6 @@ func (r *Sent) withdrawECN(first, end uint64, strict bool) bool {
 			slot.packet.ECN = NotECT
 		}
 	}
-	r.ecnPath.state = ECNFailed
+	r.rejectECNPath(first, end)
 	return true
 }

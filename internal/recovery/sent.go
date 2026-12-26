@@ -100,6 +100,7 @@ type Sent struct {
 	ecnChecks     uint64
 	ecnTestUntil  time.Time
 	ecnPath       ECNPath
+	ecnRejection  ecnRejection
 	history       congestionHistory
 	rate          deliveryRate
 	RTT           RTT
@@ -581,7 +582,7 @@ func (r *Sent) Discard(space Space) {
 // ResetForRetry forgets recovery evidence and timers but preserves packet-number
 // continuity. A Retry is not an acknowledgment of any individual packet.
 func (r *Sent) ResetForRetry() {
-	previousECN := r.ecnPath.State()
+	previousECN, rejection := r.ecnPath.State(), r.ecnRejection
 	var rejected [3]rejectedNumbers
 	var skipped [3][]uint64
 	var detached [3]detachedNumbers
@@ -599,6 +600,10 @@ func (r *Sent) ResetForRetry() {
 	}
 	if previousECN == ECNFailed {
 		r.ecnPath.state = ECNFailed
+		if rejection.end != 0 {
+			rejection.state = ECNTesting // undone, it leaves a path not tested yet
+			r.ecnRejection = rejection
+		}
 	}
 	for i := range r.spaces {
 		r.spaces[i].next = next[i]
@@ -714,6 +719,7 @@ func (r *Sent) rejectLocalPacket(number uint64, probe bool) bool {
 		r.history.forget(e)
 	}
 	s.lastEliciting = s.previousEliciting
+	r.undoECNRejection(number, number+1)
 	// The newest packet cannot contribute to lossTime: no larger packet has
 	// been acknowledged before this synchronous send-result callback.
 	return true

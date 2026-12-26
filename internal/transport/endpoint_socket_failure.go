@@ -139,8 +139,10 @@ func (c *Conn) abandonFailedPaths(affected []uint64) bool {
 // another path is usable. A write may be the first to find a socket closed
 // or, when an interface goes away, a network unreachable, which reads never
 // report. A write to an address no path has validated costs only that address
-// (dropUnproven). It reports false, having changed nothing, if it
-// wasn't on one of its connection's paths or no usable path would be left.
+// (dropUnproven); if it is one path's own address and another's unvalidated
+// one, the other goes back to its own before the first fails. It reports false,
+// for the caller to end the connection, if the write wasn't on one of its
+// connection's paths or no usable path would be left.
 func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time) bool {
 	c, tuple := out.Conn, pathTuple{out.Local, out.Peer}
 	if c.closeToValidated(tuple) {
@@ -169,10 +171,18 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 		e.dropUnproven(c, tuple, cause, now)
 		return true
 	}
+	found := false
+	if moved := c.provisionalOn(tuple); len(moved) != 0 {
+		if out.pathPacket && slices.Contains(moved, out.pathID) {
+			c.withdrawUnsent(out.pathID, out.number)
+		}
+		e.dropUnproven(c, tuple, cause, now)
+		found = true
+	}
 	// Paths whose socket is gone go with the failed one, so none of them is
 	// chosen to carry on.
 	var affected []uint64
-	found, survivor := false, false
+	survivor := false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil {
@@ -198,6 +208,20 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 		e.failPaths(c, affected, cause)
 	}
 	return true
+}
+
+// provisionalOn returns the paths that send to tuple without having validated
+// it.
+func (c *Conn) provisionalOn(tuple pathTuple) []uint64 {
+	var ids []uint64
+	for id, state := range c.multipath.all() {
+		if app := state.application; app != nil && app.network != nil && *app.network == tuple && c.multipath.abandonment(id) == nil {
+			if m := app.migration; m != nil && m.provisional != nil && m.validated != tuple {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 // unproven reports whether tuple is no path's sending address but one a peer's
