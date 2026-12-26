@@ -681,6 +681,29 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("close not sent again", err)
 		}
 	})
+	t.Run("close-answer-due", func(t *testing.T) {
+		// A write queued to the validated address is refused after a packet
+		// from there asked for the close: it is still answered, once.
+		c, s, entry, home, now := setup(t)
+		if err := c.CloseWithError(1, "bye", now); err != nil {
+			t.Fatal(err)
+		}
+		c.closing.answerValidated = true
+		entry.network, entry.peer = &home, home.remote
+		for _, due := range []bool{true, false} {
+			if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
+				t.Fatal("cost the connection")
+			}
+			if c.closing.closeAnswersValidated(now) != due {
+				t.Fatal("answer due", !due)
+			}
+			if due {
+				if raw, err := c.nextValidatedClose(now); err != nil || raw == nil {
+					t.Fatal("no answer", err)
+				}
+			}
+		}
+	})
 	t.Run("idle", func(t *testing.T) {
 		// Three writes queued, some refused, settled in order: the idle timeout
 		// is as if the refused ones had never been built. The path's recovery

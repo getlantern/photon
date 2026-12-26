@@ -276,8 +276,9 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	}
 	if *s.validated == tuple {
 		// It may work later: what arrives from there is still answered, and
-		// the close still turns there if it can't go on.
-		s.validatedSent, s.answerValidated = false, false
+		// the close still turns there if it can't go on. An answer due now
+		// was asked for after this write was built.
+		s.validatedSent = false
 		return true
 	}
 	if *s.network != tuple {
