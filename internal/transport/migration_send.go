@@ -100,15 +100,24 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	candidate.pacingAt = time.Time{}
 	var frame wire.Frame
 	delay := app.peerProbes.delay(now, app.sent.RTT.Smoothed)
+	// Prepared even if an answer goes first: whatever holds the answer, a due
+	// retry then waits for the next send, not on a timer already past.
+	var challenge wire.PathChallengeFrame
+	var ready bool
+	if !candidate.respondOnly {
+		var err error
+		if challenge, ready, err = candidate.challenge(now); err != nil {
+			return nil, pathTuple{}, err
+		}
+	}
 	// An answer that must wait doesn't hold the candidate's own challenge.
 	challengePacket := candidate.responsePending == nil || delay > 0
 	if challengePacket {
 		if candidate.responsePending != nil {
 			candidate.pacingAt = now.Add(delay)
 		}
-		challenge, ready, err := candidate.challenge(now)
-		if err != nil || !ready {
-			return nil, pathTuple{}, err
+		if !ready {
+			return nil, pathTuple{}, nil
 		}
 		if !local && delay > 0 {
 			candidate.pacingAt = now.Add(delay)

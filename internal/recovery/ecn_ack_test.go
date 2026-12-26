@@ -228,3 +228,34 @@ func TestACKMarkInsideMergedDetachedRange(t *testing.T) {
 		t.Fatal("mark missed", ev.ECNCongestion, ev.ECNSentAt, err)
 	}
 }
+
+// The same for a marked packet whose ledger entry is gone, its marking and
+// send time kept aside.
+func TestACKMarkEvictedInsideMergedDetachedRange(t *testing.T) {
+	r, err := NewSent(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnableECN()
+	r.ecnPath.state = ECNCapable
+	s := &r.spaces[Application]
+	at := time.Unix(100, 0)
+	if err := r.OnSent(Application, Packet{ECN: ECT0, SentAt: at, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := r.Detach(Application); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const inside = 2
+	s.detached = detachedNumbers{{1, 3}}
+	s.ecnPending = map[uint64]ecnTransmission{inside: {marking: ECT0, sentAt: at, currentPath: true}}
+	s.ecnSent[0]++
+	frame := ack(inside, inside)
+	frame.ECN = &[3]uint64{0, 0, 1}
+	ev, err := r.OnACK(Application, frame, at.Add(time.Second), 0, 0, true)
+	if err != nil || !ev.ECNCongestion || ev.ECNSentAt != at {
+		t.Fatal("mark missed", ev.ECNCongestion, ev.ECNSentAt, err)
+	}
+}

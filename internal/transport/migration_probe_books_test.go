@@ -216,6 +216,23 @@ func TestProbeRestartsIdleTimeout(t *testing.T) {
 			t.Fatal("probe", i, "moved the keepalive", keepAlive, "->", got)
 		}
 	}
+	// Nor does an ordinary packet after it, until something is received.
+	at := p.now.Add(2 * time.Second)
+	want := p.client.IdleDeadline()
+	p.client.sentIdleActivity(at, true)
+	if got := p.client.IdleDeadline(); got != want || !p.client.keepAliveDeadline().IsZero() {
+		t.Fatal("ordinary packet after a probe", want, "->", got, p.client.keepAliveDeadline())
+	}
+	p.client.receivedIdleActivity(at)
+	if got := p.client.IdleDeadline(); got != at.Add(idle) {
+		t.Fatal("receive didn't restart", got)
+	}
+	// A probe at the very time of the receive is still the first.
+	p.client.probedIdleActivity(at)
+	p.client.probedIdleActivity(at.Add(time.Second))
+	if got := p.client.IdleDeadline(); got != at.Add(idle) {
+		t.Fatal("a second probe restarted it", got)
+	}
 }
 
 // A peer that keeps moving makes a new candidate each time, whose first
@@ -308,24 +325,23 @@ func TestPacedAnswerOnProvenAddressWakes(t *testing.T) {
 	}
 }
 
-// While sending to the peer's new address is provisional, every challenge
-// from there is answered past a window full of what the old one never took,
-// not only the first: the first answer can be lost.
-func TestProvisionalAnswersIgnoreFullWindow(t *testing.T) {
-	f := newProvisionalFixture(t)
-	f.send(f.old, wire.PingFrame{})
-	if err := f.a.sent.OnSent(recovery.Application, recovery.Packet{Number: f.a.space.nextPN, SentAt: f.now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+// An answer the address has no credit for doesn't leave a due challenge's
+// retry time in the past, which would run the owner without end.
+func TestCreditBlockedAnswerLeavesNoPastTimer(t *testing.T) {
+	p := newProbing(t, true)
+	candidate := p.app.localMigrations[0]
+	if raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now, true); err != nil || raw == nil {
+		t.Fatal("challenge", err)
+	}
+	if err := candidate.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
 		t.Fatal(err)
 	}
-	f.a.space.nextPN++
-	f.a.sent.BytesInFlight = f.a.congestion.Window()
-	for token := byte(1); token < 4; token++ {
-		f.send(f.newer, wire.PingFrame{}, wire.PathChallengeFrame{Data: [8]byte{token}})
-		if f.a.migration.provisional == nil {
-			t.Fatal("fixture: not provisional")
-		}
-		if !f.answeredOn(f.newer, [8]byte{token}) {
-			t.Fatal("challenge", token, "unanswered")
-		}
+	candidate.budget = Amplification{}
+	due := candidate.validation.next
+	if raw, _, err := p.client.sealMigrationProbe(0, candidate, due, true); err != nil || raw != nil {
+		t.Fatal("sent without credit", err)
+	}
+	if at := p.client.multipathPathsDeadline(); !at.After(due) {
+		t.Fatal("timer in the past", at, due)
 	}
 }

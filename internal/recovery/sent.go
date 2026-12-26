@@ -394,9 +394,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// detached number, sent to another address, may be the largest
 	// acknowledged without being a packet the path sent after any of them.
 	pathLargest, havePathLargest := s.detached.largestAcked(f)
-	var haveECNPacket bool
-	var ecnPacket ecnTransmission
-	if havePathLargest {
+	// No detached number has ECN evidence, so the largest's is the path's.
+	ecnPacket, haveECNPacket := s.ecnGet(largest)
+	if !haveECNPacket && havePathLargest {
 		ecnPacket, haveECNPacket = s.ecnGet(pathLargest)
 	}
 	// Send order is ascending, so the walk visits only packets at or below

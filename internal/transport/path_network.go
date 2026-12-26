@@ -219,10 +219,8 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 	live := *app.budget
 	c.settlePeerAddress(id, app, now)
 	// Sending moved away from the tuple this packet came in on: its
-	// challenges are answered there (RFC 9000 §8.2.2). Where sending is still
-	// provisional the candidate answers, as it answered the first: the path's
-	// window may be full of packets the old address never took.
-	elsewhere := *app.network != tuple || app.migration != nil && app.migration.provisional != nil && app.migration.provisional == app.migration.candidate
+	// challenges are answered there (RFC 9000 §8.2.2).
+	elsewhere := *app.network != tuple
 	if elsewhere {
 		if r := c.tupleResponder(id, app, tuple, live, now); r != nil {
 			for _, frame := range decoded.frames {

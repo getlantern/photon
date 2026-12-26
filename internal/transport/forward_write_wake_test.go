@@ -65,9 +65,9 @@ func TestForeignWriteCompletionWakesWaiter(t *testing.T) {
 		})
 	}()
 	parkedCount(t, owner, 1)
-	before := server.Statistics().PacketsReceived
-	result <- foreignWriteResult{}
-	h.changed <- struct{}{}
+	// On the owner's turn, so that turn's send pass settles the write. The
+	// writer's notice, left out, could come a turn later and hide a stall.
+	quietly(func() { result <- foreignWriteResult{} })
 	select {
 	case err := <-done:
 		if err != nil {
@@ -78,7 +78,10 @@ func TestForeignWriteCompletionWakesWaiter(t *testing.T) {
 	}
 	arrival, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
-	if err := peer.Wait(arrival, func(*ServerEndpoint) (bool, error) { return server.Statistics().PacketsReceived > before, nil }); err != nil {
+	if err := peer.Wait(arrival, func(*ServerEndpoint) (bool, error) {
+		_, err := server.AcceptStream(false)
+		return err == nil, nil
+	}); err != nil {
 		t.Fatal("what the waiter queued wasn't sent: ", err)
 	}
 }

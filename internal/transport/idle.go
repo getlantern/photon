@@ -7,33 +7,36 @@ import (
 type idleActivity struct {
 	last             time.Time
 	sentSinceReceive bool
-	// probeLag is how long after last a detached probe went out, when it was
-	// the first ack-eliciting packet since: it restarts the idle timeout (RFC
-	// 9000 §10.1), but not the keepalive, which no PTO stands in for.
-	probeLag time.Duration
+	// restarted records that an ack-eliciting packet sent since the last
+	// receive has restarted the idle timeout, which only the first may (RFC
+	// 9000 §10.1). If that was a detached probe, probeLag is how long after
+	// last it went out: the keepalive still counts from last, as no PTO
+	// follows a probe.
+	restarted bool
+	probeLag  time.Duration
 }
 
 func (i *idleActivity) received(now time.Time) {
 	if i.last.IsZero() || now.After(i.last) {
 		i.last = now
 	}
-	i.sentSinceReceive, i.probeLag = false, 0
+	i.sentSinceReceive, i.restarted, i.probeLag = false, false, 0
 }
 func (i *idleActivity) sent(now time.Time, eliciting bool) {
 	if i.last.IsZero() {
 		i.last = now
 	}
 	if eliciting && !i.sentSinceReceive {
-		if now.After(i.last) {
+		if !i.restarted && now.After(i.last) {
 			i.last = now
 		}
-		i.sentSinceReceive, i.probeLag = true, 0
+		i.sentSinceReceive, i.restarted = true, true
 	}
 }
 
 func (i *idleActivity) probed(now time.Time) {
-	if !i.sentSinceReceive && i.probeLag == 0 && now.After(i.last) {
-		i.probeLag = now.Sub(i.last)
+	if !i.restarted {
+		i.restarted, i.probeLag = true, max(now.Sub(i.last), 0)
 	}
 }
 func milliseconds(value uint64) time.Duration {
