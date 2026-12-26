@@ -84,9 +84,11 @@ type BBR struct {
 	// congestionSeen is set by the first loss event and never cleared: it
 	// ends the host-dominated gain (bbrHostCwndGain).
 	congestionSeen bool
-	// shared is whether congestion since Startup, in a probe or out of one,
-	// has shown that other flows may be on the path. From then on cruising
-	// leaves headroom for them (inflightWithHeadroom).
+	// shared is whether a loss or mark since Startup has shown that other
+	// flows may be on the path. From then on cruising leaves headroom for
+	// them (inflightWithHeadroom). Any loss counts, even one the baseline
+	// takes for chance: too shallow a buffer to show a queue loses packets
+	// to another flow just as chance does.
 	shared              bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
@@ -349,7 +351,7 @@ func (b *BBR) OnLoss(e LossEvent) {
 		if p.InFlight && !p.MTUProbe {
 			batch += uint64(p.Bytes)
 			if !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt) {
-				b.lostSinceStartup = true
+				b.lostSinceStartup, b.shared = true, true
 			}
 		}
 	}
@@ -412,6 +414,7 @@ func (b *BBR) OnACK(e ACKEvent) {
 			b.noteLoss()
 		}
 		b.ceInRound = true
+		b.shared = b.shared || b.lossRoundAfterStartup
 		if congested := rs.Lost + rs.CE; b.checkProbeLoss && b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) {
 			b.handleInflightTooHigh(rs.AppLimited, b.inflightAtCongestion(min(rs.NewCE, congested), rs.InFlight, rs.Lost, rs.CE))
 		}
@@ -672,12 +675,13 @@ func (b *BBR) isTimeToGoDown(rs RateSample) bool {
 
 // inflightWithHeadroom is what cruising keeps in flight: inflight_longterm
 // less the room BBR leaves for other flows. This departs from the draft,
-// which always leaves it: until congestion strikes after Startup, nothing
-// shows that there are other flows. Behind a small buffer Startup's own
-// overflow sets inflight_longterm near the BDP, and the room left unused then
-// kept a new connection below the link's rate until its first probe, seconds
-// later, longer than most downloads. If the limit is too high or another flow
-// arrives, the losses bring the room back for as long as the model lasts.
+// which always leaves it: until a packet sent since Startup is lost or
+// marked, nothing shows that there are other flows. Behind a small buffer
+// Startup's own overflow sets inflight_longterm near the BDP, and the room
+// left unused then kept a new connection below the link's rate until its
+// first probe, seconds later, longer than most downloads. If the limit is too
+// high or another flow arrives, the first loss brings the room back for as
+// long as the model lasts.
 func (b *BBR) inflightWithHeadroom() uint64 {
 	if b.inflightLongterm == bbrInfinity || !b.shared {
 		return b.inflightLongterm
@@ -899,7 +903,6 @@ func (b *BBR) updateACKAggregation(rs RateSample, now time.Time) {
 func (b *BBR) handleInflightTooHigh(appLimited bool, txInFlight uint64) {
 	b.prevProbeTooHigh = true
 	b.checkProbeLoss = false
-	b.shared = true
 	if !appLimited {
 		b.inflightLongterm = max(txInFlight, uint64(float64(b.targetInflight())*bbrBeta))
 	}
@@ -986,10 +989,6 @@ func (b *BBR) updateCongestionSignals(rs RateSample) {
 }
 
 func (b *BBR) adaptLowerBoundsFromCongestion() {
-	sinceStartup := b.lostSinceStartup || b.ceInRound && b.lossRoundAfterStartup
-	if b.lossInRound && sinceStartup && b.roundCongested() {
-		b.shared = true
-	}
 	if b.isProbingBW() {
 		return
 	}
@@ -1005,7 +1004,7 @@ func (b *BBR) adaptLowerBoundsFromCongestion() {
 		b.bwShortterm = max(b.bwLatest, bbrBeta*b.bwShortterm)
 		b.inflightShortterm = max(b.inflightLatest, uint64(bbrBeta*float64(b.inflightShortterm)))
 		b.shortTermByCE = b.shortTermByCE || b.ceInRound
-		if sinceStartup {
+		if b.lostSinceStartup || b.ceInRound && b.lossRoundAfterStartup {
 			b.mini.congestedAt = b.now
 		}
 	}

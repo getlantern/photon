@@ -141,7 +141,7 @@ A connection that Careful Resume has jumped keeps the old pacing, since the jump
 
 ## Why Hysteria2 is faster
 
-Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others.
+Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others. (Since 2026-12-25 a new connection uses the whole cap until it loses a packet sent after Startup, the first sign that others may be there.)
 
 Turning that 15% off (a scratch build), in Mbit/s:
 
