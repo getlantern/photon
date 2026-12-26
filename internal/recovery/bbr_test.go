@@ -477,10 +477,11 @@ func TestBBRSharedPathSignals(t *testing.T) {
 		p.Bytes, p.InFlight = 1200, true
 		b.OnLoss(LossEvent{Now: now, Lost: []Packet{p}, Flight: 50_000, TotalDelivered: 1_000_000, TotalLost: 1200})
 	}
-	mark := func(b *BBR, p Packet) {
-		b.OnACK(ACKEvent{Now: now, Acked: []Packet{p}, Flight: 50_000, Rate: RateSample{NewlyAcked: 1200, TotalDelivered: 1_001_200, NewCE: 1200, CE: 1200, InFlight: 50_000}})
+	mark := func(b *BBR, acked ...Packet) {
+		b.OnACK(ACKEvent{Now: now, Acked: acked, Flight: 50_000, Rate: RateSample{NewlyAcked: 1200, TotalDelivered: 1_001_200, NewCE: 1200, CE: 1200, InFlight: 50_000}})
 	}
-	before, since := Packet{SentAt: now.Add(-2 * time.Second)}, Packet{SentAt: now}
+	before := Packet{SentAt: now.Add(-2 * time.Second), InFlight: true, ECN: ECT0}
+	since := Packet{SentAt: now, InFlight: true, ECN: ECT0}
 	for _, tc := range []struct {
 		name string
 		do   func(*BBR)
@@ -494,6 +495,9 @@ func TestBBRSharedPathSignals(t *testing.T) {
 		{"loss taken for chance", func(b *BBR) { b.baseline.rate = 0.1; lose(b, since) }, true},
 		{"marks in Drain", func(b *BBR) { b.state, b.startupDoneAt = bbrDrain, time.Time{}; mark(b, since) }, false},
 		{"Startup's marks, late", func(b *BBR) { mark(b, before) }, false},
+		{"Startup's marks, with a later ACK-only packet", func(b *BBR) { mark(b, before, Packet{SentAt: now, ECN: ECT0}) }, false},
+		{"Startup's marks, with a later unmarkable packet", func(b *BBR) { mark(b, before, Packet{SentAt: now, InFlight: true}) }, false},
+		{"a marked MTU probe", func(b *BBR) { mark(b, Packet{SentAt: now, InFlight: true, ECN: ECT0, MTUProbe: true}) }, true},
 		{"marks while probing", func(b *BBR) { b.state = bbrProbeBWUp; mark(b, since) }, true},
 		{"a rise in the path's rate", func(b *BBR) { b.restartStartup() }, true},
 		{"persistent congestion", func(b *BBR) { b.OnPersistentCongestion() }, true},

@@ -422,8 +422,13 @@ func (b *BBR) OnACK(e ACKEvent) {
 			b.noteLoss()
 		}
 		b.ceInRound = true
+		// The ACK doesn't say which packets were marked: only those NewCE
+		// counts, the ECT-marked ones in flight, could be. MTU probes are
+		// among them: size can lose a probe, but not mark it.
 		for i := range e.Acked {
-			b.shared = b.shared || b.sentSinceStartup(&e.Acked[i])
+			if p := &e.Acked[i]; p.InFlight && p.ECN != NotECT && b.sentSinceStartup(p) {
+				b.shared = true
+			}
 		}
 		if congested := rs.Lost + rs.CE; b.checkProbeLoss && b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) {
 			b.handleInflightTooHigh(rs.AppLimited, b.inflightAtCongestion(min(rs.NewCE, congested), rs.InFlight, rs.Lost, rs.CE))

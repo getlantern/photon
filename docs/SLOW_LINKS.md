@@ -135,7 +135,7 @@ Median ms from dialing to the last byte, 7 downloads each, before / after / quic
 
 The cost is in the smallest buffers, which the faster start overflows sooner. 5 MB still takes photon about 8% longer than quic-go on average. After Startup overflows a small buffer, photon cruises below the link's rate, while quic-go keeps the buffer full and loses several times as many packets.
 
-Part of that was the 15% BBR leaves for other flows, which left about one BDP in flight, so any ACK delay idled the link. Since 2026-12-25 a new connection leaves it only from its first loss after Startup. 5 MB over 30 Mbit/s and 40 ms, mean of 40 downloads, before / after: 2338 / 2249 ms with a 90-packet limit in netem, 1945 / 1850 with 110, 1702 / 1604 with 130. Leaving no room at all closes the gap to quic-go there, but another flow then gets 8.5 Mbit/s on average instead of 12.
+Part of that was the 15% BBR leaves for other flows, which left about one BDP in flight, so any ACK delay idled the link. Since 2026-12-25 a new connection leaves it only once something shows that others may be there: a packet sent after Startup is lost or ECN-marked, congestion persists, or the path's rate rises enough to restart Startup. 5 MB over 30 Mbit/s and 40 ms, mean of 40 downloads, before / after: 2338 / 2249 ms with a 90-packet limit in netem, 1945 / 1850 with 110, 1702 / 1604 with 130. Leaving no room at all closes the gap to quic-go there, but another flow then gets 8.5 Mbit/s on average instead of 12.
 
 Behind a policer, the faster start also raises what photon briefly takes for random loss. In the simulator, at 10 Mbit/s and 50 ms, that peaks near 14% (7% before) and is gone within about 1.5 s. Loss over the first 5 s and over the whole minute is still lower than before.
 
@@ -143,7 +143,7 @@ A connection that Careful Resume has jumped keeps the old pacing, since the jump
 
 ## Why Hysteria2 is faster
 
-Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others. (Since 2026-12-25 a new connection uses the whole cap until it loses a packet sent after Startup, the first sign that others may be there.)
+Hysteria2 uses BBRv1, which allows about twice what the link should hold in flight. Loss makes it cut back only until it recovers. photon uses BBRv3, which remembers: once going too fast has cost packets, it keeps a lasting cap on what it has in flight, near what the link holds, and most of the time stays 15% under that cap to leave room for others. (Since 2026-12-25 a new connection uses the whole cap until the first sign that others may be there, usually the loss of a packet sent after Startup.)
 
 Turning that 15% off (a scratch build), in Mbit/s:
 
