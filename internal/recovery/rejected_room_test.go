@@ -319,3 +319,44 @@ func TestECNFailureOutlivesRejection(t *testing.T) {
 		t.Fatal("marking again after failed feedback", r.ECNState())
 	}
 }
+
+// The PTO runs from the newest packet that left, also when that one is no
+// longer in flight: acknowledged, or declared lost.
+func TestCancelDatesPTOByDepartedPacket(t *testing.T) {
+	at := time.Unix(100, 0)
+	send := func(r *Sent, n int) {
+		for i := range n {
+			sendTest(t, r, Packet{SentAt: at.Add(time.Duration(i) * time.Second), Bytes: 1200, AckEliciting: true, InFlight: true})
+		}
+	}
+	newSent := func() *Sent {
+		r, err := NewSent(32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := newSent()
+	send(r, 5)
+	s := &r.spaces[Application]
+	if ev, err := r.OnACK(Application, ack(1, 1), at.Add(5*time.Second), 0, 0, true); err != nil || len(ev.Acked) != 1 {
+		t.Fatal(err)
+	}
+	// Packets 2 to 4 never left: whatever order they are cancelled in, what is
+	// left is 1, acknowledged, though 0 may still be in flight.
+	for _, pn := range []uint64{2, 4, 3} {
+		if !r.CancelSentRange(pn, 1) {
+			t.Fatal("not cancelled", pn)
+		}
+	}
+	if want := at.Add(time.Second); !s.lastEliciting.Equal(want) || !s.previousEliciting.Equal(want) {
+		t.Fatal("PTO dated by", s.lastEliciting.Sub(at), "not by the acknowledged packet")
+	}
+	r = newSent()
+	send(r, 3)
+	s = &r.spaces[Application]
+	r.remove(s, &s.ledger.get(1).packet) // as when lost
+	if !r.CancelSentRange(2, 1) || !s.lastEliciting.Equal(at.Add(time.Second)) {
+		t.Fatal("PTO dated by", s.lastEliciting.Sub(at), "not by the lost packet")
+	}
+}

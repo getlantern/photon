@@ -87,6 +87,7 @@ type packetSpace struct {
 	lossTime          time.Time
 	lastEliciting     time.Time
 	previousEliciting time.Time // timestamp before the latest eliciting commit
+	departedEliciting time.Time // of the newest ack-eliciting packet acknowledged, lost or evicted
 }
 
 // Sent tracks packets, not frame delivery. Multiple packet transmissions can
@@ -336,6 +337,7 @@ func validACK(f wire.AckFrame) bool {
 // fields are read first.
 func (r *Sent) remove(s *packetSpace, p *Packet) {
 	number, eliciting, inFlight, bytes := p.Number, p.AckEliciting, p.InFlight, p.Bytes
+	sentAt := p.SentAt
 	if slot := s.ledger.get(number); slot != nil {
 		if slot.ackNode != nil {
 			s.ackOnly.Remove(slot.ackNode)
@@ -352,10 +354,20 @@ func (r *Sent) remove(s *packetSpace, p *Packet) {
 	}
 	if eliciting {
 		s.eliciting--
+		if sentAt.After(s.departedEliciting) {
+			s.departedEliciting = sentAt
+		}
 	}
 	if inFlight {
 		r.BytesInFlight -= uint64(bytes)
 	}
+}
+
+// removeUnsent is remove for a packet that never left.
+func (r *Sent) removeUnsent(s *packetSpace, p *Packet) {
+	departed := s.departedEliciting
+	r.remove(s, p)
+	s.departedEliciting = departed
 }
 
 // OnACK samples only the ACK frame's largest newly acknowledged packet and
@@ -717,7 +729,7 @@ func (r *Sent) rejectLocalPacket(number uint64, probe bool) bool {
 		r.ecnPath.forget(Application, number)
 		s.ecnDelete(number)
 	}
-	r.remove(s, &p)
+	r.removeUnsent(s, &p)
 	if e := r.history.lookup(transmissionID{Application, number}); e != nil {
 		r.history.forget(e)
 	}

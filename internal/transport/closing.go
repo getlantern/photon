@@ -259,13 +259,15 @@ func (c *Conn) validatedClosePackets(id uint64, packets [][]byte, frame wire.Con
 // closeToValidated sends the close to the path's validated address after a
 // write to tuple, an address the peer moved to but never validated, failed.
 // If the write was to the validated address, the close goes on as it was.
+// The write was the close itself, or data queued before it (isClose false),
+// which says nothing about a close sent since.
 // It reports false if c isn't closing towards tuple or has no such address.
-func (c *Conn) closeToValidated(tuple pathTuple) bool {
+func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 	s := c.closing
 	if !c.Closing() || s.network == nil {
 		return false
 	}
-	if s.unsettled && *s.network == tuple {
+	if s.unsettled && isClose && *s.network == tuple {
 		// That close never left, so it's sent again, once.
 		s.unsettled = false
 		s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
@@ -278,7 +280,7 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 		// It may work later: what arrives from there is still answered, and
 		// the close still turns there if it can't go on. An answer due now
 		// was asked for after this write was built.
-		s.validatedSent = false
+		s.validatedSent = s.validatedSent && !isClose
 		return true
 	}
 	if *s.network != tuple {

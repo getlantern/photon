@@ -80,7 +80,7 @@ func (c *Conn) probesHeldSoon(now time.Time) bool {
 // newWriteEntry describes a write of data, its packets described by packets
 // (nil when they can't be settled), for c on its current path.
 func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out *Outbound, src packetSource, packets []batchPacket) *writeEntry {
-	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets, idleBefore: out.idleBefore, idleFrom: out.idleFrom, idleRevision: c.idleRevision,
+	e := &writeEntry{storage: storage, data: data, segment: segment, local: out.Local, peer: out.Peer, closing: c.Closing(), src: src, marking: out.ECN, conn: c, packets: packets, idleBefore: out.idleBefore, idleFrom: out.idleFrom, idleRevision: c.idleRevision,
 		sentAt: c.lastSentAt, eliciting: c.elicitedRevision > out.idleFrom}
 	if len(packets) != 0 {
 		e.first = packets[0].number
@@ -91,6 +91,14 @@ func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out
 		e.sent = c.recovery
 	}
 	return e
+}
+
+// tuple returns the addresses e is written between.
+func (e *writeEntry) tuple() pathTuple {
+	if e.network != nil {
+		return pathTuple{e.network.local, e.peer}
+	}
+	return pathTuple{e.local, e.peer}
 }
 
 // queueWrite hands e to w, counting it against its connection.
@@ -227,7 +235,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		// own failure can send it to another address, but not that of data
 		// queued before it, too large for a link that may carry the close.
 		tooLarge := errors.Is(done.err, syscall.EMSGSIZE) && e.segment > minimumQUICMTU
-		return done.err != nil && !tooLarge && e.network != nil && c.closeToValidated(pathTuple{e.network.local, e.peer})
+		return done.err != nil && !tooLarge && c.closeToValidated(e.tuple(), e.closing)
 	}
 	if done.partial {
 		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole

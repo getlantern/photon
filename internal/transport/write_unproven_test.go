@@ -635,7 +635,7 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 		c.queuedWrites = 2
 		refuse := func(to pathTuple) bool {
-			entry.network, entry.peer = &to, to.remote
+			entry.network, entry.peer, entry.closing = &to, to.remote, true
 			again := s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now)
 			c.queuedWrites--
 			return again
@@ -670,8 +670,8 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("no close", err)
 		}
 		c.queuedWrites = 3
-		for _, to := range []pathTuple{home, home, *c.closing.network} {
-			entry.network, entry.peer = &to, to.remote
+		for i, to := range []pathTuple{home, home, *c.closing.network} {
+			entry.network, entry.peer, entry.closing = &to, to.remote, i > 0
 			if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
 				t.Fatal("refusal not noticed at", to)
 			}
@@ -689,7 +689,7 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.closing.answerValidated = true
-		entry.network, entry.peer = &home, home.remote
+		entry.network, entry.peer, entry.closing = &home, home.remote, true
 		for _, due := range []bool{true, false} {
 			if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
 				t.Fatal("cost the connection")

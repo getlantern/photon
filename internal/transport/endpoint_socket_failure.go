@@ -145,7 +145,7 @@ func (c *Conn) abandonFailedPaths(affected []uint64) bool {
 // connection's paths or no usable path would be left.
 func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time) bool {
 	c, tuple := out.Conn, pathTuple{out.Local, out.Peer}
-	if c.closeToValidated(tuple) {
+	if c.closeToValidated(tuple, true) {
 		return true
 	}
 	if c.multipath == nil || c.closed || c.err != nil || c.Closing() || c.Draining() {

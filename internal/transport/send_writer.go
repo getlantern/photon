@@ -35,7 +35,9 @@ type writeEntry struct {
 	storage *batchBuffers // pooled; holds data and packets
 	data    []byte
 	segment int
+	local   netip.AddrPort // as built; network, when set, names it too
 	peer    netip.AddrPort
+	closing bool         // a CONNECTION_CLOSE, all a closing connection sends
 	src     packetSource // set when a wildcard socket must name the source
 	marking recovery.ECNMark
 

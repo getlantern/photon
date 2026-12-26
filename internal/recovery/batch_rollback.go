@@ -205,7 +205,7 @@ func (r *Sent) cancelRange(first, end uint64) {
 			s.ecnDropped.remove(pn)
 		}
 		if p, tracked := s.ledger.packet(pn); tracked {
-			r.remove(s, &p)
+			r.removeUnsent(s, &p)
 			if p.AckEliciting && p.SentAt.After(newest) {
 				newest = p.SentAt
 			}
@@ -220,11 +220,15 @@ func (r *Sent) cancelRange(first, end uint64) {
 	r.undoECNRejection(first, end)
 }
 
-// restoreEliciting dates the PTO by the newest ack-eliciting packet still in
-// flight, once a later one turns out never to have left.
+// restoreEliciting dates the PTO by the newest ack-eliciting packet that left,
+// tracked still or not, once a later one turns out never to have.
 func (s *packetSpace) restoreEliciting() {
-	if slot := s.ledger.newestEliciting(); slot != nil {
-		s.lastEliciting, s.previousEliciting = slot.packet.SentAt, slot.packet.SentAt
+	at := s.departedEliciting
+	if slot := s.ledger.newestEliciting(); slot != nil && slot.packet.SentAt.After(at) {
+		at = slot.packet.SentAt
+	}
+	if !at.IsZero() {
+		s.lastEliciting, s.previousEliciting = at, at
 	}
 }
 

@@ -17,10 +17,9 @@ type closeOrders struct {
 	queue []queuedClose
 	size  int // of the close
 	// At the validated address: bytes heard and delivered, closes delivered,
-	// whether data was refused, and whether a close built after falling back
-	// to it was, or a second one.
+	// and whether one built after falling back to it was refused, or a second.
 	heard, delivered, closes int
-	dataRefused, gaveUp      bool
+	gaveUp                   bool
 	refusedBack              int
 }
 
@@ -55,7 +54,8 @@ func newCloseOrders(t *testing.T, data bool) *closeOrders {
 }
 
 func (o *closeOrders) enqueue(to pathTuple, size int) {
-	o.queue = append(o.queue, queuedClose{&writeEntry{conn: o.server, network: &to, peer: to.remote, segment: 1200}, size, o.back()})
+	e := newWriteEntry(o.server, nil, nil, 1200, &Outbound{Conn: o.server, Local: to.local, Peer: to.remote}, packetSource{}, nil)
+	o.queue = append(o.queue, queuedClose{e, size, o.back()})
 	o.server.queuedWrites++
 }
 
@@ -88,9 +88,6 @@ func (o *closeOrders) settle(refused bool) {
 	switch {
 	case refused:
 		done.err = syscall.EPERM
-		if home && w.size == 0 {
-			o.dataRefused = true
-		}
 		if home && o.back() {
 			o.refusedBack++
 			o.gaveUp = o.gaveUp || w.fellBack || o.refusedBack > 1
@@ -161,11 +158,8 @@ func TestCloseInEveryOrder(t *testing.T) {
 			}
 		}
 		limit := func() {
-			most := o.size + 3*(o.heard+o.heard/2) // a packet is under 150 bytes
-			if o.dataRefused {
-				most += o.size // says nothing about the close, but may be taken to
-			}
-			check("over the limit", o.delivered <= most)
+			// A packet is under 150 bytes.
+			check("over the limit", o.delivered <= o.size+3*(o.heard+o.heard/2))
 		}
 		limit()
 		o.send2(o.newer) // so that a close goes there and is refused, credit allowing
