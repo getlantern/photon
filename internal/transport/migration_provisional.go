@@ -151,19 +151,24 @@ func (c *Conn) settlePeerAddress(id uint64, app *pathApplication, now time.Time)
 		// one: the peer linked them itself (§9.5), so it isn't separate now.
 		m.leftFresh = nil
 	}
-	c.handOffResponses(id, app, from, live, now)
+	c.handOffResponses(id, app, from, leaving, live, now)
 	c.publishPathAddress(id, tuple)
 	if id == 0 {
 		c.publishRemoteAddress(tuple.remote)
 	}
 }
 
-// handOffResponses moves the PATH_RESPONSEs the path has queued, all for
+// handOffResponses moves the PATH_RESPONSEs the path has queued, and those of
+// the candidate leaving it (nil if sending wasn't provisional), all for
 // challenges that came in on from, to a responder answering on from: a
 // response MUST go out on the path its challenge arrived on (RFC 9000
 // §8.2.2), not follow sending to another address.
-func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, budget Amplification, now time.Time) {
+func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple, leaving *migrationCandidate, budget Amplification, now time.Time) {
 	var pending []wire.PathResponseFrame
+	if leaving != nil && leaving.responsePending != nil {
+		pending = append(pending, *leaving.responsePending)
+		pending = append(pending, leaving.responseTail.frames[:leaving.responseTail.count]...)
+	}
 	if app.migrationResponse != nil {
 		pending = append(pending, *app.migrationResponse)
 	}
@@ -184,6 +189,10 @@ func (c *Conn) handOffResponses(id uint64, app *pathApplication, from pathTuple,
 	r := c.tupleResponder(id, app, from, budget, now)
 	if r == nil {
 		return
+	}
+	if leaving != nil && leaving.responsePending != nil {
+		// A candidate that goes on as the responder keeps its queue's order.
+		leaving.responsePending, leaving.responseTail = nil, pathResponseQueue{}
 	}
 	moved := map[[8]byte]int{}
 	for _, f := range pending {

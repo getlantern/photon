@@ -46,19 +46,19 @@ type pathApplication struct {
 	// other and with at most one automatic or preferred-address migration.
 	localMigrations []*migrationCandidate
 	network         *pathTuple
-	// probeResponses limits answers to a migration's challenges.
-	probeResponses responsePace
-	probePending   bool
-	evacuated      bool // sent items have surviving owners; the map only serves late ACKs
-	pacingAt       time.Time
-	validation     *pathValidation
-	budget         *Amplification
-	keyNumbers     keyPhaseNumbers
-	space          *numberSpace
-	sent           *recovery.Sent
-	congestion     recovery.Controller
-	timer          *recovery.Timer
-	pacer          *recovery.Pacer
+	// peerProbes limits what the peer's migration probes make the path send.
+	peerProbes   probePace
+	probePending bool
+	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
+	pacingAt     time.Time
+	validation   *pathValidation
+	budget       *Amplification
+	keyNumbers   keyPhaseNumbers
+	space        *numberSpace
+	sent         *recovery.Sent
+	congestion   recovery.Controller
+	timer        *recovery.Timer
+	pacer        *recovery.Pacer
 }
 
 func newPathApplication(algorithm recovery.Algorithm) *pathApplication {

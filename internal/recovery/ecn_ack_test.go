@@ -188,3 +188,43 @@ func TestACKDetachedLargestKeepsPathMark(t *testing.T) {
 		t.Fatal("mark lost behind a detached number", ev, err)
 	}
 }
+
+// Merged detached ranges take in some of the path's own packets. A mark on
+// one of those still counts, though nothing else is acknowledged with it.
+func TestACKMarkInsideMergedDetachedRange(t *testing.T) {
+	r, err := NewSent(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnableECN()
+	at := time.Unix(100, 0)
+	send := func() uint64 {
+		t.Helper()
+		pn := r.spaces[Application].next
+		if err := r.OnSent(Application, Packet{Number: pn, ECN: ECT0, SentAt: at, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
+			t.Fatal(err)
+		}
+		return pn
+	}
+	r.ecnPath.state = ECNCapable
+	send() // stays outstanding, so nothing is forgotten
+	var inside uint64
+	for i := range maxDetachedRanges + 1 {
+		if _, err := r.Detach(Application); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(time.Millisecond)
+		if pn := send(); i == 0 {
+			inside = pn
+		}
+	}
+	if !r.spaces[Application].detached.contains(inside) {
+		t.Fatal("fixture: not merged")
+	}
+	frame := ack(inside, inside)
+	frame.ECN = &[3]uint64{0, 0, 1}
+	ev, err := r.OnACK(Application, frame, at, 0, 0, true)
+	if err != nil || !ev.ECNCongestion || ev.ECNSentAt != time.Unix(100, 0).Add(time.Millisecond) {
+		t.Fatal("mark missed", ev.ECNCongestion, ev.ECNSentAt, err)
+	}
+}

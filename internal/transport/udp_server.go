@@ -701,6 +701,8 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// replied records that a parked command completed since it was cleared:
 	// its goroutine is ready (see the receive burst below).
 	replied := false
+	// unkeyedDone records the same of an unkeyed command (see the send pass).
+	unkeyedDone := false
 	touchKeyed := func(c *Conn) {
 		if c != nil {
 			if parked.has(c) {
@@ -742,6 +744,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				touch(pc.conn)
 			} else {
 				wakeAll = true
+				unkeyedDone = true
 			}
 		}
 		pc.state.Store(parkDone)
@@ -863,12 +866,12 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			more = true
 		}
 		if len(dirty) != 0 || activity {
-			replied = false
+			unkeyedDone = false
 			signal()
-			// A command that completed only now may have left something to
-			// send, as Path.Switch frees a whole window on the new path, and
-			// the send pass is over: go round again for it too.
-			if replied {
+			// An unkeyed command that completed only now may have left
+			// something to send, as Path.Switch frees a whole window on the
+			// new path, and the send pass is over: go round again for it too.
+			if unkeyedDone {
 				more = true
 			}
 		}

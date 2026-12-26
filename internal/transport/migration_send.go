@@ -17,8 +17,8 @@ import (
 // way out. That goes for a peer's new address the path already sends to
 // provisionally, too: a new port keeps the old one's window, and left
 // unproven, sending goes back to the dead address. The candidate's own budget
-// and timers limit probes; answers, sent as often as the peer asks, have a
-// limit of their own (responsePace).
+// and timers limit its probes, and probePace what the peer's probes and moves
+// make the path send.
 func (c *Conn) nextMigrationProbe(id uint64, now time.Time) ([]byte, pathTuple, error) {
 	state := c.multipath.path(id)
 	app := state.application
@@ -99,11 +99,20 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	app := state.application
 	candidate.pacingAt = time.Time{}
 	var frame wire.Frame
-	challengePacket := candidate.responsePending == nil
+	delay := app.peerProbes.delay(now, app.sent.RTT.Smoothed)
+	// An answer that must wait doesn't hold the candidate's own challenge.
+	challengePacket := candidate.responsePending == nil || delay > 0
 	if challengePacket {
+		if candidate.responsePending != nil {
+			candidate.pacingAt = now.Add(delay)
+		}
 		challenge, ready, err := candidate.challenge(now)
 		if err != nil || !ready {
 			return nil, pathTuple{}, err
+		}
+		if !local && delay > 0 {
+			candidate.pacingAt = now.Add(delay)
+			return nil, pathTuple{}, nil
 		}
 		frame = challenge
 	} else {
@@ -182,12 +191,6 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if !candidate.budget.CanSend(size) {
 		return nil, pathTuple{}, nil
 	}
-	if !challengePacket {
-		if delay := app.probeResponses.delay(now, app.sent.RTT.Smoothed); delay > 0 {
-			candidate.pacingAt = now.Add(delay)
-			return nil, pathTuple{}, nil
-		}
-	}
 	if c.packetRoutes != nil && !c.packetRoutes.reserve(candidate.tuple) {
 		return nil, pathTuple{}, nil
 	}
@@ -216,14 +219,12 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if err := app.detachPacketNumber(pn); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	if !challengePacket {
-		app.probeResponses.sent(now, app.sent.RTT.Smoothed)
+	if !challengePacket || !local {
+		app.peerProbes.sent(now, app.sent.RTT.Smoothed)
 	}
 	peer.used = true
 	state.peer.setActive(peerSequence, peer)
-	// An unanswered probe arms no PTO on the path, so it mustn't stand in for
-	// the path's keepalive, as an ack-eliciting packet there does.
-	c.sentIdleActivity(now, false)
+	c.probedIdleActivity(now)
 	c.armPathRecovery(id, now)
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()

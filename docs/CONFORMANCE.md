@@ -408,13 +408,15 @@ away without the check ever starting. For other moves it is the commit.
   The window and pacer neither gate nor count it (§9.4).
   A migration's probes of a new address, and answers to the peer's probes of
   one, are kept off the books the same way. The new address's amplification
-  budget limits both, retry timers the probes, and the answers have a limit of
-  their own: 10 at once, then 10 per round trip. They don't put off the path's
-  keepalive. The path's window must not gate them: if its network has died in
-  the middle of a transfer, that window is full of packets nobody will
-  acknowledge, and the probe, or the answer to it, is the way out
-  (`TestMoveFromDeadNetwork`). Nor is their loss the path's, or their round
-  trip (`TestLostMigrationProbeIsNotPathLoss`,
+  budget limits both, and retry timers the probes. What the peer's own probes
+  and moves make the path send, answers and the first challenge to each new
+  address, has a limit too, across candidates: 10 at once, then 10 per round
+  trip (`probePace`). A probe restarts the idle timeout as §10.1 says, but
+  doesn't put off the path's keepalive. The path's window must not gate them:
+  if its network has died in the middle of a transfer, that window is full of
+  packets nobody will acknowledge, and the probe, or the answer to it, is the
+  way out (`TestMoveFromDeadNetwork`). Nor is their loss the path's, or their
+  round trip (`TestLostMigrationProbeIsNotPathLoss`,
   `TestMigrationProbeIsNotPathRTT`).
 - **No batching:** a GSO batch ends before a due probe. The check uses the
   time the next packet is built at, so it can't go stale.

@@ -394,11 +394,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// detached number, sent to another address, may be the largest
 	// acknowledged without being a packet the path sent after any of them.
 	pathLargest, havePathLargest := s.detached.largestAcked(f)
-	var pathPacket Packet
-	var pathNew, haveECNPacket bool
+	var haveECNPacket bool
 	var ecnPacket ecnTransmission
 	if havePathLargest {
-		pathPacket, pathNew = s.ledger.packet(pathLargest)
 		ecnPacket, haveECNPacket = s.ecnGet(pathLargest)
 	}
 	// Send order is ascending, so the walk visits only packets at or below
@@ -421,9 +419,11 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// validation, so a path remarking every probe CE fails before it halves
 	// the window.
 	if path.CE > 0 && r.ecnPath.State() == ECNCapable {
-		if pathNew {
+		// The newest packet acknowledged can be above pathLargest: merged
+		// detached ranges take in some of the path's own packets.
+		if n := len(events.Acked); n > 0 && (!havePathLargest || events.Acked[n-1].Number >= pathLargest) {
 			events.ECNCongestion = true
-			events.ECNSentAt = pathPacket.SentAt
+			events.ECNSentAt = events.Acked[n-1].SentAt
 		} else if haveECNPacket && ecnPacket.currentPath {
 			events.ECNCongestion = true
 			events.ECNSentAt = ecnPacket.sentAt

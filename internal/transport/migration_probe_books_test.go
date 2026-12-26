@@ -156,6 +156,10 @@ func TestOffPathResponsesArePaced(t *testing.T) {
 	p.app.sent.BytesInFlight = p.app.congestion.Window()
 	p.app.sent.RTT.Smoothed = 100 * time.Millisecond
 	candidate := p.app.localMigrations[0]
+	// The candidate's own challenge goes first: it isn't part of the limit.
+	if raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now, true); err != nil || raw == nil {
+		t.Fatal("challenge", err)
+	}
 	answers := func(now time.Time) (n int) {
 		t.Helper()
 		for range 100 {
@@ -171,11 +175,13 @@ func TestOffPathResponsesArePaced(t *testing.T) {
 			if raw == nil {
 				return n
 			}
-			n++
+			if candidate.responsePending == nil { // else its own retry
+				n++
+			}
 		}
 		return n
 	}
-	if n := answers(p.now); n != responsePaceBurst {
+	if n := answers(p.now); n != probePaceBurst {
 		t.Fatal("answers at once", n)
 	}
 	if want := p.now.Add(10 * time.Millisecond); candidate.pacingAt != want || p.client.multipathPathsDeadline() != want {
@@ -184,12 +190,142 @@ func TestOffPathResponsesArePaced(t *testing.T) {
 	if n := answers(p.now.Add(10 * time.Millisecond)); n != 1 {
 		t.Fatal("answers a tenth of a round trip later", n)
 	}
-	if n := answers(p.now.Add(time.Second)); n != responsePaceBurst {
+	if n := answers(p.now.Add(time.Second)); n != probePaceBurst {
 		t.Fatal("answers after a pause", n)
 	}
-	// A challenge of the client's own isn't held by them.
-	candidate.responsePending = nil
-	if raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now.Add(time.Second), true); err != nil || raw == nil {
-		t.Fatal("own challenge held by the answers' limit", err)
+}
+
+// A probe that is the first ack-eliciting packet since the last receive
+// restarts the idle timeout (RFC 9000 §10.1), once, or the connection could
+// end while the answer is on its way. The keepalive stays due.
+func TestProbeRestartsIdleTimeout(t *testing.T) {
+	p := newProbing(t, true)
+	p.client.config.Parameters.MaxIdleTimeout, p.client.config.KeepAlivePeriod = 30_000, time.Second
+	keepAlive, last := p.client.keepAliveDeadline(), p.client.idle.last
+	idle := p.client.IdleDeadline().Sub(last)
+	for i, at := range []time.Time{p.now.Add(500 * time.Millisecond), p.now.Add(time.Second)} {
+		candidate := p.app.localMigrations[0]
+		candidate.validation.next = time.Time{}
+		if raw, _, err := p.client.sealMigrationProbe(0, candidate, at, true); err != nil || raw == nil {
+			t.Fatal(i, raw != nil, err)
+		}
+		if got, want := p.client.IdleDeadline(), p.now.Add(500*time.Millisecond).Add(idle); got != want {
+			t.Fatal("probe", i, "idle deadline", got, "want", want)
+		}
+		if got := p.client.keepAliveDeadline(); got != keepAlive {
+			t.Fatal("probe", i, "moved the keepalive", keepAlive, "->", got)
+		}
+	}
+}
+
+// A peer that keeps moving makes a new candidate each time, whose first
+// challenge is due at once: the limit is the path's, not the candidate's.
+func TestPeerMovesPaceChallenges(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.send(f.old, wire.PingFrame{})
+	f.a.sent.RTT.Smoothed = time.Hour
+	challenges := 0
+	for i := range 3 * probePaceBurst {
+		f.send(netip.AddrPortFrom(f.newer.Addr(), uint16(1000+i)), wire.PingFrame{})
+		for range 4 {
+			raw, tuple, err := f.server.nextMigrationProbe(1, f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil && tuple.remote != f.old {
+				challenges++
+			}
+		}
+	}
+	if challenges != probePaceBurst {
+		t.Fatal("challenges", challenges)
+	}
+	if at := f.server.multipathPathsDeadline(); !at.After(f.now) {
+		t.Fatal("a held challenge leaves the timer in the past", at, f.now)
+	}
+	if held := f.a.migration.candidate; !held.pacingAt.After(f.now) {
+		t.Fatal("no timer for the held challenge", held.pacingAt)
+	}
+}
+
+// An answer waiting for its turn doesn't hold the candidate's own challenge,
+// nor leave that challenge's retry time to fire again and again.
+func TestPacedAnswerLetsRetryGo(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		p := newProbing(t, true)
+		p.app.sent.RTT.Smoothed = time.Hour
+		candidate := p.app.localMigrations[0]
+		if !local {
+			// As the peer's: held by the same limit, but quietly.
+			p.app.localMigrations = nil
+			p.app.migration = &migrationSelection{candidate: candidate}
+		}
+		for range probePaceBurst {
+			p.app.peerProbes.sent(p.now, time.Hour)
+		}
+		if err := candidate.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+			t.Fatal(err)
+		}
+		sent := 0
+		for range 4 {
+			raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil {
+				sent++
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[local]; sent != want || candidate.responsePending == nil {
+			t.Fatal("local", local, "sent", sent, "want", want)
+		}
+		if at := p.client.multipathPathsDeadline(); !at.After(p.now) {
+			t.Fatal("local", local, "timer in the past", at, p.now)
+		}
+	}
+}
+
+// A peer's address already proven, but not yet moved to, still gets its
+// answer when the limit allows: the owner has a timer for it.
+func TestPacedAnswerOnProvenAddressWakes(t *testing.T) {
+	p := newProbing(t, true)
+	p.app.sent.RTT.Smoothed = time.Hour
+	candidate := p.app.localMigrations[0]
+	p.app.localMigrations = nil
+	p.app.migration = &migrationSelection{candidate: candidate}
+	candidate.validation = pathValidation{state: PathValidated}
+	for range probePaceBurst {
+		p.app.peerProbes.sent(p.now, time.Hour)
+	}
+	if err := candidate.queueResponse(wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, err := p.client.sealMigrationProbe(0, candidate, p.now, false); err != nil || raw != nil {
+		t.Fatal("not held", err)
+	}
+	if at := p.client.multipathPathsDeadline(); at != p.now.Add(6*time.Minute) {
+		t.Fatal("timer", at, "want in a tenth of the round trip")
+	}
+}
+
+// While sending to the peer's new address is provisional, every challenge
+// from there is answered past a window full of what the old one never took,
+// not only the first: the first answer can be lost.
+func TestProvisionalAnswersIgnoreFullWindow(t *testing.T) {
+	f := newProvisionalFixture(t)
+	f.send(f.old, wire.PingFrame{})
+	if err := f.a.sent.OnSent(recovery.Application, recovery.Packet{Number: f.a.space.nextPN, SentAt: f.now, Bytes: 1200, AckEliciting: true, InFlight: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.a.space.nextPN++
+	f.a.sent.BytesInFlight = f.a.congestion.Window()
+	for token := byte(1); token < 4; token++ {
+		f.send(f.newer, wire.PingFrame{}, wire.PathChallengeFrame{Data: [8]byte{token}})
+		if f.a.migration.provisional == nil {
+			t.Fatal("fixture: not provisional")
+		}
+		if !f.answeredOn(f.newer, [8]byte{token}) {
+			t.Fatal("challenge", token, "unanswered")
+		}
 	}
 }

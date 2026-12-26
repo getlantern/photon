@@ -7,13 +7,17 @@ import (
 type idleActivity struct {
 	last             time.Time
 	sentSinceReceive bool
+	// probeLag is how long after last a detached probe went out, when it was
+	// the first ack-eliciting packet since: it restarts the idle timeout (RFC
+	// 9000 §10.1), but not the keepalive, which no PTO stands in for.
+	probeLag time.Duration
 }
 
 func (i *idleActivity) received(now time.Time) {
 	if i.last.IsZero() || now.After(i.last) {
 		i.last = now
 	}
-	i.sentSinceReceive = false
+	i.sentSinceReceive, i.probeLag = false, 0
 }
 func (i *idleActivity) sent(now time.Time, eliciting bool) {
 	if i.last.IsZero() {
@@ -23,7 +27,13 @@ func (i *idleActivity) sent(now time.Time, eliciting bool) {
 		if now.After(i.last) {
 			i.last = now
 		}
-		i.sentSinceReceive = true
+		i.sentSinceReceive, i.probeLag = true, 0
+	}
+}
+
+func (i *idleActivity) probed(now time.Time) {
+	if !i.sentSinceReceive && i.probeLag == 0 && now.After(i.last) {
+		i.probeLag = now.Sub(i.last)
 	}
 }
 func milliseconds(value uint64) time.Duration {
@@ -60,7 +70,7 @@ func (c *Conn) IdleDeadline() time.Time {
 		return time.Time{}
 	}
 	duration := max(milliseconds(limit), triple(c.retentionPTO(true, maxDelay)))
-	return c.idle.last.Add(duration)
+	return c.idle.last.Add(c.idle.probeLag).Add(duration)
 }
 
 // Connection-level event revisions distinguish activity even when clocks match.
@@ -72,6 +82,10 @@ func (c *Conn) receivedIdleActivity(now time.Time) {
 func (c *Conn) sentIdleActivity(now time.Time, eliciting bool) {
 	c.idleRevision++
 	c.idle.sent(now, eliciting)
+}
+func (c *Conn) probedIdleActivity(now time.Time) {
+	c.idleRevision++
+	c.idle.probed(now)
 }
 func (c *Conn) restoreIdleActivity(before idleActivity, revision uint64) {
 	if c.idleRevision == revision {
