@@ -394,10 +394,21 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// detached number, sent to another address, may be the largest
 	// acknowledged without being a packet the path sent after any of them.
 	pathLargest, havePathLargest := s.detached.largestAcked(f)
-	// No detached number has ECN evidence, so the largest's is the path's.
-	ecnPacket, haveECNPacket := s.ecnGet(largest)
-	if !haveECNPacket && havePathLargest {
+	var ecnPacket ecnTransmission
+	var haveECNPacket bool
+	if havePathLargest {
 		ecnPacket, haveECNPacket = s.ecnGet(pathLargest)
+	}
+	if !havePathLargest || pathLargest != largest {
+		// Merged detached ranges can hide a packet of the path's above
+		// pathLargest. No detached number has ECN evidence, so what is kept
+		// for packets out of the ledger tells; events.Acked has the rest.
+		above := pathLargest
+		for pn, e := range s.ecnPending {
+			if e.currentPath && f.Acknowledges(pn) && (!haveECNPacket && !havePathLargest || pn > above) {
+				ecnPacket, haveECNPacket, above = e, true, pn
+			}
+		}
 	}
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
