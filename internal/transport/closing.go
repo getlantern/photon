@@ -258,7 +258,7 @@ func (c *Conn) validatedClosePackets(id uint64, packets [][]byte, frame wire.Con
 
 // closeToValidated sends the close to the path's validated address after a
 // write to tuple, an address the peer moved to but never validated, failed.
-// If the write was to the validated address, the close goes on without it.
+// If the write was to the validated address, the close goes on as it was.
 // It reports false if c isn't closing towards tuple or has no such address.
 func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	s := c.closing
@@ -275,7 +275,9 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 		return false
 	}
 	if *s.validated == tuple {
-		s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
+		// It may work later: what arrives from there is still answered, and
+		// the close still turns there if it can't go on.
+		s.validatedSent, s.answerValidated = false, false
 		return true
 	}
 	if *s.network != tuple {
@@ -286,8 +288,11 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	app := c.multipath.path(s.pathID).application
 	app.network, *app.budget = s.validated, s.validatedBudget
 	s.network, s.budget, s.packets = app.network, app.budget, s.validatedPackets
-	// The limits on its answers stay as they were there.
+	// The limits on its answers stay as they were there, if any has left.
 	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent, s.validatedNext
+	if !s.sent {
+		s.nextResponse = time.Time{}
+	}
 	s.nextPacket, s.pending = 0, !s.validatedSent || s.answerValidated
 	s.unsettled = s.validatedSent && c.queuedWrites > 0
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false

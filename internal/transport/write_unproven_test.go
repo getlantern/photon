@@ -330,11 +330,11 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 				t.Fatal("credit", credit, "left", left, "after a close of", size)
 			}
 			none()
-			// The validated address failing costs only its answers.
+			// The validated address failing costs only that answer.
 			fail(f, f.old, syscall.EPERM)
 			f.now = f.now.Add(f.server.closing.interval)
 			f.send2(f.old)
-			none()
+			closeTo(f.old)
 			f.send2(f.newer)
 			closeTo(f.newer)
 		}
@@ -654,6 +654,31 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 		if refuse(home) || c.closed {
 			t.Fatal("sent again more than once")
+		}
+	})
+	t.Run("close-both-queued/validated-first", func(t *testing.T) {
+		// As above, refused at the validated address first, for the close or
+		// for data queued before it.
+		c, s, entry, home, now := setup(t)
+		if err := c.CloseWithError(1, "bye", now); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := c.nextValidatedClose(now); err != nil || raw == nil {
+			t.Fatal("no close to the validated address", err)
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil {
+			t.Fatal("no close", err)
+		}
+		c.queuedWrites = 3
+		for _, to := range []pathTuple{home, home, *c.closing.network} {
+			entry.network, entry.peer = &to, to.remote
+			if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
+				t.Fatal("refusal not noticed at", to)
+			}
+			c.queuedWrites--
+		}
+		if raw, err := c.nextClosingDatagram(now); err != nil || raw == nil || *c.closing.network != home {
+			t.Fatal("close not sent again", err)
 		}
 	})
 	t.Run("idle", func(t *testing.T) {
