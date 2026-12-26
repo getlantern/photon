@@ -28,6 +28,8 @@ type closingState struct {
 	// network is one the peer moved to that isn't (closeToValidated).
 	validated        *pathTuple
 	validatedBudget  Amplification
+	validatedCredit  Amplification // as responseCredit, for what validated sends
+	validatedSent    bool
 	validatedPackets [][]byte
 	// answerValidated: a packet came from validated since the close last
 	// went there, no sooner than validatedNext.
@@ -272,6 +274,7 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 	app := c.multipath.path(s.pathID).application
 	app.network, *app.budget = s.validated, s.validatedBudget
 	s.network, s.budget, s.packets = app.network, app.budget, s.validatedPackets
+	s.responseCredit = s.validatedCredit
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
 	s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
 	return true
@@ -281,7 +284,11 @@ func (c *Conn) closeToValidated(tuple pathTuple) bool {
 // path's validated address, where the peer was heard while the close goes to
 // one it never validated: either may be where it is.
 func (s *closingState) closeAnswersValidated(now time.Time) bool {
-	return s.validated != nil && s.answerValidated && now.Before(s.until) && s.validatedBudget.CanSend(len(s.validatedPackets[0]))
+	if s.validated == nil || !s.answerValidated || !now.Before(s.until) {
+		return false
+	}
+	size := len(s.validatedPackets[0])
+	return s.validatedBudget.CanSend(size) && (!s.validatedSent || s.validatedCredit.CanSend(size))
 }
 
 // nextValidatedClose returns that datagram (closeAnswersValidated).
@@ -291,6 +298,10 @@ func (c *Conn) nextValidatedClose(now time.Time) ([]byte, error) {
 	if err := s.validatedBudget.Sent(len(packet)); err != nil {
 		return nil, err
 	}
+	if s.validatedSent {
+		s.validatedCredit.Sent(len(packet))
+	}
+	s.validatedSent = true
 	s.answerValidated, s.validatedNext = false, now.Add(s.interval)
 	c.sentTotals.emitted(len(packet))
 	c.publishStatistics()

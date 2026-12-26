@@ -84,6 +84,10 @@ func (c *Conn) receivedIdleActivity(now time.Time) {
 }
 func (c *Conn) sentIdleActivity(now time.Time, eliciting bool) {
 	c.idleRevision++
+	c.lastSentAt = now
+	if eliciting {
+		c.elicitedRevision = c.idleRevision
+	}
 	c.idle.sent(now, eliciting)
 }
 func (c *Conn) probedIdleActivity(now time.Time) {
@@ -91,28 +95,32 @@ func (c *Conn) probedIdleActivity(now time.Time) {
 	c.idle.probed(now)
 }
 
-// refusedIdle is the latest refused queued write whose idle effect couldn't be
-// taken back, later packets having been built: the activity before it, and the
-// revision after it.
-type refusedIdle struct {
-	before   idleActivity
+// correctedIdle is the idle activity as of revision, without the refused
+// queued writes before it.
+type correctedIdle struct {
+	activity idleActivity
 	revision uint64
 }
 
-// restoreRefusedIdle is restoreIdleActivity for a queued write, whose first
-// packet was built at revision from. Queued writes fail in order, the earlier
-// ones with later ones already built on their idle activity: if from is where
-// a refused one left off, both go back to before that one.
-func (c *Conn) restoreRefusedIdle(before idleActivity, from, revision uint64) {
-	if r := c.idleRefused; r.revision != 0 && r.revision == from {
-		before = r.before
+// settleIdle takes a queued write's idle effect back if it was refused. Writes
+// settle in order, with later ones already built on the idle activity of a
+// refused one, so each is applied again to what is left without those.
+func (c *Conn) settleIdle(e *writeEntry, refused bool) {
+	activity, corrected := e.idleBefore, false
+	if r := c.idleCorrected; r.revision != 0 && r.revision == e.idleFrom {
+		activity, corrected = r.activity, true
 	}
-	if c.idleRevision != revision {
-		c.idleRefused = refusedIdle{before, revision}
-		return
+	if !refused {
+		if !corrected {
+			return
+		}
+		activity.sent(e.sentAt, e.eliciting)
 	}
-	c.idleRefused = refusedIdle{}
-	c.restoreIdleActivity(before, revision)
+	c.idleCorrected = correctedIdle{}
+	if c.idleRevision != e.idleRevision {
+		c.idleCorrected = correctedIdle{activity, e.idleRevision}
+	}
+	c.restoreIdleActivity(activity, e.idleRevision)
 }
 func (c *Conn) restoreIdleActivity(before idleActivity, revision uint64) {
 	if c.idleRevision == revision {

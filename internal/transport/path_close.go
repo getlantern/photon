@@ -127,6 +127,7 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 	// Credit belongs to the arriving path, even if the cached close uses another.
 	if validated {
 		s.validatedBudget.Received(len(raw))
+		s.validatedCredit.Received(len(raw))
 	} else {
 		app.budget.Received(len(raw))
 		s.responseCredit.Received(len(raw))

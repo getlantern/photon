@@ -80,7 +80,8 @@ func (c *Conn) probesHeldSoon(now time.Time) bool {
 // newWriteEntry describes a write of data, its packets described by packets
 // (nil when they can't be settled), for c on its current path.
 func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out *Outbound, src packetSource, packets []batchPacket) *writeEntry {
-	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets, idleBefore: out.idleBefore, idleFrom: out.idleFrom, idleRevision: c.idleRevision}
+	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets, idleBefore: out.idleBefore, idleFrom: out.idleFrom, idleRevision: c.idleRevision,
+		sentAt: c.lastSentAt, eliciting: c.elicitedRevision > out.idleFrom}
 	if len(packets) != 0 {
 		e.first = packets[0].number
 	}
@@ -209,7 +210,13 @@ func (s *UDPServer) settleWrites(touch func(*Conn)) {
 func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 	e := done.entry
 	c := e.conn
-	if c.closed || (!done.ecnRejected && done.err == nil) {
+	if c.closed {
+		return false
+	}
+	if done.final && !done.partial {
+		c.settleIdle(e, done.err != nil)
+	}
+	if !done.ecnRejected && done.err == nil {
 		return false
 	}
 	if c.Closing() || c.Draining() {
@@ -247,7 +254,6 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		if len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {
 			c.refreshMetrics()
 			requeueRejected(c, space, e.packets)
-			c.restoreRefusedIdle(e.idleBefore, e.idleFrom, e.idleRevision)
 		}
 		s.endpoint.dropUnproven(c, pathTuple{e.network.local, e.peer}, done.err, now)
 		return true

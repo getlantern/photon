@@ -52,6 +52,9 @@ type writeEntry struct {
 	// its revision after the last (Outbound).
 	idleBefore             idleActivity
 	idleFrom, idleRevision uint64
+	// When it was built, and whether any of it is ack-eliciting.
+	sentAt    time.Time
+	eliciting bool
 }
 
 // writeCompletion is a result the writer posts for an entry. An entry gets

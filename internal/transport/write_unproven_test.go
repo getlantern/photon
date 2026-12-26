@@ -317,6 +317,19 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			f.send2(f.newer)
 			closeTo(f.newer)
 			none()
+			// No more is sent there than three times what came from there,
+			// past the first.
+			size := len(f.server.closing.validatedPackets[0])
+			f.server.closing.validatedCredit = Amplification{credit: uint64(size - 1)}
+			f.server.closing.answerValidated = true
+			none()
+			f.send2(f.old)
+			credit := f.server.closing.validatedCredit.credit
+			closeTo(f.old)
+			if left := f.server.closing.validatedCredit.credit; left != credit-uint64(size) {
+				t.Fatal("credit", credit, "left", left, "after a close of", size)
+			}
+			none()
 			// The validated address failing costs only its answers.
 			fail(f, f.old, syscall.EPERM)
 			f.now = f.now.Add(f.server.closing.interval)
@@ -554,34 +567,54 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 	})
 	t.Run("idle", func(t *testing.T) {
-		// Three writes queued, then refused in order: none of them restarted
-		// the idle timeout. What did leave, or arrive, in between stands.
-		for _, left := range []string{"none", "first", "second", "receive"} {
-			c, s, one, _, now := setup(t)
-			app := c.batchPath()
-			moving := app.migration
-			app.migration = nil // no batch is built during a move
-			two := queuedBatch(t, c, s.endpoint, now.Add(time.Second))
-			three := queuedBatch(t, c, s.endpoint, now.Add(2*time.Second))
-			app.migration = moving
-			want := one.idleBefore
-			if left == "first" || left == "second" {
-				want = c.idle
-			}
-			if left == "receive" {
-				c.receivedIdleActivity(now.Add(3 * time.Second))
-				want = c.idle
-			}
-			for i, entry := range []*writeEntry{one, two, three} {
-				if i == 0 && left == "first" || i == 1 && left == "second" {
-					continue // written
+		// Three writes queued, some refused, settled in order: the idle timeout
+		// is as if the refused ones had never been built. The path's recovery
+		// may be replaced meanwhile, as by a move to another IP.
+		for left := range 8 {
+			for _, received := range []bool{false, true} {
+				for _, replaced := range []bool{false, true} {
+					c, s, one, _, now := setup(t)
+					app := c.batchPath()
+					moving := app.migration
+					app.migration = nil // no batch is built during a move
+					want := one.idleBefore
+					entries := []*writeEntry{one}
+					for i := range 2 {
+						if received && i == 1 {
+							c.receivedIdleActivity(now.Add(1500 * time.Millisecond))
+						}
+						entries = append(entries, queuedBatch(t, c, s.endpoint, now.Add(time.Duration(i+1)*time.Second)))
+					}
+					app.migration = moving
+					for i := range entries {
+						if received && i == 2 {
+							want.received(now.Add(1500 * time.Millisecond))
+						}
+						if left&(1<<i) != 0 {
+							want.sent(now.Add(time.Duration(i)*time.Second), true)
+						}
+					}
+					if replaced {
+						sent, err := recovery.NewSent(64)
+						if err != nil {
+							t.Fatal(err)
+						}
+						app.sent = sent
+					}
+					for i, entry := range entries {
+						done := writeCompletion{entry: entry, final: true}
+						if left&(1<<i) == 0 {
+							done.err = syscall.EPERM
+						}
+						s.settleWrite(done, now)
+						if c.closed {
+							t.Fatal("cost the connection", left, i)
+						}
+					}
+					if c.idle != want {
+						t.Fatal(left, received, replaced, "idle activity", c.idle, "want", want)
+					}
 				}
-				if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
-					t.Fatal("cost the connection", left, i)
-				}
-			}
-			if c.idle != want {
-				t.Fatal(left, "left: idle activity", c.idle, "want", want)
 			}
 		}
 	})
