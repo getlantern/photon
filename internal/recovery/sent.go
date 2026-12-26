@@ -394,7 +394,7 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	// Loss detection judges the path's packets by the path's: a detached
 	// number, sent to another address, may be the largest acknowledged
 	// without being a packet the path sent after any of them.
-	pathLargest, havePathLargest := s.detached.largestAcked(f)
+	pathLargest, havePathLargest := s.largestPathAcked(f)
 	// Send order is ascending, so the walk visits only packets at or below
 	// the largest acknowledged: the newly acknowledged ones and the few
 	// unacknowledged among them, which loss detection then settles. A
@@ -411,6 +411,9 @@ func (r *Sent) OnACKInto(acked []Packet, space Space, f wire.AckFrame, now time.
 	events.ECN = s.ecnFeedback.Check(largest, f.ECN, s.ecnSent, events.NewlyECT)
 	path := s.pathECN(events.ECN)
 	r.ecnPath.ACK(space, f, path)
+	if path.Failed {
+		r.ecnRejection = ecnRejection{} // failed in its own right: nothing to undo
+	}
 	// Congestion for NewReno's recovery epoch, under the gates BBR's marks
 	// have: only this path's share, and only once the path has passed
 	// validation, so a path remarking every probe CE fails before it halves

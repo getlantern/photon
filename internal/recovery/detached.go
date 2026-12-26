@@ -97,11 +97,15 @@ func (d detachedNumbers) between(lo, hi uint64) uint64 {
 	return n
 }
 
-// largestAcked is the largest number f acknowledges that isn't detached.
-func (d detachedNumbers) largestAcked(f wire.AckFrame) (uint64, bool) {
+// largestPathAcked is the largest number f acknowledges that may be a packet
+// the path sent: not a detached number, nor one rejected and since forgotten.
+func (s *packetSpace) largestPathAcked(f wire.AckFrame) (uint64, bool) {
 	for _, r := range f.Ranges {
 		for pn := r.Largest; ; {
-			held, ok := d.covering(pn)
+			held, ok := s.detached.covering(pn)
+			if !ok {
+				held, ok = s.rejected.forgotten.covering(pn)
+			}
 			if !ok {
 				return pn, true
 			}

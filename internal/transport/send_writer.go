@@ -48,10 +48,10 @@ type writeEntry struct {
 	sent      *recovery.Sent
 	network   *pathTuple
 	pathEntry bool // built on the path engine's path zero, not the base path
-	// The connection's idle activity before the first packet, and its
-	// revision after the last (Outbound).
-	idleBefore   idleActivity
-	idleRevision uint64
+	// The connection's idle activity and revision before the first packet, and
+	// its revision after the last (Outbound).
+	idleBefore             idleActivity
+	idleFrom, idleRevision uint64
 }
 
 // writeCompletion is a result the writer posts for an entry. An entry gets

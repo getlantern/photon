@@ -261,3 +261,61 @@ func TestLedgerNewestEliciting(t *testing.T) {
 		}
 	}
 }
+
+// An ACK of a number no longer remembered as rejected is accepted, but as no
+// later packet of the path's: it judges none, by count or by time.
+func TestForgottenRejectionACKedJudgesNothing(t *testing.T) {
+	for _, late := range []time.Duration{time.Millisecond, time.Hour} {
+		r, err := NewSent(8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(100, 0)
+		for range 3 {
+			sendTest(t, r, Packet{SentAt: at, Bytes: 1200, AckEliciting: true, InFlight: true})
+		}
+		for pn := uint64(3); pn < 33; pn++ {
+			sendTest(t, r, Packet{SentAt: at, Bytes: 1200, AckEliciting: true, InFlight: true})
+			if !r.CancelSentRange(pn, 1) {
+				t.Fatal("not cancelled")
+			}
+		}
+		s := &r.spaces[Application]
+		top := s.rejected.forgotten[len(s.rejected.forgotten)-1].hi
+		for _, smallest := range []uint64{top, 3} {
+			ev, err := r.OnACK(Application, ack(smallest, top), at.Add(late), 0, 0, true)
+			if _, _, armed := r.LossTime(); err != nil || len(ev.Lost) != 0 || armed || s.hasAck {
+				t.Fatal("after", late, "ACK of", smallest, top, "lost", ev.Lost, armed, err)
+			}
+		}
+		// With a packet that left below them, that one judges.
+		if ev, err := r.OnACK(Application, ack(2, top), at.Add(late), 0, 0, true); err != nil || s.largestAcked != 2 || len(ev.Acked) != 1 {
+			t.Fatal("largest acknowledged", s.largestAcked, ev.Acked, err)
+		}
+	}
+}
+
+// Feedback that fails ECN after a marking was refused stands, even if the
+// write then fails unmarked too.
+func TestECNFailureOutlivesRejection(t *testing.T) {
+	r, err := NewSent(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnableECN()
+	at := time.Unix(100, 0)
+	for range 2 {
+		sendTest(t, r, Packet{SentAt: at, Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0})
+	}
+	r.ecnPath.state = ECNCapable
+	if !r.WithdrawECNRange(1, 1, true) {
+		t.Fatal("fixture: marking not rejected")
+	}
+	// A marked packet acknowledged with no counts at all.
+	if ev, err := r.OnACK(Application, ack(0, 0), at.Add(time.Millisecond), 0, 0, true); err != nil || !ev.ECN.Failed {
+		t.Fatal("fixture: feedback didn't fail", ev.ECN, err)
+	}
+	if !r.CancelSentRange(1, 1) || r.ECNState() != ECNFailed {
+		t.Fatal("marking again after failed feedback", r.ECNState())
+	}
+}

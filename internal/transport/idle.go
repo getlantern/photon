@@ -90,6 +90,30 @@ func (c *Conn) probedIdleActivity(now time.Time) {
 	c.idleRevision++
 	c.idle.probed(now)
 }
+
+// refusedIdle is the latest refused queued write whose idle effect couldn't be
+// taken back, later packets having been built: the activity before it, and the
+// revision after it.
+type refusedIdle struct {
+	before   idleActivity
+	revision uint64
+}
+
+// restoreRefusedIdle is restoreIdleActivity for a queued write, whose first
+// packet was built at revision from. Queued writes fail in order, the earlier
+// ones with later ones already built on their idle activity: if from is where
+// a refused one left off, both go back to before that one.
+func (c *Conn) restoreRefusedIdle(before idleActivity, from, revision uint64) {
+	if r := c.idleRefused; r.revision != 0 && r.revision == from {
+		before = r.before
+	}
+	if c.idleRevision != revision {
+		c.idleRefused = refusedIdle{before, revision}
+		return
+	}
+	c.idleRefused = refusedIdle{}
+	c.restoreIdleActivity(before, revision)
+}
 func (c *Conn) restoreIdleActivity(before idleActivity, revision uint64) {
 	if c.idleRevision == revision {
 		c.idle = before

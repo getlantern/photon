@@ -553,6 +553,38 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("close not sent again", err)
 		}
 	})
+	t.Run("idle", func(t *testing.T) {
+		// Three writes queued, then refused in order: none of them restarted
+		// the idle timeout. What did leave, or arrive, in between stands.
+		for _, left := range []string{"none", "first", "second", "receive"} {
+			c, s, one, _, now := setup(t)
+			app := c.batchPath()
+			moving := app.migration
+			app.migration = nil // no batch is built during a move
+			two := queuedBatch(t, c, s.endpoint, now.Add(time.Second))
+			three := queuedBatch(t, c, s.endpoint, now.Add(2*time.Second))
+			app.migration = moving
+			want := one.idleBefore
+			if left == "first" || left == "second" {
+				want = c.idle
+			}
+			if left == "receive" {
+				c.receivedIdleActivity(now.Add(3 * time.Second))
+				want = c.idle
+			}
+			for i, entry := range []*writeEntry{one, two, three} {
+				if i == 0 && left == "first" || i == 1 && left == "second" {
+					continue // written
+				}
+				if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
+					t.Fatal("cost the connection", left, i)
+				}
+			}
+			if c.idle != want {
+				t.Fatal(left, "left: idle activity", c.idle, "want", want)
+			}
+		}
+	})
 	t.Run("close-after-large-data", func(t *testing.T) {
 		// Data too large for the link says nothing about the close.
 		c, s, entry, home, now := setup(t)

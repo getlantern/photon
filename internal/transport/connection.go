@@ -424,6 +424,7 @@ type Conn struct {
 	failedAuth, integrityLimit uint64
 	idle                       idleActivity
 	idleRevision               uint64
+	idleRefused                refusedIdle
 	pendingWrite               *pendingForeignWrite
 	packetRoutes               *packetRouteReservations // scoped to serialized packet construction
 	keepAliveAttempt           time.Time
