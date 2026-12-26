@@ -80,7 +80,7 @@ func (c *Conn) probesHeldSoon(now time.Time) bool {
 // newWriteEntry describes a write of data, its packets described by packets
 // (nil when they can't be settled), for c on its current path.
 func newWriteEntry(c *Conn, storage *batchBuffers, data []byte, segment int, out *Outbound, src packetSource, packets []batchPacket) *writeEntry {
-	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets}
+	e := &writeEntry{storage: storage, data: data, segment: segment, peer: out.Peer, src: src, marking: out.ECN, conn: c, packets: packets, idleBefore: out.idleBefore, idleRevision: c.idleRevision}
 	if len(packets) != 0 {
 		e.first = packets[0].number
 	}
@@ -247,6 +247,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		if len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {
 			c.refreshMetrics()
 			requeueRejected(c, space, e.packets)
+			c.restoreIdleActivity(e.idleBefore, e.idleRevision)
 		}
 		s.endpoint.dropUnproven(c, pathTuple{e.network.local, e.peer}, done.err, now)
 		return true

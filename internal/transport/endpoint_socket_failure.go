@@ -167,6 +167,7 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 	if e.unproven(c, tuple) {
 		if out.pathPacket {
 			c.withdrawUnsent(out.pathID, out.number)
+			c.restoreIdleActivity(out.idleBefore, out.idleRevision)
 		}
 		e.dropUnproven(c, tuple, cause, now)
 		return true
@@ -175,6 +176,7 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 	if moved := c.provisionalOn(tuple); len(moved) != 0 {
 		if out.pathPacket && slices.Contains(moved, out.pathID) {
 			c.withdrawUnsent(out.pathID, out.number)
+			c.restoreIdleActivity(out.idleBefore, out.idleRevision)
 		}
 		e.dropUnproven(c, tuple, cause, now)
 		found = true

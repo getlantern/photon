@@ -55,7 +55,7 @@ func (r *Sent) batchRange(n int) (uint64, bool) {
 func (r *Sent) RejectBatch(n int) bool {
 	from, ok := r.batchRange(n)
 	s := &r.spaces[Application]
-	if !ok || !s.rejected.makeRoom(n, r.capacity) {
+	if !ok || !s.makeRejectionRoom(n, r.capacity) {
 		return false
 	}
 	r.cancelRange(from, s.next)
@@ -106,7 +106,7 @@ func (r *Sent) CancelSentRange(first uint64, n int) bool {
 			return false
 		}
 	}
-	s.rejected.makeRoom(n, r.capacity)
+	s.makeRejectionRoom(n, r.capacity)
 	r.cancelRange(first, end)
 	return true
 }
@@ -223,16 +223,8 @@ func (r *Sent) cancelRange(first, end uint64) {
 // restoreEliciting dates the PTO by the newest ack-eliciting packet still in
 // flight, once a later one turns out never to have left.
 func (s *packetSpace) restoreEliciting() {
-	oldest, ok := s.ledger.first()
-	if !ok {
-		return
-	}
-	for pn := s.next; pn > oldest; {
-		pn--
-		if slot := s.ledger.get(pn); slot != nil && slot.packet.AckEliciting {
-			s.lastEliciting, s.previousEliciting = slot.packet.SentAt, slot.packet.SentAt
-			return
-		}
+	if slot := s.ledger.newestEliciting(); slot != nil {
+		s.lastEliciting, s.previousEliciting = slot.packet.SentAt, slot.packet.SentAt
 	}
 }
 

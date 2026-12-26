@@ -24,17 +24,26 @@ type detachedRange struct{ lo, hi uint64 }
 const maxDetachedRanges = 32
 
 // add records pn, above every number recorded.
-func (d *detachedNumbers) add(pn uint64) {
+func (d *detachedNumbers) add(pn uint64) { d.addRange(pn, pn) }
+
+// addRange records lo through hi. If they aren't above every number recorded,
+// the ranges they reach back to become one with them.
+func (d *detachedNumbers) addRange(lo, hi uint64) {
 	s := *d
-	if last := len(s) - 1; last >= 0 && s[last].hi+1 == pn {
-		s[last].hi = pn
+	if last := len(s) - 1; last >= 0 && lo <= s[last].hi+1 {
+		s[last].lo, s[last].hi = min(s[last].lo, lo), max(s[last].hi, hi)
+		for ; last > 0 && s[last].lo <= s[last-1].hi+1; last-- {
+			s[last-1].lo, s[last-1].hi = min(s[last-1].lo, s[last].lo), s[last].hi
+			s = s[:last]
+		}
+		*d = s
 		return
 	}
 	if len(s) == maxDetachedRanges {
 		s[1].lo = s[0].lo
 		s = slices.Delete(s, 0, 1)
 	}
-	*d = append(s, detachedRange{pn, pn})
+	*d = append(s, detachedRange{lo, hi})
 }
 
 // removeLast takes back pn if it is the latest number recorded, and reports

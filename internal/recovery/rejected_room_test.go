@@ -134,3 +134,130 @@ func TestWriteRefusedUnmarkedTooKeepsECN(t *testing.T) {
 		}
 	}
 }
+
+// Numbers no longer remembered as rejected still aren't packets sent after an
+// older one: three that were decide it is lost, not those.
+func TestForgottenRejectionsDecideNoLoss(t *testing.T) {
+	for _, apart := range []bool{false, true} { // rejections in one run, or with packets between
+		r, err := NewSent(8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, at := &r.spaces[Application], time.Unix(100, 0)
+		send := func() uint64 {
+			sendTest(t, r, Packet{SentAt: at, Bytes: 1200, AckEliciting: true, InFlight: true})
+			return s.next - 1
+		}
+		send()
+		for i := range 30 {
+			if !r.CancelSentRange(send(), 1) {
+				t.Fatal("not cancelled")
+			}
+			if apart && i == 10 {
+				send()
+			}
+		}
+		if s.rejected.contains(1) || !s.rejected.forgotten.contains(1) {
+			t.Fatal("fixture: nothing forgotten")
+		}
+		last := send()
+		if ev, err := r.OnACK(Application, ack(last, last), at.Add(time.Millisecond), 0, 0, true); err != nil || len(ev.Lost) != 0 {
+			t.Fatal("lost with at most two later packets", ev.Lost, err)
+		}
+		send()
+		last = send()
+		if ev, err := r.OnACK(Application, ack(last-1, last), at.Add(time.Millisecond), 0, 0, true); err != nil || len(ev.Lost) == 0 || ev.Lost[0].Number != 0 {
+			t.Fatal("not lost with three later packets", ev.Lost, err)
+		}
+		if ev, err := r.OnACK(Application, ack(1, 1), at.Add(time.Millisecond), 0, 0, true); err != nil || len(ev.Acked) != 0 {
+			t.Fatal("ACK of a forgotten number", err)
+		}
+		// With nothing older tracked they go.
+		r.DetectLoss(Application, at.Add(time.Hour))
+		for range 20 {
+			number, err := r.Detach(Application)
+			if err != nil || !r.RejectMigrationProbe(number) {
+				t.Fatal("probe not rejected", err)
+			}
+		}
+		if s.ledger.len() != 0 || len(s.rejected.forgotten) != 0 {
+			t.Fatal("forgotten ranges kept", s.ledger.len(), s.rejected.forgotten)
+		}
+	}
+}
+
+// Ranges recorded out of order hold every number, once.
+func TestDetachedAddRange(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	for range 500 {
+		var d detachedNumbers
+		set := map[uint64]bool{}
+		for range 12 {
+			lo := rng.Uint64N(100)
+			hi := lo + rng.Uint64N(6)
+			d.addRange(lo, hi)
+			for pn := lo; pn <= hi; pn++ {
+				set[pn] = true
+			}
+		}
+		for pn := range set {
+			if !d.contains(pn) {
+				t.Fatal("lost", pn, d)
+			}
+		}
+		for i := range d {
+			if d[i].lo > d[i].hi || i > 0 && d[i].lo <= d[i-1].hi+1 {
+				t.Fatal("not ascending and apart", d)
+			}
+		}
+	}
+}
+
+// Finding the newest ack-eliciting packet walks tracked packets, not the
+// numbers between them, and leaves the ledger whole.
+func TestLedgerNewestEliciting(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	const limit = 64
+	for range 300 {
+		var l packetLedger
+		tracked := map[uint64]bool{} // number to ack-eliciting
+		pn := uint64(0)
+		for range 200 {
+			switch {
+			case rng.IntN(20) == 0:
+				pn += 1 << 40 // far too many numbers to walk
+			case rng.IntN(3) == 0:
+				pn += rng.Uint64N(limit)
+			}
+			p := Packet{Number: pn, AckEliciting: rng.IntN(2) == 0}
+			l.add(&p, limit)
+			tracked[pn] = p.AckEliciting
+			pn++
+			for n := range tracked {
+				if rng.IntN(4) == 0 {
+					l.remove(n)
+					delete(tracked, n)
+				}
+			}
+			want, found := uint64(0), false
+			for n, eliciting := range tracked {
+				if eliciting && (!found || n > want) {
+					want, found = n, true
+				}
+			}
+			if s := l.newestEliciting(); (s != nil) != found || found && s.packet.Number != want {
+				t.Fatal("newest", s, "want", want, found)
+			}
+			n := 0
+			for at, ok := l.first(); ok; at, ok = l.after(at) {
+				if eliciting, there := tracked[at]; !there || l.get(at) == nil || l.get(at).packet.AckEliciting != eliciting {
+					t.Fatal("ledger changed at", at)
+				}
+				n++
+			}
+			if n != len(tracked) || l.len() != n {
+				t.Fatal("holds", n, "want", len(tracked))
+			}
+		}
+	}
+}

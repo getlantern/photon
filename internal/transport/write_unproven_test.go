@@ -204,6 +204,45 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("no timer for the packet in flight")
 		}
 	})
+	t.Run("idle", func(t *testing.T) {
+		// Only a packet that left can be the one that restarts the idle
+		// timeout.
+		for _, probe := range []bool{false, true} {
+			for _, later := range []bool{false, true} {
+				f := setup(t)
+				f.send(f.newer, wire.PingFrame{})
+				c, before := f.server, f.server.idle
+				f.now = f.now.Add(time.Second)
+				var raw []byte
+				var err error
+				if probe {
+					raw, _, err = c.nextMigrationProbe(1, f.now)
+				} else {
+					// The ACK owed goes first, on its own: it restarts nothing.
+					if raw, err = c.nextPacketOnPath(1, f.now); err != nil || raw == nil || c.idle.restarted {
+						t.Fatal("fixture: no ACK", err)
+					}
+					before = c.idle
+					if err = c.queueFrameOnPath(1, wire.PingFrame{}); err == nil {
+						raw, err = c.nextPacketOnPath(1, f.now)
+					}
+				}
+				if err != nil || raw == nil || !c.idle.restarted {
+					t.Fatal("fixture: nothing restarted the timeout", probe, err)
+				}
+				out := &Outbound{Conn: c, Local: f.local, Peer: f.newer, Data: raw, pathID: 1, number: f.a.space.nextPN - 1, pathPacket: true, idleBefore: before, idleRevision: c.idleRevision}
+				if later {
+					c.receivedIdleActivity(f.now.Add(time.Second))
+					before = c.idle
+				}
+				f.e.HandleWriteError(out, syscall.EPERM, f.now)
+				kept(t, f)
+				if c.idle != before {
+					t.Fatal("probe", probe, "later", later, "idle activity", c.idle, "want", before)
+				}
+			}
+		}
+	})
 	t.Run("close", func(t *testing.T) {
 		f := setup(t)
 		f.send(f.newer, wire.PingFrame{})
@@ -453,7 +492,7 @@ func TestOutboundNamesPathPacket(t *testing.T) {
 	if err != nil || out == nil {
 		t.Fatal("no packet", err)
 	}
-	if !out.pathPacket || out.pathID != 0 || out.number != c.batchPath().space.nextPN-1 {
+	if !out.pathPacket || out.pathID != 0 || out.number != c.batchPath().space.nextPN-1 || out.idleRevision != c.idleRevision {
 		t.Fatal("packet not named", out.pathPacket, out.pathID, out.number)
 	}
 }
@@ -480,7 +519,7 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 	t.Run("move", func(t *testing.T) {
 		c, s, entry, home, now := setup(t)
 		app := c.batchPath()
-		if app.sent.BytesInFlight == 0 {
+		if app.sent.BytesInFlight == 0 || !c.idle.restarted {
 			t.Fatal("nothing in flight")
 		}
 		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
@@ -491,6 +530,9 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 		if app.sent.BytesInFlight != 0 {
 			t.Fatal("the unsent batch still in flight")
+		}
+		if c.idle.restarted {
+			t.Fatal("the unsent batch restarted the idle timeout")
 		}
 		if !c.moreToSend() {
 			t.Fatal("its data not queued again")

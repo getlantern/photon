@@ -17,6 +17,11 @@ import (
 type rejectedNumbers struct {
 	ranges []rejectedRange
 	total  int
+	// forgotten is the numbers makeRoom took out of ranges while a tracked
+	// packet is older. An ACK may name them, but they still count for nothing
+	// between two packets. Past its bound its oldest ranges become one, as
+	// for detached numbers, which only puts off a verdict of loss.
+	forgotten detachedNumbers
 }
 
 // rejectedRange is the rejected numbers lo through hi, preceded by before
@@ -68,7 +73,8 @@ func (s *rejectedNumbers) add(lo, hi uint64) {
 // makeRoom makes sure n more numbers fit in limit, forgetting the oldest
 // ranges, at least a quarter of limit at a time, if they don't. An ACK for a
 // forgotten number passes as a late one for a packet long gone, as for the
-// oldest skipped numbers. It reports false if n alone exceeds limit.
+// oldest skipped numbers, but no loss is judged by one (forgotten). It reports
+// false if n alone exceeds limit.
 func (s *rejectedNumbers) makeRoom(n, limit int) bool {
 	if n > limit {
 		return false
@@ -82,11 +88,13 @@ func (s *rejectedNumbers) makeRoom(n, limit int) bool {
 		size := int(r.hi - r.lo + 1)
 		if left := need - gone; size > left {
 			// Part of a long range is enough.
+			s.forgotten.addRange(r.lo, r.lo+uint64(left)-1)
 			r.lo += uint64(left)
 			r.before += left
 			gone += left
 			break
 		}
+		s.forgotten.addRange(r.lo, r.hi)
 		gone += size
 	}
 	s.ranges = slices.Delete(s.ranges, 0, i)
@@ -126,10 +134,14 @@ func (s *rejectedNumbers) below(pn uint64) int {
 // otherwise make an older packet look lost as soon as anything after the
 // batch is acknowledged.
 func (s *rejectedNumbers) between(lo, hi uint64) uint64 {
-	if s.total == 0 || hi <= lo+1 {
+	if hi <= lo+1 {
 		return 0
 	}
-	return uint64(s.below(hi) - s.below(lo+1))
+	n := s.forgotten.between(lo, hi)
+	if s.total != 0 {
+		n += uint64(s.below(hi) - s.below(lo+1))
+	}
+	return n
 }
 
 // acknowledgedBy reports whether f acknowledges any rejected number.
@@ -143,4 +155,20 @@ func (s *rejectedNumbers) acknowledgedBy(f wire.AckFrame) bool {
 		}
 	}
 	return false
+}
+
+// makeRejectionRoom makes sure n more rejected numbers fit in limit (makeRoom),
+// and lets go of forgotten ones older than every tracked packet.
+func (s *packetSpace) makeRejectionRoom(n, limit int) bool {
+	if !s.rejected.makeRoom(n, limit) {
+		return false
+	}
+	if len(s.rejected.forgotten) != 0 {
+		if oldest, ok := s.ledger.first(); ok {
+			s.rejected.forgotten.forgetBelow(oldest)
+		} else {
+			s.rejected.forgotten = nil
+		}
+	}
+	return true
 }

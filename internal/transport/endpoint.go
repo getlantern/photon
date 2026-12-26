@@ -32,8 +32,11 @@ type Outbound struct {
 	Peer      netip.AddrPort
 	Data      []byte
 	// idleBefore is the connection's idle activity before this packet, for
-	// rolling back a GSO batch it opens.
+	// rolling it back, or a GSO batch it opens, if the write fails.
 	idleBefore idleActivity
+	// idleRevision is the connection's after this packet: a later send or
+	// receive stands (restoreIdleActivity).
+	idleRevision uint64
 	// pathID and number are the packet's, if a path-engine path built it
 	// (pathPacket), for withdrawing it when its write fails.
 	pathID, number uint64
@@ -393,7 +396,7 @@ func (e *ServerEndpoint) nextDatagramInto(now time.Time, out *Outbound, packetSt
 			if out == nil {
 				out = new(Outbound)
 			}
-			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore}
+			*out = Outbound{ecn: c.datagramECNCommit, ECN: c.datagramECN, Conn: c, Local: local, Peer: peer, Data: data, idleBefore: idleBefore, idleRevision: c.idleRevision}
 			if c.multipath != nil && !c.Closing() {
 				if state := c.multipath.path(pathID); state != nil && state.application != nil && state.application.space.nextPN > 0 {
 					out.pathID, out.number, out.pathPacket = pathID, state.application.space.nextPN-1, true

@@ -693,7 +693,7 @@ func (r *Sent) RejectMigrationProbe(number uint64) bool {
 	if number+1 != s.next || !s.detached.removeLast(number) {
 		return false
 	}
-	s.rejected.makeRoom(1, r.capacity)
+	s.makeRejectionRoom(1, r.capacity)
 	s.rejected.add(number, number)
 	return true
 }
@@ -707,7 +707,7 @@ func (r *Sent) rejectLocalPacket(number uint64, probe bool) bool {
 	if !ok || p.MTUProbe != probe || !p.AckEliciting || !p.InFlight || (!probe && p.Bytes <= 1200) || number+1 != s.next {
 		return false
 	}
-	s.rejected.makeRoom(1, r.capacity)
+	s.makeRejectionRoom(1, r.capacity)
 	s.rejected.add(number, number)
 	if marking, ok := s.ecnGet(number); ok {
 		s.ecnSent[marking.marking.index()]--
