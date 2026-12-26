@@ -83,7 +83,14 @@ type BBR struct {
 	minRTT         time.Duration
 	// congestionSeen is set by the first loss event and never cleared: it
 	// ends the host-dominated gain (bbrHostCwndGain).
-	congestionSeen      bool
+	congestionSeen bool
+	// shared is whether a loss or mark since Startup has shown that other
+	// flows may be on the path. From then on cruising leaves headroom for
+	// them (inflightWithHeadroom). Any loss counts, even one the baseline
+	// takes for chance: too shallow a buffer to show a queue loses packets
+	// to another flow just as chance does. So does a rise in the path's rate
+	// (restartStartup): another flow may just have left.
+	shared              bool
 	minRTTStamp         time.Time
 	minRTTExpired       bool
 	bdp                 uint64
@@ -327,6 +334,7 @@ func (b *BBR) OnPersistentCongestion() {
 	// congested: it keeps the draft's gain (bbrHostCwndGain). A new network
 	// path, whose reset doesn't come through here, starts without the mark.
 	b.congestionSeen = true
+	b.shared = true
 }
 
 // OnLoss runs HandleLostPacket for each lost in-flight packet, entering Fast
@@ -340,11 +348,12 @@ func (b *BBR) OnLoss(e LossEvent) {
 		b.lastRTT = b.networkRTT(e.RTT, e.ACKDelay)
 	}
 	var batch uint64
+	shared := b.shared
 	for _, p := range e.Lost {
 		if p.InFlight && !p.MTUProbe {
 			batch += uint64(p.Bytes)
-			if !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt) {
-				b.lostSinceStartup = true
+			if b.sentSinceStartup(&p) {
+				b.lostSinceStartup, b.shared = true, true
 			}
 		}
 	}
@@ -377,13 +386,19 @@ func (b *BBR) OnLoss(e LossEvent) {
 		lost += uint64(p.Bytes)
 		b.handleLostPacket(p, lost, e.TotalCE)
 	}
-	if b.state != state || mini != miniOff {
-		// A probe or mini-probe ended: apply its successor's pacing rate and
-		// window now, since a timer-detected loss can be followed by sends
+	if b.state != state || mini != miniOff || b.shared != shared {
+		// A probe or mini-probe ended, or cruising must leave headroom from
+		// here on: apply the pacing rate and window that follow now, since a timer-detected loss can be followed by sends
 		// with no ACK.
 		b.setPacingRate()
 		b.boundCwndForModel()
 	}
+}
+
+// sentSinceStartup reports whether p left after Startup and Drain, so that its
+// loss or mark isn't of their making.
+func (b *BBR) sentSinceStartup(p *Packet) bool {
+	return !b.startupDoneAt.IsZero() && !p.SentAt.Before(b.startupDoneAt)
 }
 
 // OnACK is the draft's UpdateOnACK, for an ACK that acknowledged in-flight
@@ -407,6 +422,14 @@ func (b *BBR) OnACK(e ACKEvent) {
 			b.noteLoss()
 		}
 		b.ceInRound = true
+		// The ACK doesn't say which packets were marked: only those NewCE
+		// counts, the ECT-marked ones in flight, could be. MTU probes are
+		// among them: size can lose a probe, but not mark it.
+		for i := range e.Acked {
+			if p := &e.Acked[i]; p.InFlight && p.ECN != NotECT && b.sentSinceStartup(p) {
+				b.shared = true
+			}
+		}
 		if congested := rs.Lost + rs.CE; b.checkProbeLoss && b.isInflightTooHigh(rs.Lost, rs.CE, rs.InFlight) {
 			b.handleInflightTooHigh(rs.AppLimited, b.inflightAtCongestion(min(rs.NewCE, congested), rs.InFlight, rs.Lost, rs.CE))
 		}
@@ -665,9 +688,18 @@ func (b *BBR) isTimeToGoDown(rs RateSample) bool {
 	return false
 }
 
+// inflightWithHeadroom is what cruising keeps in flight: inflight_longterm
+// less the room BBR leaves for other flows. This departs from the draft,
+// which always leaves it: until a packet sent since Startup is lost or
+// marked, nothing shows that there are other flows. Behind a small buffer
+// Startup's own overflow sets inflight_longterm near the BDP, and the room
+// left unused then kept a new connection below the link's rate until its
+// first probe, seconds later, longer than most downloads. If the limit is too
+// high or another flow arrives, the first loss brings the room back for as
+// long as the model lasts.
 func (b *BBR) inflightWithHeadroom() uint64 {
-	if b.inflightLongterm == bbrInfinity {
-		return bbrInfinity
+	if b.inflightLongterm == bbrInfinity || !b.shared {
+		return b.inflightLongterm
 	}
 	headroom := max(b.smss, uint64(bbrHeadroom*float64(b.inflightLongterm)))
 	if headroom >= b.inflightLongterm {

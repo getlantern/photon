@@ -447,3 +447,100 @@ func TestBBRStartupPacesFromWindow(t *testing.T) {
 		}
 	}
 }
+
+// Cruising leaves room for other flows once congestion since Startup shows
+// there may be some, and until then uses the whole in-flight limit.
+func TestBBRHeadroomNeedsCongestion(t *testing.T) {
+	for _, state := range []bbrState{bbrProbeBWCruise, bbrProbeRTT} {
+		for shared, want := range map[bool]uint64{false: 100_000, true: 85_000} {
+			b := cruising(time.Unix(100, 0))
+			b.state, b.cwnd, b.shared = state, 1_000_000, shared
+			b.boundCwndForModel()
+			if b.cwnd != want {
+				t.Fatalf("state %d, shared %v: window %d, want %d", state, shared, b.cwnd, want)
+			}
+		}
+	}
+	if b := NewBBR(1200); b.inflightWithHeadroom() != bbrInfinity {
+		t.Fatal("an unset limit bounds the window")
+	}
+}
+
+// What shows that other flows may be on the path: a packet sent since Startup
+// that is lost or marked, in whatever state and however likely by chance, and
+// persistent congestion, whose reset otherwise starts the model over. So may
+// a rise in the path's rate: another flow may have left.
+// Startup's own losses, a lost MTU probe and a new path don't.
+func TestBBRSharedPathSignals(t *testing.T) {
+	now := time.Unix(100, 0)
+	lose := func(b *BBR, p Packet) {
+		p.Bytes, p.InFlight = 1200, true
+		b.OnLoss(LossEvent{Now: now, Lost: []Packet{p}, Flight: 50_000, TotalDelivered: 1_000_000, TotalLost: 1200})
+	}
+	mark := func(b *BBR, acked ...Packet) {
+		b.OnACK(ACKEvent{Now: now, Acked: acked, Flight: 50_000, Rate: RateSample{NewlyAcked: 1200, TotalDelivered: 1_001_200, NewCE: 1200, CE: 1200, InFlight: 50_000}})
+	}
+	before := Packet{SentAt: now.Add(-2 * time.Second), InFlight: true, ECN: ECT0}
+	since := Packet{SentAt: now, InFlight: true, ECN: ECT0}
+	for _, tc := range []struct {
+		name string
+		do   func(*BBR)
+		want bool
+	}{
+		{"nothing", func(*BBR) {}, false},
+		{"Startup's loss", func(b *BBR) { lose(b, before) }, false},
+		{"an MTU probe", func(b *BBR) { lose(b, Packet{SentAt: now, MTUProbe: true}) }, false},
+		{"loss while cruising", func(b *BBR) { lose(b, since) }, true},
+		{"loss as a probe ends", func(b *BBR) { b.state = bbrProbeBWUp; lose(b, since); b.startProbeBWDown() }, true},
+		{"loss taken for chance", func(b *BBR) { b.baseline.rate = 0.1; lose(b, since) }, true},
+		{"marks in Drain", func(b *BBR) { b.state, b.startupDoneAt = bbrDrain, time.Time{}; mark(b, since) }, false},
+		{"Startup's marks, late", func(b *BBR) { mark(b, before) }, false},
+		{"Startup's marks, with a later ACK-only packet", func(b *BBR) { mark(b, before, Packet{SentAt: now, ECN: ECT0}) }, false},
+		{"Startup's marks, with a later unmarkable packet", func(b *BBR) { mark(b, before, Packet{SentAt: now, InFlight: true}) }, false},
+		{"a marked MTU probe", func(b *BBR) { mark(b, Packet{SentAt: now, InFlight: true, ECN: ECT0, MTUProbe: true}) }, true},
+		{"marks while probing", func(b *BBR) { b.state = bbrProbeBWUp; mark(b, since) }, true},
+		{"a rise in the path's rate", func(b *BBR) { b.restartStartup() }, true},
+		{"persistent congestion", func(b *BBR) { b.OnPersistentCongestion() }, true},
+		{"a new path", func(b *BBR) { b.shared = true; b.Reset(1200) }, false},
+	} {
+		b := cruising(now)
+		b.startupDoneAt = now.Add(-time.Second)
+		tc.do(b)
+		if b.shared != tc.want {
+			t.Errorf("%s: shared %v, want %v", tc.name, b.shared, tc.want)
+		}
+	}
+}
+
+// The first loss since Startup brings the headroom back at once, without
+// waiting for an ACK: a timer can detect it, and sends may follow.
+func TestBBRLossBringsHeadroomBack(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := cruising(now)
+	b.startupDoneAt, b.cwnd = now.Add(-time.Second), b.inflightLongterm
+	b.OnLoss(LossEvent{Now: now, Lost: []Packet{{SentAt: now, Bytes: 1200, InFlight: true}}, Flight: 50_000, TotalDelivered: 1_000_000, TotalLost: 1200})
+	if want := b.inflightWithHeadroom(); b.cwnd != want || want >= b.inflightLongterm {
+		t.Fatal("window", b.cwnd, "after the loss, want", want)
+	}
+}
+
+// Behind a small buffer, which Startup overflows, a new connection uses the
+// link before its first bandwidth probe is due. Always leaving headroom used
+// 67% of it here.
+func TestBBRUsesSmallBufferLinkEarly(t *testing.T) {
+	const rate, d = 100e6, 1500 * time.Millisecond
+	used := 0.0
+	seeds := []uint64{3, 7, 11}
+	for _, seed := range seeds {
+		b := newBBRFlow(seed)().(*BBR)
+		res := simulate(t, b, bufferedLink(rate, 40*time.Millisecond, 0.1), d, nil)
+		if b.inflightLongterm == bbrInfinity {
+			t.Fatal("Startup didn't overflow the buffer")
+		}
+		used += float64(res.delivered) * 8 / d.Seconds() / rate / float64(len(seeds))
+	}
+	t.Logf("used %.1f%% of the link", 100*used)
+	if used < 0.72 {
+		t.Fatalf("used %.1f%% of the link, want at least 72%%", 100*used)
+	}
+}
