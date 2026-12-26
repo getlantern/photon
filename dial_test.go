@@ -223,7 +223,7 @@ func testDialRejectsForgedVersionDowngrade(t *testing.T, compatible bool, first 
 	finished := make(chan error, 1)
 	go func() {
 		var client netip.AddrPort
-		injected := false
+		injected, switched := false, false
 		b := make([]byte, 65535)
 		for {
 			n, from, err := proxy.ReadFromUDPAddrPort(b)
@@ -259,6 +259,15 @@ func testDialRejectsForgedVersionDowngrade(t *testing.T, compatible bool, first 
 				}
 				injected = true
 				continue
+			}
+			if !switched {
+				// The rest of a first flight of several datagrams, sent before
+				// the client saw the forgery: the server would answer it.
+				h, err := wire.ParseHeader(b[:n], 8)
+				if err == nil && h.Long && h.Version != fallback {
+					continue
+				}
+				switched = true
 			}
 			if _, err := proxy.WriteToUDPAddrPort(b[:n], destination); err != nil {
 				finished <- err
