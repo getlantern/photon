@@ -25,6 +25,7 @@ type closeOrders struct {
 	// Since a close to it was last built: heard from it, and refused the first.
 	heardSince, refusedSince bool
 	built                    int       // closes for it
+	live                     int       // of those, not refused
 	next                     time.Time // when another may follow the last
 }
 
@@ -84,12 +85,14 @@ func (o *closeOrders) pass() {
 		o.t.Fatal(err)
 	} else if raw != nil {
 		if tuple.remote == o.old {
-			// Before falling back, only the first is made up for, if refused,
-			// before the interval is over.
-			if o.now.Before(o.next) && !(o.built == 1 && o.refusedSince) && !o.back() {
+			// None follows another before the interval is over unless all
+			// before it were refused, nor then, before falling back, if it
+			// makes up for any but the first.
+			if o.now.Before(o.next) && (o.live > 0 || !o.back() && !(o.built == 1 && o.refusedSince)) {
 				o.t.Fatal("another close too soon, after", o.built)
 			}
 			o.built++
+			o.live++
 			o.next = o.now.Add(o.server.closing.interval)
 			o.heardSince, o.refusedSince = false, false
 		}
@@ -110,6 +113,9 @@ func (o *closeOrders) settle(refused bool) {
 	o.queue = o.queue[1:]
 	done := writeCompletion{entry: w.entry, final: true}
 	home := w.entry.peer == o.old
+	if refused && home && w.size != 0 {
+		o.live--
+	}
 	switch {
 	case refused:
 		done.err = syscall.EPERM
@@ -226,6 +232,17 @@ func TestCloseInEveryOrder(t *testing.T) {
 	// Longer: the first close is refused once a second is on its way, which
 	// is delivered. That must not bring a third before its interval.
 	run("ptVVprdVVp", false)
+	// Two closes there, A and B, and one to the new address, N, refused so
+	// that the close falls back: B is still queued then, or both are.
+	for _, order := range []string{
+		"pNptVVprrpd",      // A N B: A and N refused, B delivered
+		"pNptVVprrprp",     // all refused
+		"pNptVVprrVVpd",    // B delivered after the peer is heard again
+		"pNptVVptVVpdrrpd", // A N B C: B refused after falling back, C delivered
+		"pNptVVprrtVVprpd", // B refused after an answer sent since falling back
+	} {
+		run(order, false)
+	}
 	if fellBack < runs/2 {
 		t.Fatal("fixture: only", fellBack, "of", runs, "orders fell back")
 	}
