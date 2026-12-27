@@ -79,6 +79,29 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			})
 		}
 	}
+	t.Run("close/before-probe", func(t *testing.T) {
+		// Closing before the first probe is written: both addresses are told.
+		f := setup(t)
+		f.server.config.allowIPMigration = true
+		moved := netip.MustParseAddrPort("198.51.100.1:444")
+		f.send(moved, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		told := map[netip.AddrPort]int{}
+		for range 4 {
+			_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil {
+				told[tuple.remote]++
+			}
+		}
+		if len(told) != 2 || told[f.old] != 1 || told[moved] != 1 {
+			t.Fatal("closes sent", told)
+		}
+	})
 	t.Run("fresh-cid", func(t *testing.T) {
 		f := setup(t)
 		candidate, home := f.freshProvisional()
@@ -275,7 +298,7 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 	})
 	t.Run("close/heard", func(t *testing.T) {
 		// Writes to the new address succeed, but the peer may still be at the
-		// validated one: both get the close when heard from, in any order.
+		// validated one: both get the close at once, and when heard from.
 		for _, fresh := range []bool{false, true} {
 			f := setup(t)
 			delayed := f.pn // its original may come after the copy that moved sending
@@ -301,15 +324,13 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 					t.Fatal("another close to", tuple.remote, err)
 				}
 			}
+			closeTo(f.old)
 			closeTo(f.newer)
 			none()
 			next := f.pn
 			f.pn = delayed
-			f.send2(f.old)
-			f.pn = next
-			closeTo(f.old)
-			none()
 			f.send2(f.old) // too soon for another
+			f.pn = next
 			none()
 			f.now = f.now.Add(f.server.closing.interval)
 			f.send2(f.old)
@@ -337,6 +358,68 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			closeTo(f.old)
 			f.send2(f.newer)
 			closeTo(f.newer)
+		}
+	})
+	t.Run("close/refused-again", func(t *testing.T) {
+		// The validated address refuses every write while the peer there keeps
+		// sending: one prompt retry, then one attempt an interval.
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.server.closing.until = f.now.Add(time.Hour)
+		attempts := func() (n int) {
+			for range 10 {
+				for range 2 {
+					_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if raw != nil && tuple.remote == f.old {
+						n++
+						f.server.closeToValidated(tuple, true)
+					}
+				}
+				f.send2(f.old)
+			}
+			return n
+		}
+		if n := attempts(); n != 2 {
+			t.Fatal("attempts at once:", n)
+		}
+		for range 3 {
+			f.now = f.now.Add(f.server.closing.interval)
+			f.send2(f.old)
+			if n := attempts(); n != 1 {
+				t.Fatal("attempts in an interval:", n)
+			}
+		}
+	})
+	t.Run("close/fall-back-after-refusals", func(t *testing.T) {
+		// Two closes to the validated address were refused, then one to the
+		// new address: the last resort goes at once, though the peer is quiet
+		// and the interval isn't over, since nothing would wake to send it.
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+			if err != nil || raw == nil || tuple.remote != f.old {
+				t.Fatal("no close to the validated address", tuple, err)
+			}
+			f.server.closeToValidated(tuple, true)
+			f.send2(f.old)
+		}
+		_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+		if err != nil || raw == nil || tuple.remote != f.newer {
+			t.Fatal("no close to the new address", tuple, err)
+		}
+		f.server.closeToValidated(tuple, true)
+		if _, tuple, raw, err = f.server.nextBoundMultipathPacket(f.now); err != nil || raw == nil || tuple.remote != f.old {
+			t.Fatal("the last resort waits for a timer there isn't", tuple, err)
 		}
 	})
 	t.Run("close/heard-then-failed", func(t *testing.T) {

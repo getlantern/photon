@@ -29,16 +29,26 @@ type closingState struct {
 	validated       *pathTuple
 	validatedBudget Amplification
 	validatedCredit Amplification // as responseCredit, for what validated sends
-	validatedSent   bool
 	// unsettled: the close falling back to validated found sent there may be
 	// in the socket writer's queue still (closeToValidated).
 	unsettled        bool
 	validatedPackets [][]byte
-	// answerValidated: a packet came from validated since the close last
-	// went there, no sooner than validatedNext.
+	// answerValidated: the close hasn't gone to validated yet, or a packet
+	// came from there since it last did, no sooner than validatedNext.
 	answerValidated bool
 	validatedNext   time.Time
+	// validatedHeard: a packet came from validated since the close last went
+	// there, however soon: if that close never left, it is owed another.
+	validatedHeard bool
+	// validatedBuilt counts the closes built for validated, and
+	// validatedRefused those whose write failed: several can be queued, and
+	// only failures are reported. Only the first, refused before there is
+	// another, is retried at once; other refusals leave validatedNext be.
+	validatedBuilt, validatedRefused int
 }
+
+// validatedSent reports whether a close to validated has left, or may yet.
+func (s *closingState) validatedSent() bool { return s.validatedBuilt > s.validatedRefused }
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
 
@@ -178,6 +188,9 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		if validatedPackets != nil {
 			validated := app.migration.validated
 			c.closing.validated, c.closing.validatedBudget, c.closing.validatedPackets = &validated, app.migration.validatedBudget, validatedPackets
+			// The move may be a copied packet's, and the peer only reading:
+			// it is told at once, not only once it sends.
+			c.closing.answerValidated = true
 		}
 		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil {
@@ -268,7 +281,12 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		return false
 	}
 	if s.unsettled && isClose && *s.network == tuple {
-		// That close never left, so it's sent again, once.
+		// That close never left. Once none has, or may yet, it's sent
+		// again, once.
+		s.validatedRefused++
+		if s.validatedSent() {
+			return true
+		}
 		s.unsettled = false
 		s.nextPacket, s.sent, s.pending, s.nextResponse = 0, false, true, time.Time{}
 		return true
@@ -280,7 +298,13 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		// It may work later: what arrives from there is still answered, and
 		// the close still turns there if it can't go on. An answer due now
 		// was asked for after this write was built.
-		s.validatedSent = s.validatedSent && !isClose
+		if isClose {
+			s.validatedRefused++
+			if s.validatedBuilt == 1 {
+				s.validatedNext = time.Time{}
+				s.answerValidated = s.answerValidated || s.validatedHeard
+			}
+		}
 		return true
 	}
 	if *s.network != tuple {
@@ -292,12 +316,14 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 	app.network, *app.budget = s.validated, s.validatedBudget
 	s.network, s.budget, s.packets = app.network, app.budget, s.validatedPackets
 	// The limits on its answers stay as they were there, if any has left.
-	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent, s.validatedNext
+	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent(), s.validatedNext
 	if !s.sent {
+		// Nothing has reached it that is known of, and no timer waits for
+		// nextResponse: a peer that sends nothing would never be told.
 		s.nextResponse = time.Time{}
 	}
-	s.nextPacket, s.pending = 0, !s.validatedSent || s.answerValidated
-	s.unsettled = s.validatedSent && c.queuedWrites > 0
+	s.nextPacket, s.pending = 0, !s.sent || s.answerValidated
+	s.unsettled = s.sent && c.queuedWrites > 0
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
 	return true
 }
@@ -310,7 +336,7 @@ func (s *closingState) closeAnswersValidated(now time.Time) bool {
 		return false
 	}
 	size := len(s.validatedPackets[0])
-	return s.validatedBudget.CanSend(size) && (!s.validatedSent || s.validatedCredit.CanSend(size))
+	return s.validatedBudget.CanSend(size) && (!s.validatedSent() || s.validatedCredit.CanSend(size))
 }
 
 // nextValidatedClose returns that datagram (closeAnswersValidated).
@@ -320,11 +346,11 @@ func (c *Conn) nextValidatedClose(now time.Time) ([]byte, error) {
 	if err := s.validatedBudget.Sent(len(packet)); err != nil {
 		return nil, err
 	}
-	if s.validatedSent {
+	if s.validatedSent() {
 		s.validatedCredit.Sent(len(packet))
 	}
-	s.validatedSent = true
-	s.answerValidated, s.validatedNext = false, now.Add(s.interval)
+	s.validatedBuilt++
+	s.answerValidated, s.validatedHeard, s.validatedNext = false, false, now.Add(s.interval)
 	c.sentTotals.emitted(len(packet))
 	c.publishStatistics()
 	return clone(packet), nil
@@ -358,6 +384,9 @@ func (c *Conn) nextClosingDatagram(now time.Time) ([]byte, error) {
 		s.sent = true
 		s.pending = false
 		s.nextResponse = now.Add(s.interval)
+		if s.unsettled { // one more that may reach validated
+			s.validatedBuilt++
+		}
 	}
 	// RFC 9000 permits identical protected close retransmissions. Copy so the
 	// adapter cannot mutate the retained packet, and never reseal its nonce.
