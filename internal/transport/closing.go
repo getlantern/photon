@@ -41,9 +41,10 @@ type closingState struct {
 	// validatedHeard: a packet came from validated since the close last went
 	// there, however soon: if that close never left, it is owed another.
 	validatedHeard bool
-	// validatedRetried: a refused close there has had its prompt retry. The
-	// ones after it wait for validatedNext, as if they had left.
-	validatedRetried bool
+	// validatedBuilt counts the closes built for validated. Only the first,
+	// refused before there is another, is retried at once: later refusals,
+	// or its own once another may be on its way, leave validatedNext be.
+	validatedBuilt int
 }
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
@@ -291,8 +292,8 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		// was asked for after this write was built.
 		if isClose {
 			s.validatedSent = false
-			if !s.validatedRetried {
-				s.validatedRetried, s.validatedNext = true, time.Time{}
+			if s.validatedBuilt == 1 {
+				s.validatedNext = time.Time{}
 				s.answerValidated = s.answerValidated || s.validatedHeard
 			}
 		}
@@ -309,6 +310,8 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 	// The limits on its answers stay as they were there, if any has left.
 	s.responseCredit, s.sent, s.nextResponse = s.validatedCredit, s.validatedSent, s.validatedNext
 	if !s.sent {
+		// Nothing has reached it that is known of, and no timer waits for
+		// nextResponse: a peer that sends nothing would never be told.
 		s.nextResponse = time.Time{}
 	}
 	s.nextPacket, s.pending = 0, !s.validatedSent || s.answerValidated
@@ -339,6 +342,7 @@ func (c *Conn) nextValidatedClose(now time.Time) ([]byte, error) {
 		s.validatedCredit.Sent(len(packet))
 	}
 	s.validatedSent = true
+	s.validatedBuilt++
 	s.answerValidated, s.validatedHeard, s.validatedNext = false, false, now.Add(s.interval)
 	c.sentTotals.emitted(len(packet))
 	c.publishStatistics()

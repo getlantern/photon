@@ -396,6 +396,32 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			}
 		}
 	})
+	t.Run("close/fall-back-after-refusals", func(t *testing.T) {
+		// Two closes to the validated address were refused, then one to the
+		// new address: the last resort goes at once, though the peer is quiet
+		// and the interval isn't over, since nothing would wake to send it.
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+			if err != nil || raw == nil || tuple.remote != f.old {
+				t.Fatal("no close to the validated address", tuple, err)
+			}
+			f.server.closeToValidated(tuple, true)
+			f.send2(f.old)
+		}
+		_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+		if err != nil || raw == nil || tuple.remote != f.newer {
+			t.Fatal("no close to the new address", tuple, err)
+		}
+		f.server.closeToValidated(tuple, true)
+		if _, tuple, raw, err = f.server.nextBoundMultipathPacket(f.now); err != nil || raw == nil || tuple.remote != f.old {
+			t.Fatal("the last resort waits for a timer there isn't", tuple, err)
+		}
+	})
 	t.Run("close/heard-then-failed", func(t *testing.T) {
 		// The validated address was sent the close already: falling back to it
 		// is no reason to send another, nor to forget its limits.

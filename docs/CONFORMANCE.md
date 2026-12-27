@@ -260,9 +260,11 @@ used or a fresh one, the nominating packet now moves sending there at once
   address sends its CONNECTION_CLOSE to the validated one at once as well:
   the move may be a copied packet's, and the peer only reading. It counts as
   that address's first close; later ones answer packets from there, within
-  their limits. The first one whose write is refused doesn't count: a packet
-  that came from there since it was built, or the next to come, is answered.
-  Refusals after that wait out the interval between answers.
+  their limits. If the first one's write is refused before another is built, a
+  packet that came from there since, or the next to come, is answered at
+  once. After any other refusal the interval between answers still holds,
+  except once: when the new address refuses the close too, and none is known
+  to have left for the validated one, it goes there at once.
 - **Another IP (§9.4):** a switch that crosses to another IP, either way,
   starts the new network path's recovery afresh there and then: the
   congestion controller, RTT estimator and pacer go back to initial values,
