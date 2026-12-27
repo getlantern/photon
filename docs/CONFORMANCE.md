@@ -260,8 +260,9 @@ used or a fresh one, the nominating packet now moves sending there at once
   address sends its CONNECTION_CLOSE to the validated one at once as well:
   the move may be a copied packet's, and the peer only reading. It counts as
   that address's first close; later ones answer packets from there, within
-  their limits. A close whose write was refused doesn't count: a packet that
-  came from there since it was built, or the next to come, is answered.
+  their limits. The first one whose write is refused doesn't count: a packet
+  that came from there since it was built, or the next to come, is answered.
+  Refusals after that wait out the interval between answers.
 - **Another IP (§9.4):** a switch that crosses to another IP, either way,
   starts the new network path's recovery afresh there and then: the
   congestion controller, RTT estimator and pacer go back to initial values,
@@ -353,7 +354,8 @@ Evidence:
   once, the old path's RTT and MTU discarded at the switch, the new path's
   RTT discarded again going back, and the hold-down.
 - `TestWriteFailureOnUnprovenAddress`: `close/before-probe` and
-  `close/heard`, both addresses get the close.
+  `close/heard`, both addresses get the close; `close/refused-again`, how
+  often it is tried where every write is refused.
 - `TestCloseInEveryOrder`: the close reaches a silent peer in every order of
   four arrivals, sends and refusals, unless its own address refused it.
 - `TestIPChangeRestartsFallbackValidation`: a black-hole fallback's

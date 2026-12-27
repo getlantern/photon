@@ -360,6 +360,42 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			closeTo(f.newer)
 		}
 	})
+	t.Run("close/refused-again", func(t *testing.T) {
+		// The validated address refuses every write while the peer there keeps
+		// sending: one prompt retry, then one attempt an interval.
+		f := setup(t)
+		f.send(f.newer, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.server.closing.until = f.now.Add(time.Hour)
+		attempts := func() (n int) {
+			for range 10 {
+				for range 2 {
+					_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if raw != nil && tuple.remote == f.old {
+						n++
+						f.server.closeToValidated(tuple, true)
+					}
+				}
+				f.send2(f.old)
+			}
+			return n
+		}
+		if n := attempts(); n != 2 {
+			t.Fatal("attempts at once:", n)
+		}
+		for range 3 {
+			f.now = f.now.Add(f.server.closing.interval)
+			f.send2(f.old)
+			if n := attempts(); n != 1 {
+				t.Fatal("attempts in an interval:", n)
+			}
+		}
+	})
 	t.Run("close/heard-then-failed", func(t *testing.T) {
 		// The validated address was sent the close already: falling back to it
 		// is no reason to send another, nor to forget its limits.

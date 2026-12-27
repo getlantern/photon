@@ -41,6 +41,9 @@ type closingState struct {
 	// validatedHeard: a packet came from validated since the close last went
 	// there, however soon: if that close never left, it is owed another.
 	validatedHeard bool
+	// validatedRetried: a refused close there has had its prompt retry. The
+	// ones after it wait for validatedNext, as if they had left.
+	validatedRetried bool
 }
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
@@ -287,8 +290,11 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		// the close still turns there if it can't go on. An answer due now
 		// was asked for after this write was built.
 		if isClose {
-			s.validatedSent, s.validatedNext = false, time.Time{}
-			s.answerValidated = s.answerValidated || s.validatedHeard
+			s.validatedSent = false
+			if !s.validatedRetried {
+				s.validatedRetried, s.validatedNext = true, time.Time{}
+				s.answerValidated = s.answerValidated || s.validatedHeard
+			}
 		}
 		return true
 	}

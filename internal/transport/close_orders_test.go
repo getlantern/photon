@@ -22,7 +22,7 @@ type closeOrders struct {
 	gaveUp                   bool
 	refusedBack              int
 	refused                  int // closes to it before falling back
-	// Since a close to it was last built: heard from it, and refused one.
+	// Since a close to it was last built: heard from it, and refused the first.
 	heardSince, refusedSince bool
 }
 
@@ -89,7 +89,7 @@ func (o *closeOrders) pass() {
 }
 
 // owed fails if the validated address, heard from since its last close was
-// built, isn't owed another though one was refused since.
+// built, isn't owed another though its first refusal came since.
 func (o *closeOrders) owed() {
 	if o.heardSince && o.refusedSince && !o.back() && !o.due() {
 		o.t.Fatal("heard from the validated address, whose close was refused, and it isn't owed one")
@@ -106,7 +106,7 @@ func (o *closeOrders) settle(refused bool) {
 		done.err = syscall.EPERM
 		if home && w.size != 0 && !o.back() {
 			o.refused++
-			o.refusedSince = true
+			o.refusedSince = o.refused == 1
 		}
 		if home && o.back() {
 			o.refusedBack++
