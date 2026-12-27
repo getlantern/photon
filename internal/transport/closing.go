@@ -38,6 +38,9 @@ type closingState struct {
 	// came from there since it last did, no sooner than validatedNext.
 	answerValidated bool
 	validatedNext   time.Time
+	// validatedHeard: a packet came from validated since the close last went
+	// there, however soon: if that close never left, it is owed another.
+	validatedHeard bool
 }
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
@@ -283,7 +286,10 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		// It may work later: what arrives from there is still answered, and
 		// the close still turns there if it can't go on. An answer due now
 		// was asked for after this write was built.
-		s.validatedSent = s.validatedSent && !isClose
+		if isClose {
+			s.validatedSent, s.validatedNext = false, time.Time{}
+			s.answerValidated = s.answerValidated || s.validatedHeard
+		}
 		return true
 	}
 	if *s.network != tuple {
@@ -327,7 +333,7 @@ func (c *Conn) nextValidatedClose(now time.Time) ([]byte, error) {
 		s.validatedCredit.Sent(len(packet))
 	}
 	s.validatedSent = true
-	s.answerValidated, s.validatedNext = false, now.Add(s.interval)
+	s.answerValidated, s.validatedHeard, s.validatedNext = false, false, now.Add(s.interval)
 	c.sentTotals.emitted(len(packet))
 	c.publishStatistics()
 	return clone(packet), nil

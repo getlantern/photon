@@ -260,7 +260,8 @@ used or a fresh one, the nominating packet now moves sending there at once
   address sends its CONNECTION_CLOSE to the validated one at once as well:
   the move may be a copied packet's, and the peer only reading. It counts as
   that address's first close; later ones answer packets from there, within
-  their limits.
+  their limits. A close whose write was refused doesn't count: a packet that
+  came from there since it was built, or the next to come, is answered.
 - **Another IP (§9.4):** a switch that crosses to another IP, either way,
   starts the new network path's recovery afresh there and then: the
   congestion controller, RTT estimator and pacer go back to initial values,

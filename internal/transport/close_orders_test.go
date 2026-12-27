@@ -22,6 +22,8 @@ type closeOrders struct {
 	gaveUp                   bool
 	refusedBack              int
 	refused                  int // closes to it before falling back
+	// Since a close to it was last built: heard from it, and refused one.
+	heardSince, refusedSince bool
 }
 
 type queuedClose struct {
@@ -71,13 +73,26 @@ func (o *closeOrders) hear() {
 		o.t.Fatal("a packet from the validated address ignored")
 	}
 	o.heard += 100 // at least
+	o.heardSince = true
+	o.owed()
 }
 
 func (o *closeOrders) pass() {
 	if _, tuple, raw, err := o.server.nextBoundMultipathPacket(o.now); err != nil {
 		o.t.Fatal(err)
 	} else if raw != nil {
+		if tuple.remote == o.old {
+			o.heardSince, o.refusedSince = false, false
+		}
 		o.enqueue(tuple, len(raw))
+	}
+}
+
+// owed fails if the validated address, heard from since its last close was
+// built, isn't owed another though one was refused since.
+func (o *closeOrders) owed() {
+	if o.heardSince && o.refusedSince && !o.back() && !o.due() {
+		o.t.Fatal("heard from the validated address, whose close was refused, and it isn't owed one")
 	}
 }
 
@@ -91,6 +106,7 @@ func (o *closeOrders) settle(refused bool) {
 		done.err = syscall.EPERM
 		if home && w.size != 0 && !o.back() {
 			o.refused++
+			o.refusedSince = true
 		}
 		if home && o.back() {
 			o.refusedBack++
@@ -106,6 +122,7 @@ func (o *closeOrders) settle(refused bool) {
 	if due && !o.due() {
 		o.t.Fatal("a settled write cancelled an answer due since", w.entry.peer, refused)
 	}
+	o.owed()
 }
 
 // due reports whether the validated address is owed the close.
