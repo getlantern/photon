@@ -143,7 +143,11 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			if moving {
 				f.send(f.newer, wire.PingFrame{})
 			}
-			fail(f, f.old, syscall.ENETUNREACH)
+			fail(f, f.old, syscall.ENETUNREACH) // which may return
+			if f.server.closed {
+				t.Fatal("ended with its network; moving:", moving)
+			}
+			fail(f, f.old, syscall.EPERM)
 			if !f.server.closed {
 				t.Fatal("kept without a usable path; moving:", moving)
 			}

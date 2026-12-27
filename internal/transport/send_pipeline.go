@@ -237,7 +237,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		tooLarge := errors.Is(done.err, syscall.EMSGSIZE) && e.segment > minimumQUICMTU
 		return done.err != nil && !tooLarge && c.closeToValidated(e.tuple(), e.closing)
 	}
-	if done.partial {
+	if done.partial && !c.outlasts(done.err) {
 		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole
 		return true
 	}
@@ -265,6 +265,9 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		}
 		s.endpoint.dropUnproven(c, pathTuple{e.network.local, e.peer}, done.err, now)
 		return true
+	}
+	if c.outlasts(done.err) {
+		return true // its packets count as sent, and lost
 	}
 	if !errors.Is(done.err, syscall.EMSGSIZE) || len(e.packets) == 0 || !e.sent.CancelSentRange(e.first, len(e.packets)) {
 		s.endpoint.Remove(c)
