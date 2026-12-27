@@ -79,6 +79,29 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			})
 		}
 	}
+	t.Run("close/before-probe", func(t *testing.T) {
+		// Closing before the first probe is written: both addresses are told.
+		f := setup(t)
+		f.server.config.allowIPMigration = true
+		moved := netip.MustParseAddrPort("198.51.100.1:444")
+		f.send(moved, wire.PingFrame{})
+		if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+			t.Fatal(err)
+		}
+		told := map[netip.AddrPort]int{}
+		for range 4 {
+			_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil {
+				told[tuple.remote]++
+			}
+		}
+		if len(told) != 2 || told[f.old] != 1 || told[moved] != 1 {
+			t.Fatal("closes sent", told)
+		}
+	})
 	t.Run("fresh-cid", func(t *testing.T) {
 		f := setup(t)
 		candidate, home := f.freshProvisional()
@@ -275,7 +298,7 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 	})
 	t.Run("close/heard", func(t *testing.T) {
 		// Writes to the new address succeed, but the peer may still be at the
-		// validated one: both get the close when heard from, in any order.
+		// validated one: both get the close at once, and when heard from.
 		for _, fresh := range []bool{false, true} {
 			f := setup(t)
 			delayed := f.pn // its original may come after the copy that moved sending
@@ -301,15 +324,13 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 					t.Fatal("another close to", tuple.remote, err)
 				}
 			}
+			closeTo(f.old)
 			closeTo(f.newer)
 			none()
 			next := f.pn
 			f.pn = delayed
-			f.send2(f.old)
-			f.pn = next
-			closeTo(f.old)
-			none()
 			f.send2(f.old) // too soon for another
+			f.pn = next
 			none()
 			f.now = f.now.Add(f.server.closing.interval)
 			f.send2(f.old)

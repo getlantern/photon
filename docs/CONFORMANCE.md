@@ -256,6 +256,11 @@ used or a fresh one, the nominating packet now moves sending there at once
     provisional one's, or a candidate's.
   - **Budget:** a candidate that stops being provisional keeps what the path
     spent on its address.
+- **Closing:** an endpoint that closes while it sends to an unvalidated
+  address sends its CONNECTION_CLOSE to the validated one at once as well:
+  the move may be a copied packet's, and the peer only reading. It counts as
+  that address's first close; later ones answer packets from there, within
+  their limits.
 - **Another IP (§9.4):** a switch that crosses to another IP, either way,
   starts the new network path's recovery afresh there and then: the
   congestion controller, RTT estimator and pacer go back to initial values,
@@ -268,7 +273,11 @@ used or a fresh one, the nominating packet now moves sending there at once
   flight, which the recovery reset discarded. A black-hole fallback's
   revalidation that the switch's MTU reset interrupts restarts on the
   address sending moves to. A port-only move keeps its state, as §9.4
-  allows.
+  allows. So a copy of the peer's packet sent from another IP costs the path
+  its recovery and MTU state, at most once per hold-down (below) while the
+  peer stays put. That is so even for an IP the server can't write to;
+  sparing the path only then would gain little, since a copy can as well
+  come from one it can.
 - **Hold-down:** packets alternating between two IPs, a peer's or copies an
   attacker races in, would otherwise reset the path at every flip. After a
   switch to another IP, a candidate on yet another IP, or the same one
@@ -342,6 +351,10 @@ Evidence:
 - `TestIPChangeSendsBeforeValidation`: a move to another IP sends there at
   once, the old path's RTT and MTU discarded at the switch, the new path's
   RTT discarded again going back, and the hold-down.
+- `TestWriteFailureOnUnprovenAddress`: `close/before-probe` and
+  `close/heard`, both addresses get the close.
+- `TestCloseInEveryOrder`: the close reaches a silent peer in every order of
+  four arrivals, sends and refusals, unless its own address refused it.
 - `TestIPChangeRestartsFallbackValidation`: a black-hole fallback's
   revalidation, started while sending to another IP, restarts going back.
 - `TestFreshCIDSendsBeforeValidation`: a fresh-CID move sends there at once

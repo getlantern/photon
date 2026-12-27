@@ -21,6 +21,7 @@ type closeOrders struct {
 	heard, delivered, closes int
 	gaveUp                   bool
 	refusedBack              int
+	refused                  int // closes to it before falling back
 }
 
 type queuedClose struct {
@@ -88,6 +89,9 @@ func (o *closeOrders) settle(refused bool) {
 	switch {
 	case refused:
 		done.err = syscall.EPERM
+		if home && w.size != 0 && !o.back() {
+			o.refused++
+		}
 		if home && o.back() {
 			o.refusedBack++
 			o.gaveUp = o.gaveUp || w.fellBack || o.refusedBack > 1
@@ -168,7 +172,7 @@ func TestCloseInEveryOrder(t *testing.T) {
 			fellBack++
 		}
 		check("connection lost", !o.server.closed)
-		check("no close for a quiet peer", o.closes > 0 || o.gaveUp || !o.back())
+		check("no close for a quiet peer", o.closes > 0 || o.gaveUp || o.refused > 0 && !o.back())
 		limit()
 		before := o.closes
 		o.tick() // not too soon for another

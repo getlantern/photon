@@ -34,8 +34,8 @@ type closingState struct {
 	// in the socket writer's queue still (closeToValidated).
 	unsettled        bool
 	validatedPackets [][]byte
-	// answerValidated: a packet came from validated since the close last
-	// went there, no sooner than validatedNext.
+	// answerValidated: the close hasn't gone to validated yet, or a packet
+	// came from there since it last did, no sooner than validatedNext.
 	answerValidated bool
 	validatedNext   time.Time
 }
@@ -178,6 +178,9 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		if validatedPackets != nil {
 			validated := app.migration.validated
 			c.closing.validated, c.closing.validatedBudget, c.closing.validatedPackets = &validated, app.migration.validatedBudget, validatedPackets
+			// The move may be a copied packet's, and the peer only reading:
+			// it is told at once, not only once it sends.
+			c.closing.answerValidated = true
 		}
 		for _, state := range c.multipath.all() {
 			if app := state.application; app != nil {
