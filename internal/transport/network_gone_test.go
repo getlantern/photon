@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -123,6 +124,19 @@ func TestUnconfirmedConnectionEndsWithItsNetwork(t *testing.T) {
 		e.HandleWriteError(out, syscall.ENETUNREACH, now)
 		if c.closed == confirmed {
 			t.Fatal("confirmed", confirmed, "closed", c.closed)
+		}
+	}
+}
+
+func TestNetworkGone(t *testing.T) {
+	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
+	for err, want := range map[error]bool{
+		syscall.ENETUNREACH: true, syscall.EHOSTUNREACH: true, syscall.ENETDOWN: true,
+		syscall.EHOSTDOWN: true, syscall.EADDRNOTAVAIL: true, syscall.ENODEV: true,
+		syscall.EINVAL: linux, syscall.EPERM: false, syscall.EMSGSIZE: false, net.ErrClosed: false,
+	} {
+		if got := networkGone(&net.OpError{Op: "write", Err: err}); got != want {
+			t.Errorf("%v: %v, want %v", err, got, want)
 		}
 	}
 }

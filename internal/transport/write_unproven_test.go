@@ -652,6 +652,8 @@ func TestOutboundNamesPathPacket(t *testing.T) {
 }
 
 // The same, for a write whose failure the socket's writer reports later.
+// If the network went away partway through a batch, the peer may acknowledge
+// the part that left, so none of it is cancelled.
 func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 	setup := func(t *testing.T) (c *Conn, s *UDPServer, entry *writeEntry, home pathTuple, now time.Time) {
 		c, _, e := batchTestPair(t, wire.Version1, true)
@@ -670,6 +672,24 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		app.migration = &migrationSelection{validated: home, validatedBudget: *app.budget, candidate: moved, provisional: moved}
 		return c, pipelineTestServer(e), entry, home, now
 	}
+	t.Run("partly-sent", func(t *testing.T) {
+		c, s, entry, home, now := setup(t)
+		app := c.batchPath()
+		flight := app.sent.BytesInFlight
+		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.ENETUNREACH, partial: true, final: true}, now) || c.closed {
+			t.Fatal("cost the connection")
+		}
+		if *app.network != home || app.migration.candidate != nil {
+			t.Fatal("not sending to the validated address", *app.network)
+		}
+		if app.sent.BytesInFlight != flight {
+			t.Fatal("sent packets cancelled")
+		}
+		ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: entry.first, Largest: entry.first}}}
+		if _, err := app.sent.OnACK(recovery.Application, ack, now.Add(50*time.Millisecond), 0, 25*time.Millisecond, true); err != nil {
+			t.Fatal("ACK of the part that left:", err)
+		}
+	})
 	t.Run("move", func(t *testing.T) {
 		c, s, entry, home, now := setup(t)
 		app := c.batchPath()

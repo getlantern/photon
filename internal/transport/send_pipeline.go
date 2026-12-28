@@ -259,7 +259,9 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		return true
 	}
 	if e.pathEntry && e.network != nil && (!errors.Is(done.err, syscall.EMSGSIZE) || e.segment <= minimumQUICMTU) && s.endpoint.unproven(c, pathTuple{e.network.local, e.peer}) {
-		if len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {
+		// If part of it is on the wire it can't be cancelled: the peer may
+		// acknowledge that part. All of it then counts as sent, and lost.
+		if !done.partial && len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {
 			c.refreshMetrics()
 			requeueRejected(c, space, e.packets)
 		}
