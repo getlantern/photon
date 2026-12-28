@@ -139,19 +139,25 @@ func TestBlackholeProbeOutlastsNetwork(t *testing.T) {
 		if out, err := e.NextDatagram(now.Add(mtuPause - 1)); err != nil || out != nil {
 			t.Fatal("tried again too soon", err)
 		}
+		if due := e.Deadline(); !due.Equal(now.Add(mtuPause)) {
+			t.Fatal("nothing wakes the idle connection for the next:", due.Sub(now))
+		}
+		if err := e.HandleTimeout(now.Add(mtuPause)); err != nil {
+			t.Fatal(err)
+		}
 		now = now.Add(mtuPause)
 	}
 	// An ACK shows that the network is back: the next needn't wait.
 	app.pauseMTUProbes(now)
-	number := app.space.nextPN
 	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := e.NextDatagram(now); err != nil || out == nil || out.mtu != nil {
+	sent, err := e.NextDatagram(now)
+	if err != nil || sent == nil || sent.mtu != nil {
 		t.Fatal("no ordinary packet", err)
 	}
 	now = now.Add(50 * time.Millisecond)
-	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: number, Largest: number}}}}
+	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: sent.number, Largest: sent.number}}}}
 	if _, err := c.multipath.receiveACK(ack, now, 0, 0, true); err != nil {
 		t.Fatal(err)
 	}
