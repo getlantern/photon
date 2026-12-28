@@ -37,6 +37,7 @@ type pathApplication struct {
 	mtuRaiseAt           time.Time  // delayed upward recheck after a completed lower search
 	mtuTimeoutAt         time.Time  // discovery ACK wait; independent of recovery loss
 	mtuNextProbe         time.Time  // minimum spacing for staged discovery sends
+	mtuPausedNext        time.Time  // mtuNextProbe before a pause (pauseMTUSearch), if in one
 	mtu                  *mtuSearch // nil until discovery is explicitly enabled by the owner
 	mtuTooBig            int        // ICMP Packet Too Big messages that lowered the search
 	// Fixed per-path response slot transferred from a committed migration.

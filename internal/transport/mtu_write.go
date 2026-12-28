@@ -194,8 +194,10 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 	}
 	if probe := out.mtu; probe != nil && !probe.confirm && probe.app.sent.RejectMTUProbe(probe.number) {
 		// Counted as lost, it would narrow the search though it says nothing
-		// about the size. The search tries again after its usual spacing.
+		// about the size. The search tries again, but not at its usual pace,
+		// which would wake a phone with no network many times a second.
 		probe.app.withdrawMTUProbe(probe.number)
+		probe.app.pauseMTUSearch(now)
 		out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
 		out.Conn.armPathRecovery(probe.pathID, now)
 	}

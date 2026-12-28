@@ -1521,7 +1521,7 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	for err != nil && d.again(socket, err) {
 		n, err = socket.WriteToUDPAddrPort(out.Data, out.Peer)
 	}
-	return d.settle(n, len(out.Data), err)
+	return d.settle(n, len(out.Data), sourceGone(socket, err, out.Peer, src))
 }
 
 // PrimaryAddress is the address of the server's first socket, as parsed when

@@ -1,7 +1,12 @@
-//go:build darwin
+//go:build !linux
 
 package transport
 
-// sourceGone is for Linux: macOS reports a source address it no longer has as
-// EADDRNOTAVAIL.
-func sourceGone(err error, _ packetSource) error { return err }
+import (
+	"net"
+	"net/netip"
+)
+
+// sourceGone is for Linux: the others report a source address the host no
+// longer has as EADDRNOTAVAIL.
+func sourceGone(_ *net.UDPConn, err error, _ netip.AddrPort, _ packetSource) error { return err }

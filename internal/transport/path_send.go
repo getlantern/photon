@@ -321,7 +321,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		// recovery. Five RTTs, as quic-go spaces its probes, but never more
 		// than a second: a second at least kept a search from finishing
 		// within most transfers.
-		app.mtuNextProbe = now.Add(app.mtuProbeGap())
+		app.mtuNextProbe, app.mtuPausedNext = now.Add(app.mtuProbeGap()), time.Time{}
 		app.mtuTimeoutAt = now.Add(max(16*time.Second, triple(app.sent.RTT.PTO(true, true, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, 0))))
 	}
 	if inFlight {

@@ -87,8 +87,8 @@ func TestMTUWriteRejection(t *testing.T) {
 }
 
 // A search probe that couldn't leave because the network is gone says nothing
-// about its size: however long that lasts, the search tries it again, at its
-// usual spacing.
+// about its size: however long that lasts, the search tries it again, though
+// seldom until the path moves to another network.
 func TestMTUProbeOutlastsNetwork(t *testing.T) {
 	e, c := mtuWriteEndpoint(t, wire.Version1)
 	defer e.Close()
@@ -104,10 +104,15 @@ func TestMTUProbeOutlastsNetwork(t *testing.T) {
 		if c.closed || app.mtu.pending || app.mtu.upper != upper || app.sent.BytesInFlight != 0 {
 			t.Fatal("closed", c.closed, "pending", app.mtu.pending, "upper", app.mtu.upper, "in flight", app.sent.BytesInFlight)
 		}
-		if out, err := e.NextDatagram(now); err != nil || out != nil {
-			t.Fatal("tried again at once", err)
+		if out, err := e.NextDatagram(now.Add(mtuPause - 1)); err != nil || out != nil {
+			t.Fatal("tried again too soon", err)
 		}
-		now = now.Add(2 * time.Second)
+		now = now.Add(mtuPause)
+	}
+	// Another network's search doesn't wait for this one's.
+	app.resetMTU()
+	if out, err := e.NextDatagram(now.Add(-mtuPause).Add(time.Second)); err != nil || out == nil || out.mtu == nil {
+		t.Fatal("still paused after a reset", err)
 	}
 }
 

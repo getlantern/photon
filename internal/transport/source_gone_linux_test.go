@@ -32,12 +32,45 @@ func TestSourceGone(t *testing.T) {
 			t.Error("batch, marking", marking, ":", err)
 		}
 	}
-	for _, src := range []packetSource{present, {}, {addr: netip.MustParseAddr("192.0.2.1")}} {
-		if got := sourceGone(unix.EINVAL, src); got != unix.EINVAL {
+	for _, src := range []packetSource{present, {}} {
+		if got := sourceGone(socket, unix.EINVAL, peer, src); got != unix.EINVAL {
 			t.Error("source", src.addr, ":", got)
 		}
 	}
-	if got := sourceGone(unix.EPERM, missing); got != unix.EPERM {
+	if got := sourceGone(socket, unix.EPERM, peer, missing); got != unix.EPERM {
 		t.Error("another error:", got)
+	}
+}
+
+// Checking a send makes none.
+func TestSourceGoneSendsNothing(t *testing.T) {
+	for _, network := range []string{"udp4", "udp6"} {
+		ip := net.IPv4(127, 0, 0, 1)
+		if network == "udp6" {
+			ip = net.IPv6loopback
+		}
+		to, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
+		if err != nil {
+			t.Log("skipping", network, err)
+			continue
+		}
+		defer to.Close()
+		from, err := net.ListenUDP(network, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer from.Close()
+		peer := to.LocalAddr().(*net.UDPAddr).AddrPort()
+		if got := sourceGone(from, unix.EINVAL, peer, packetSource{}); got != unix.EINVAL {
+			t.Error(network, got)
+		}
+		// Only this one arrives.
+		if _, err := from.WriteToUDPAddrPort([]byte("sent"), peer); err != nil {
+			t.Fatal(err)
+		}
+		buffer := make([]byte, 10)
+		if n, _, err := to.ReadFromUDPAddrPort(buffer); err != nil || string(buffer[:n]) != "sent" {
+			t.Error(network, "received", buffer[:n], err)
+		}
 	}
 }
