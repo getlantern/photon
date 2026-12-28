@@ -690,28 +690,30 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 			t.Fatal("ACK of the part that left:", err)
 		}
 	})
-	t.Run("move", func(t *testing.T) {
-		c, s, entry, home, now := setup(t)
-		app := c.batchPath()
-		if app.sent.BytesInFlight == 0 || !c.idle.restarted {
-			t.Fatal("nothing in flight")
-		}
-		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
-			t.Fatal("cost the connection")
-		}
-		if *app.network != home || app.migration.candidate != nil {
-			t.Fatal("not sending to the validated address", *app.network)
-		}
-		if app.sent.BytesInFlight != 0 {
-			t.Fatal("the unsent batch still in flight")
-		}
-		if c.idle.restarted {
-			t.Fatal("the unsent batch restarted the idle timeout")
-		}
-		if !c.moreToSend() {
-			t.Fatal("its data not queued again")
-		}
-	})
+	for _, cause := range []error{syscall.EPERM, errNetworkGone} {
+		t.Run("move/"+cause.Error(), func(t *testing.T) {
+			c, s, entry, home, now := setup(t)
+			app := c.batchPath()
+			if app.sent.BytesInFlight == 0 || !c.idle.restarted {
+				t.Fatal("nothing in flight")
+			}
+			if !s.settleWrite(writeCompletion{entry: entry, err: cause, final: true}, now) || c.closed {
+				t.Fatal("cost the connection")
+			}
+			if *app.network != home || app.migration.candidate != nil {
+				t.Fatal("not sending to the validated address", *app.network)
+			}
+			if app.sent.BytesInFlight != 0 {
+				t.Fatal("the unsent batch still in flight")
+			}
+			if c.idle.restarted {
+				t.Fatal("the unsent batch restarted the idle timeout")
+			}
+			if !c.moreToSend() {
+				t.Fatal("its data not queued again")
+			}
+		})
+	}
 	t.Run("close", func(t *testing.T) {
 		c, s, entry, home, now := setup(t)
 		if err := c.CloseWithError(1, "bye", now); err != nil {

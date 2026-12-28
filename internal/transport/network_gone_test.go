@@ -75,6 +75,9 @@ func TestConnectionOutlastsItsNetwork(t *testing.T) {
 					if !tc.kept {
 						return
 					}
+					if !c.idle.restarted || !c.idle.last.Equal(now) {
+						t.Fatal("no full idle timeout left to find another network")
+					}
 					_, sent := batchSpace(c)
 					if sent.BytesInFlight == 0 {
 						t.Fatal("the packets left flight without a loss")

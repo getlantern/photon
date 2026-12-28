@@ -222,7 +222,11 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		return false
 	}
 	if done.final && !done.partial {
-		c.settleIdle(e, done.err != nil)
+		// Packets the lost network kept, unless cancelled below, count as
+		// sent here too: the idle timeout is what the connection has left to
+		// find another.
+		lost := done.err != nil && c.outlasts(done.err) && !(e.pathEntry && e.network != nil && s.endpoint.unproven(c, e.tuple()))
+		c.settleIdle(e, done.err != nil && !lost)
 	}
 	if !done.ecnRejected && done.err == nil {
 		return false
