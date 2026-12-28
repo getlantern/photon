@@ -163,6 +163,9 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 		}
 		a.blackholeProbeAcknowledged(ack.Acknowledges)
 		a.noteMTULoss(events.Lost)
+		if len(events.Acked) != 0 {
+			a.mtuPausedUntil = time.Time{} // the network is back
+		}
 		if a.observeMTUBlackhole(events.Acked, events.Lost, now) {
 			p.forgetMTU(a)
 		}

@@ -141,6 +141,23 @@ func TestBlackholeProbeOutlastsNetwork(t *testing.T) {
 		}
 		now = now.Add(mtuPause)
 	}
+	// An ACK shows that the network is back: the next needn't wait.
+	app.pauseMTUProbes(now)
+	number := app.space.nextPN
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.NextDatagram(now); err != nil || out == nil || out.mtu != nil {
+		t.Fatal("no ordinary packet", err)
+	}
+	now = now.Add(50 * time.Millisecond)
+	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: number, Largest: number}}}}
+	if _, err := c.multipath.receiveACK(ack, now, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.NextDatagram(now); err != nil || out == nil || out.mtu == nil || !out.mtu.confirm {
+		t.Fatal("still paused after an ACK", err)
+	}
 }
 
 func TestMTUWriteOrdinaryError(t *testing.T) {

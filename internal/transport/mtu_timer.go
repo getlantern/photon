@@ -79,8 +79,9 @@ func (a *pathApplication) resetMTU() {
 // network is gone: what an unanswered search probe waits at least.
 const mtuPause = 16 * time.Second
 
-// pauseMTUProbes puts off the next probe of either kind, unless the path moves
-// to another network first (resetMTU).
+// pauseMTUProbes puts off the next probe of either kind, unless the peer
+// acknowledges something first (receiveACK) or the path moves to another
+// network (resetMTU).
 func (a *pathApplication) pauseMTUProbes(now time.Time) { a.mtuPausedUntil = now.Add(mtuPause) }
 
 // dropMTUAttempts forgets the MTU search's and the black-hole check's probes
