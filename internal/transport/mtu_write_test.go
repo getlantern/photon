@@ -86,6 +86,31 @@ func TestMTUWriteRejection(t *testing.T) {
 	}
 }
 
+// A search probe that couldn't leave because the network is gone says nothing
+// about its size: however long that lasts, the search tries it again, at its
+// usual spacing.
+func TestMTUProbeOutlastsNetwork(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	app := c.multipath.paths[1].application
+	c.confirmed = true
+	upper, now := app.mtu.upper, time.Unix(101, 0)
+	for i := range 10 {
+		out, err := e.NextDatagram(now)
+		if err != nil || out == nil || out.mtu == nil || len(out.Data) != 1350 {
+			t.Fatalf("attempt %d: %+v %v", i, out, err)
+		}
+		e.HandleWriteError(out, syscall.ENETUNREACH, now)
+		if c.closed || app.mtu.pending || app.mtu.upper != upper || app.sent.BytesInFlight != 0 {
+			t.Fatal("closed", c.closed, "pending", app.mtu.pending, "upper", app.mtu.upper, "in flight", app.sent.BytesInFlight)
+		}
+		if out, err := e.NextDatagram(now); err != nil || out != nil {
+			t.Fatal("tried again at once", err)
+		}
+		now = now.Add(2 * time.Second)
+	}
+}
+
 func TestMTUWriteOrdinaryError(t *testing.T) {
 	e, c := mtuWriteEndpoint(t, wire.Version1)
 	defer e.Close()

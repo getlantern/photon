@@ -59,7 +59,7 @@ func writeGSOFrom(socket *net.UDPConn, data []byte, segment int, peer netip.Addr
 	for err != nil && d.again(socket, err) {
 		n, _, err = socket.WriteMsgUDPAddrPort(data, control[:size], peer)
 	}
-	return d.settle(n, len(data), err)
+	return d.settle(n, len(data), sourceGone(err, src))
 }
 
 // gsoUnsupportedError reports a send the kernel couldn't segment: EIO comes

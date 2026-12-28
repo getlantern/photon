@@ -185,8 +185,19 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		}
 	}
 
-	if out.Conn != nil && !e.failOverWrite(out, err, now) && !out.Conn.outlasts(err) {
+	if out.Conn == nil || e.failOverWrite(out, err, now) {
+		return
+	}
+	if !out.Conn.outlasts(err) {
 		e.Remove(out.Conn)
+		return
+	}
+	if probe := out.mtu; probe != nil && !probe.confirm && probe.app.sent.RejectMTUProbe(probe.number) {
+		// Counted as lost, it would narrow the search though it says nothing
+		// about the size. The search tries again after its usual spacing.
+		probe.app.withdrawMTUProbe(probe.number)
+		out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
+		out.Conn.armPathRecovery(probe.pathID, now)
 	}
 }
 

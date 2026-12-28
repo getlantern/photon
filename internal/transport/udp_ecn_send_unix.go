@@ -47,7 +47,7 @@ func writeDatagramFrom(socket OOBCapablePacketConn, data []byte, peer netip.Addr
 		for err != nil && d.again(udp, err) {
 			n, _, err = udp.WriteMsgUDPAddrPort(data, control[:size], peer)
 		}
-		return d.settle(n, len(data), err)
+		return d.settle(n, len(data), sourceGone(err, src))
 	}
 	var control [96]byte
 	size := encodeDatagramControl(control[:], peer, src, marking)
@@ -55,7 +55,7 @@ func writeDatagramFrom(socket OOBCapablePacketConn, data []byte, peer netip.Addr
 		return socket.WriteTo(data, net.UDPAddrFromAddrPort(peer))
 	}
 	n, _, err := socket.WriteMsgUDP(data, control[:size], net.UDPAddrFromAddrPort(peer))
-	return n, err
+	return n, sourceGone(err, src)
 }
 
 // encodeDatagramControl writes a datagram's ECN and source control messages,
