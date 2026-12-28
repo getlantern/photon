@@ -236,6 +236,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				}
 				c.notePathLoss(acknowledgedPath, app, events.Lost)
 				c.armPathRecovery(acknowledgedPath, now)
+				if c.wasCutOff {
+					c.noteCutOff(now)
+				}
 			}
 			if c.multipath.limitsDeferred {
 				if err := c.refreshPathLimits(); err != nil {

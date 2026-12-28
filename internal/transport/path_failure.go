@@ -95,6 +95,7 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 	// The path may have been the last one answering, and those left may have
 	// backed off beside it (cutOff). A path's timer doesn't depend on when it
 	// is armed.
+	c.wasCutOff = c.cutOff()
 	for other := range c.multipath.all() {
 		c.armPathRecovery(other, c.lastSentAt)
 	}

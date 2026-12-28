@@ -25,17 +25,35 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 // to: none can be sent to without one.
 func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
 	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
-	// PTOs held through repeated outages, on a path none of whose packets is
-	// acknowledged, must leave room in its ledger for those that back off:
-	// without any, it would never probe again.
-	room := app.sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2
-	cutOff := app.timer.Backoff() >= cutOffPTOs && room && c.cutOff()
+	cutOff := mayHoldPTO(app.timer, app.sent) && c.cutOff()
 	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff)
 }
 
 // cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or
 // two follow an ordinary loss of the last packets sent.
 const cutOffPTOs = 3
+
+// mayHoldPTO reports whether a path with this timer and ledger isn't answering
+// and has room for held probes. Held through repeated outages, with nothing
+// acknowledged, they must leave room for those that back off: without any, the
+// path would never probe again.
+func mayHoldPTO(timer *recovery.Timer, sent *recovery.Sent) bool {
+	return timer.Backoff() >= cutOffPTOs && sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2
+}
+
+// noteCutOff arms every path again when c has become cut off or no longer is,
+// which changes all their deadlines, not only that of the path whose PTO or
+// ACK it was.
+func (c *Conn) noteCutOff(now time.Time) {
+	cutOff := c.cutOff()
+	if cutOff == c.wasCutOff {
+		return
+	}
+	c.wasCutOff = cutOff
+	for id := range c.multipath.all() {
+		c.armPathRecovery(id, now)
+	}
+}
 
 // cutOff reports whether none of c's paths is answering: each that could carry
 // data has had cutOffPTOs since it last made progress. A path with nothing in
@@ -134,6 +152,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 		}
 		app.probePending = true
 	}
+	c.noteCutOff(now)
 	return nil
 }
 

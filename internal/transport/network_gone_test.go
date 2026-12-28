@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -161,5 +162,45 @@ func TestProbesThroughAnOutage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A connection with one path also keeps ledger room for probes that back off.
+func TestHeldPTOsLeaveLedgerRoom(t *testing.T) {
+	c, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, server, false, false)
+	if !c.confirmed || c.multipath != nil {
+		t.Fatal("want a confirmed connection on the base path")
+	}
+	now := time.Unix(200, 0)
+	ledger, err := recovery.NewSent(maxSentPackets + probeHeadroom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.recovery = ledger
+	next := uint64(0)
+	send := func() {
+		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: next, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+		next++
+	}
+	c.recovery.RTT.Smoothed, c.recovery.RTT.Variation, c.recovery.RTT.Sampled = 50*time.Millisecond, 0, true
+	c.lastSentAt = now
+	send()
+	for range 10 {
+		c.armTimer(now)
+		if _, due := c.timer.Expire(c.recovery, c.timer.Deadline()); !due {
+			t.Fatal("no PTO")
+		}
+	}
+	c.armTimer(now)
+	held := c.timer.Deadline().Sub(now)
+	for c.recovery.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2 {
+		send()
+	}
+	c.armTimer(now)
+	if full := c.timer.Deadline().Sub(now); held > 4*time.Second || full <= held {
+		t.Fatal("next probe in", held, "with room, and", full, "without")
 	}
 }

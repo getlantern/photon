@@ -426,6 +426,7 @@ type Conn struct {
 	failedAuth, integrityLimit uint64
 	idle                       idleActivity
 	idleRevision               uint64
+	wasCutOff                  bool // as of the last noteCutOff
 	idleCorrected              correctedIdle
 	lastSentAt                 time.Time // of the last packet in idle
 	elicitedRevision           uint64    // idleRevision after the last ack-eliciting packet
