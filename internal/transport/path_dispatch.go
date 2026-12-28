@@ -208,9 +208,10 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			exponent := uint8(c.peerParams.AckDelayExponent)
 			state := c.multipath.path(acknowledgedPath)
-			limited := true
+			limited, wasSilent := true, false
 			if state != nil && state.application != nil {
 				app := state.application
+				wasSilent = app.silent()
 				limited = app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(acknowledgedPath)
 			}
 			events, err := c.multipath.receiveReliableACK(f, now, exponent, maxDelay, limited, func(item *sendItem) error {
@@ -238,6 +239,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				c.armPathRecovery(acknowledgedPath, now)
 				if c.wasCutOff {
 					c.noteCutOff(now)
+				}
+				if wasSilent && !app.silent() {
+					c.rescueSilentPaths()
 				}
 			}
 			if c.multipath.limitsDeferred {

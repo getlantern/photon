@@ -155,6 +155,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			return c.fail(err)
 		}
 		app.probePending = true
+		c.rescueSilentPath(id)
 	}
 	c.noteCutOff(now)
 	return nil
@@ -191,13 +192,17 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		return err == nil && size <= 1200 && app.budget.CanSend(size)
 	}
 	var chosen *sendItem
+	probeOnly := c.avoided(app)
 	for _, item := range app.space.queue {
+		if probeOnly {
+			break
+		}
 		if eligible(item) {
 			chosen = item
 			break
 		}
 	}
-	if chosen == nil {
+	if chosen == nil && !probeOnly {
 		oldest := ^uint64(0)
 		for pn, item := range app.space.sent.all() {
 			if pn < oldest {

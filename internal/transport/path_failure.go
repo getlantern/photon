@@ -13,13 +13,15 @@ func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 		return 0, exclude != 0 && state.application != nil && c.multipath.abandonment(0) == nil && state.usable()
 	}
 	var selected uint64
-	found := false
+	found, silent := false, false
 	for id, state := range c.multipath.all() {
 		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil || !state.usable() {
 			continue
 		}
-		if !found || id < selected {
-			selected, found = id, true
+		// One that is answering, if any.
+		quiet := state.application.silent()
+		if !found || silent && !quiet || silent == quiet && id < selected {
+			selected, found, silent = id, true, quiet
 		}
 	}
 	return selected, found
