@@ -37,6 +37,7 @@ func (c *Conn) armTimer(now time.Time) {
 		blocked = !c.budget.CanSend(c.probeSize(space, wire.PingFrame{}))
 	}
 	c.timer.Arm(c.recovery, now, recovery.TimerState{
+		CutOff:               mayHoldPTO(&c.timer, c.recovery),
 		PeerValidated:        c.config.Server || c.handshakeACK || c.confirmed,
 		HandshakeKeys:        c.writeKeys(handshakeSpace) != nil,
 		Confirmed:            c.confirmed,

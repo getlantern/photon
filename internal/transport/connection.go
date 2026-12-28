@@ -224,8 +224,10 @@ const (
 	maxSentPackets    = 16384
 	// probeHeadroom is ledger space beyond maxSentPackets kept for PTO
 	// probes, so a ledger full of packets in flight never stops the probe,
-	// or the ACK it carries, that recovery from a silent peer needs.
-	probeHeadroom = 32
+	// or the ACK it carries, that recovery from a silent peer needs. Half
+	// is for probes whose PTO is held through outages (armApplication), and
+	// half for those that back off.
+	probeHeadroom = 64
 )
 
 var levels = [3]tls.QUICEncryptionLevel{tls.QUICEncryptionLevelInitial, tls.QUICEncryptionLevelHandshake, tls.QUICEncryptionLevelApplication}
@@ -424,6 +426,7 @@ type Conn struct {
 	failedAuth, integrityLimit uint64
 	idle                       idleActivity
 	idleRevision               uint64
+	wasCutOff                  bool // as of the last noteCutOff
 	idleCorrected              correctedIdle
 	lastSentAt                 time.Time // of the last packet in idle
 	elicitedRevision           uint64    // idleRevision after the last ack-eliciting packet

@@ -478,6 +478,41 @@ newer genuine packet reaching the established tuple before its copy, and that
 is unchanged (`TestAuthenticatedMigrationCandidateAdmission`: "newer
 established packet failed to cancel candidate").
 
+## RFC 9002 section 6.2.1: PTO backoff during an outage (2026-12-28)
+
+A departure. The RFC doubles the PTO period each time one expires, with no
+limit. A probe is then as far off as the outage has already lasted, so data
+could take almost as long again to resume, and an outage well short of the idle
+timeout could still end the connection.
+
+While none of a confirmed connection's paths is answering, up to 20 of a path's
+PTOs are held to 3 seconds, or to four base PTOs if that is longer. The period
+then doubles on from where it was. An ACK starts over, and so does abandoning a
+path, for those left. A path isn't answering once it has had three PTOs with no
+new acknowledgment since. Handshake PTOs double as the RFC says, and so do those
+of a dead path beside one that is live or has nothing in flight: its probes
+could take data the other would deliver.
+
+- **Cost:** on a 50 ms path, about six more probes before a 30-second idle
+  timeout, each PTO allowing one packet past the congestion window. The idle
+  timeout still ends a silent connection: probes don't extend it (RFC 9000
+  §10.1).
+- **Congestion:** a path whose own round trip is long still backs off fourfold,
+  and only probes can exceed the congestion window. New data still goes out
+  while the window has room, as before.
+- **Limits:** with every path dead but one of them idle, the others back off as
+  the RFC says until something is sent on the idle one. So does a path that died
+  with a full packet ledger (16,384 in flight), once held probes have used half
+  the ledger's probe headroom.
+
+`TestPTOWhileCutOff` covers the gaps, the 20, slow paths and an ACK starting
+over, `TestPTODoublesUnlessCutOff` the handshake and a dead path beside a live
+one, `TestPathsCutOff` which paths count, `TestCutOffArmsEveryPath` and
+`TestAbandonLeavesPathsCutOff` every path following a change,
+`TestHeldPTOsPerOutage`, `TestOutageEndRenewsWaitingPath` and
+`TestAbandonRenewsHeldPTOs` a new outage's own 20, `TestHeldPTOsLeaveLedgerRoom`
+the ledger, and `TestProbesThroughAnOutage` a whole connection's output.
+
 ## RFC 9000 section 5.1: connection ID uniqueness for a connection's life (2026-12-09)
 
 Source: [RFC 9000 §5.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1).

@@ -138,3 +138,111 @@ func TestLossTimerPrecedesPTO(t *testing.T) {
 		t.Fatal("loss treated as PTO", ev)
 	}
 }
+
+// While a confirmed connection is cut off, maxHeldPTOs of a path's PTOs come
+// within maxSilentPTO, or slowPTOs base PTOs on a slow path. The period then
+// doubles on from where it was, and an ACK starts over.
+func TestPTOWhileCutOff(t *testing.T) {
+	state := TimerState{PeerValidated: true, Confirmed: true, CutOff: true, MaxACKDelay: 25 * time.Millisecond}
+	for _, rtt := range []time.Duration{50 * time.Millisecond, 2 * time.Second} {
+		r, err := NewSent(256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var timer Timer
+		now := time.Unix(1000, 0)
+		for n, outage := uint64(0), 0; outage < 2; outage++ {
+			r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = rtt, 0, true
+			base := r.RTT.PTO(true, true, state.MaxACKDelay, 0)
+			limit := max(maxSilentPTO, slowPTOs*base)
+			start := now
+			doublings, held, early := 0, 0, 0
+			for probe := 0; probe < 32; probe++ {
+				sent(t, r, Application, n, now, true, true)
+				n++
+				state.CutOff = true
+				timer.Arm(r, now, state)
+				due := timer.Deadline()
+				want := base << doublings
+				if want > limit && held < maxHeldPTOs {
+					want = limit
+					held++
+				} else {
+					doublings++
+				}
+				if due.Sub(now) != want {
+					t.Fatalf("rtt %v, outage %d, probe %d after %v: gap %v, want %v", rtt, outage, probe, now.Sub(start), due.Sub(now), want)
+				}
+				timer.Arm(r, now.Add(want/2), state)
+				if timer.Deadline() != due {
+					t.Fatal("arming again moved the PTO by", timer.Deadline().Sub(due))
+				}
+				if _, ok := timer.Expire(r, due); !ok {
+					t.Fatal("not due")
+				}
+				if now = due; now.Sub(start) < 30*time.Second {
+					early++
+				}
+			}
+			if held != maxHeldPTOs || early > 16 {
+				t.Fatal("held", held, "probes in 30 s", early)
+			}
+			acked, err := r.OnACK(Application, ack(n-1, n-1), now, 0, 0, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			timer.Progress(acked, true)
+		}
+	}
+}
+
+// Otherwise every PTO doubles the period: in the handshake, and on a dead path
+// beside a live one.
+func TestPTODoublesUnlessCutOff(t *testing.T) {
+	for _, handshake := range []bool{false, true} {
+		r := tracker(t)
+		var timer Timer
+		now := time.Unix(1000, 0)
+		state, space := TimerState{PeerValidated: true, Confirmed: true}, Application
+		if handshake {
+			state.Confirmed, state.CutOff, space = false, true, Handshake
+		}
+		for n := uint64(0); n < 10; n++ {
+			sent(t, r, space, n, now, true, true)
+			timer.Arm(r, now, state)
+			if gap := timer.Deadline().Sub(now); gap != 999*time.Millisecond<<n {
+				t.Fatal("handshake", handshake, "probe", n, "gap", gap)
+			}
+			now = timer.Deadline()
+			timer.Expire(r, now)
+		}
+	}
+}
+
+// Each outage has its own held PTOs, even on a path that stays dead between.
+func TestHeldPTOsPerOutage(t *testing.T) {
+	r, err := NewSent(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = 50*time.Millisecond, 0, true
+	var timer Timer
+	now := time.Unix(1000, 0)
+	state := TimerState{PeerValidated: true, Confirmed: true}
+	for n := uint64(0); n < 7+2*maxHeldPTOs; n++ {
+		sent(t, r, Application, n, now, true, true)
+		state.CutOff = false
+		if n >= 7 && n != 7+maxHeldPTOs {
+			state.CutOff = true
+		} else {
+			timer.Arm(r, now, state)
+			state.CutOff = n >= 7
+		}
+		timer.Arm(r, now, state)
+		if gap := timer.Deadline().Sub(now); n >= 7 && gap != maxSilentPTO {
+			t.Fatal("PTO", n, "gap", gap)
+		}
+		now = timer.Deadline()
+		timer.Expire(r, now)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -125,5 +126,81 @@ func TestUnconfirmedConnectionEndsWithItsNetwork(t *testing.T) {
 		if c.closed == confirmed {
 			t.Fatal("confirmed", confirmed, "closed", c.closed)
 		}
+	}
+}
+
+// Through an outage a connection sends often enough to resume soon after it.
+func TestProbesThroughAnOutage(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1, owned)
+			openWindow(c)
+			start := time.Unix(101, 0)
+			c.receivedIdleActivity(start)
+			if err := c.enqueue(applicationSpace, wire.PingFrame{}, 0); err != nil {
+				t.Fatal(err)
+			}
+			now, last := start, start
+			for now.Sub(start) < 28*time.Second {
+				for {
+					out, err := e.NextDatagram(now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if out == nil {
+						break
+					}
+					last = now
+				}
+				due := e.Deadline()
+				if due.IsZero() || !due.After(now) || due.Sub(last) > 4*time.Second {
+					t.Fatal("next packet in", due.Sub(last))
+				}
+				now = due
+				if err := e.HandleTimeout(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// A connection with one path also keeps ledger room for probes that back off.
+func TestHeldPTOsLeaveLedgerRoom(t *testing.T) {
+	c, server := testPair(t, wire.Version1, streamParameters())
+	drivePair(t, c, server, false, false)
+	if !c.confirmed || c.multipath != nil {
+		t.Fatal("want a confirmed connection on the base path")
+	}
+	now := time.Unix(200, 0)
+	ledger, err := recovery.NewSent(maxSentPackets + probeHeadroom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.recovery = ledger
+	next := uint64(0)
+	send := func() {
+		if err := c.recovery.OnSent(recovery.Application, recovery.Packet{Number: next, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+		next++
+	}
+	c.recovery.RTT.Smoothed, c.recovery.RTT.Variation, c.recovery.RTT.Sampled = 50*time.Millisecond, 0, true
+	c.lastSentAt = now
+	send()
+	for range 10 {
+		c.armTimer(now)
+		if _, due := c.timer.Expire(c.recovery, c.timer.Deadline()); !due {
+			t.Fatal("no PTO")
+		}
+	}
+	c.armTimer(now)
+	held := c.timer.Deadline().Sub(now)
+	for c.recovery.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2 {
+		send()
+	}
+	c.armTimer(now)
+	if full := c.timer.Deadline().Sub(now); held > 4*time.Second || full <= held {
+		t.Fatal("next probe in", held, "with room, and", full, "without")
 	}
 }

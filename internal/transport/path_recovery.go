@@ -246,11 +246,11 @@ func (c *Conn) pathHasData(id uint64) bool {
 
 // arm runs after send/ACK/credit changes. For post-handshake paths, no Initial
 // anti-deadlock timer is needed; path validation probes belong to the owner.
-func (a *pathApplication) arm(now time.Time, maxDelay time.Duration, amplificationBlocked bool) {
+func (a *pathApplication) arm(now time.Time, maxDelay time.Duration, amplificationBlocked, cutOff bool) {
 	if a.probePending {
 		return // Rearm only after the requested probe actually leaves the sender.
 	}
-	a.timer.Arm(a.sent, now, recovery.TimerState{Confirmed: true, PeerValidated: true, MaxACKDelay: maxDelay, AmplificationBlocked: amplificationBlocked})
+	a.timer.Arm(a.sent, now, recovery.TimerState{Confirmed: true, PeerValidated: true, MaxACKDelay: maxDelay, AmplificationBlocked: amplificationBlocked, CutOff: cutOff})
 }
 
 // receiveReliableACK validates packet recovery first, then completes shared

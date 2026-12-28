@@ -92,6 +92,16 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 	for _, item := range app.space.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
 	}
+	// The path may have been the last one answering, and those left may have
+	// backed off beside it (cutOff). A path's timer doesn't depend on when it
+	// is armed. Whatever this path had answered, without it is a new outage.
+	c.wasCutOff = c.cutOff()
+	for other, state := range c.multipath.all() {
+		if state.application != nil {
+			state.application.timer.EndOutage()
+		}
+		c.armPathRecovery(other, c.lastSentAt)
+	}
 }
 
 func (c *Conn) abandonFailedPath(id uint64) error {
