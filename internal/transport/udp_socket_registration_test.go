@@ -82,3 +82,84 @@ func TestSocketLimitCountsOpenSockets(t *testing.T) {
 		t.Fatal("more open sockets than the limit")
 	}
 }
+
+// A socket whose reader fails is closed, not left open until the runtime is:
+// it no longer counts towards the limit.
+func TestFailedReaderClosesSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server := addressAwareServer(t, ctx)
+	socket, address, err := server.openSocket(ctx, netip.MustParseAddrPort("127.0.0.1:0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := socket.SetReadDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Wait(ctx, func(e *ServerEndpoint) (bool, error) { return !e.locals[address], nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := socket.WriteToUDPAddrPort([]byte{0}, address); !errors.Is(err, net.ErrClosed) {
+		t.Fatal("left open:", err)
+	}
+}
+
+// A retired socket's writer goes once it has exited and its results are
+// settled, and not before.
+func TestRetiredWritersAreDropped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server := addressAwareServer(t, ctx)
+	any := netip.MustParseAddrPort("127.0.0.1:0")
+	open := func() (*net.UDPConn, netip.AddrPort) {
+		t.Helper()
+		socket, address, err := server.openSocket(ctx, any)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return socket, address
+	}
+	count := func() (n int) {
+		t.Helper()
+		if err := server.Do(ctx, func(*ServerEndpoint) error { n = len(server.writers); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	socket, address := open()
+	var w *socketWriter
+	if err := server.Do(ctx, func(*ServerEndpoint) error {
+		w = server.writerFor(socket)
+		w.mu.Lock()
+		w.completions = append(w.completions, writeCompletion{}) // not settled yet
+		w.mu.Unlock()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.removeSocket(ctx, address); err != nil {
+		t.Fatal(err)
+	}
+	if open(); count() != 1 {
+		t.Fatal("dropped a writer with a result to settle")
+	}
+	w.mu.Lock()
+	w.completions, w.running = nil, true
+	w.mu.Unlock()
+	if open(); count() != 1 {
+		t.Fatal("dropped a writer still running")
+	}
+	w.mu.Lock()
+	w.running = false
+	w.mu.Unlock()
+	last, _ := open()
+	if count() != 0 {
+		t.Fatal("kept a finished writer")
+	}
+	if err := server.Do(ctx, func(*ServerEndpoint) error { server.writerFor(last); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if open(); count() != 1 {
+		t.Fatal("dropped an open socket's writer")
+	}
+}

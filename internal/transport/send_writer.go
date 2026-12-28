@@ -105,6 +105,13 @@ func newSocketWriter(socket *net.UDPConn, notify chan<- struct{}) *socketWriter 
 // full reports whether the queue has no room for another entry.
 func (w *socketWriter) full() bool { return w.pending.Load() >= writeQueueDepth }
 
+// finished reports whether w has no goroutine, and no entry or result left.
+func (w *socketWriter) finished() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.running && len(w.queue) == 0 && len(w.completions) == 0
+}
+
 // enqueue queues e, starting the writer if none is running. It reports
 // false, queueing nothing, if the writer has been stopped.
 func (w *socketWriter) enqueue(e *writeEntry) bool {

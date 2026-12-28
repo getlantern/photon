@@ -45,6 +45,7 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		}
 		configureReceiveECN(socket)
 		configureSocketBuffers(socket)
+		s.dropRetiredWriters(e)
 		s.sockets[address] = socket
 		e.locals[address] = true
 		e.socketsVersion++
@@ -55,6 +56,11 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 }
 
 const maxSockets = 64
+
+// portTries bounds how often openSocket asks for another port. The ports it
+// was refused are held, so even with half of them retired, the chance of
+// getting none is under one in 2^64.
+const portTries = 64
 
 var errDuplicateSocket = errors.New("quic: duplicate socket address")
 
@@ -80,9 +86,20 @@ func (s *UDPServer) openSocket(ctx context.Context, local netip.AddrPort) (*net.
 			return socket, canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort()), nil
 		}
 		defer socket.Close()
-		if !errors.Is(err, errDuplicateSocket) || local.Port() != 0 || tries == maxSockets {
+		if !errors.Is(err, errDuplicateSocket) || local.Port() != 0 || tries == portTries {
 			return nil, netip.AddrPort{}, err
 		}
+	}
+}
+
+// closeFailedSocket closes a socket whose reader ended with an error, unless
+// it is borrowed: nothing reads or registers it any more, so nothing else
+// would before the runtime closes. Owner only.
+func (s *UDPServer) closeFailedSocket(address netip.AddrPort) {
+	s.socketMu.Lock()
+	defer s.socketMu.Unlock()
+	if socket := s.sockets[address]; socket != nil && (s.borrowedSocket == nil || address != s.primaryAddress) {
+		socket.Close()
 	}
 }
 

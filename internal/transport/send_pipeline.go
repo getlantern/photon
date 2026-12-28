@@ -28,6 +28,22 @@ func (s *UDPServer) writerFor(socket *net.UDPConn) *socketWriter {
 	return w
 }
 
+// dropRetiredWriters forgets the writers of sockets no longer registered,
+// once each has exited and its results are settled, so that a connection that
+// keeps moving doesn't collect them. Owner only.
+func (s *UDPServer) dropRetiredWriters(e *ServerEndpoint) {
+	s.writersMu.Lock()
+	defer s.writersMu.Unlock()
+	var kept []*socketWriter // a new list: Close reads the old one unlocked
+	for _, w := range s.writers {
+		address := canonicalPeer(w.socket.LocalAddr().(*net.UDPAddr).AddrPort())
+		if e.locals[address] || !w.finished() {
+			kept = append(kept, w)
+		}
+	}
+	s.writers = kept
+}
+
 // writeHeld reports whether c must wait to build: it has entries queued on
 // a writer with no room for another, which its next packet would need.
 func (c *Conn) writeHeld() bool {

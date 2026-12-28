@@ -1139,6 +1139,7 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		}
 		*wakeAll = true
 		s.endpoint.failLocalSocket(p.local, p.err)
+		s.closeFailedSocket(p.local)
 		return len(s.endpoint.locals) != 0
 	}
 	if p.forwarded {
