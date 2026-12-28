@@ -1,5 +1,3 @@
-//go:build !windows
-
 package transport
 
 import (
@@ -50,7 +48,7 @@ func TestConnectionOutlastsItsNetwork(t *testing.T) {
 			c.queuedWrites--
 		},
 	}
-	gone := &net.OpError{Op: "write", Err: os.NewSyscallError("sendmsg", syscall.ENETUNREACH)}
+	gone := &net.OpError{Op: "write", Err: os.NewSyscallError("sendmsg", errNetworkGone)}
 	for name, write := range writers {
 		for _, owned := range []bool{false, true} {
 			for _, tc := range []struct {
@@ -120,21 +118,9 @@ func TestUnconfirmedConnectionEndsWithItsNetwork(t *testing.T) {
 			t.Fatal("no packet", err)
 		}
 		c.confirmed = confirmed
-		e.HandleWriteError(out, syscall.ENETUNREACH, now)
+		e.HandleWriteError(out, errNetworkGone, now)
 		if c.closed == confirmed {
 			t.Fatal("confirmed", confirmed, "closed", c.closed)
-		}
-	}
-}
-
-func TestNetworkGone(t *testing.T) {
-	for err, want := range map[error]bool{
-		syscall.ENETUNREACH: true, syscall.EHOSTUNREACH: true, syscall.ENETDOWN: true,
-		syscall.EHOSTDOWN: true, syscall.EADDRNOTAVAIL: true, syscall.ENODEV: true,
-		syscall.EINVAL: false, syscall.EPERM: false, syscall.EMSGSIZE: false, net.ErrClosed: false,
-	} {
-		if got := networkGone(&net.OpError{Op: "write", Err: err}); got != want {
-			t.Errorf("%v: %v, want %v", err, got, want)
 		}
 	}
 }

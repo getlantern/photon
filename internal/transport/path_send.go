@@ -148,8 +148,12 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		if !ok {
 			return nil, nil
 		}
-		if now.Before(app.mtuNextProbe) {
-			app.pacingAt = app.mtuNextProbe
+		next := app.mtuNextProbe
+		if next.Before(app.mtuPausedUntil) {
+			next = app.mtuPausedUntil
+		}
+		if now.Before(next) {
+			app.pacingAt = next
 			return nil, nil
 		}
 		f = wire.PingFrame{}
@@ -321,7 +325,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		// recovery. Five RTTs, as quic-go spaces its probes, but never more
 		// than a second: a second at least kept a search from finishing
 		// within most transfers.
-		app.mtuNextProbe, app.mtuPausedNext = now.Add(app.mtuProbeGap()), time.Time{}
+		app.mtuNextProbe = now.Add(app.mtuProbeGap())
 		app.mtuTimeoutAt = now.Add(max(16*time.Second, triple(app.sent.RTT.PTO(true, true, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, 0))))
 	}
 	if inFlight {
@@ -403,7 +407,7 @@ const mtuProbeSpacing = 5
 // suspected black hole's confirmation probe first, then the search's next.
 // confirm reports which.
 func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveQueued bool, now time.Time) (size int, confirm, ok bool) {
-	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) {
+	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) || now.Before(app.mtuPausedUntil) {
 		return 0, false, false
 	}
 	if app.mtuBlackhole.confirming {

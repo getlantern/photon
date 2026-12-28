@@ -100,7 +100,7 @@ func TestMTUProbeOutlastsNetwork(t *testing.T) {
 		if err != nil || out == nil || out.mtu == nil || len(out.Data) != 1350 {
 			t.Fatalf("attempt %d: %+v %v", i, out, err)
 		}
-		e.HandleWriteError(out, syscall.ENETUNREACH, now)
+		e.HandleWriteError(out, errNetworkGone, now)
 		if c.closed || app.mtu.pending || app.mtu.upper != upper || app.sent.BytesInFlight != 0 {
 			t.Fatal("closed", c.closed, "pending", app.mtu.pending, "upper", app.mtu.upper, "in flight", app.sent.BytesInFlight)
 		}
@@ -113,6 +113,33 @@ func TestMTUProbeOutlastsNetwork(t *testing.T) {
 	app.resetMTU()
 	if out, err := e.NextDatagram(now.Add(-mtuPause).Add(time.Second)); err != nil || out == nil || out.mtu == nil {
 		t.Fatal("still paused after a reset", err)
+	}
+}
+
+// Nor does it make a black hole of a suspected one: the probe is taken back,
+// and goes again after the pause.
+func TestBlackholeProbeOutlastsNetwork(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	app := c.multipath.paths[1].application
+	c.confirmed = true
+	app.mtu.confirmed, app.mtu.upper = 1350, 1350
+	c.multipath.noteMTUConfirmed(app)
+	app.mtuBlackhole.confirming = true
+	now := time.Unix(101, 0)
+	for i := range 2 * mtuProbeAttempts {
+		out, err := e.NextDatagram(now)
+		if err != nil || out == nil || out.mtu == nil || !out.mtu.confirm {
+			t.Fatalf("attempt %d: %+v %v", i, out, err)
+		}
+		e.HandleWriteError(out, errNetworkGone, now)
+		if b := &app.mtuBlackhole; c.closed || b.probing || b.sent != 0 || b.confirmLost != 0 || !b.confirming || app.mtu.confirmed != 1350 || app.sent.BytesInFlight != 0 {
+			t.Fatalf("closed %v, %+v, confirmed %d", c.closed, *b, app.mtu.confirmed)
+		}
+		if out, err := e.NextDatagram(now.Add(mtuPause - 1)); err != nil || out != nil {
+			t.Fatal("tried again too soon", err)
+		}
+		now = now.Add(mtuPause)
 	}
 }
 
