@@ -189,8 +189,13 @@ func testStatelessResetRestart(t *testing.T, migrate, probe bool) {
 			assertReset(err)
 			_, err = client.OpenStream()
 			assertReset(err)
-			if socket.writes.Load() <= before {
-				t.Fatal("replacement peer emitted no packet")
+			// The socket counts a packet once written, by when the client may
+			// have acted on it.
+			for socket.writes.Load() <= before {
+				if ctx.Err() != nil {
+					t.Fatal("replacement peer emitted no packet")
+				}
+				time.Sleep(time.Millisecond)
 			}
 		})
 	}
