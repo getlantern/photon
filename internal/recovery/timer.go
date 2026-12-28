@@ -81,6 +81,9 @@ func (t *Timer) Progress(events Events, peerValidated bool) {
 // The caller then invokes Arm with the remaining packet spaces.
 func (t *Timer) DiscardKeys() { t.at = time.Time{}; t.backoff, t.heldPTOs = 0, 0 }
 
+// EndOutage gives the next outage its own held PTOs.
+func (t *Timer) EndOutage() { t.heldPTOs = 0 }
+
 func (t *Timer) Arm(r *Sent, now time.Time, state TimerState) {
 	oldAt, oldSpace, oldAnti := t.at, t.space, t.antiDeadlock
 	t.at = time.Time{}

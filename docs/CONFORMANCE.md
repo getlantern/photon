@@ -493,10 +493,11 @@ the RFC says, and so do those of a dead path beside one that is live or has
 nothing in flight: its probes could take data the other would deliver.
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
-  timeout, each one packet, or two when data waits. The idle timeout still ends
+  timeout, each PTO sending one packet, or two when data waits. The idle timeout still ends
   a silent connection: probes don't extend it (RFC 9000 §10.1).
 - **Congestion:** a path whose own round trip is long still backs off fourfold,
-  and nothing but probes is sent while it is silent.
+  and only probes can exceed the congestion window. New data still goes out
+  while the window has room, as before.
 - **Limits:** with every path dead but one of them idle, the others back off as
   the RFC says until something is sent on the idle one. So does a path that died
   with a full packet ledger (16,384 in flight), once held probes have used half
@@ -504,8 +505,10 @@ nothing in flight: its probes could take data the other would deliver.
 
 `TestPTOWhileCutOff` covers the gaps, the 20, slow paths and an ACK starting
 over, `TestPTODoublesUnlessCutOff` the handshake and a dead path beside a live
-one, `TestPathsCutOff` which paths count, and `TestProbesThroughAnOutage` a whole
-connection's output.
+one, `TestPathsCutOff` which paths count, `TestCutOffArmsEveryPath` and
+`TestAbandonLeavesPathsCutOff` every path following a change,
+`TestHeldPTOsPerOutage` a new outage's own 20, `TestHeldPTOsLeaveLedgerRoom` the
+ledger, and `TestProbesThroughAnOutage` a whole connection's output.
 
 ## RFC 9000 section 5.1: connection ID uniqueness for a connection's life (2026-12-09)
 

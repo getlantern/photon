@@ -50,7 +50,11 @@ func (c *Conn) noteCutOff(now time.Time) {
 		return
 	}
 	c.wasCutOff = cutOff
-	for id := range c.multipath.all() {
+	for id, state := range c.multipath.all() {
+		// A path with a probe waiting, or no route, isn't armed.
+		if !cutOff && state.application != nil {
+			state.application.timer.EndOutage()
+		}
 		c.armPathRecovery(id, now)
 	}
 }
