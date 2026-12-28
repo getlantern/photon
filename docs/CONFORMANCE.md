@@ -487,14 +487,16 @@ timeout could still end the connection.
 
 While none of a confirmed connection's paths is answering, up to 20 of a path's
 PTOs are held to 3 seconds, or to four base PTOs if that is longer. The period
-then doubles on from where it was. An ACK starts over. A path isn't answering
-once it has had three PTOs with no new acknowledgment since. Handshake PTOs double as
-the RFC says, and so do those of a dead path beside one that is live or has
-nothing in flight: its probes could take data the other would deliver.
+then doubles on from where it was. An ACK starts over, and so does abandoning a
+path, for those left. A path isn't answering once it has had three PTOs with no
+new acknowledgment since. Handshake PTOs double as the RFC says, and so do those
+of a dead path beside one that is live or has nothing in flight: its probes
+could take data the other would deliver.
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
-  timeout, each PTO sending one packet, or two when data waits. The idle timeout still ends
-  a silent connection: probes don't extend it (RFC 9000 §10.1).
+  timeout, each PTO allowing one packet past the congestion window. The idle
+  timeout still ends a silent connection: probes don't extend it (RFC 9000
+  §10.1).
 - **Congestion:** a path whose own round trip is long still backs off fourfold,
   and only probes can exceed the congestion window. New data still goes out
   while the window has room, as before.
@@ -507,8 +509,9 @@ nothing in flight: its probes could take data the other would deliver.
 over, `TestPTODoublesUnlessCutOff` the handshake and a dead path beside a live
 one, `TestPathsCutOff` which paths count, `TestCutOffArmsEveryPath` and
 `TestAbandonLeavesPathsCutOff` every path following a change,
-`TestHeldPTOsPerOutage` a new outage's own 20, `TestHeldPTOsLeaveLedgerRoom` the
-ledger, and `TestProbesThroughAnOutage` a whole connection's output.
+`TestHeldPTOsPerOutage`, `TestOutageEndRenewsWaitingPath` and
+`TestAbandonRenewsHeldPTOs` a new outage's own 20, `TestHeldPTOsLeaveLedgerRoom`
+the ledger, and `TestProbesThroughAnOutage` a whole connection's output.
 
 ## RFC 9000 section 5.1: connection ID uniqueness for a connection's life (2026-12-09)
 

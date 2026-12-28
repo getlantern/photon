@@ -415,3 +415,34 @@ func TestOutageEndRenewsWaitingPath(t *testing.T) {
 		t.Fatal("next probe in", gap, "in a new outage")
 	}
 }
+
+// Abandoning a path renews the held PTOs of those left, even if nothing noted
+// that the path had been answering, as when its validation completes after its
+// first ACK.
+func TestAbandonRenewsHeldPTOs(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	for id, state := range c.multipath.all() {
+		app := state.application
+		app.budget.Validate()
+		app.validation.state = PathValidated
+		app.sent.RTT.Smoothed, app.sent.RTT.Variation, app.sent.RTT.Sampled = 50*time.Millisecond, 0, true
+		if err := c.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := c.multipath.path(1).application
+	now := deadPTOs(t, c, 0, cutOffPTOs, time.Unix(101, 0))
+	now = deadPTOs(t, c, 1, 40, now)
+	if raw, err := c.nextPacketOnPath(1, now); err != nil || raw == nil {
+		t.Fatal("no probe", err)
+	}
+	if gap := left.timer.Deadline().Sub(now); gap < 10*time.Second {
+		t.Fatal("held PTOs not used up:", gap)
+	}
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	if gap := left.timer.Deadline().Sub(now); gap > 4*time.Second {
+		t.Fatal("next probe in", gap)
+	}
+}
