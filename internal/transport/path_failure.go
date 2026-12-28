@@ -92,6 +92,12 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 	for _, item := range app.space.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
 	}
+	// The path may have been the last one answering, and those left may have
+	// backed off beside it (cutOff). A path's timer doesn't depend on when it
+	// is armed.
+	for other := range c.multipath.all() {
+		c.armPathRecovery(other, c.lastSentAt)
+	}
 }
 
 func (c *Conn) abandonFailedPath(id uint64) error {

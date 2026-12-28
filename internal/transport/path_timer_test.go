@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 	"github.com/getlantern/photon/qlog"
 )
@@ -175,5 +176,131 @@ func TestMultipathProbeSurvivesLateACK(t *testing.T) {
 	}
 	if app.probePending || app.space.nextPN != 2 {
 		t.Fatal("replacement probe accounting")
+	}
+}
+
+// A dead path backs off as long as another answers. Once that one dies too, the
+// connection is cut off, and both probe often: either network may return first.
+func TestPathsCutOff(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	c.config.Parameters.MaxIdleTimeout = 0
+	c.peerParams.MaxIdleTimeout = 0
+	start := time.Unix(101, 0)
+	ping := func(id uint64) {
+		if err := c.queueFrameOnPath(id, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := range c.multipath.all() {
+		app := c.multipath.path(id).application
+		app.budget.Validate()
+		app.sent.RTT.Smoothed, app.sent.RTT.Variation, app.sent.RTT.Sampled = 50*time.Millisecond, 0, true
+		ping(id)
+	}
+	const died = 60 * time.Second // when path 0 does
+	last := [2]time.Duration{}
+	var backedOff time.Duration
+	for now := start; now.Sub(start) < died+40*time.Second; {
+		at := now.Sub(start)
+		for {
+			id, raw, err := c.nextMultipathPacket(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw == nil {
+				break
+			}
+			if id == 1 && at < died {
+				backedOff = max(backedOff, at-last[1])
+			}
+			last[id] = at
+			if id == 0 && at < died {
+				n := c.multipath.path(0).application.space.nextPN - 1
+				if _, err := c.multipath.receiveACK(wire.PathAckFrame{AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: n, Largest: n}}}}, now.Add(time.Millisecond), 0, 0, true); err != nil {
+					t.Fatal(err)
+				}
+				c.armPathRecovery(0, now)
+			}
+		}
+		if at > died+5*time.Second {
+			for id, sent := range last {
+				if at-sent > 4*time.Second {
+					t.Fatalf("path %d quiet for %v, %v after the outage began", id, at-sent, at-died)
+				}
+			}
+		}
+		next := now.Add(time.Second)
+		if due := c.multipathRecoveryDeadline(); !due.IsZero() && due.Before(next) {
+			next = due
+		}
+		if !next.After(now) {
+			next = now.Add(time.Millisecond)
+		}
+		if next.Sub(start)/time.Second != at/time.Second && next.Sub(start) < died+time.Second {
+			ping(0) // path 0 stays busy
+		}
+		now = next
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if backedOff < 10*time.Second {
+		t.Fatal("the dead path sent every", backedOff, "beside a live one")
+	}
+
+	// Only a path that could carry data counts.
+	if !c.cutOff() {
+		t.Fatal("not cut off")
+	}
+	app := c.multipath.path(0).application
+	*app.timer = recovery.Timer{}
+	for n := range 2 { // as after an ordinary loss
+		if c.armPathRecovery(0, start); app.timer.Backoff() != uint32(n) {
+			t.Fatal("backoff", app.timer.Backoff())
+		}
+		app.timer.Expire(app.sent, app.timer.Deadline())
+	}
+	if c.cutOff() {
+		t.Fatal("cut off beside a path that owes no answer")
+	}
+	*app.timer, *c.multipath.path(1).application.timer = *c.multipath.path(1).application.timer, recovery.Timer{}
+	c.multipath.path(1).application.validation.state = PathValidating
+	if !c.cutOff() {
+		t.Fatal("a path still being validated counts")
+	}
+}
+
+// Abandoning the one path that answered leaves the connection cut off: the
+// path left, backed off beside it, probes again soon.
+func TestAbandonLeavesPathsCutOff(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	dead := c.multipath.path(1).application
+	dead.budget.Validate()
+	dead.sent.RTT.Smoothed, dead.sent.RTT.Variation, dead.sent.RTT.Sampled = 50*time.Millisecond, 0, true
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if raw, err := c.nextPacketOnPath(1, now); err != nil || raw == nil {
+			t.Fatal("no probe", err)
+		}
+		if due := dead.timer.Deadline(); due.Sub(now) < time.Minute/2 {
+			now = due
+			if err := c.expireMultipathRecovery(now); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			break
+		}
+	}
+	if gap := dead.timer.Deadline().Sub(now); gap < 10*time.Second {
+		t.Fatal("not backed off beside a live path:", gap)
+	}
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	if gap := dead.timer.Deadline().Sub(now); gap > 4*time.Second {
+		t.Fatal("next probe in", gap)
 	}
 }

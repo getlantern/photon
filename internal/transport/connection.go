@@ -224,8 +224,9 @@ const (
 	maxSentPackets    = 16384
 	// probeHeadroom is ledger space beyond maxSentPackets kept for PTO
 	// probes, so a ledger full of packets in flight never stops the probe,
-	// or the ACK it carries, that recovery from a silent peer needs.
-	probeHeadroom = 32
+	// or the ACK it carries, that recovery from a silent peer needs. The
+	// timer's held PTOs use up to 20 of it, and doubling hardly any.
+	probeHeadroom = 64
 )
 
 var levels = [3]tls.QUICEncryptionLevel{tls.QUICEncryptionLevelInitial, tls.QUICEncryptionLevelHandshake, tls.QUICEncryptionLevelApplication}

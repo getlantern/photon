@@ -17,9 +17,35 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 		return
 	}
 	_, peer := state.sendingID()
-	blocked := len(peer.cid) == 0 || !state.application.budget.CanSend(1+len(peer.cid)+4+16+1)
-	state.application.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked)
+	c.armApplication(state.application, len(peer.cid), now)
 	state.application.armStale = false
+}
+
+// armApplication arms app's timer, given the length of the peer CID it sends
+// to: none can be sent to without one.
+func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
+	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
+	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, app.timer.Backoff() >= cutOffPTOs && c.cutOff())
+}
+
+// cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or
+// two follow an ordinary loss of the last packets sent.
+const cutOffPTOs = 3
+
+// cutOff reports whether none of c's paths is answering: each that could carry
+// data has had cutOffPTOs since it last made progress. A path with nothing in
+// flight hasn't, and may be fine.
+func (c *Conn) cutOff() bool {
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || !state.usable() || c.multipath.abandonment(id) != nil || (id != 0 && app.validation.state != PathValidated) {
+			continue
+		}
+		if app.timer.Backoff() < cutOffPTOs {
+			return false
+		}
+	}
+	return true
 }
 
 // markArmsStale makes every path's next packet arm its recovery timer.

@@ -399,10 +399,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if probe {
 		app.probePending = false
 	}
-	maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	c.sentTotals.emitted(len(out))
 	if !c.batch.fast {
-		app.arm(now, maxDelay, !app.budget.CanSend(1+len(peer.cid)+4+16+1))
+		c.armApplication(app, len(peer.cid), now)
 		c.publishStatistics()
 	} // a fast batch arms and publishes once, when it closes
 	return out, nil

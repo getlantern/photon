@@ -127,3 +127,39 @@ func TestUnconfirmedConnectionEndsWithItsNetwork(t *testing.T) {
 		}
 	}
 }
+
+// Through an outage a connection sends often enough to resume soon after it.
+func TestProbesThroughAnOutage(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1, owned)
+			openWindow(c)
+			start := time.Unix(101, 0)
+			c.receivedIdleActivity(start)
+			if err := c.enqueue(applicationSpace, wire.PingFrame{}, 0); err != nil {
+				t.Fatal(err)
+			}
+			now, last := start, start
+			for now.Sub(start) < 28*time.Second {
+				for {
+					out, err := e.NextDatagram(now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if out == nil {
+						break
+					}
+					last = now
+				}
+				due := e.Deadline()
+				if due.IsZero() || !due.After(now) || due.Sub(last) > 4*time.Second {
+					t.Fatal("next packet in", due.Sub(last))
+				}
+				now = due
+				if err := e.HandleTimeout(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
