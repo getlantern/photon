@@ -134,12 +134,7 @@ func writeForeignDatagram(connection net.PacketConn, data []byte, peer netip.Add
 		return writeECNDatagram(control, data, peer, marking)
 	}
 	if udp, ok := connection.(*net.UDPConn); ok {
-		var d deferredSend
-		n, err := udp.WriteToUDPAddrPort(data, peer)
-		for err != nil && d.again(udp, err) {
-			n, err = udp.WriteToUDPAddrPort(data, peer)
-		}
-		return d.settle(n, len(data), err)
+		return writePlainDatagram(udp, data, peer)
 	}
 	return connection.WriteTo(data, net.UDPAddrFromAddrPort(peer))
 }
