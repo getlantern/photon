@@ -46,8 +46,8 @@ func (c *Conn) outboundMTUProbe(id uint64, size int) *outboundMTUProbe {
 // STREAM packets fall back to baseline validation and smaller retransmissions.
 // Oversized DATAGRAM packets are dropped and trigger the same baseline fallback.
 // Other failures abandon the path if another is usable, and otherwise remove
-// the connection, except on an address no path has validated: they end the
-// move or probe there.
+// the connection, unless its network is gone (outlasts). On an address no path
+// has validated they end only the move or probe there.
 // Calls must be serialized with NextDatagram and receive processing.
 func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Time) {
 	if out == nil || err == nil {
@@ -185,8 +185,22 @@ func (e *ServerEndpoint) HandleWriteError(out *Outbound, err error, now time.Tim
 		}
 	}
 
-	if out.Conn != nil && !e.failOverWrite(out, err, now) {
+	if out.Conn == nil || e.failOverWrite(out, err, now) {
+		return
+	}
+	if !out.Conn.outlasts(err) {
 		e.Remove(out.Conn)
+		return
+	}
+	if probe := out.mtu; probe != nil && probe.app.sent.RejectMTUProbe(probe.number) {
+		// Counted as lost, it would narrow the search or confirm a black
+		// hole, though it says nothing about the size. Another goes later,
+		// but not at the usual pace, which would wake a phone with no network
+		// many times a second.
+		probe.app.withdrawMTUProbe(probe.number)
+		probe.app.pauseMTUProbes(now)
+		out.Conn.restoreIdleActivity(probe.idleBefore, probe.idleRevision)
+		out.Conn.armPathRecovery(probe.pathID, now)
 	}
 }
 

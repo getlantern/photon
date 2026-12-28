@@ -86,6 +86,86 @@ func TestMTUWriteRejection(t *testing.T) {
 	}
 }
 
+// A search probe that couldn't leave because the network is gone says nothing
+// about its size: however long that lasts, the search tries it again, though
+// seldom until the path moves to another network.
+func TestMTUProbeOutlastsNetwork(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	app := c.multipath.paths[1].application
+	c.confirmed = true
+	upper, now := app.mtu.upper, time.Unix(101, 0)
+	for i := range 10 {
+		out, err := e.NextDatagram(now)
+		if err != nil || out == nil || out.mtu == nil || len(out.Data) != 1350 {
+			t.Fatalf("attempt %d: %+v %v", i, out, err)
+		}
+		e.HandleWriteError(out, errNetworkGone, now)
+		if c.closed || app.mtu.pending || app.mtu.upper != upper || app.sent.BytesInFlight != 0 {
+			t.Fatal("closed", c.closed, "pending", app.mtu.pending, "upper", app.mtu.upper, "in flight", app.sent.BytesInFlight)
+		}
+		if out, err := e.NextDatagram(now.Add(mtuPause - 1)); err != nil || out != nil {
+			t.Fatal("tried again too soon", err)
+		}
+		now = now.Add(mtuPause)
+	}
+	// Another network's search doesn't wait for this one's.
+	app.resetMTU()
+	if out, err := e.NextDatagram(now.Add(-mtuPause).Add(time.Second)); err != nil || out == nil || out.mtu == nil {
+		t.Fatal("still paused after a reset", err)
+	}
+}
+
+// Nor does it make a black hole of a suspected one: the probe is taken back,
+// and goes again after the pause.
+func TestBlackholeProbeOutlastsNetwork(t *testing.T) {
+	e, c := mtuWriteEndpoint(t, wire.Version1)
+	defer e.Close()
+	app := c.multipath.paths[1].application
+	c.confirmed = true
+	app.mtu.confirmed, app.mtu.upper = 1350, 1350
+	c.multipath.noteMTUConfirmed(app)
+	app.mtuBlackhole.confirming = true
+	now := time.Unix(101, 0)
+	for i := range 2 * mtuProbeAttempts {
+		out, err := e.NextDatagram(now)
+		if err != nil || out == nil || out.mtu == nil || !out.mtu.confirm {
+			t.Fatalf("attempt %d: %+v %v", i, out, err)
+		}
+		e.HandleWriteError(out, errNetworkGone, now)
+		if b := &app.mtuBlackhole; c.closed || b.probing || b.sent != 0 || b.confirmLost != 0 || !b.confirming || app.mtu.confirmed != 1350 || app.sent.BytesInFlight != 0 {
+			t.Fatalf("closed %v, %+v, confirmed %d", c.closed, *b, app.mtu.confirmed)
+		}
+		if out, err := e.NextDatagram(now.Add(mtuPause - 1)); err != nil || out != nil {
+			t.Fatal("tried again too soon", err)
+		}
+		if due := e.Deadline(); !due.Equal(now.Add(mtuPause)) {
+			t.Fatal("nothing wakes the idle connection for the next:", due.Sub(now))
+		}
+		if err := e.HandleTimeout(now.Add(mtuPause)); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(mtuPause)
+	}
+	// An ACK shows that the network is back: the next needn't wait.
+	app.pauseMTUProbes(now)
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := e.NextDatagram(now)
+	if err != nil || sent == nil || sent.mtu != nil {
+		t.Fatal("no ordinary packet", err)
+	}
+	now = now.Add(50 * time.Millisecond)
+	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: sent.number, Largest: sent.number}}}}
+	if _, err := c.multipath.receiveACK(ack, now, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.NextDatagram(now); err != nil || out == nil || out.mtu == nil || !out.mtu.confirm {
+		t.Fatal("still paused after an ACK", err)
+	}
+}
+
 func TestMTUWriteOrdinaryError(t *testing.T) {
 	e, c := mtuWriteEndpoint(t, wire.Version1)
 	defer e.Close()

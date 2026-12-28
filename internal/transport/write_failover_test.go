@@ -32,11 +32,12 @@ func TestWriteFailureSkipsDeadPaths(t *testing.T) {
 		ends  bool
 	}{
 		{"shares the closed socket", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, net.ErrClosed, [3]bool{true, true, false}, false},
-		{"shares a socket still open", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, syscall.ENETUNREACH, [3]bool{true, false, false}, false},
-		{"another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, syscall.ENETUNREACH, [3]bool{true, true, false}, false},
+		{"shares a socket still open", [3]pathTuple{{first, peer}, {first, peer2}, {second, peer}}, []netip.AddrPort{first, second}, errNetworkGone, [3]bool{true, false, false}, false},
+		{"another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, errNetworkGone, [3]bool{true, true, false}, false},
 		{"shares the closed wildcard socket", [3]pathTuple{{first, peer}, {other, peer}, {second, peer}}, []netip.AddrPort{wildcard, second}, net.ErrClosed, [3]bool{true, true, false}, false},
 		{"closed, another socket already gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first, third}, net.ErrClosed, [3]bool{true, true, false}, false},
-		{"no socket left", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, syscall.ENETUNREACH, [3]bool{}, true},
+		{"no socket left", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, syscall.EPERM, [3]bool{}, true},
+		{"no socket left, network gone", [3]pathTuple{{first, peer}, {second, peer}, {third, peer}}, []netip.AddrPort{first}, errNetworkGone, [3]bool{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := sendingPathPair(t, wire.Version1)
@@ -86,7 +87,7 @@ func TestWriteFailureFailsOver(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.1:443")
 	second := netip.MustParseAddrPort("192.0.2.1:444")
 	peer := netip.MustParseAddrPort("192.0.2.2:443")
-	for _, cause := range []error{net.ErrClosed, syscall.ENETUNREACH, syscall.EMSGSIZE} {
+	for _, cause := range []error{net.ErrClosed, errNetworkGone, syscall.EMSGSIZE} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			c, _ := sendingPathPair(t, wire.Version1)
 			for id, local := range []netip.AddrPort{first, second} {
@@ -141,8 +142,9 @@ func TestWriteFailureFailsOver(t *testing.T) {
 			}
 
 			e.HandleWriteError(&Outbound{Conn: c, Local: second, Peer: peer, Data: make([]byte, 100)}, cause, time.Unix(101, 0))
-			if !c.closed || len(e.conns) != 0 {
-				t.Fatal("connection kept without a usable path")
+			// Without another path, only a network that may return keeps it.
+			if kept := errors.Is(cause, errNetworkGone); c.closed == kept || (len(e.conns) != 0) != kept || kept && c.multipath.abandoned[1] != nil {
+				t.Fatal("on the last path: closed", c.closed)
 			}
 		})
 	}

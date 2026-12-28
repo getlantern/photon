@@ -71,8 +71,18 @@ func (a *pathApplication) resetMTU() {
 		a.mtu.reset()
 	}
 	a.mtuTimeoutAt, a.mtuRaiseAt = time.Time{}, time.Time{}
-	// Retain rate limiting across tuple changes.
+	// Retain rate limiting across tuple changes, but not a pause.
+	a.mtuPausedUntil = time.Time{}
 }
+
+// mtuPause is how long MTU probes wait after one couldn't leave because the
+// network is gone: what an unanswered search probe waits at least.
+const mtuPause = 16 * time.Second
+
+// pauseMTUProbes puts off the next probe of either kind, unless the peer
+// acknowledges something first (receiveACK) or the path moves to another
+// network (resetMTU).
+func (a *pathApplication) pauseMTUProbes(now time.Time) { a.mtuPausedUntil = now.Add(mtuPause) }
 
 // dropMTUAttempts forgets the MTU search's and the black-hole check's probes
 // in flight, which a recovery reset discards unreported, keeping the sizes

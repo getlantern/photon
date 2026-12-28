@@ -95,7 +95,13 @@ type Config struct {
 	// HandshakeTimeout bounds time to TLS completion regardless of
 	// activity. Zero uses twice HandshakeIdleTimeout (saturated on overflow).
 	HandshakeTimeout time.Duration
-	MaxIdleTimeout   time.Duration
+	// MaxIdleTimeout ends a confirmed connection that receives nothing for this
+	// long. Zero uses 30 seconds. It is also how long one lasts when this host
+	// loses the network it uses: writes failing for want of a route or address
+	// count as lost packets, so the connection can resume if that network
+	// returns, or move to another with Migrate or AddPath. An application that
+	// does neither should close the connection when its network changes.
+	MaxIdleTimeout time.Duration
 	// KeepAlivePeriod sends PINGs on otherwise idle confirmed connections. Zero
 	// disables keepalive. The period is capped at half the negotiated idle timeout;
 	// probes then use a minimum of 1.5 times the selected path's base PTO.

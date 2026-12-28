@@ -52,7 +52,7 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 		}
 	}
 	for _, addr := range []string{"192.0.2.1:445", "198.51.100.1:444"} {
-		for _, cause := range []error{syscall.ENETUNREACH, syscall.EPERM, syscall.EACCES, syscall.EINVAL} {
+		for _, cause := range []error{errNetworkGone, syscall.EPERM, syscall.EACCES, syscall.EINVAL} {
 			t.Run("move/"+addr+"/"+cause.Error(), func(t *testing.T) {
 				f := setup(t)
 				f.server.config.allowIPMigration = true
@@ -143,7 +143,11 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			if moving {
 				f.send(f.newer, wire.PingFrame{})
 			}
-			fail(f, f.old, syscall.ENETUNREACH)
+			fail(f, f.old, errNetworkGone) // which may return
+			if f.server.closed {
+				t.Fatal("ended with its network; moving:", moving)
+			}
+			fail(f, f.old, syscall.EPERM)
 			if !f.server.closed {
 				t.Fatal("kept without a usable path; moving:", moving)
 			}
@@ -172,7 +176,7 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 		if f.a.network.remote != f.newer || f.a.migration.provisional == nil {
 			t.Fatal("fixture: path 1 not on path 0's address")
 		}
-		e.HandleWriteError(&Outbound{Conn: f.server, Local: f.local, Peer: f.newer, Data: make([]byte, 100)}, syscall.ENETUNREACH, f.now)
+		e.HandleWriteError(&Outbound{Conn: f.server, Local: f.local, Peer: f.newer, Data: make([]byte, 100)}, errNetworkGone, f.now)
 		if f.server.closed || f.server.multipath.abandoned[1] != nil || f.a.network.remote != f.old || f.a.migration.provisional != nil {
 			t.Fatal("path 1 not back on its own address; closed:", f.server.closed)
 		}
@@ -611,11 +615,11 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 		if raw, _, err := client.nextLocalMigrationProbe(1, now); err != nil || raw == nil {
 			t.Fatal("no probe", err)
 		}
-		e.HandleWriteError(&Outbound{Conn: client, Local: second, Peer: peer, Data: make([]byte, 1200)}, syscall.ENETUNREACH, now)
+		e.HandleWriteError(&Outbound{Conn: client, Local: second, Peer: peer, Data: make([]byte, 1200)}, errNetworkGone, now)
 		if client.closed || client.multipath.abandoned[1] != nil || app.network.local != first {
 			t.Fatal("cost the established path")
 		}
-		if len(app.localMigrations) != 0 || candidate.failure != syscall.ENETUNREACH || candidate.validation.state != PathValidationFailed {
+		if len(app.localMigrations) != 0 || candidate.failure != errNetworkGone || candidate.validation.state != PathValidationFailed {
 			t.Fatal("migration not ended with the write's error", candidate.failure)
 		}
 	})
@@ -648,6 +652,8 @@ func TestOutboundNamesPathPacket(t *testing.T) {
 }
 
 // The same, for a write whose failure the socket's writer reports later.
+// If the network went away partway through a batch, the peer may acknowledge
+// the part that left, so none of it is cancelled.
 func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 	setup := func(t *testing.T) (c *Conn, s *UDPServer, entry *writeEntry, home pathTuple, now time.Time) {
 		c, _, e := batchTestPair(t, wire.Version1, true)
@@ -666,28 +672,48 @@ func TestQueuedWriteFailureOnUnprovenAddress(t *testing.T) {
 		app.migration = &migrationSelection{validated: home, validatedBudget: *app.budget, candidate: moved, provisional: moved}
 		return c, pipelineTestServer(e), entry, home, now
 	}
-	t.Run("move", func(t *testing.T) {
+	t.Run("partly-sent", func(t *testing.T) {
 		c, s, entry, home, now := setup(t)
 		app := c.batchPath()
-		if app.sent.BytesInFlight == 0 || !c.idle.restarted {
-			t.Fatal("nothing in flight")
-		}
-		if !s.settleWrite(writeCompletion{entry: entry, err: syscall.EPERM, final: true}, now) || c.closed {
+		flight := app.sent.BytesInFlight
+		if !s.settleWrite(writeCompletion{entry: entry, err: errNetworkGone, partial: true, final: true}, now) || c.closed {
 			t.Fatal("cost the connection")
 		}
 		if *app.network != home || app.migration.candidate != nil {
 			t.Fatal("not sending to the validated address", *app.network)
 		}
-		if app.sent.BytesInFlight != 0 {
-			t.Fatal("the unsent batch still in flight")
+		if app.sent.BytesInFlight != flight {
+			t.Fatal("sent packets cancelled")
 		}
-		if c.idle.restarted {
-			t.Fatal("the unsent batch restarted the idle timeout")
-		}
-		if !c.moreToSend() {
-			t.Fatal("its data not queued again")
+		ack := wire.AckFrame{Ranges: []wire.AckRange{{Smallest: entry.first, Largest: entry.first}}}
+		if _, err := app.sent.OnACK(recovery.Application, ack, now.Add(50*time.Millisecond), 0, 25*time.Millisecond, true); err != nil {
+			t.Fatal("ACK of the part that left:", err)
 		}
 	})
+	for _, cause := range []error{syscall.EPERM, errNetworkGone} {
+		t.Run("move/"+cause.Error(), func(t *testing.T) {
+			c, s, entry, home, now := setup(t)
+			app := c.batchPath()
+			if app.sent.BytesInFlight == 0 || !c.idle.restarted {
+				t.Fatal("nothing in flight")
+			}
+			if !s.settleWrite(writeCompletion{entry: entry, err: cause, final: true}, now) || c.closed {
+				t.Fatal("cost the connection")
+			}
+			if *app.network != home || app.migration.candidate != nil {
+				t.Fatal("not sending to the validated address", *app.network)
+			}
+			if app.sent.BytesInFlight != 0 {
+				t.Fatal("the unsent batch still in flight")
+			}
+			if c.idle.restarted {
+				t.Fatal("the unsent batch restarted the idle timeout")
+			}
+			if !c.moreToSend() {
+				t.Fatal("its data not queued again")
+			}
+		})
+	}
 	t.Run("close", func(t *testing.T) {
 		c, s, entry, home, now := setup(t)
 		if err := c.CloseWithError(1, "bye", now); err != nil {

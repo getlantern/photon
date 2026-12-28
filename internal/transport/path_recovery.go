@@ -37,6 +37,7 @@ type pathApplication struct {
 	mtuRaiseAt           time.Time  // delayed upward recheck after a completed lower search
 	mtuTimeoutAt         time.Time  // discovery ACK wait; independent of recovery loss
 	mtuNextProbe         time.Time  // minimum spacing for staged discovery sends
+	mtuPausedUntil       time.Time  // no MTU probe goes before this (pauseMTUProbes)
 	mtu                  *mtuSearch // nil until discovery is explicitly enabled by the owner
 	mtuTooBig            int        // ICMP Packet Too Big messages that lowered the search
 	// Fixed per-path response slot transferred from a committed migration.
@@ -162,6 +163,9 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 		}
 		a.blackholeProbeAcknowledged(ack.Acknowledges)
 		a.noteMTULoss(events.Lost)
+		if len(events.Acked) != 0 {
+			a.mtuPausedUntil = time.Time{} // the network is back
+		}
 		if a.observeMTUBlackhole(events.Acked, events.Lost, now) {
 			p.forgetMTU(a)
 		}

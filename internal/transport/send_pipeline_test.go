@@ -549,7 +549,8 @@ func TestSocketWriterReportsPartialWrites(t *testing.T) {
 }
 
 // A partial failure removes the connection, as a synchronous write failing
-// partway does: the datagrams already sent can't be cancelled.
+// partway does: the datagrams already sent can't be cancelled. A network that
+// is gone is the exception (TestConnectionOutlastsItsNetwork).
 func TestSettlePartialWriteRemovesConnection(t *testing.T) {
 	c, _, e := batchTestPair(t, wire.Version1)
 	openWindow(c)

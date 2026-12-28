@@ -35,19 +35,14 @@ func writeDatagramFrom(socket OOBCapablePacketConn, data []byte, peer netip.Addr
 		var control [96]byte
 		size := encodeDatagramControl(control[:], peer, src, marking)
 		if size == 0 {
-			var d deferredSend
-			n, err := udp.WriteToUDPAddrPort(data, peer)
-			for err != nil && d.again(udp, err) {
-				n, err = udp.WriteToUDPAddrPort(data, peer)
-			}
-			return d.settle(n, len(data), err)
+			return writePlainDatagram(udp, data, peer)
 		}
 		var d deferredSend
 		n, _, err := udp.WriteMsgUDPAddrPort(data, control[:size], peer)
 		for err != nil && d.again(udp, err) {
 			n, _, err = udp.WriteMsgUDPAddrPort(data, control[:size], peer)
 		}
-		return d.settle(n, len(data), err)
+		return d.settle(n, len(data), sourceGone(udp, err, peer, src))
 	}
 	var control [96]byte
 	size := encodeDatagramControl(control[:], peer, src, marking)

@@ -1516,12 +1516,7 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 	if src.addr.IsValid() {
 		return writeDatagramFrom(socket, out.Data, out.Peer, src, recovery.NotECT)
 	}
-	var d deferredSend
-	n, err := socket.WriteToUDPAddrPort(out.Data, out.Peer)
-	for err != nil && d.again(socket, err) {
-		n, err = socket.WriteToUDPAddrPort(out.Data, out.Peer)
-	}
-	return d.settle(n, len(out.Data), err)
+	return writePlainDatagram(socket, out.Data, out.Peer)
 }
 
 // PrimaryAddress is the address of the server's first socket, as parsed when

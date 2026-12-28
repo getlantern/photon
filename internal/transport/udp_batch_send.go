@@ -211,11 +211,16 @@ func (e *ServerEndpoint) writeBatch(w batchWriter, first *Outbound, batch []byte
 			if err := w.writeDatagram(batch[start:min(start+segment, len(batch))], marking); err != nil {
 				// Some of the batch may be on the wire, so it can't be
 				// rolled back whole.
-				e.Remove(c)
+				if !c.outlasts(err) {
+					e.Remove(c)
+				}
 				return false
 			}
 		}
 		return true
+	}
+	if c.outlasts(err) {
+		return false // its packets count as sent, and lost
 	}
 	if !errors.Is(err, syscall.EMSGSIZE) || !e.rejectBatch(c, packets, segment, first.idleBefore, c.idleRevision, now) {
 		e.Remove(c)

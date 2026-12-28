@@ -142,14 +142,26 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if haveQueued {
 		item = s.queue[0]
 		f = item.frame
-	} else if allowMTU && app.mtu != nil && !app.mtuBlackhole.confirming && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
+	} else if allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
+		if app.mtuBlackhole.confirming {
+			// mtuProbeDue has sent any probe that is due: only a pause
+			// needs a wakeup.
+			if _, due := app.blackholeProbeDue(); due && now.Before(app.mtuPausedUntil) {
+				app.pacingAt = app.mtuPausedUntil
+			}
+			return nil, nil
+		}
 		var ok bool
 		mtuSize, ok = app.mtu.next()
 		if !ok {
 			return nil, nil
 		}
-		if now.Before(app.mtuNextProbe) {
-			app.pacingAt = app.mtuNextProbe
+		next := app.mtuNextProbe
+		if next.Before(app.mtuPausedUntil) {
+			next = app.mtuPausedUntil
+		}
+		if now.Before(next) {
+			app.pacingAt = next
 			return nil, nil
 		}
 		f = wire.PingFrame{}
@@ -403,7 +415,7 @@ const mtuProbeSpacing = 5
 // suspected black hole's confirmation probe first, then the search's next.
 // confirm reports which.
 func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveQueued bool, now time.Time) (size int, confirm, ok bool) {
-	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) {
+	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) || now.Before(app.mtuPausedUntil) {
 		return 0, false, false
 	}
 	if app.mtuBlackhole.confirming {
