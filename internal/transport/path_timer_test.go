@@ -303,4 +303,15 @@ func TestAbandonLeavesPathsCutOff(t *testing.T) {
 	if gap := dead.timer.Deadline().Sub(now); gap > 4*time.Second {
 		t.Fatal("next probe in", gap)
 	}
+	// But not when its ledger is nearly full of packets nobody acknowledges.
+	for dead.sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2 {
+		if err := dead.sent.OnSent(recovery.Application, recovery.Packet{Number: dead.space.nextPN, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+		dead.space.nextPN++
+	}
+	c.armPathRecovery(1, now)
+	if gap := dead.timer.Deadline().Sub(now); gap < 10*time.Second {
+		t.Fatal("a held PTO took the ledger's last room:", gap)
+	}
 }

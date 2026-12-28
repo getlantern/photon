@@ -497,8 +497,10 @@ nothing in flight: its probes could take data the other would deliver.
   a silent connection: probes don't extend it (RFC 9000 §10.1).
 - **Congestion:** a path whose own round trip is long still backs off fourfold,
   and nothing but probes is sent while it is silent.
-- **Limit:** with every path dead but one of them idle, the others back off as
-  the RFC says until something is sent on the idle one.
+- **Limits:** with every path dead but one of them idle, the others back off as
+  the RFC says until something is sent on the idle one. So does a path that died
+  with a full packet ledger (16,384 in flight), once held probes have used half
+  the ledger's probe headroom.
 
 `TestPTOWhileCutOff` covers the gaps, the 20, slow paths and an ACK starting
 over, `TestPTODoublesUnlessCutOff` the handshake and a dead path beside a live

@@ -1,9 +1,9 @@
 package transport
 
 import (
-	"github.com/getlantern/photon/internal/recovery"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -25,7 +25,12 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 // to: none can be sent to without one.
 func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
 	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
-	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, app.timer.Backoff() >= cutOffPTOs && c.cutOff())
+	// PTOs held through repeated outages, on a path none of whose packets is
+	// acknowledged, must leave room in its ledger for those that back off:
+	// without any, it would never probe again.
+	room := app.sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom/2
+	cutOff := app.timer.Backoff() >= cutOffPTOs && room && c.cutOff()
+	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff)
 }
 
 // cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or

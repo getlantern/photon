@@ -224,8 +224,9 @@ const (
 	maxSentPackets    = 16384
 	// probeHeadroom is ledger space beyond maxSentPackets kept for PTO
 	// probes, so a ledger full of packets in flight never stops the probe,
-	// or the ACK it carries, that recovery from a silent peer needs. The
-	// timer's held PTOs use up to 20 of it, and doubling hardly any.
+	// or the ACK it carries, that recovery from a silent peer needs. Half
+	// is for probes whose PTO is held through outages (armApplication), and
+	// half for those that back off.
 	probeHeadroom = 64
 )
 
