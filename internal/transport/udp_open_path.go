@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"time"
 )
@@ -77,28 +76,17 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	network := "udp6"
-	if local.Addr().Unmap().Is4() {
-		network = "udp4"
-	}
-	socket, err := net.ListenUDP(network, net.UDPAddrFromAddrPort(local))
+	socket, address, err := s.openSocket(ctx, local)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
-	registered, success := false, false
+	success := false
 	defer func() {
 		if !success {
 			socket.Close()
-			if registered {
-				_ = s.removeSocket(context.Background(), address)
-			}
+			_ = s.removeSocket(context.Background(), address)
 		}
 	}()
-	if err = s.addSocket(ctx, socket); err != nil {
-		return netip.AddrPort{}, err
-	}
-	registered = true
 	if err = s.initiatePath(ctx, c, id, address, remote); err != nil {
 		return netip.AddrPort{}, err
 	}
