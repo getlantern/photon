@@ -779,3 +779,81 @@ func TestMomentWithoutAnswerLeavesProbesSoon(t *testing.T) {
 		t.Fatal("not probed for", wait)
 	}
 }
+
+// Whatever a silent path's probes carry, PINGs of several origins or answers to
+// the peer's challenges, a full ledger always has room for the next.
+func TestSilentPathProbesFitFullLedger(t *testing.T) {
+	for _, responses := range []bool{false, true} {
+		c, _, now := silencedPair(t, silentPTOs)
+		app := c.multipath.path(0).application
+		if !responses {
+			for range 5 {
+				app.probePending = false
+				if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+					t.Fatal(err)
+				}
+				if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+					t.Fatal("PING", err)
+				}
+			}
+		}
+		for app.sent.Outstanding(recovery.Application) < maxSentPackets {
+			pn := app.space.nextPN
+			if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+				t.Fatal(err)
+			}
+			app.space.sent.set(pn, &sendItem{frame: wire.PaddingFrame{}})
+			app.space.nextPN++
+		}
+		app.probePending = true
+		for n := range 5 * probeHeadroom {
+			if responses {
+				if err := c.queueFrameOnPath(0, wire.PathResponseFrame{Data: [8]byte{byte(n)}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+				t.Fatal("responses", responses, "probe", n, "didn't go:", err)
+			}
+			now = app.timer.Deadline()
+			if err := c.expireMultipathRecovery(now); err != nil {
+				t.Fatal(err)
+			}
+			rescueDue(c)
+		}
+	}
+}
+
+// A PING charged to the send buffer has its charge returned once every packet
+// it went in is dropped.
+func TestDroppedProbeReturnsCharge(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	for _, item := range app.space.queue {
+		item.acked = true // the probe already waiting
+	}
+	before := c.queuedBytes
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * keptProbes {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+		rescueDue(c)
+	}
+	if c.queuedBytes != before {
+		t.Fatal("still charged", c.queuedBytes-before, "bytes")
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	if c.queuedBytes != before {
+		t.Fatal("charge returned twice:", c.queuedBytes-before)
+	}
+}

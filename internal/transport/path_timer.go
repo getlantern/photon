@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -167,27 +168,39 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 // ledger room they have (probeHeadroom).
 const keptProbes = 16
 
-// forgetProbes makes room for another packet carrying ping, the PING an avoided
-// path is probed with. With nothing acknowledged, a long outage's would fill
-// the ledger.
-func (a *pathApplication) forgetProbes(ping *sendItem) {
-	var kept [keptProbes]uint64
-	n := 0
-	for pn, ok := a.space.sent.first(); ok; pn, ok = a.space.sent.after(pn) {
-		if a.space.sent.get(pn) != ping {
-			continue
-		}
-		if n >= keptProbes-1 {
-			old := kept[0]
-			a.sent.Forget(recovery.Application, old)
-			a.space.sent.remove(old)
-			delete(a.space.untracked, old)
-			copy(kept[:], kept[1:n])
-			n--
-		}
-		kept[n] = pn
-		n++
+// noteAvoidedProbe records that packet pn went as a PTO probe of app, an
+// avoided path, and drops the oldest such one beyond keptProbes. With nothing
+// acknowledged, a long outage's would fill the ledger. Only packets whose loss
+// queues nothing are dropped: PINGs, and answers to the peer's challenges.
+func (c *Conn) noteAvoidedProbe(app *pathApplication, pn uint64) {
+	if !expendable(app.space.sent.get(pn)) {
+		return
 	}
+	if len(app.avoidedProbes) == keptProbes {
+		old := app.avoidedProbes[0]
+		app.avoidedProbes = slices.Delete(app.avoidedProbes, 0, 1)
+		app.sent.Forget(recovery.Application, old)
+		if item := app.space.sent.get(old); item != nil {
+			if !item.acked {
+				// Perhaps its last packet, so nothing would return its charge.
+				c.unqueue(item.bytes)
+				item.bytes = 0
+			}
+			app.space.sent.remove(old)
+			delete(app.space.untracked, old)
+		}
+	}
+	app.avoidedProbes = append(app.avoidedProbes, pn)
+}
+
+// expendable reports whether a packet that carried item needs no repair. A
+// packet with no item never does.
+func expendable(item *sendItem) bool {
+	if item == nil {
+		return true
+	}
+	_, ping := item.frame.(wire.PingFrame)
+	return ping
 }
 
 func (c *Conn) queuePathProbe(id uint64) error {
@@ -249,9 +262,6 @@ func (c *Conn) queuePathProbe(id uint64) error {
 				})
 			}
 		}
-	}
-	if probeOnly && chosen != nil {
-		app.forgetProbes(chosen)
 	}
 	if chosen == nil && probeOnly {
 		chosen = &sendItem{frame: wire.PingFrame{}, queued: true}

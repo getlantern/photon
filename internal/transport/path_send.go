@@ -404,6 +404,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 	}
 	if probe {
+		if c.avoided(app) {
+			c.noteAvoidedProbe(app, pn)
+		}
 		app.probePending = false
 	}
 	c.sentTotals.emitted(len(out))

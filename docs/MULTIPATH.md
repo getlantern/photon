@@ -84,7 +84,7 @@ Data is bound to a path only when a packet is built:
   section 6.2.1: doubling without limit, a network back after an outage could
   go unused for about as long again. A path whose own PTO is over 3.75 seconds
   waits four of them. Only the last 16 unanswered probes are tracked
-  (`forgetProbes`), so that a long outage's don't fill the ledger, and a late
+  (`noteAvoidedProbe`), so that a long outage's don't fill the ledger, and a late
   ACK of an older one doesn't bring the path back. An avoided path doesn't
   search for a larger packet size.
 - **Receive windows** grow against the largest sampled path RTT
