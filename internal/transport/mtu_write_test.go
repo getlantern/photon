@@ -169,6 +169,7 @@ func TestBlackholeProbeOutlastsNetwork(t *testing.T) {
 func TestMTUWriteOrdinaryError(t *testing.T) {
 	e, c := mtuWriteEndpoint(t, wire.Version1)
 	defer e.Close()
+	c.multipath.paths[1].application.mtuNextProbe = time.Unix(200, 0) // not a size probe first
 	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
 		t.Fatal(err)
 	}

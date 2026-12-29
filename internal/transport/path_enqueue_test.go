@@ -171,6 +171,17 @@ func TestNewPathOutlivesBadFirstSample(t *testing.T) {
 	if q := app.space.queue; len(q) != 1 || q[0].frame != (wire.PingFrame{}) {
 		t.Fatal("no PING to take another sample from")
 	}
+	// It doesn't put off the search for a larger packet size.
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	app.space.ackPending = false
+	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) <= minimumQUICMTU {
+		t.Fatal("first packet is", len(b), "bytes, not a size probe", err)
+	}
+	if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil || len(b) > 100 {
+		t.Fatal("second packet is", len(b), "bytes, not the PING", err)
+	}
 	setRTT(c.multipath.path(0).application, 90*time.Millisecond)
 	app.sent.RTT = recovery.NewRTT()
 	app.sent.RTT.Update(125*time.Millisecond, 25*time.Millisecond, 25*time.Millisecond, true)
