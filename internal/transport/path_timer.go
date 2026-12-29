@@ -178,6 +178,7 @@ func (c *Conn) dropStale(app *pathApplication, now time.Time) {
 	last, ok := app.sent.ForgetBefore(recovery.Application, now.Add(-recovery.MaxBesidePTO), keptProbes, func(pn uint64) bool {
 		item := s.sent.get(pn)
 		if item == nil {
+			app.withdrawMTUProbe(pn)
 			return true
 		}
 		if visitSendLeaves(item, func(part *sendItem) bool { return !expendable(part.frame) && !s.movedOff(pn, part) }) {

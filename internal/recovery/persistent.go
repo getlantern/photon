@@ -271,6 +271,23 @@ func (h *congestionHistory) resolve(space Space, number uint64) {
 		e.state = 2
 	}
 }
+
+// drop is resolve for a packet recovery stops tracking. Where a settled record
+// already interrupts the run there, or no older one is left, its own goes too,
+// so that an outage's probes don't pile up here.
+func (h *congestionHistory) drop(space Space, number uint64) {
+	e := h.index[space].get(number)
+	if e == nil || e.state != 0 {
+		return
+	}
+	if e.prev != nil && e.prev.state != 2 {
+		e.state = 2
+		return
+	}
+	h.forget(e)
+	*e = congestionRecord{next: h.free}
+	h.free = e
+}
 func (h *congestionHistory) discard(space Space) {
 	defer h.trimAcknowledged()
 	h.lostSet[space].clear()

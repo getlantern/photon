@@ -951,3 +951,43 @@ func TestDroppedProbeReturnsCharge(t *testing.T) {
 		t.Fatal("charge returned twice:", c.queuedBytes-before)
 	}
 }
+
+// A test of a suspected MTU black hole that an outage left unsettled goes on
+// once the path answers.
+func TestOutageLeavesBlackholeTestOpen(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app := c.multipath.path(0).application
+	if err := c.startPathMTUSearch(0, 1500); err != nil {
+		t.Fatal(err)
+	}
+	app.mtu.confirmed = 1400
+	app.mtuBlackhole.confirming = true
+	if b, err := c.nextPacketOnPath(0, now); err != nil || len(b) != 1400 || !app.mtuBlackhole.probing {
+		t.Fatal("confirmation of", len(b), "bytes", err)
+	}
+	now = silencePath(t, c, 0, 12, now)
+	for range keptProbes + 4 {
+		rescueDue(c)
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	for range 5 {
+		b, err := c.nextPacketOnPath(0, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) == 1400 {
+			return
+		}
+	}
+	t.Fatalf("no confirmation: %+v", app.mtuBlackhole)
+}

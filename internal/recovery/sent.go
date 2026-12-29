@@ -665,21 +665,25 @@ func (r *Sent) Forget(space Space, number uint64) {
 	if _, ok := s.ecnPending[number]; ok {
 		s.ecnDropped.add(number)
 	}
-	r.history.resolve(space, number)
+	r.history.drop(space, number)
 }
 
 // ForgetBefore forgets packets sent before cutoff, oldest first, for which drop
-// returns true, stopping when only keep in flight are left. It returns the last
-// one it forgot.
+// returns true, and never the newest keep in flight. It returns the last one it
+// forgot.
 func (r *Sent) ForgetBefore(space Space, cutoff time.Time, keep int, drop func(number uint64) bool) (last uint64, ok bool) {
 	if space > Application {
 		return 0, false
 	}
 	s := &r.spaces[space]
+	left := r.Outstanding(space)
 	for pn, more := s.ledger.first(); more; pn, more = s.ledger.after(pn) {
 		p := &s.ledger.get(pn).packet
-		if !p.SentAt.Before(cutoff) || p.InFlight && r.Outstanding(space) <= keep {
+		if !p.SentAt.Before(cutoff) || left <= keep {
 			break
+		}
+		if p.InFlight {
+			left--
 		}
 		if drop(pn) {
 			r.Forget(space, pn)

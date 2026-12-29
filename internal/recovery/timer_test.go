@@ -367,9 +367,38 @@ func TestForgetBefore(t *testing.T) {
 	if slots := len(r.spaces[Application].ledger.slots); slots > 1024 {
 		t.Fatal("ledger grew to", slots, "slots")
 	}
+	if n := r.history.order.Len(); n > 16 {
+		t.Fatal("history of", n, "records")
+	}
+	// What the owner keeps doesn't count among the newest.
 	first, _ := r.spaces[Application].ledger.first()
-	if _, ok := r.ForgetBefore(Application, now, 0, func(pn uint64) bool { return pn != first }); !ok || r.Outstanding(Application) != 1 {
-		t.Fatal("kept", r.Outstanding(Application), "of the one refused")
+	first += first % 2 // the odd ones are ACKs alone
+	newest := r.spaces[Application].next - 2
+	if _, ok := r.ForgetBefore(Application, now, 1, func(pn uint64) bool { return pn != first }); !ok || r.Outstanding(Application) != 2 {
+		t.Fatal("left", r.Outstanding(Application), "in flight")
+	}
+	if _, ok := r.spaces[Application].ledger.packet(newest); !ok {
+		t.Fatal("the newest went")
+	}
+}
+
+// Packets dropped after a loss leave one record between it and a later one.
+func TestForgottenRecordsMerge(t *testing.T) {
+	h := congestionHistory{capacity: 4096}
+	now := time.Unix(1000, 0)
+	for n := range uint64(1000) {
+		h.sent(Application, &Packet{Number: n, SentAt: now.Add(time.Duration(n) * time.Second), AckEliciting: true}, true)
+	}
+	h.lost(Application, []Packet{{Number: 0}})
+	for n := uint64(1); n < 999; n++ {
+		h.drop(Application, n)
+	}
+	h.lost(Application, []Packet{{Number: 999}})
+	if n := h.order.Len(); n != 3 {
+		t.Fatal(n, "records")
+	}
+	if h.detect(time.Second) {
+		t.Fatal("one run of losses across dropped packets")
 	}
 }
 
