@@ -16,7 +16,7 @@ type RTT struct {
 	Latest, Minimum, Smoothed, Variation time.Duration
 	Sampled                              bool
 	rank                                 time.Duration
-	one                                  bool // rank is the first sample alone
+	ranked                               uint8 // samples in rank, up to two
 }
 
 // Rank is the estimate to compare paths by: an average like Smoothed, but
@@ -25,7 +25,7 @@ type RTT struct {
 // perhaps an address lookup or a radio waking up. Judged slow by it, the path
 // would get no data, and so few samples to correct it.
 func (r *RTT) Rank() time.Duration {
-	if r.rank == 0 {
+	if r.ranked == 0 {
 		return r.Smoothed
 	}
 	return r.rank
@@ -95,15 +95,15 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 }
 
 func (r *RTT) updateRank(sample, ackDelay time.Duration) {
-	// A floor, for a peer that reports more than it held the ACK. Keeping the
-	// whole sample there would order a faster path after a slower one.
-	sample = max(sample-ackDelay, min(sample, Granularity))
-	if !r.Sampled || r.one && sample < r.rank {
+	// The floor is for a peer that reports more than it held the ACK. It rises
+	// with the sample, so that paths with the same delay keep their order.
+	sample = max(sample-ackDelay, sample/1024)
+	if r.ranked == 0 || r.ranked == 1 && sample < r.rank {
 		r.rank = sample
 	} else {
 		r.rank = weighted(r.rank, 7, sample, 1)
 	}
-	r.one = !r.Sampled
+	r.ranked = min(r.ranked+1, 2)
 }
 func (r *RTT) LossDelay() time.Duration {
 	base := max(r.Latest, r.Smoothed)

@@ -116,6 +116,26 @@ func TestRTTRank(t *testing.T) {
 	}
 }
 
+// Zero is a sample too, where the clock is coarse.
+func TestRTTRankZeroSample(t *testing.T) {
+	r := NewRTT()
+	r.Update(100*time.Millisecond, 0, 0, true)
+	if r.Update(0, 0, 0, true); r.Rank() != 0 {
+		t.Fatal(r.Rank())
+	}
+}
+
+// Below a millisecond, the ACK delay comes off whole.
+func TestRTTRankShortPaths(t *testing.T) {
+	const real = 300 * time.Microsecond
+	for _, delay := range []time.Duration{500 * time.Microsecond, 25 * time.Millisecond} {
+		r := NewRTT()
+		if r.Update(real+delay, delay, 25*time.Millisecond, true); r.Rank() != real {
+			t.Fatal(delay, r.Rank())
+		}
+	}
+}
+
 // A low sample, first or second, doesn't outweigh higher ones after it.
 func TestRTTRankFollowsHigherSamples(t *testing.T) {
 	const low, high = 45 * time.Millisecond, 120 * time.Millisecond
@@ -130,9 +150,11 @@ func TestRTTRankFollowsHigherSamples(t *testing.T) {
 		if r.Update(high, 0, 0, true); r.Rank() != low+(high-low)/8 {
 			t.Fatal(first, "then a high one gave", r.Rank())
 		}
-		before := r.Rank()
-		if r.Update(low, 0, 0, true); r.Rank() != weighted(before, 7, low, 1) {
-			t.Fatal(first, "then a high and a low one gave", r.Rank())
+		for n := range 600 { // more than a small counter holds
+			before, sample := r.Rank(), []time.Duration{low, high}[n%2]
+			if r.Update(sample, 0, 0, true); r.Rank() != weighted(before, 7, sample, 1) {
+				t.Fatal(first, "and", n, "more went from", before, "to", r.Rank(), "on", sample)
+			}
 		}
 	}
 }
@@ -155,10 +177,10 @@ func TestRTTRankTakesOffACKDelay(t *testing.T) {
 	}
 	// From a peer that reports a delay it didn't make, the order still holds.
 	last := time.Duration(0)
-	for _, sample := range []time.Duration{Granularity / 2, delay / 2, delay, delay + 2*Granularity, real} {
+	for _, sample := range []time.Duration{Granularity / 2, 2 * time.Millisecond, 20 * time.Millisecond, delay, delay + Granularity/2, delay + 2*Granularity, real} {
 		r := NewRTT()
 		r.Update(sample, delay, delay, true)
-		if r.Rank() < last || r.Rank() <= 0 || r.Rank() > sample {
+		if r.Rank() <= last || r.Rank() > sample {
 			t.Fatal(sample, "ranks", r.Rank(), "after", last)
 		}
 		last = r.Rank()
