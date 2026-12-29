@@ -153,7 +153,14 @@ func TestRTTRankTakesOffACKDelay(t *testing.T) {
 	if r.Update(real+delay, time.Second, delay, true); r.Rank() != real {
 		t.Fatal("a delay over the maximum", r.Rank())
 	}
-	if r.Update(delay, delay, delay, true); r.Rank() >= real || r.Rank() < real-delay/7 {
-		t.Fatal("a sample no longer than its delay", r.Rank())
+	// From a peer that reports a delay it didn't make, the order still holds.
+	last := time.Duration(0)
+	for _, sample := range []time.Duration{Granularity / 2, delay / 2, delay, delay + 2*Granularity, real} {
+		r := NewRTT()
+		r.Update(sample, delay, delay, true)
+		if r.Rank() < last || r.Rank() <= 0 || r.Rank() > sample {
+			t.Fatal(sample, "ranks", r.Rank(), "after", last)
+		}
+		last = r.Rank()
 	}
 }

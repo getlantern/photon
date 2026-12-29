@@ -95,9 +95,9 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 }
 
 func (r *RTT) updateRank(sample, ackDelay time.Duration) {
-	if sample > ackDelay {
-		sample -= ackDelay
-	}
+	// A floor, for a peer that reports more than it held the ACK. Keeping the
+	// whole sample there would order a faster path after a slower one.
+	sample = max(sample-ackDelay, min(sample, Granularity))
 	if !r.Sampled || r.one && sample < r.rank {
 		r.rank = sample
 	} else {
