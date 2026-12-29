@@ -81,7 +81,6 @@ func (c *Conn) IdleDeadline() time.Time {
 func (c *Conn) receivedIdleActivity(now time.Time) {
 	c.idleRevision++
 	c.idle.received(now)
-	c.keepAliveOwed = false
 }
 func (c *Conn) sentIdleActivity(now time.Time, eliciting bool) {
 	c.idleRevision++

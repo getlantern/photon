@@ -564,46 +564,36 @@ func TestLostKeepAliveFollowedOnAnsweringPath(t *testing.T) {
 		t.Fatal("setup: the keepalive wasn't sent")
 	}
 	idle := c.IdleDeadline()
-	now = silencePath(t, c, 0, silentPTOs, now)
-	// A refused write takes back the idle activity of the pass that rescues.
-	before := c.idle
-	rescueDue(c)
-	c.restoreIdleActivity(before, c.idleRevision)
-	follow := func() {
+	second := c.multipath.path(1).application
+	followed := func(want int) {
 		t.Helper()
-		if due := c.keepAliveDeadline(); due.IsZero() || due.After(now) {
-			t.Fatal("next keepalive not due at once:", due)
-		}
-		if err := c.queueKeepAlive(now); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, pings := queuedKinds(c.multipath.path(1).application); pings != 1 {
-			t.Fatal("keepalives on the answering path:", pings)
-		}
-		sendQueued(t, c, 1, now)
 		rescueDue(c)
-		if !c.keepAliveDeadline().IsZero() {
-			t.Fatal("another keepalive")
+		rescueDue(c)
+		if _, _, pings := queuedKinds(second); pings != want {
+			t.Fatalf("PINGs on the answering path: %d, want %d", pings, want)
+		}
+		if want > 0 {
+			sendQueued(t, c, 1, now)
 		}
 	}
-	follow()
+	now = silencePath(t, c, 0, silentPTOs, now)
+	followed(1)
 	if got := c.IdleDeadline(); got != idle {
 		t.Fatal("idle timeout moved from", idle, "to", got)
 	}
 	// While the other path moves, keepalives go out on the silent one again.
-	second := c.multipath.path(1).application
 	second.localMigrations = []*migrationCandidate{{validation: pathValidation{state: PathValidating}}}
 	rescueDue(c)
 	second.localMigrations = nil
-	rescueDue(c)
-	follow()
-	// Nothing is owed once anything arrives.
+	followed(1)
+	// None is needed with nothing unanswered, or without keepalives.
 	first.rescued = false
-	rescueDue(c)
 	c.receivedIdleActivity(now)
-	if due := c.keepAliveDeadline(); !due.After(now) {
-		t.Fatal("keepalive still owed after a receive", due)
-	}
+	followed(0)
+	first.rescued = false
+	c.sentIdleActivity(now, true)
+	c.config.KeepAlivePeriod = 0
+	followed(0)
 }
 
 // With no path answering, one held up by a move, or by a new check of its
