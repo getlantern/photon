@@ -586,12 +586,12 @@ func TestLostKeepAliveFollowedOnAnsweringPath(t *testing.T) {
 	rescueDue(c)
 	second.localMigrations = nil
 	followed(1)
-	// None is needed with nothing unanswered, or without keepalives.
+	// A keepalive still queued on the path when it goes silent counts too.
 	first.rescued = false
 	c.receivedIdleActivity(now)
-	followed(0)
+	followed(1)
+	// There is none without keepalives.
 	first.rescued = false
-	c.sentIdleActivity(now, true)
 	c.config.KeepAlivePeriod = 0
 	followed(0)
 }

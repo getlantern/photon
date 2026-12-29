@@ -88,9 +88,9 @@ func (c *Conn) rescueSilentPaths() {
 		p.rescueDue = true
 		if c.avoided(app) {
 			dest, _ := c.answeringPath()
-			if !app.rescued && c.config.KeepAlivePeriod != 0 && c.idle.sentSinceReceive {
-				// The keepalive may be among what it didn't answer, and no
-				// other is due until something arrives. Uncharged, so that a
+			if !app.rescued && c.config.KeepAlivePeriod != 0 {
+				// A keepalive may be waiting on it, or among what it didn't
+				// answer, with no other due in time. Uncharged, so that a
 				// full send buffer can't keep this one from the other path.
 				p.path(dest).application.space.appendQueue(&sendItem{frame: wire.PingFrame{}, queued: true})
 			}
