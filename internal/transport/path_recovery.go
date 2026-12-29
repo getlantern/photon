@@ -51,6 +51,7 @@ type pathApplication struct {
 	// peerProbes limits what the peer's migration probes make the path send.
 	peerProbes   probePace
 	probePending bool
+	armedBeside  bool // the timer was last armed as avoided
 	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
 	pacingAt     time.Time
 	validation   *pathValidation

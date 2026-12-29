@@ -645,7 +645,9 @@ func (r *Sent) Abandon(space Space) []Packet {
 }
 
 // Forget stops tracking a packet without taking its silence as evidence of
-// loss, congestion or ECN trouble. A late ACK of it is no progress.
+// loss, congestion or ECN trouble. A late ACK of it is no progress, but its ECN
+// counts are still checked, and losses before and after it are no single run of
+// them, as it may have arrived between.
 func (r *Sent) Forget(space Space, number uint64) {
 	if verifyECNEvidence {
 		defer r.checkECNEvidence()
@@ -660,9 +662,10 @@ func (r *Sent) Forget(space Space, number uint64) {
 	}
 	r.ecnPath.forget(space, number)
 	r.remove(s, &p)
-	if e := r.history.lookup(transmissionID{space, number}); e != nil {
-		r.history.forget(e)
+	if _, ok := s.ecnPending[number]; ok {
+		s.ecnDropped.add(number)
 	}
+	r.history.resolve(space, number)
 }
 
 // ResetForPathChange starts a new network recovery context after migration.

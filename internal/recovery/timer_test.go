@@ -196,8 +196,7 @@ func TestPTOWhileCutOff(t *testing.T) {
 	}
 }
 
-// Otherwise every PTO doubles the period: in the handshake, and on a dead path
-// beside a live one.
+// Otherwise every PTO doubles the period, in the handshake too.
 func TestPTODoublesUnlessCutOff(t *testing.T) {
 	for _, handshake := range []bool{false, true} {
 		r := tracker(t)
@@ -287,6 +286,55 @@ func TestForgetECNProbe(t *testing.T) {
 	}
 	if r.ecnPath.count != 0 || r.ecnPath.State() != ECNTesting {
 		t.Fatal("probes", r.ecnPath.count, "state", r.ecnPath.State())
+	}
+}
+
+// A late ACK of a forgotten packet has its ECN counts checked as any other's.
+func TestForgetKeepsECNEvidence(t *testing.T) {
+	for _, counts := range []*[3]uint64{nil, {0, 0, 1}, {1, 0, 0}} {
+		r := tracker(t)
+		now := time.Unix(1000, 0)
+		if err := r.OnSent(Application, Packet{SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0}); err != nil {
+			t.Fatal(err)
+		}
+		r.ecnPath.state = ECNCapable
+		r.Forget(Application, 0)
+		late := ack(0, 0)
+		late.ECN = counts
+		events, err := r.OnACK(Application, late, now.Add(time.Second), 0, 0, true)
+		if err != nil || len(events.Acked) != 0 || events.ECN.Failed != (counts == nil) {
+			t.Fatalf("counts %v: %+v %v", counts, events, err)
+		}
+		if marked := counts != nil && counts[2] == 1; marked != (events.ECN.CE == 1) || marked && (!events.ECNCongestion || !events.ECNSentAt.Equal(now)) {
+			t.Fatalf("counts %v: %+v", counts, events)
+		}
+	}
+}
+
+// Losses on either side of a forgotten packet aren't one run of them: it may
+// have arrived.
+func TestForgetDividesLosses(t *testing.T) {
+	for _, forget := range []bool{false, true} {
+		r := tracker(t)
+		now := time.Unix(1000, 0)
+		r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = 50*time.Millisecond, 0, true
+		for n := uint64(0); n < 3; n++ {
+			sent(t, r, Application, n, now.Add(time.Duration(n)*10*time.Second), true, true)
+		}
+		if forget {
+			r.Forget(Application, 1)
+		}
+		now = now.Add(20*time.Second + time.Millisecond)
+		for n := uint64(3); n < 7; n++ {
+			sent(t, r, Application, n, now, true, true)
+		}
+		events, err := r.OnACK(Application, ack(6, 6), now.Add(50*time.Millisecond), 0, 0, true)
+		if err != nil || len(events.Lost) < 2 {
+			t.Fatal(events.Lost, err)
+		}
+		if got := r.PersistentCongestion(0); got == forget {
+			t.Fatal("forgotten", forget, "persistent congestion", got)
+		}
 	}
 }
 

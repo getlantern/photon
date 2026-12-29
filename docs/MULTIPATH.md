@@ -82,8 +82,11 @@ Data is bound to a path only when a packet is built:
   Only its own PTOs probe a silent path. Beside one that answers they back off
   to 15 seconds and no further (`maxBesidePTO`), a departure from RFC 9002
   section 6.2.1: doubling without limit, a network back after an outage could
-  go unused for about as long again. Only the last unanswered probes are
-  tracked (`forgetProbes`), so that a long outage's don't fill the ledger.
+  go unused for about as long again. A path whose own PTO is over 3.75 seconds
+  waits four of them. Only the last 16 unanswered probes are tracked
+  (`forgetProbes`), so that a long outage's don't fill the ledger, and a late
+  ACK of an older one doesn't bring the path back. An avoided path doesn't
+  search for a larger packet size.
 - **Receive windows** grow against the largest sampled path RTT
   (`growReceiveWindows`): the window must cover what is in flight there.
 - **Tail reinjection:** once no path has anything else to send, a faster

@@ -25,8 +25,9 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 // to: none can be sent to without one.
 func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
 	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
+	app.armedBeside = c.avoided(app)
 	cutOff := mayHoldPTO(app.timer, app.sent) && c.cutOff()
-	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff, c.avoided(app))
+	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff, app.armedBeside)
 }
 
 // cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or
@@ -161,21 +162,31 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 	return nil
 }
 
-// forgetProbes drops all but the last packet that carried ping, the PING an
-// avoided path is probed with. With nothing acknowledged, a long outage's
-// probes would fill the ledger room they need (probeHeadroom).
+// keptProbes is how many unanswered probes of an avoided path stay tracked:
+// enough that losing them shows how long the path was dead, and well within the
+// ledger room they have (probeHeadroom).
+const keptProbes = 16
+
+// forgetProbes makes room for another packet carrying ping, the PING an avoided
+// path is probed with. With nothing acknowledged, a long outage's would fill
+// the ledger.
 func (a *pathApplication) forgetProbes(ping *sendItem) {
-	last, found := uint64(0), false
+	var kept [keptProbes]uint64
+	n := 0
 	for pn, ok := a.space.sent.first(); ok; pn, ok = a.space.sent.after(pn) {
 		if a.space.sent.get(pn) != ping {
 			continue
 		}
-		if found {
-			a.sent.Forget(recovery.Application, last)
-			a.space.sent.remove(last)
-			delete(a.space.untracked, last)
+		if n >= keptProbes-1 {
+			old := kept[0]
+			a.sent.Forget(recovery.Application, old)
+			a.space.sent.remove(old)
+			delete(a.space.untracked, old)
+			copy(kept[:], kept[1:n])
+			n--
 		}
-		last, found = pn, true
+		kept[n] = pn
+		n++
 	}
 }
 

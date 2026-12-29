@@ -668,11 +668,17 @@ func silentTimer(t *testing.T) (timer recovery.Timer) {
 func TestSilentPathProbedThroughLongOutage(t *testing.T) {
 	c, _, now := silencedPair(t, silentPTOs)
 	app := c.multipath.path(0).application
+	if err := c.startPathMTUSearch(0, 1500); err != nil {
+		t.Fatal(err)
+	}
 	tracked := app.space.sent.len()
 	start, probes := now, 0
 	for now.Sub(start) < 24*time.Hour {
-		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
-			t.Fatal("no probe after", now.Sub(start), err)
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil || len(b) > 100 {
+			t.Fatal("after", now.Sub(start), "a probe of", len(b), "bytes", err)
+		}
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b != nil {
+			t.Fatal("after", now.Sub(start), "a second packet of", len(b), "bytes", err)
 		}
 		probes++
 		// The other path keeps answering.
@@ -683,7 +689,7 @@ func TestSilentPathProbedThroughLongOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n := app.space.sent.len(); n > tracked+2 || app.sent.Outstanding(recovery.Application) > tracked+2 {
+		if n := app.space.sent.len(); n > tracked+keptProbes || app.sent.Outstanding(recovery.Application) > tracked+keptProbes || probes == keptProbes && n < keptProbes {
 			t.Fatal(probes, "probes left", n, "packets tracked, from", tracked)
 		}
 		next := app.timer.Deadline()
@@ -734,5 +740,42 @@ func TestAnswerElsewhereHastensProbe(t *testing.T) {
 	c.rescueSilentPaths(now)
 	if wait := app.timer.Deadline().Sub(now); wait > 15*time.Second {
 		t.Fatal("path 0 is still not probed for", wait)
+	}
+}
+
+// A timer armed while no path answered for a moment, between output passes, is
+// armed again at the next one.
+func TestMomentWithoutAnswerLeavesProbesSoon(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	c, _, now := silenced(t, c, 14)
+	c.multipath.path(1).application.sent.RTT.Smoothed = time.Hour
+	if err := c.queueFrameOnPath(2, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 2, now)
+	app, second, third := c.multipath.path(0).application, c.multipath.path(1).application, c.multipath.path(2).application
+	now = silencePath(t, c, 2, silentPTOs, now)
+	if _, err := c.nextPacketOnPath(2, now); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rescueDue(c)
+		if _, err := c.nextPacketOnPath(0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !third.silent() || !app.armedBeside {
+		t.Fatal("set up: third path silent", third.silent(), "first armed beside", app.armedBeside)
+	}
+	second.validation.state = PathValidating
+	c.armPathRecovery(0, now)
+	if wait := app.timer.Deadline().Sub(now); wait <= 15*time.Second {
+		t.Fatal("with no path answering, probed in only", wait)
+	}
+	second.validation.state = PathValidated
+	rescueDue(c)
+	if wait := app.timer.Deadline().Sub(now); wait > 15*time.Second {
+		t.Fatal("not probed for", wait)
 	}
 }
