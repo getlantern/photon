@@ -436,6 +436,7 @@ type Conn struct {
 	pendingWrite               *pendingForeignWrite
 	packetRoutes               *packetRouteReservations // scoped to serialized packet construction
 	keepAliveAttempt           time.Time
+	keepAliveOwed              bool // the last one asked for an answer on a path now avoided
 	authenticatedPackets       uint64
 	config                     Config
 	streams                    streamSet

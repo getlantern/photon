@@ -13,7 +13,7 @@ import (
 // TLS keys and AEAD usage limits remain shared across paths. The owner maps
 // reliable frames to (path ID, packet number), including cross-path retransmits.
 type pathApplication struct {
-	rescued      bool              // what it carried has moved since it went silent (rescueSilentPaths)
+	rescued      bool              // avoided as of the last rescueSilentPaths
 	ackScratch   []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	routeBlocked bool              // source publication/capacity wakeup, not a pacing deadline
 	// armStale marks the recovery timer as possibly behind its inputs: an

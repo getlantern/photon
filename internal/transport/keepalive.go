@@ -9,9 +9,16 @@ import (
 
 // A sent ack-eliciting packet already requests a response. Recovery owns further
 // probes until another authenticated receive; keepalive cannot extend idle life
-// by repeatedly sending into a silent connection.
+// by repeatedly sending into a silent connection. If that packet went to a path
+// that is now avoided, one more is owed on the path that answers.
 func (c *Conn) keepAliveDeadline() time.Time {
-	if c.config.KeepAlivePeriod == 0 || !c.confirmed || c.closed || c.err != nil || c.Closing() || c.Draining() || c.idle.last.IsZero() || c.idle.sentSinceReceive {
+	if c.config.KeepAlivePeriod == 0 || !c.confirmed || c.closed || c.err != nil || c.Closing() || c.Draining() || c.idle.last.IsZero() {
+		return time.Time{}
+	}
+	if c.keepAliveOwed {
+		return c.idle.last // at once: the peer may have heard nothing for a period
+	}
+	if c.idle.sentSinceReceive {
 		return time.Time{}
 	}
 	period := c.config.KeepAlivePeriod
@@ -50,7 +57,7 @@ func (c *Conn) queueKeepAlive(now time.Time) error {
 	}
 	// Even a full send queue or lack of a viable path must not leave a due timer
 	// spinning. An attempt is not a send and must not update idle activity.
-	c.keepAliveAttempt = now
+	c.keepAliveAttempt, c.keepAliveOwed = now, false
 	if c.availableSendBytes() <= 0 {
 		return nil
 	}

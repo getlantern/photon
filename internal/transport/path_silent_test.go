@@ -565,25 +565,44 @@ func TestLostKeepAliveFollowedOnAnsweringPath(t *testing.T) {
 	}
 	idle := c.IdleDeadline()
 	now = silencePath(t, c, 0, silentPTOs, now)
+	// A refused write takes back the idle activity of the pass that rescues.
+	before := c.idle
 	rescueDue(c)
-	due := c.keepAliveDeadline()
-	if due.IsZero() {
-		t.Fatal("no second keepalive")
+	c.restoreIdleActivity(before, c.idleRevision)
+	follow := func() {
+		t.Helper()
+		if due := c.keepAliveDeadline(); due.IsZero() || due.After(now) {
+			t.Fatal("next keepalive not due at once:", due)
+		}
+		if err := c.queueKeepAlive(now); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, pings := queuedKinds(c.multipath.path(1).application); pings != 1 {
+			t.Fatal("keepalives on the answering path:", pings)
+		}
+		sendQueued(t, c, 1, now)
+		rescueDue(c)
+		if !c.keepAliveDeadline().IsZero() {
+			t.Fatal("another keepalive")
+		}
 	}
-	now = due
-	if err := c.queueKeepAlive(now); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, pings := queuedKinds(c.multipath.path(1).application); pings != 1 {
-		t.Fatal("keepalives on the answering path:", pings)
-	}
-	sendQueued(t, c, 1, now)
-	rescueDue(c)
-	if !c.keepAliveDeadline().IsZero() {
-		t.Fatal("a third keepalive")
-	}
+	follow()
 	if got := c.IdleDeadline(); got != idle {
 		t.Fatal("idle timeout moved from", idle, "to", got)
+	}
+	// While the other path moves, keepalives go out on the silent one again.
+	second := c.multipath.path(1).application
+	second.localMigrations = []*migrationCandidate{{validation: pathValidation{state: PathValidating}}}
+	rescueDue(c)
+	second.localMigrations = nil
+	rescueDue(c)
+	follow()
+	// Nothing is owed once anything arrives.
+	first.rescued = false
+	rescueDue(c)
+	c.receivedIdleActivity(now)
+	if due := c.keepAliveDeadline(); !due.After(now) {
+		t.Fatal("keepalive still owed after a receive", due)
 	}
 }
 

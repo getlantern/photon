@@ -90,10 +90,12 @@ func (c *Conn) rescueSilentPaths() {
 			if !app.rescued {
 				// A keepalive may be among what it didn't answer.
 				app.rescued = true
-				c.resumeKeepAlive()
+				c.keepAliveOwed = c.keepAliveOwed || c.idle.sentSinceReceive
 			}
 			dest, _ := c.answeringPath()
 			survivor = c.rescueSilentPath(app, dest) || survivor
+		} else {
+			app.rescued = false
 		}
 	}
 	c.noteReinjectSurvivor(survivor)
