@@ -76,7 +76,7 @@ Data is bound to a path only when a packet is built:
   of the original still completes the data, but only the loss of the new
   copy queues it again. The path's PTO probes become PINGs. It still sends
   its own validation frames, and ACKs prefer the path their packets came in
-  on. Any new acknowledgment on the path brings it back. With every path
+  on. An ACK of a packet not yet declared lost brings the path back. With every path
   silent all are used as before, and the first to answer, or to open, takes
   over what the others had.
 - **Receive windows** grow against the largest sampled path RTT

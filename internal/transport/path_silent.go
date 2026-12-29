@@ -8,7 +8,8 @@ import "github.com/getlantern/photon/internal/wire"
 // is silent and another isn't, the other gets everything the silent one was
 // carrying, and all new output. The silent path's PTO probes are then PINGs.
 // It still sends what belongs to it alone, such as path validation, and ACKs
-// of what comes in on it. Any new acknowledgment on it brings it back.
+// of what comes in on it. An ACK of a packet not yet declared lost brings it
+// back.
 
 // silentPTOs is how many PTOs in a row go unanswered before a path is silent.
 // One can follow an ordinary loss or a delayed ACK.
@@ -26,67 +27,104 @@ func (c *Conn) avoided(app *pathApplication) bool {
 	return ok && !c.multipath.path(id).application.silent()
 }
 
-// rescueSilentPaths queues what each avoided path was carrying on the path new
-// data goes to. A PTO leaving a path silent makes that due, and it stays due
-// until every silent path can be avoided: another may answer, or open, later.
+// rescueSilentPaths queues what each avoided path was carrying on a path that
+// answers. A PTO leaving a path silent makes that due, and it stays due while
+// any path is silent: another may answer, or open, later, and the last path
+// left carries everything, silent or not, until then.
 func (c *Conn) rescueSilentPaths() {
 	p := c.multipath
 	p.rescueDue = false
+	survivor := false
 	for id, state := range p.all() {
 		app := state.application
 		if app == nil || p.abandonment(id) != nil || !app.silent() {
 			continue
 		}
-		if !c.avoided(app) {
-			p.rescueDue = true
-			continue
+		p.rescueDue = true
+		if c.avoided(app) {
+			dest, _ := c.applicationEnqueuePath()
+			survivor = c.rescueSilentPath(app, dest) || survivor
 		}
-		dest, _ := c.applicationEnqueuePath()
-		c.rescueSilentPath(app, dest)
 	}
+	c.noteReinjectSurvivor(survivor)
 }
 
-// rescueSilentPath moves app's output to path dest. Its packets in flight are
-// marked as if lost (numberSpace.untracked): a late ACK still completes their
-// data, but their loss queues nothing. So one copy alone, the one queued or
-// sent elsewhere, has its loss repaired.
-func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) {
+// rescueSilentPath moves app's output to path dest, or a DATAGRAM too large
+// for it to another path that answers. Packets in flight stay so, and an ACK of
+// one still completes its data, but its loss queues nothing (movedOff): the
+// copy queued or sent elsewhere is the one whose loss is repaired. It reports
+// whether that left reinjected data with a single such copy.
+func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) (survivor bool) {
 	target := c.multipath.path(dest).application.space
-	kept := app.space.queue[:0]
-	for _, item := range app.space.queue {
+	s := app.space
+	kept := s.queue[:0]
+	for _, item := range s.queue {
+		to := target
 		if item.acked || !c.borrowable(item, dest) && !movableControl(item.frame) {
-			kept = append(kept, item)
-			continue
-		}
-		target.appendQueue(item)
-	}
-	clear(app.space.queue[len(kept):])
-	app.space.queue = kept
-	app.space.uniformTail = nil
-	for pn, item := range app.space.sent.all() {
-		if _, done := app.space.untracked[pn]; done {
-			continue
-		}
-		moved := false
-		visitSendLeaves(item, func(part *sendItem) bool {
-			if _, data := part.frame.(wire.StreamFrame); part.acked || !data && !movableControl(part.frame) {
-				return false
+			if to = c.datagramRefuge(item); to == nil {
+				kept = append(kept, item)
+				continue
 			}
-			moved = true
+		}
+		to.appendQueue(item)
+	}
+	if len(kept) != len(s.queue) {
+		clear(s.queue[len(kept):])
+		s.queue = kept
+		s.uniformTail = nil
+	}
+	pn, ok := s.sent.first()
+	if ok && pn < s.movedBelow {
+		pn, ok = s.sent.after(s.movedBelow - 1)
+	}
+	for ; ok; pn, ok = s.sent.after(pn) {
+		if _, lost := s.untracked[pn]; lost {
+			continue // queued again when it was lost
+		}
+		visitSendLeaves(s.sent.get(pn), func(part *sendItem) bool {
 			switch {
-			case part.queued: // to be sent again already
+			case part.acked || part.queued || !rescuable(part.frame):
 			case part.reinjected:
-				part.reinjected = false // the other copy is now the only one
+				part.reinjected, survivor = false, true
 			default:
 				part.queued = true
 				target.appendQueue(part)
 			}
 			return false
 		})
-		if moved {
-			app.space.untrack(pn)
+	}
+	s.movedBelow = s.nextPN
+	return survivor
+}
+
+// datagramRefuge is the queue of a path that answers and can carry item, a
+// DATAGRAM, or nil.
+func (c *Conn) datagramRefuge(item *sendItem) *numberSpace {
+	if _, ok := item.frame.(wire.DatagramFrame); !ok || item.acked {
+		return nil
+	}
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || c.multipath.abandonment(id) != nil || !state.usable() || app.silent() || app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {
+			continue
+		}
+		if c.borrowable(item, id) {
+			return app.space
 		}
 	}
+	return nil
+}
+
+// movedOff reports whether part, sent in packet pn, was moved to another path
+// since (rescueSilentPath).
+func (s *numberSpace) movedOff(pn uint64, part *sendItem) bool {
+	return pn < s.movedBelow && rescuable(part.frame)
+}
+
+// rescuable reports whether a frame in flight is sent again on another path.
+func rescuable(frame wire.Frame) bool {
+	_, data := frame.(wire.StreamFrame)
+	return data || movableControl(frame)
 }
 
 // movableControl reports whether a control frame means the same on any path.

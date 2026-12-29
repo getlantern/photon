@@ -790,8 +790,8 @@ distinguishes connection idle expiry from optional per-path keepalives. It does
 not prescribe the path-selection or interval policy implemented here.
 
 `keepAlivePath` now supplies both timer calculation and PING enqueue. It chooses
-the smallest base PTO among eligible idle application paths, breaking ties by
-path ID. Eligibility excludes abandoned paths, missing peer CIDs, local migration,
+among eligible idle application paths, preferring one that answers to a silent
+one, then the smallest base PTO, then the lowest path ID. Eligibility excludes abandoned paths, missing peer CIDs, local migration,
 pending MTU validation, unvalidated nonzero paths and unacknowledged queued work.
 The selected path's PTO provides the saturating 1.5-PTO floor. Retained slow or
 abandoned paths do not raise another usable path's interval. With no eligible

@@ -259,8 +259,9 @@ multipath statistics, impairment combinations and WAN behavior remain open.
 
 Upstream v0.65.0 added an eleventh field, CongestionWindow: the sender's window
 on the active path, in bytes including QUIC packet overhead. The snapshot
-publishes the NewReno window of the same path that supplies RTT (the
-lowest-numbered surviving prepared path that answers, if any), so the two always describe one path.
+publishes the congestion window of the same path that supplies RTT (the
+lowest-numbered surviving prepared path that answers, if any), so the two always
+describe one path.
 Unlike RTT it needs no sample and is nonzero from the first snapshot. Engine
 tests cover selection and path retirement with distinct per-path windows; a
 public v1/v2 test checks, on the owner, that the published value equals the

@@ -68,16 +68,11 @@ func queueLostItems(source, destination *numberSpace, lost []recovery.Packet) (s
 // and every other frame on destination. It reports whether a loss left
 // reinjected data with only its other copy in flight.
 func queueLostItemsSplit(source, destination, streams *numberSpace, lost []recovery.Packet) (survivor bool) {
+	noteUntracked(source, lost)
 	for _, packet := range lost {
-		if _, done := source.untracked[packet.Number]; done {
-			continue // moved off a silent path (rescueSilentPath)
-		}
-		if source.sent.get(packet.Number) != nil {
-			source.untrack(packet.Number)
-		}
 		visitSendLeaves(source.sent.get(packet.Number), func(item *sendItem) bool {
 			// Another path's ACK may already have completed a shared item.
-			if !item.queued && !item.acked {
+			if !item.queued && !item.acked && !source.movedOff(packet.Number, item) {
 				if item.reinjected {
 					item.reinjected, survivor = false, true
 					return false
@@ -121,8 +116,8 @@ func detachItems(s *numberSpace) []*sendItem {
 
 // reclaimSent reports whether s's packet ledger has room for another packet
 // carrying frames: maxSentPackets of them, plus probeHeadroom for a PTO
-// probe. At capacity it first drops the untracked entries (declared lost,
-// abandoned or moved off a silent path, kept only so a late ACK can still mark their frames delivered;
+// probe. At capacity it first drops the untracked entries (declared lost or
+// abandoned, kept only so a late ACK can still mark their frames delivered;
 // dropping one costs at most a duplicate retransmission). A ledger still
 // full holds only packets in flight, which ACKs or loss detection will
 // release, so the caller waits rather than failing the connection.
@@ -146,16 +141,12 @@ func reclaimSent(s *numberSpace, probe bool) bool {
 func noteUntracked(s *numberSpace, lost []recovery.Packet) {
 	for _, packet := range lost {
 		if s.sent.get(packet.Number) != nil {
-			s.untrack(packet.Number)
+			if s.untracked == nil {
+				s.untracked = make(map[uint64]struct{})
+			}
+			s.untracked[packet.Number] = struct{}{}
 		}
 	}
-}
-
-func (s *numberSpace) untrack(pn uint64) {
-	if s.untracked == nil {
-		s.untracked = make(map[uint64]struct{})
-	}
-	s.untracked[pn] = struct{}{}
 }
 
 // push appends item to the queue. Items leave from the front by reslicing,

@@ -76,6 +76,9 @@ func testSilentPath(t *testing.T, upload bool, silent int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := receive.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := io.CopyN(io.Discard, receive, 1<<20); err != nil {
 		t.Fatal(err)
 	}

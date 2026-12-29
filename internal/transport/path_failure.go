@@ -93,9 +93,14 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 	app.evacuated = true
 	for pn, item := range app.space.sent.all() {
 		if _, done := app.space.untracked[pn]; done {
-			continue // queued again when it was lost, or moved already
+			continue // queued again when it was lost
 		}
-		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
+		visitSendLeaves(item, func(part *sendItem) bool {
+			if !app.space.movedOff(pn, part) {
+				move(part)
+			}
+			return false
+		})
 	}
 	// The path may have been the last one answering, and those left may have
 	// backed off beside it (cutOff). A path's timer doesn't depend on when it

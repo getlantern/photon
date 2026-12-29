@@ -442,6 +442,43 @@ func TestTailReinjectionSurvivorReconsidered(t *testing.T) {
 	}
 }
 
+// So does moving the middle path's output off it once it is silent.
+func TestTailReinjectionSurvivorAfterRescue(t *testing.T) {
+	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	addValidatedPath(t, c, peer, 2, 20*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	ids := []uint64{0, 1, 2}
+	if b, err := c.nextReinjectedData(2, ids, now); err != nil || b == nil {
+		t.Fatal("no reinjection on the middle path", err)
+	}
+	if b, err := c.nextReinjectedData(0, ids, now); err != nil || b != nil {
+		t.Fatal("reinjected data with two copies in flight", err)
+	}
+	*c.multipath.paths[2].application.timer = silentTimer(t)
+	c.rescueSilentPaths()
+	if b, err := c.nextReinjectedData(0, ids, now.Add(time.Millisecond)); err != nil || b == nil {
+		t.Fatal("the surviving original wasn't reinjected", err)
+	}
+}
+
+// Data moved off a silent path isn't reinjected from there once it answers.
+func TestNoTailReinjectionOfMovedData(t *testing.T) {
+	c, _, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	slow := c.multipath.paths[1].application
+	timer := *slow.timer
+	*slow.timer = silentTimer(t)
+	c.rescueSilentPaths()
+	if data, _, _ := queuedKinds(c.multipath.paths[0].application); data == 0 {
+		t.Fatal("nothing moved")
+	}
+	sendQueued(t, c, 0, now)
+	*slow.timer = timer
+	if b, err := c.nextReinjectedData(0, []uint64{0, 1}, now); err != nil || b != nil {
+		t.Fatal("sent again", err)
+	}
+}
+
 // So does a migration reset that declares the middle path's copy lost.
 func TestTailReinjectionSurvivorAfterMigrationReset(t *testing.T) {
 	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)

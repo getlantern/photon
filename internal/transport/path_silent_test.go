@@ -374,6 +374,74 @@ func TestNewPathRescuesSilentOne(t *testing.T) {
 	}
 }
 
+// A silent path left alone carries everything. The next path to open takes
+// that over too, without another PTO.
+func TestRescueAfterSurvivorAbandoned(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	third := c.multipath.path(2).application
+	c, _, now := silenced(t, c, 0)
+	third.validation.state = PathValidating
+	now = silencePath(t, c, 0, silentPTOs, now)
+	rescueDue(c)
+	for _, id := range []uint64{0, 1} {
+		network := pathTuple{}
+		c.multipath.path(id).application.network = &network
+	}
+	sendQueued(t, c, 1, now)
+	if err := c.abandonRequestedPath(1); err != nil {
+		t.Fatal(err)
+	}
+	rescueDue(c)
+	sendQueued(t, c, 0, now)
+	third.validation.state = PathValidated
+	rescueDue(c)
+	if data, _, _ := queuedKinds(third); data != 1 {
+		t.Fatal("queued on the new path:", data)
+	}
+}
+
+// Moving a flight leaves its packets to recovery: none becomes reclaimable, or
+// is visited by every ACK, until it is declared lost.
+func TestRescueKeepsPacketsTracked(t *testing.T) {
+	c, stream, now := silencedPair(t, silentPTOs)
+	silent := c.multipath.path(0).application
+	if len(silent.space.untracked) != 0 {
+		t.Fatal("untracked packets:", len(silent.space.untracked))
+	}
+	sendQueued(t, c, 1, now)
+	first, _ := silent.space.sent.first()
+	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: silent.space.nextPN - 1}}}}
+	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.StreamAcknowledged(stream); err != nil {
+		t.Fatal("late ACK of the original:", err)
+	}
+	if silent.silent() {
+		t.Fatal("still silent")
+	}
+}
+
+// A DATAGRAM too large for the path new data goes to moves to one it fits.
+func TestRescueFindsPathForLargeDatagram(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	c, _, _ = silenced(t, c, silentPTOs)
+	small, large := c.multipath.path(1).application, c.multipath.path(2).application
+	small.sent.RTT.Smoothed, large.sent.RTT.Smoothed = time.Second, time.Hour
+	large.mtu = &mtuSearch{confirmed: 1452}
+	item := &sendItem{frame: wire.DatagramFrame{Data: make([]byte, 1300)}, queued: true}
+	if c.borrowable(item, 1) || !c.borrowable(item, 2) {
+		t.Fatal("setup: fits", c.borrowable(item, 1), c.borrowable(item, 2))
+	}
+	c.multipath.path(0).application.space.appendQueue(item)
+	rescueDue(c)
+	if queue := large.space.queue; len(queue) != 1 || queue[0] != item {
+		t.Fatal("not moved to the path it fits")
+	}
+}
+
 // Everything that picks a path for the connection prefers one that answers.
 func TestSelectorsAvoidSilentPath(t *testing.T) {
 	c, peer := sendingPathPair(t, wire.Version1)
