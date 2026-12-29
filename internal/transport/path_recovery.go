@@ -15,6 +15,7 @@ import (
 type pathApplication struct {
 	rescued      bool              // avoided as of the last rescueSilentPaths
 	dataAt       time.Time         // when data last came in, until notePathData sends a PING for it
+	returnedAt   time.Time         // when notePathData last probed it for data coming in while silent
 	ackScratch   []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	routeBlocked bool              // source publication/capacity wakeup, not a pacing deadline
 	// armStale marks the recovery timer as possibly behind its inputs: an

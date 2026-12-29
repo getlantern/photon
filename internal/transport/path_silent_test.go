@@ -1109,3 +1109,62 @@ func TestQuietPathChecked(t *testing.T) {
 		}
 	}
 }
+
+// A path that is silent already has its PTO's PINGs, and an abandoned one
+// needs none.
+func TestQuietPathLeftAlone(t *testing.T) {
+	silent, _, now := silencedPair(t, silentPTOs)
+	abandoned, _ := sendingPathPair(t, wire.Version1)
+	if _, err := abandoned.multipath.beginAbandon(0); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []*Conn{silent, abandoned} {
+		app := c.multipath.path(0).application
+		if app.silent() != (c == silent) {
+			t.Fatal("silent", app.silent())
+		}
+		queued := len(app.space.queue)
+		app.dataAt = now
+		if err := c.notePathData(1, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(app.space.queue) - queued; n != 0 {
+			t.Fatal([]string{"silent", "abandoned"}[i], n, "more PINGs")
+		}
+	}
+}
+
+// Data coming in on a silent path has it probed at once, once a PTO, even with
+// its window full, and the ACK brings it back.
+func TestDataOnSilentPathProbed(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	for b := []byte{1}; b != nil; { // the PTO's own
+		var err error
+		if b, err = c.nextPacketOnPath(0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.sent.BytesInFlight = app.congestion.Window()
+	now = now.Add(time.Second)
+	probed := func(want bool) {
+		t.Helper()
+		if err := c.notePathData(0, now); err != nil {
+			t.Fatal(err)
+		}
+		before := app.space.nextPN
+		if b, err := c.nextPacketOnPath(0, now); err != nil || (b != nil) != want || want && app.space.nextPN == before {
+			t.Fatal("sent", len(b), "bytes", err)
+		}
+	}
+	probed(true)
+	probed(false)
+	now = now.Add(c.basePTO(app))
+	probed(true)
+	acknowledgeLast(t, c, 0, now)
+	if app.silent() {
+		t.Fatal("still silent")
+	}
+	now = now.Add(time.Second)
+	probed(false)
+}

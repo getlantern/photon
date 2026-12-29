@@ -28,9 +28,24 @@ const quietPTOs = 3
 // nothing in flight, so no PTO shows it that a path has gone silent, and no
 // write fails to show that its network is gone. So once a path that was
 // bringing data has gone quiet while another brings some, it sends one PING.
-func (c *Conn) notePathData(id uint64, now time.Time) {
-	if _, only := c.multipath.only(); only || c.config.Server {
-		return // only a client can open a path in place of a lost one
+//
+// Data on a silent path shows that its network is back, but only an ACK shows
+// that it carries what we send, and the path's next PTO can be 15 seconds away.
+// So it is probed at once, and again each PTO while data comes.
+func (c *Conn) notePathData(id uint64, now time.Time) error {
+	if _, only := c.multipath.only(); only {
+		return nil
+	}
+	if app := c.multipath.path(id).application; c.multipath.abandonment(id) == nil && c.avoided(app) && !app.routeBlocked && !app.probePending && now.Sub(app.returnedAt) >= c.basePTO(app) {
+		app.returnedAt = now
+		c.dropStale(app, now) // a full ledger would hold the probe
+		if err := c.queuePathProbe(id); err != nil {
+			return err
+		}
+		app.probePending = true
+	}
+	if c.config.Server {
+		return nil // only a client can open a path in place of a lost one
 	}
 	for other, state := range c.multipath.all() {
 		app := state.application
@@ -41,12 +56,18 @@ func (c *Conn) notePathData(id uint64, now time.Time) {
 			app.dataAt = now
 			continue
 		}
-		if app.dataAt.IsZero() || !c.answers(other, state) || now.Sub(app.dataAt) < quietPTOs*app.sent.RTT.PTO(true, true, c.keepAliveACKDelay(), 0) {
+		if app.dataAt.IsZero() || !c.answers(other, state) || now.Sub(app.dataAt) < quietPTOs*c.basePTO(app) {
 			continue
 		}
 		app.dataAt = time.Time{}
 		app.space.appendQueue(&sendItem{frame: wire.PingFrame{}, queued: true})
 	}
+	return nil
+}
+
+// basePTO is app's PTO without backoff.
+func (c *Conn) basePTO(app *pathApplication) time.Duration {
+	return app.sent.RTT.PTO(true, true, c.keepAliveACKDelay(), 0)
 }
 
 // answers reports whether path id can be relied on: not silent, proven to

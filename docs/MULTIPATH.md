@@ -91,7 +91,8 @@ Data is bound to a path only when a packet is built:
   A client that only receives on a path has nothing in flight there to go
   unanswered, and no write to fail. So once a path that was bringing data has
   brought none for three PTOs while another brings some, it sends one PING
-  (`notePathData`).
+  (`notePathData`). And data that comes in on a silent path has it probed at
+  once, not up to 15 seconds later, so that what we send can use it again.
   Only its own PTOs probe a silent path. Beside one that answers they back off
   to 15 seconds and no further (`MaxBesidePTO`), a departure from RFC 9002
   section 6.2.1: doubling without limit, a network back after an outage could
