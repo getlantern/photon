@@ -395,8 +395,8 @@ func TestForgetBeforeDropsLastACK(t *testing.T) {
 	}
 }
 
-// A lone old loss doesn't keep the latest packets out of the history, however
-// many were dropped since.
+// A lone old loss doesn't keep the latest packets out of the history, or its
+// index growing, however many were dropped since.
 func TestOldLossLeavesHistoryIndexed(t *testing.T) {
 	h := congestionHistory{capacity: 64}
 	now := time.Unix(1000, 0)
@@ -408,8 +408,8 @@ func TestOldLossLeavesHistoryIndexed(t *testing.T) {
 		} else if n > 16 {
 			h.drop(Application, n-16)
 		}
-		if h.order.Len() > 20 {
-			t.Fatal("packet", n, "history of", h.order.Len())
+		if span := h.index[Application].span; h.order.Len() > 20 || span > maxLedgerSpan(h.capacity) {
+			t.Fatal("packet", n, "history of", h.order.Len(), "spanning", span)
 		}
 	}
 	h.lost(Application, []Packet{{Number: end - 2}, {Number: end - 1}})
