@@ -131,7 +131,10 @@ func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) (survivor boo
 	if ok && pn < s.movedBelow {
 		pn, ok = s.sent.after(s.movedBelow - 1)
 	}
-	// Reinjected data, which a retransmission may have put in several packets.
+	// Data already reinjected has a copy on some other path, which is left to
+	// deliver it if they all answer. A retransmission may have put it in
+	// several of this path's packets.
+	trusted := c.othersAnswer(app)
 	var copied map[*sendItem]bool
 	for ; ok; pn, ok = s.sent.after(pn) {
 		if _, lost := s.untracked[pn]; lost {
@@ -140,14 +143,14 @@ func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) (survivor boo
 		visitSendLeaves(s.sent.get(pn), func(part *sendItem) bool {
 			switch {
 			case part.acked || part.queued || copied[part] || !rescuable(part.frame):
-			case part.reinjected:
+			case part.reinjected && trusted:
 				part.reinjected, survivor = false, true
 				if copied == nil {
 					copied = make(map[*sendItem]bool)
 				}
 				copied[part] = true
 			default:
-				part.queued = true
+				part.queued, part.reinjected = true, false
 				target.appendQueue(part)
 			}
 			return false
@@ -155,6 +158,16 @@ func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) (survivor boo
 	}
 	s.movedBelow = s.nextPN
 	return survivor
+}
+
+// othersAnswer reports whether every path but app's answers.
+func (c *Conn) othersAnswer(app *pathApplication) bool {
+	for id, state := range c.multipath.all() {
+		if state.application != nil && state.application != app && c.multipath.abandonment(id) == nil && !c.answers(id, state) {
+			return false
+		}
+	}
+	return true
 }
 
 // datagramRefuge is the queue of a path that answers and can carry item, a
