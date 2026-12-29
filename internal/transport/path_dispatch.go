@@ -303,9 +303,11 @@ func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.
 
 // noteReinjectSurvivor records a loss that left reinjected data with a single
 // copy in flight: that copy can be reinjected again (nextReinjectedData),
-// though cursors may have passed it while it was marked.
+// though cursors may have passed it while it was marked. On a silent path it
+// can't be counted on, so it is queued on another at once.
 func (c *Conn) noteReinjectSurvivor(survivor bool) {
 	if survivor && c.multipath != nil {
 		c.multipath.reinjectEpoch++
+		c.rescueSilentPaths()
 	}
 }

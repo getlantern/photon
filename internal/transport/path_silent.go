@@ -46,7 +46,10 @@ func (c *Conn) rescueSilentPath(id uint64) {
 	clear(app.space.queue[len(kept):])
 	app.space.queue = kept
 	app.space.uniformTail = nil
-	for _, item := range app.space.sent.all() {
+	for pn, item := range app.space.sent.all() {
+		if _, lost := app.space.untracked[pn]; lost {
+			continue // queued again when it was lost
+		}
 		visitSendLeaves(item, func(part *sendItem) bool {
 			_, data := part.frame.(wire.StreamFrame)
 			if !part.acked && !part.queued && !part.reinjected && (data || movableControl(part.frame)) {
@@ -58,7 +61,8 @@ func (c *Conn) rescueSilentPath(id uint64) {
 	}
 }
 
-// rescueSilentPaths does so for every silent path, once a path answers again.
+// rescueSilentPaths does so for every silent path: once a path answers again,
+// and when the loss of one copy leaves the other on its own.
 func (c *Conn) rescueSilentPaths() {
 	for id, state := range c.multipath.all() {
 		if state.application != nil && state.application.silent() {

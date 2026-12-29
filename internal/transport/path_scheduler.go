@@ -72,7 +72,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 		if !p.path(source).application.space.ackPending {
 			continue
 		}
-		if usable(source) && !c.avoided(p.path(source).application) {
+		if usable(source) {
 			b, err := c.nextPacketOnPathACK(source, source, now)
 			if err != nil {
 				return 0, nil, err

@@ -192,10 +192,11 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		return err == nil && size <= 1200 && app.budget.CanSend(size)
 	}
 	var chosen *sendItem
+	// An avoided path gets a PING: another is resending its data.
 	probeOnly := c.avoided(app)
 	for _, item := range app.space.queue {
-		if probeOnly {
-			break
+		if _, ping := item.frame.(wire.PingFrame); probeOnly && !ping {
+			continue
 		}
 		if eligible(item) {
 			chosen = item

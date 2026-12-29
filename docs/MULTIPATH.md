@@ -69,6 +69,14 @@ Data is bound to a path only when a packet is built:
 - **Loss:** a path's lost STREAM data is queued again on the path new data
   goes to (`requeuePathLoss`), so a slow or lossy path's repairs don't wait
   for it.
+- **Silent paths:** a network can stop carrying packets without any error.
+  After two PTOs in a row unanswered on a path, while another answers, what
+  the path was carrying is queued on the other, STREAM data and control
+  frames alike (`rescueSilentPath`), and so is all new output. Its packets
+  stay in flight, and an ACK of either copy completes the data. The path
+  itself sends only PINGs, until one is answered. ACKs still go out on the
+  path their packets came in on. With every path silent all are used, and
+  the first to answer takes over what the others had.
 - **Receive windows** grow against the largest sampled path RTT
   (`growReceiveWindows`): the window must cover what is in flight there.
 - **Tail reinjection:** once no path has anything else to send, a faster

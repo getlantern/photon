@@ -18,6 +18,7 @@ type silencingRelay struct {
 	server netip.AddrPort
 	mu     sync.Mutex
 	dead   netip.AddrPort
+	all    bool // every address is dead
 	out    map[netip.AddrPort]*net.UDPConn
 }
 
@@ -39,7 +40,7 @@ func newSilencingRelay(t *testing.T, server string) *silencingRelay {
 				return
 			}
 			r.mu.Lock()
-			out, dead := r.out[from], from == r.dead
+			out, dead := r.out[from], r.all || from == r.dead
 			if out == nil && !dead {
 				if out, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err == nil {
 					r.out[from] = out
@@ -71,7 +72,7 @@ func (r *silencingRelay) back(out *net.UDPConn, client netip.AddrPort) {
 			return
 		}
 		r.mu.Lock()
-		dead := client == r.dead
+		dead := r.all || client == r.dead
 		r.mu.Unlock()
 		if !dead {
 			r.conn.WriteToUDPAddrPort(buf[:n], client)
