@@ -55,6 +55,9 @@ func TestManyMigrations(t *testing.T) {
 		if err := stream.Close(); err != nil {
 			t.Fatal(err)
 		}
+		if err := stream.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		if data, err := io.ReadAll(stream); err != nil || string(data) != "still here" {
 			t.Fatalf("move %d: data=%q err=%v", n, data, err)
 		}
