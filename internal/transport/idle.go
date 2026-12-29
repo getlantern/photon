@@ -90,6 +90,15 @@ func (c *Conn) sentIdleActivity(now time.Time, eliciting bool) {
 	}
 	c.idle.sent(now, eliciting)
 }
+
+// resumeKeepAlive lets the next keepalive go out though an earlier packet is
+// unanswered. That doesn't extend the idle timeout, already restarted by it.
+func (c *Conn) resumeKeepAlive() {
+	if c.idle.sentSinceReceive {
+		c.idleRevision++
+		c.idle.sentSinceReceive = false
+	}
+}
 func (c *Conn) probedIdleActivity(now time.Time) {
 	c.idleRevision++
 	c.idle.probed(now)

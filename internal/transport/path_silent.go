@@ -78,11 +78,20 @@ func (c *Conn) rescueSilentPaths() {
 	survivor := false
 	for id, state := range p.all() {
 		app := state.application
-		if app == nil || p.abandonment(id) != nil || !app.silent() {
+		if app == nil || p.abandonment(id) != nil {
+			continue
+		}
+		if !app.silent() {
+			app.rescued = false
 			continue
 		}
 		p.rescueDue = true
 		if c.avoided(app) {
+			if !app.rescued {
+				// A keepalive may be among what it didn't answer.
+				app.rescued = true
+				c.resumeKeepAlive()
+			}
 			dest, _ := c.answeringPath()
 			survivor = c.rescueSilentPath(app, dest) || survivor
 		}

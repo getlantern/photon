@@ -532,6 +532,59 @@ func TestSilentPathProbesLeaveKeepAlive(t *testing.T) {
 	if got := c.keepAliveDeadline(); got != due {
 		t.Fatal("keepalive moved from", due, "to", got)
 	}
+	// Nor does anything else sent there, such as a packet-size probe.
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no PING", err)
+	}
+	if got := c.keepAliveDeadline(); got != due {
+		t.Fatal("keepalive moved from", due, "to", got)
+	}
+}
+
+// A keepalive lost on the path that goes silent is followed by one on the path
+// that answers, once, and without extending the idle timeout.
+func TestLostKeepAliveFollowedOnAnsweringPath(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	c.config.KeepAlivePeriod = time.Second
+	first := c.multipath.path(0).application
+	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: sentRanges(first)}}
+	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+		t.Fatal(err)
+	}
+	c.receivedIdleActivity(now)
+	now = c.keepAliveDeadline()
+	if err := c.queueKeepAlive(now); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 0, now)
+	if !c.keepAliveDeadline().IsZero() {
+		t.Fatal("setup: the keepalive wasn't sent")
+	}
+	idle := c.IdleDeadline()
+	now = silencePath(t, c, 0, silentPTOs, now)
+	rescueDue(c)
+	due := c.keepAliveDeadline()
+	if due.IsZero() {
+		t.Fatal("no second keepalive")
+	}
+	now = due
+	if err := c.queueKeepAlive(now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pings := queuedKinds(c.multipath.path(1).application); pings != 1 {
+		t.Fatal("keepalives on the answering path:", pings)
+	}
+	sendQueued(t, c, 1, now)
+	rescueDue(c)
+	if !c.keepAliveDeadline().IsZero() {
+		t.Fatal("a third keepalive")
+	}
+	if got := c.IdleDeadline(); got != idle {
+		t.Fatal("idle timeout moved from", idle, "to", got)
+	}
 }
 
 // With no path answering, one held up by a move, or by a new check of its
