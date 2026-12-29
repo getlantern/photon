@@ -43,8 +43,9 @@ func TestManyMigrations(t *testing.T) {
 		if err := client.Migrate(ctx, bind); err != nil {
 			t.Fatal("move", n, err)
 		}
-		// Moves within a round trip or so of each other can outrun the peer's
-		// supply of connection IDs, so use each address before the next.
+		// Use each address before the next, and leave the server time to
+		// confirm it. Moves faster than that tie up all the connection IDs it
+		// can answer with, and it stops answering.
 		stream, err := client.OpenStreamSync(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -61,5 +62,6 @@ func TestManyMigrations(t *testing.T) {
 		if data, err := io.ReadAll(stream); err != nil || string(data) != "still here" {
 			t.Fatalf("move %d: data=%q err=%v", n, data, err)
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
