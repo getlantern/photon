@@ -61,7 +61,10 @@ receive windows and once with the defaults. The links: fast 5 MB/s, 20 ms RTT; s
 Data is bound to a path only when a packet is built:
 - **Enqueue:** new STREAM and DATAGRAM frames queue on the validated path
   with the lowest smoothed RTT, available paths before backups
-  (`applicationEnqueuePath`).
+  (`applicationEnqueuePath`). That average leaves out a path's first sample if
+  the second is lower, and the peer's ACK delay (`recovery.RTT.Rank`): the first
+  is often far too high, and a path judged slow by it would get no data to
+  correct it with. For a second sample, a PING follows validation.
 - **Scheduling:** paths are offered output fastest first within each
   preference group. Once faster ones produce no packet, held by their
   congestion window or pacing, an idle validated slower path borrows from

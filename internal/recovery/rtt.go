@@ -15,6 +15,20 @@ type RTT struct {
 	refreshMinimum                       bool
 	Latest, Minimum, Smoothed, Variation time.Duration
 	Sampled                              bool
+	rank                                 time.Duration
+	ranked                               uint8 // samples in rank, up to two
+}
+
+// Rank is the estimate to compare paths by: an average like Smoothed, but
+// without the first sample if the second is lower, and with the peer's ACK delay
+// always taken off. A new path's first sample is often far too high, holding
+// perhaps an address lookup or a radio waking up. Judged slow by it, the path
+// would get no data, and so few samples to correct it.
+func (r *RTT) Rank() time.Duration {
+	if r.ranked == 0 {
+		return r.Smoothed
+	}
+	return r.rank
 }
 
 func NewRTT() RTT { return RTT{Smoothed: InitialRTT, Variation: InitialRTT / 2} }
@@ -49,6 +63,11 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 		return
 	}
 	r.Latest = sample
+	ackDelay = max(ackDelay, 0)
+	if confirmed {
+		ackDelay = min(ackDelay, max(maxAckDelay, 0))
+	}
+	r.updateRank(sample, ackDelay)
 	if !r.Sampled {
 		r.refreshMinimum = false
 		r.Minimum = sample
@@ -63,10 +82,6 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 	} else {
 		r.Minimum = min(r.Minimum, sample)
 	}
-	ackDelay = max(ackDelay, 0)
-	if confirmed {
-		ackDelay = min(ackDelay, max(maxAckDelay, 0))
-	}
 	adjusted := sample
 	if sample-r.Minimum >= ackDelay {
 		adjusted -= ackDelay
@@ -77,6 +92,18 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 	}
 	r.Variation = weighted(r.Variation, 3, difference, 1)
 	r.Smoothed = weighted(r.Smoothed, 7, adjusted, 1)
+}
+
+func (r *RTT) updateRank(sample, ackDelay time.Duration) {
+	// The floor is for a peer that reports more than it held the ACK. It rises
+	// with the sample, so that paths with the same delay keep their order.
+	sample = max(sample-ackDelay, sample/1024)
+	if r.ranked == 0 || r.ranked == 1 && sample < r.rank {
+		r.rank = sample
+	} else {
+		r.rank = weighted(r.rank, 7, sample, 1)
+	}
+	r.ranked = min(r.ranked+1, 2)
 }
 func (r *RTT) LossDelay() time.Duration {
 	base := max(r.Latest, r.Smoothed)

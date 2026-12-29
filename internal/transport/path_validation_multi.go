@@ -101,6 +101,12 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 	if expanded {
 		app.mtuNeedsValidation = false
 		*app.validation = pathValidation{state: PathValidated}
+		if id != 0 {
+			// A second RTT sample, the first being unreliable (recovery.RTT.Rank):
+			// the path may get no data to take one from until it ranks faster.
+			// Uncharged, so that a full send buffer can't prevent it.
+			app.space.appendQueue(&sendItem{frame: wire.PingFrame{}, queued: true})
+		}
 		return nil
 	}
 	interval := app.validation.interval

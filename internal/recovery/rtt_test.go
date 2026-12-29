@@ -96,3 +96,93 @@ func TestMinimumRTTAfterPersistentCongestion(t *testing.T) {
 		t.Fatal("minimum did not decrease")
 	}
 }
+
+// A path is compared by an average that leaves out a first sample higher than
+// the second, for good.
+func TestRTTRank(t *testing.T) {
+	r := NewRTT()
+	if r.Rank() != InitialRTT {
+		t.Fatal("unsampled", r.Rank())
+	}
+	const high, real = time.Second, 50 * time.Millisecond
+	r.Update(high, 0, 0, true)
+	if r.Rank() != high {
+		t.Fatal("one sample", r.Rank())
+	}
+	for n := range 100 {
+		if r.Update(real, 0, 0, true); r.Rank() != real {
+			t.Fatal(n, r.Rank())
+		}
+	}
+}
+
+// Zero is a sample too, where the clock is coarse.
+func TestRTTRankZeroSample(t *testing.T) {
+	r := NewRTT()
+	r.Update(100*time.Millisecond, 0, 0, true)
+	if r.Update(0, 0, 0, true); r.Rank() != 0 {
+		t.Fatal(r.Rank())
+	}
+}
+
+// Below a millisecond, the ACK delay comes off whole.
+func TestRTTRankShortPaths(t *testing.T) {
+	const real = 300 * time.Microsecond
+	for _, delay := range []time.Duration{500 * time.Microsecond, 25 * time.Millisecond} {
+		r := NewRTT()
+		if r.Update(real+delay, delay, 25*time.Millisecond, true); r.Rank() != real {
+			t.Fatal(delay, r.Rank())
+		}
+	}
+}
+
+// A low sample, first or second, doesn't outweigh higher ones after it.
+func TestRTTRankFollowsHigherSamples(t *testing.T) {
+	const low, high = 45 * time.Millisecond, 120 * time.Millisecond
+	for _, first := range [][]time.Duration{{low}, {high, low}} {
+		r := NewRTT()
+		for _, sample := range first {
+			r.Update(sample, 0, 0, true)
+		}
+		if r.Rank() != low {
+			t.Fatal(first, "gave", r.Rank())
+		}
+		if r.Update(high, 0, 0, true); r.Rank() != low+(high-low)/8 {
+			t.Fatal(first, "then a high one gave", r.Rank())
+		}
+		for n := range 600 { // more than a small counter holds
+			before, sample := r.Rank(), []time.Duration{low, high}[n%2]
+			if r.Update(sample, 0, 0, true); r.Rank() != weighted(before, 7, sample, 1) {
+				t.Fatal(first, "and", n, "more went from", before, "to", r.Rank(), "on", sample)
+			}
+		}
+	}
+}
+
+// The peer's ACK delay is taken off every sample, up to what it may be.
+func TestRTTRankTakesOffACKDelay(t *testing.T) {
+	const real, delay = 50 * time.Millisecond, 25 * time.Millisecond
+	r := NewRTT()
+	r.Update(125*time.Millisecond, delay, delay, true)
+	if r.Rank() != 100*time.Millisecond {
+		t.Fatal("first", r.Rank())
+	}
+	for range 5 {
+		if r.Update(real+delay, delay, delay, true); r.Rank() != real {
+			t.Fatal(r.Rank())
+		}
+	}
+	if r.Update(real+delay, time.Second, delay, true); r.Rank() != real {
+		t.Fatal("a delay over the maximum", r.Rank())
+	}
+	// From a peer that reports a delay it didn't make, the order still holds.
+	last := time.Duration(0)
+	for _, sample := range []time.Duration{Granularity / 2, 2 * time.Millisecond, 20 * time.Millisecond, delay, delay + Granularity/2, delay + 2*Granularity, real} {
+		r := NewRTT()
+		r.Update(sample, delay, delay, true)
+		if r.Rank() <= last || r.Rank() > sample {
+			t.Fatal(sample, "ranks", r.Rank(), "after", last)
+		}
+		last = r.Rank()
+	}
+}

@@ -367,3 +367,32 @@ func TestPathMTUDueProbeKeepsBorrowedData(t *testing.T) {
 		t.Fatal("borrowed data missing from the path's sent packets")
 	}
 }
+
+// A PTO's own packet goes before a size probe that is due, for a search or a
+// suspected black hole.
+func TestPTOProbeGoesBeforeSizeProbe(t *testing.T) {
+	for _, confirming := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		app := c.multipath.path(0).application
+		app.budget.Validate()
+		app.space.ackPending = false
+		if err := c.startPathMTUSearch(0, 1500); err != nil {
+			t.Fatal(err)
+		}
+		if confirming {
+			app.mtu.confirmed = 1400
+			app.mtuBlackhole.confirming = true
+		}
+		now := time.Unix(101, 0)
+		if err := c.queuePathProbe(0); err != nil {
+			t.Fatal(err)
+		}
+		app.probePending = true
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil || len(b) > 100 || app.probePending {
+			t.Fatal(confirming, "PTO sent", len(b), "bytes", err)
+		}
+		if b, err := c.nextPacketOnPath(0, now); err != nil || len(b) <= minimumQUICMTU {
+			t.Fatal(confirming, "then", len(b), "bytes, not a size probe", err)
+		}
+	}
+}

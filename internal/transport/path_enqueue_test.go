@@ -32,10 +32,8 @@ func TestMultipathStreamDistribution(t *testing.T) {
 			app.budget.Validate()
 		}
 		fast := c.multipath.paths[1].application
-		c.multipath.paths[0].application.sent.RTT.Smoothed = 100 * time.Millisecond
-		c.multipath.paths[0].application.sent.RTT.Sampled = true
-		fast.sent.RTT.Smoothed = 10 * time.Millisecond
-		fast.sent.RTT.Sampled = true
+		setRTT(c.multipath.paths[0].application, 100*time.Millisecond)
+		setRTT(fast, 10*time.Millisecond)
 		closed := false
 		fast.congestion = closedController{fast.congestion, &closed}
 		id, err := c.OpenStream(false)
@@ -101,27 +99,26 @@ func TestMultipathEnqueueEligibility(t *testing.T) {
 		t.Fatal(id, ok)
 	}
 	p.paths[1].application.validation.state = PathValidated
-	p.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
-	p.paths[1].application.sent.RTT.Smoothed = 50 * time.Millisecond
-	p.paths[0].application.sent.RTT.Sampled, p.paths[1].application.sent.RTT.Sampled = true, true
+	setRTT(p.paths[0].application, 50*time.Millisecond)
+	setRTT(p.paths[1].application, 50*time.Millisecond)
 	// Equal RTTs: the first path.
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal(id, ok)
 	}
 	// The faster path, once its RTT is lower.
-	p.paths[1].application.sent.RTT.Smoothed = 20 * time.Millisecond
+	setRTT(p.paths[1].application, 20*time.Millisecond)
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal(id, ok)
 	}
 	// A path without a sample holds only the initial RTT (333 ms), which
 	// must not beat a sampled path even when that path is slower.
-	p.paths[0].application.sent.RTT.Smoothed = 400 * time.Millisecond
+	setRTT(p.paths[0].application, 400*time.Millisecond)
 	p.paths[1].application.sent.RTT = recovery.NewRTT()
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal("unsampled path chosen over a sampled one", id, ok)
 	}
-	p.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
-	p.paths[1].application.sent.RTT.Smoothed, p.paths[1].application.sent.RTT.Sampled = 20*time.Millisecond, true
+	setRTT(p.paths[0].application, 50*time.Millisecond)
+	setRTT(p.paths[1].application, 20*time.Millisecond)
 	p.paths[1].backup = true
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal("backup chosen over available", id, ok)
@@ -131,5 +128,68 @@ func TestMultipathEnqueueEligibility(t *testing.T) {
 	}
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal("backup unavailable after primary abandonment", id, ok)
+	}
+}
+
+// setRTT gives app an RTT estimate of d, as many samples would.
+func setRTT(app *pathApplication, d time.Duration) {
+	app.sent.RTT = recovery.NewRTT()
+	for range 20 {
+		app.sent.RTT.Update(d, 0, 0, true)
+	}
+	app.sent.RTT.Variation = d / 2
+}
+
+// A new path whose first RTT sample was far too high is used once a second one
+// shows it is the faster, and gets one without having data to send.
+func TestNewPathOutlivesBadFirstSample(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	if err := c.validateMultipathPath(1); err != nil {
+		t.Fatal(err)
+	}
+	app := c.multipath.path(1).application
+	app.budget.Validate()
+	peer.multipath.path(1).application.budget.Validate()
+	for range 10 {
+		for _, ends := range [][2]*Conn{{c, peer}, {peer, c}} {
+			if app.validation.state == PathValidated {
+				break
+			}
+			if b, err := ends[0].nextPacketOnPath(1, now); err != nil {
+				t.Fatal(err)
+			} else if b != nil {
+				if err := ends[1].handleMultipathPacket(b, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if app.validation.state != PathValidated {
+		t.Fatal("not validated")
+	}
+	if q := app.space.queue; len(q) != 1 || q[0].frame != (wire.PingFrame{}) {
+		t.Fatal("no PING to take another sample from")
+	}
+	// It doesn't put off the search for a larger packet size.
+	if err := c.startPathMTUSearch(1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	app.space.ackPending = false
+	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) <= minimumQUICMTU {
+		t.Fatal("first packet is", len(b), "bytes, not a size probe", err)
+	}
+	if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil || len(b) > 100 {
+		t.Fatal("second packet is", len(b), "bytes, not the PING", err)
+	}
+	setRTT(c.multipath.path(0).application, 90*time.Millisecond)
+	app.sent.RTT = recovery.NewRTT()
+	app.sent.RTT.Update(125*time.Millisecond, 25*time.Millisecond, 25*time.Millisecond, true)
+	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
+		t.Fatal("chose", id, ok)
+	}
+	app.sent.RTT.Update(50*time.Millisecond, 0, 25*time.Millisecond, true)
+	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
+		t.Fatal("chose", id, ok, "with smoothed", app.sent.RTT.Smoothed)
 	}
 }

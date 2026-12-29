@@ -75,10 +75,8 @@ func TestMultipathSchedulerPreferences(t *testing.T) {
 		secondary := client.multipath.paths[1].application
 		secondary.validation.state = PathValidated
 		secondary.budget.Validate()
-		client.multipath.paths[0].application.sent.RTT.Smoothed = rtt0
-		client.multipath.paths[0].application.sent.RTT.Sampled = true
-		secondary.sent.RTT.Smoothed = 50 * time.Millisecond
-		secondary.sent.RTT.Sampled = true
+		setRTT(client.multipath.paths[0].application, rtt0)
+		setRTT(secondary, 50*time.Millisecond)
 		client.multipath.paths[0].backup = backup0
 		for i, id := range []uint64{0, 1} {
 			if err := client.queueFrameOnPath(id, wire.StreamFrame{StreamID: 0, Offset: uint64(4 * i), Data: []byte("data")}); err != nil {
@@ -209,8 +207,8 @@ func TestSlowerPathUrgentOutputNotStarved(t *testing.T) {
 			slow, fast := client.multipath.paths[0].application, client.multipath.paths[1].application
 			fast.validation.state = PathValidated
 			fast.budget.Validate()
-			slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
-			slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
+			setRTT(slow, 100*time.Millisecond)
+			setRTT(fast, 10*time.Millisecond)
 			for i := 0; i < 4; i++ {
 				queueOn(t, client, 1, wire.StreamFrame{StreamID: 0, Offset: uint64(8 * i), Data: []byte("fastdata")})
 			}

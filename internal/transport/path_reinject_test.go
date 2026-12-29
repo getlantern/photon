@@ -23,12 +23,8 @@ func reinjectPair(t *testing.T, fast, slow time.Duration) (*Conn, *Conn, uint64,
 			a.space.ackPending = false
 		}
 	}
-	setRTT := func(id uint64, d time.Duration) {
-		rtt := &c.multipath.paths[id].application.sent.RTT
-		rtt.Sampled, rtt.Smoothed = true, d
-	}
-	setRTT(0, fast)
-	setRTT(1, slow)
+	setRTT(c.multipath.paths[0].application, fast)
+	setRTT(c.multipath.paths[1].application, slow)
 	// Queue the data on path 1: new data goes to an available path first.
 	c.multipath.paths[0].backup = true
 	id, err := c.OpenStream(false)
@@ -46,6 +42,18 @@ func reinjectPair(t *testing.T, fast, slow time.Duration) (*Conn, *Conn, uint64,
 		t.Fatal("slow path send", err)
 	}
 	return c, peer, id, data, now
+}
+
+// A new path whose first RTT sample was too high still resends the tail.
+func TestTailReinjectionAfterBadFirstSample(t *testing.T) {
+	c, _, _, _, now := reinjectPair(t, time.Millisecond, 90*time.Millisecond)
+	rtt := &c.multipath.paths[0].application.sent.RTT
+	*rtt = recovery.NewRTT()
+	rtt.Update(125*time.Millisecond, 0, 0, true)
+	rtt.Update(50*time.Millisecond, 0, 0, true)
+	if path, b, err := c.nextMultipathPacket(now.Add(time.Millisecond)); err != nil || b == nil || path != 0 {
+		t.Fatal("no reinjection on the faster path", path, err)
+	}
 }
 
 // At the tail, a faster path resends the data a slower one still has in
@@ -193,8 +201,8 @@ func TestTailReinjectionOnceAcrossPaths(t *testing.T) {
 	}
 	// Were path 0 itself a slower source for an even faster path, its copy
 	// would be passed over.
-	c.multipath.paths[1].application.sent.RTT.Smoothed = time.Microsecond
-	c.multipath.paths[0].application.sent.RTT.Smoothed = 50 * time.Millisecond
+	setRTT(c.multipath.paths[1].application, time.Microsecond)
+	setRTT(c.multipath.paths[0].application, 50*time.Millisecond)
 	fast.reinjectFrom = nil
 	if path, b, err := c.nextMultipathPacket(now.Add(2 * time.Millisecond)); err != nil || b != nil {
 		t.Fatal("reinjected a copy again", path, err)

@@ -7,7 +7,7 @@ import (
 )
 
 // applicationEnqueuePath is the path new stream/datagram frames, and lost
-// STREAM data, are queued on: the validated path with the lowest smoothed
+// STREAM data, are queued on: the validated path with the lowest
 // RTT, preferring available paths to backups (fasterRTT), and any path to a
 // silent one (path_silent.go). Packets are not bound to a path until they are
 // built: a slower path borrows queued data when the faster one has no room
@@ -43,7 +43,7 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 	return 0, false
 }
 
-// fasterRTT orders paths by smoothed RTT, a path with an RTT sample before
+// fasterRTT orders paths by RTT (recovery.RTT.Rank), a path with an RTT sample before
 // one without: an unsampled path's estimate is only the initial RTT, which
 // can be lower than a real slow path's, and the path may be slower still.
 func fasterRTT(a, b *recovery.RTT) int {
@@ -53,5 +53,5 @@ func fasterRTT(a, b *recovery.RTT) int {
 		}
 		return 1
 	}
-	return cmp.Compare(a.Smoothed, b.Smoothed)
+	return cmp.Compare(a.Rank(), b.Rank())
 }

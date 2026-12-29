@@ -41,7 +41,7 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 		// the copy would arrive first is left to the original for good: as
 		// time passes a copy only arrives later, unless the source's RTT
 		// rises, and that isn't revisited.
-		ahead := now.Add(target.sent.RTT.Smoothed/2 - app.sent.RTT.Smoothed/2)
+		ahead := now.Add(target.sent.RTT.Rank()/2 - app.sent.RTT.Rank()/2)
 		s := app.space
 		from := app.reinjectCursor(p, dest)
 		number, ok := s.sent.first()

@@ -96,6 +96,9 @@ func (p *Path) Close() error {
 // an abandoned path three PTOs after both sides abandon it, and raises its
 // maximum path ID by one per path released. While it waits for the peer's
 // limit or CIDs, the client sends PATHS_BLOCKED or PATH_CIDS_BLOCKED.
+// When a path's network goes away, so that sending on it fails, the path is
+// abandoned if another can carry on. To use the network again once it returns,
+// open a new path there, with a new ID.
 // Both addresses require concrete IPs; local port zero selects a free port.
 // The peer must permit active migration to its handshake address.
 // The context bounds CID exchange and validation. Cancellation closes the new

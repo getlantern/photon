@@ -97,7 +97,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	haveQueued = c.selectPublishedQueue(s)
 	c.prioritizeStreams(s)
 	mtuSize, confirmProbe := 0, false
-	searchMTU := !c.avoided(app) // a dead path only teaches a smaller size
+	// A dead path only teaches a smaller size. And a size probe would go in place
+	// of a PTO's, though the path may not carry one that large.
+	searchMTU := !app.probePending && !c.avoided(app)
 	var f wire.Frame
 	var item *sendItem
 	ackState := c.multipath.path(ackPath)
@@ -130,7 +132,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
-	} else if size, confirm, ok := mtuProbeDue(app, searchMTU && (allowMTU || allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
+	} else if size, confirm, ok := mtuProbeDue(app, searchMTU && (allowMTU || allowResponses && ackPath == id && haveQueued), id, haveQueued && !expendable(s.queue[0].frame), now); ok {
 		if c.probesHeld() {
 			// The probe waits for the connection's queued writes, and so
 			// does everything else, or new batches would keep the queue
@@ -424,8 +426,8 @@ const mtuProbeSpacing = 5
 
 // mtuProbeDue returns the size of the probe the path owes now, if any: a
 // suspected black hole's confirmation probe first, then the search's next.
-// confirm reports which.
-func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveQueued bool, now time.Time) (size int, confirm, ok bool) {
+// confirm reports which. haveData is whether anything but a PING is queued.
+func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveData bool, now time.Time) (size int, confirm, ok bool) {
 	if !allowMTU || app.mtu == nil || !(id == 0 || app.validation.state == PathValidated) || now.Before(app.mtuPausedUntil) {
 		return 0, false, false
 	}
@@ -433,7 +435,7 @@ func mtuProbeDue(app *pathApplication, allowMTU bool, id uint64, haveQueued bool
 		size, ok = app.blackholeProbeDue()
 		return size, true, ok
 	}
-	if app.mtuNextProbe.IsZero() && haveQueued {
+	if app.mtuNextProbe.IsZero() && haveData {
 		// A search's first probe waits one spacing behind queued data,
 		// which goes first; an idle path probes at once.
 		app.mtuNextProbe = now.Add(app.mtuProbeGap())
