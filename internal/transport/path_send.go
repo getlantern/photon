@@ -82,6 +82,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		s.queue = s.queue[1:]
 		haveQueued = c.selectPublishedQueue(s)
 	}
+	// Again after the PTO's own: another path may have answered since, with this
+	// probe waiting for room, and no other PTO comes until it goes.
+	if app.probePending && c.avoided(app) {
+		c.dropStale(app, now)
+	}
 	// A late ACK can complete the selected retransmission before the probe
 	// leaves. Re-select useful data (or PING) without consuming another PTO.
 	if !app.hasPathResponse() && app.probePending && app.budget.CanSend(1+len(peer.cid)+4+16+1) {

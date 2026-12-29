@@ -829,6 +829,49 @@ func TestSilentPathProbesFitFullLedger(t *testing.T) {
 	}
 }
 
+// A probe that found no room while no path answered goes once another does.
+func TestWaitingProbeGoesWhenAnotherPathAnswers(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app, other := c.multipath.path(0).application, c.multipath.path(1).application
+	other.validation.state = PathValidating
+	for app.sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom {
+		pn := app.space.nextPN
+		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+		app.space.sent.set(pn, &sendItem{frame: wire.PingFrame{}})
+		app.space.nextPN++
+	}
+	now = now.Add(time.Minute)
+	c.multipath.rescueDue = true
+	for {
+		id, b, err := c.nextMultipathPacket(now)
+		if err != nil || b != nil && id == 0 {
+			t.Fatal("set up: path 0 sent", len(b), err)
+		}
+		if b == nil {
+			break
+		}
+	}
+	if !app.probePending {
+		t.Fatal("set up: no probe waiting")
+	}
+	other.validation.state = PathValidated
+	for range 10 {
+		id, b, err := c.nextMultipathPacket(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == 0 && b != nil {
+			if wait := app.timer.Deadline().Sub(now); app.probePending || wait <= 0 || wait > 15*time.Second {
+				t.Fatal("next probe in", wait, "waiting", app.probePending)
+			}
+			return
+		}
+	}
+	t.Fatal("the probe is still waiting")
+}
+
 // What a silent path was carrying takes no room after a long outage, but isn't
 // dropped before another path has it.
 func TestLongSilentPathReleasesLedger(t *testing.T) {
