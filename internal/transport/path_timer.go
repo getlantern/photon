@@ -155,7 +155,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			return c.fail(err)
 		}
 		app.probePending = true
-		c.rescueSilentPath(id)
+		c.multipath.rescueDue = c.multipath.rescueDue || app.silent()
 	}
 	c.noteCutOff(now)
 	return nil
@@ -192,7 +192,8 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		return err == nil && size <= 1200 && app.budget.CanSend(size)
 	}
 	var chosen *sendItem
-	// An avoided path gets a PING: another is resending its data.
+	// An avoided path gets a PING: another resends its data. The same one each
+	// time, and charged nothing, so that a full send buffer can't refuse it.
 	probeOnly := c.avoided(app)
 	for _, item := range app.space.queue {
 		if _, ping := item.frame.(wire.PingFrame); probeOnly && !ping {
@@ -203,11 +204,14 @@ func (c *Conn) queuePathProbe(id uint64) error {
 			break
 		}
 	}
-	if chosen == nil && !probeOnly {
+	if chosen == nil {
 		oldest := ^uint64(0)
 		for pn, item := range app.space.sent.all() {
 			if pn < oldest {
 				visitSendLeaves(item, func(part *sendItem) bool {
+					if _, ping := part.frame.(wire.PingFrame); probeOnly && !ping {
+						return false
+					}
 					if !part.queued && eligible(part) {
 						chosen, oldest = part, pn
 						return true
@@ -216,6 +220,10 @@ func (c *Conn) queuePathProbe(id uint64) error {
 				})
 			}
 		}
+	}
+	if chosen == nil && probeOnly {
+		chosen = &sendItem{frame: wire.PingFrame{}, queued: true}
+		app.space.appendQueue(chosen)
 	}
 	if chosen == nil {
 		if err := c.queueFrameOnPath(id, wire.PingFrame{}); err != nil {

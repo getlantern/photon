@@ -208,10 +208,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			exponent := uint8(c.peerParams.AckDelayExponent)
 			state := c.multipath.path(acknowledgedPath)
-			limited, wasSilent := true, false
+			limited := true
 			if state != nil && state.application != nil {
 				app := state.application
-				wasSilent = app.silent()
 				limited = app.sent.BytesInFlight < app.congestion.Window() && !c.pathHasData(acknowledgedPath)
 			}
 			events, err := c.multipath.receiveReliableACK(f, now, exponent, maxDelay, limited, func(item *sendItem) error {
@@ -239,9 +238,6 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				c.armPathRecovery(acknowledgedPath, now)
 				if c.wasCutOff {
 					c.noteCutOff(now)
-				}
-				if wasSilent && !app.silent() {
-					c.rescueSilentPaths()
 				}
 			}
 			if c.multipath.limitsDeferred {
@@ -303,11 +299,9 @@ func (c *Conn) requeuePathLoss(id uint64, app *pathApplication, lost []recovery.
 
 // noteReinjectSurvivor records a loss that left reinjected data with a single
 // copy in flight: that copy can be reinjected again (nextReinjectedData),
-// though cursors may have passed it while it was marked. On a silent path it
-// can't be counted on, so it is queued on another at once.
+// though cursors may have passed it while it was marked.
 func (c *Conn) noteReinjectSurvivor(survivor bool) {
 	if survivor && c.multipath != nil {
 		c.multipath.reinjectEpoch++
-		c.rescueSilentPaths()
 	}
 }

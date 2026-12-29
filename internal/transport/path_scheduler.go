@@ -39,6 +39,9 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 		packet, err := c.nextPacketOnPath(0, now)
 		return 0, packet, err
 	}
+	if p.rescueDue {
+		c.rescueSilentPaths()
+	}
 	// Negotiated path state is bounded at 64, including retained paths.
 	var storage [64]uint64
 	ids := storage[:0]

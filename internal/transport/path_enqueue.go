@@ -20,24 +20,16 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 		usable := app != nil && p.abandonment(0) == nil && state.usable() && !app.mtuNeedsValidation
 		return 0, usable
 	}
-	var silent uint64
-	haveSilent := false
-	for _, backup := range []bool{false, true} {
+	for _, group := range [...]struct{ silent, backup bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 		var best uint64
 		var bestRTT *recovery.RTT
 		haveBest := false
 		for id, state := range p.all() {
 			app := state.application
-			if app == nil || p.abandonment(id) != nil || state.backup != backup || !state.usable() {
+			if app == nil || p.abandonment(id) != nil || state.backup != group.backup || app.silent() != group.silent || !state.usable() {
 				continue
 			}
 			if app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {
-				continue
-			}
-			if app.silent() {
-				if !haveSilent {
-					silent, haveSilent = id, true
-				}
 				continue
 			}
 			if rtt := &app.sent.RTT; !haveBest || fasterRTT(rtt, bestRTT) < 0 {
@@ -48,7 +40,7 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 			return best, true
 		}
 	}
-	return silent, haveSilent
+	return 0, false
 }
 
 // fasterRTT orders paths by smoothed RTT, a path with an RTT sample before

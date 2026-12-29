@@ -91,7 +91,10 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		return
 	}
 	app.evacuated = true
-	for _, item := range app.space.sent.all() {
+	for pn, item := range app.space.sent.all() {
+		if _, done := app.space.untracked[pn]; done {
+			continue // queued again when it was lost, or moved already
+		}
 		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
 	}
 	// The path may have been the last one answering, and those left may have

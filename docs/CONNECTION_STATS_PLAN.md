@@ -159,7 +159,8 @@ publishes it without allocating a new snapshot. Readers return a value copy and
 never enqueue owner commands, making the method usable from owner-side callbacks.
 Callbacks observe the last completed event, not the event currently executing.
 
-RTT comes from the lowest-numbered surviving prepared path, normally path zero;
+RTT comes from the lowest-numbered surviving prepared path, normally path zero,
+passing over one that has stopped answering while another answers;
 no RTT sample yields zero values instead of the initial PTO estimator. Totals
 aggregate all paths. Close publishes before disposing path state and subsequent
 reads retain that snapshot. Loss estimates subtract retained late corrections
@@ -259,7 +260,7 @@ multipath statistics, impairment combinations and WAN behavior remain open.
 Upstream v0.65.0 added an eleventh field, CongestionWindow: the sender's window
 on the active path, in bytes including QUIC packet overhead. The snapshot
 publishes the NewReno window of the same path that supplies RTT (the
-lowest-numbered surviving prepared path), so the two always describe one path.
+lowest-numbered surviving prepared path that answers, if any), so the two always describe one path.
 Unlike RTT it needs no sample and is nonzero from the first snapshot. Engine
 tests cover selection and path retirement with distinct per-path windows; a
 public v1/v2 test checks, on the owner, that the published value equals the

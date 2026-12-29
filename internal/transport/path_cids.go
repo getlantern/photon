@@ -91,6 +91,8 @@ type pathCIDs struct {
 	// OpenPath sends it once per peer maximum.
 	pathsBlockedAt   uint64
 	pathsBlockedSent bool
+	// rescueDue has the next output pass move data off silent paths.
+	rescueDue bool
 	// cidsBlocked maps each path ID waiting for the peer's CIDs to the next
 	// sequence its PATH_CIDS_BLOCKED named; initiated and abandoned IDs are
 	// dropped, so it holds at most the IDs open to the peer.

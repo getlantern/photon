@@ -34,8 +34,7 @@ type Timer struct {
 // off for 20 reach its idle timeout first. So while a connection is cut off, up
 // to maxHeldPTOs of a path's PTOs are held to maxSilentPTO, about a minute's
 // worth, before the period doubles on from where it was. A dead path beside a
-// live one backs off as usual: the live one carries the connection, and the
-// dead one's probes can take data from it.
+// live one backs off as usual: the live one carries the connection.
 //
 // RFC 9002 section 6.2.1 has every PTO double the period. This departs from it
 // by about six more probes in 30 seconds on a 50 ms path. A period of up to

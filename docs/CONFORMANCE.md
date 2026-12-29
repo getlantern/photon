@@ -490,8 +490,8 @@ PTOs are held to 3 seconds, or to four base PTOs if that is longer. The period
 then doubles on from where it was. An ACK starts over, and so does abandoning a
 path, for those left. A path isn't answering once it has had three PTOs with no
 new acknowledgment since. Handshake PTOs double as the RFC says, and so do those
-of a dead path beside one that is live or has nothing in flight: its probes
-could take data the other would deliver.
+of a dead path beside one that is live or has nothing in flight: the live
+one carries the connection.
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
   timeout, each PTO allowing one packet past the congestion window. The idle

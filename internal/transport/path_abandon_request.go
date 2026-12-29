@@ -28,7 +28,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 		return errPathCIDCapacity
 	}
 	var dest uint64
-	found := false
+	found, silent := false, false
 	for candidate, state := range p.all() {
 		app := state.application
 		if candidate == id || p.abandonment(candidate) != nil || app == nil || app.network == nil || !state.usable() {
@@ -39,8 +39,10 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 		if candidate != 0 && app.validation.state != PathValidated {
 			continue
 		}
-		if !found || candidate < dest {
-			dest, found = candidate, true
+		// One that is answering, if any (path_silent.go).
+		quiet := app.silent()
+		if !found || silent && !quiet || silent == quiet && candidate < dest {
+			dest, found, silent = candidate, true, quiet
 		}
 	}
 	if !found {

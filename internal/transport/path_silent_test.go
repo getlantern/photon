@@ -13,6 +13,11 @@ import (
 func silencedPair(t *testing.T, n int) (*Conn, uint64, time.Time) {
 	t.Helper()
 	c, _ := sendingPathPair(t, wire.Version1)
+	return silenced(t, c, n)
+}
+
+func silenced(t *testing.T, c *Conn, n int) (*Conn, uint64, time.Time) {
+	t.Helper()
 	for id, state := range c.multipath.all() {
 		app := state.application
 		app.budget.Validate()
@@ -20,7 +25,7 @@ func silencedPair(t *testing.T, n int) (*Conn, uint64, time.Time) {
 		app.space.ackPending = false
 		rtt := &app.sent.RTT
 		rtt.Smoothed, rtt.Variation, rtt.Sampled = 10*time.Millisecond, 0, true
-		if id == 1 {
+		if id > 0 {
 			rtt.Smoothed = 2 * time.Second // no PTO of its own meanwhile
 		}
 	}
@@ -40,7 +45,35 @@ func silencedPair(t *testing.T, n int) (*Conn, uint64, time.Time) {
 			t.Fatal("send", err)
 		}
 	}
-	return c, stream, silencePath(t, c, 0, n, now)
+	now = silencePath(t, c, 0, n, now)
+	rescueDue(c)
+	return c, stream, now
+}
+
+// rescueDue does what the next output pass would first.
+func rescueDue(c *Conn) {
+	if c.multipath.rescueDue {
+		c.rescueSilentPaths()
+	}
+}
+
+// sendQueued sends all path id has queued.
+func sendQueued(t *testing.T, c *Conn, id uint64, now time.Time) {
+	t.Helper()
+	for len(c.multipath.path(id).application.space.queue) != 0 {
+		if b, err := c.nextPacketOnPath(id, now); err != nil || b == nil {
+			t.Fatal("sending on path", id, err)
+		}
+	}
+}
+
+func acknowledgeLast(t *testing.T, c *Conn, id uint64, now time.Time) {
+	t.Helper()
+	last := c.multipath.path(id).application.space.nextPN - 1
+	ack := wire.PathAckFrame{PathID: id, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: last, Largest: last}}}}
+	if err := c.dispatchMultipathPacket(&pathPacket{pathID: id, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // silencePath has path id's PTO expire n times, sending each probe but the
@@ -110,15 +143,15 @@ func TestSilentPathIsRescued(t *testing.T) {
 	if id, ok := c.survivingPath(^uint64(0)); !ok || id != 1 {
 		t.Fatal("control frames go to path", id)
 	}
-	for len(other.space.queue) != 0 {
-		if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil {
-			t.Fatal("resend", err)
-		}
-	}
-	// Its probes carry nothing else, one each, and nothing is moved twice.
+	sendQueued(t, c, 1, now)
+	// Its probes carry nothing else, and nothing is moved twice.
+	charged := c.queuedBytes
 	for range 3 {
 		if _, _, pings := queuedKinds(silent); len(silent.space.queue) != 1 || pings != 1 {
 			t.Fatal("the silent path's queue has", len(silent.space.queue), "frames,", pings, "of them PINGs")
+		}
+		if silent.space.queue[0].bytes != 0 {
+			t.Fatal("PING charged to the send buffer")
 		}
 		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
 			t.Fatal("no probe", err)
@@ -127,6 +160,10 @@ func TestSilentPathIsRescued(t *testing.T) {
 			t.Fatal("the silent path can take data")
 		}
 		now = silencePath(t, c, 0, 1, now)
+		rescueDue(c)
+		if c.queuedBytes != charged {
+			t.Fatal("probes charged to the send buffer:", c.queuedBytes-charged)
+		}
 		if len(other.space.queue) != 0 {
 			t.Fatal("moved again")
 		}
@@ -161,11 +198,7 @@ func TestSilentPathIsRescued(t *testing.T) {
 func TestFirstPathToAnswerRescuesTheOther(t *testing.T) {
 	c, _, now := silencedPair(t, silentPTOs)
 	silent, other := c.multipath.path(0).application, c.multipath.path(1).application
-	for len(other.space.queue) != 0 {
-		if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil {
-			t.Fatal("resend", err)
-		}
-	}
+	sendQueued(t, c, 1, now)
 	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
 		t.Fatal("probe", err)
 	}
@@ -173,22 +206,12 @@ func TestFirstPathToAnswerRescuesTheOther(t *testing.T) {
 	if c.avoided(silent) || c.avoided(other) {
 		t.Fatal("avoiding a path with none better")
 	}
-	// Path 0 answers its last probe. What it had in flight before is lost, so
-	// path 1's copies are the only ones left.
-	last := silent.space.nextPN - 1
-	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: last, Largest: last}}}}
-	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
-		t.Fatal(err)
-	}
+	// Path 0 answers its last probe.
+	acknowledgeLast(t, c, 0, now)
+	rescueDue(c)
 	if silent.silent() || !c.avoided(other) {
 		t.Fatal("path 0 answered and isn't preferred")
 	}
-	if _, control, _ := queuedKinds(silent); control != 1 {
-		t.Fatal("queued on the path that answered:", control, "control")
-	}
-	// Its own copy of the data may still arrive. Once that is lost, the one on
-	// the silent path isn't waited for.
-	losePathData(t, c, 0)
 	if data, control, _ := queuedKinds(silent); data != 1 || control != 1 {
 		t.Fatal("queued on the path that answered:", data, "data,", control, "control")
 	}
@@ -208,7 +231,8 @@ func TestSilentPathKeepsItsOwnFrames(t *testing.T) {
 		}
 	}
 	*app.timer = silentTimer(t)
-	c.rescueSilentPath(0)
+	c.multipath.rescueDue = true
+	rescueDue(c)
 	if _, control, pings := queuedKinds(app); control != 2 || pings != 1 {
 		t.Fatal("left on the path:", control, "of its own frames,", pings, "PINGs")
 	}
@@ -218,6 +242,178 @@ func TestSilentPathKeepsItsOwnFrames(t *testing.T) {
 	c.multipath.path(1).application.validation.state = PathValidating
 	if c.avoided(app) {
 		t.Fatal("avoiding the only validated path")
+	}
+}
+
+// The original's end, by loss or with its path, queues nothing while its
+// replacement is queued or in flight. The loss of the replacement does.
+func TestRescuedDataHasOneCopy(t *testing.T) {
+	for _, abandon := range []bool{false, true} {
+		for _, sent := range []bool{false, true} {
+			c, _, now := silencedPair(t, silentPTOs)
+			other := c.multipath.path(1).application
+			if sent {
+				sendQueued(t, c, 1, now)
+			}
+			if abandon {
+				network := pathTuple{}
+				other.network = &network
+				if err := c.abandonRequestedPath(0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				losePathData(t, c, 0)
+			}
+			want := 1
+			if sent {
+				want = 0
+			}
+			if data, _, _ := queuedKinds(other); data != want {
+				t.Fatalf("abandon=%v sent=%v: %d queued, want %d", abandon, sent, data, want)
+			}
+			sendQueued(t, c, 1, now)
+			losePathData(t, c, 1)
+			if data, _, _ := queuedKinds(other); data != 1 {
+				t.Fatalf("abandon=%v sent=%v: %d queued after losing the only copy", abandon, sent, data)
+			}
+		}
+	}
+}
+
+// Data already resent on the other path isn't sent there a third time, and that
+// copy's loss is repaired.
+func TestRescueLeavesReinjectedCopy(t *testing.T) {
+	c, _, now := silencedPair(t, 1)
+	sendQueued(t, c, 0, now)
+	other := c.multipath.path(1).application
+	var item *sendItem
+	for _, sent := range c.multipath.path(0).application.space.sent.all() {
+		if _, ok := sent.frame.(wire.StreamFrame); ok {
+			item = sent
+		}
+	}
+	// As nextReinjectedData does.
+	item.queued = true
+	other.space.appendQueue(item)
+	sendQueued(t, c, 1, now)
+	item.reinjected = true
+	silencePath(t, c, 0, 1, now)
+	rescueDue(c)
+	if data, _, _ := queuedKinds(other); data != 0 {
+		t.Fatal("sent there again")
+	}
+	losePathData(t, c, 1)
+	if data, _, _ := queuedKinds(other); data != 1 {
+		t.Fatal("not queued after losing the only copy")
+	}
+}
+
+// addThirdPath gives c a path 2 prepared as sendingPathPair prepares path 1.
+func addThirdPath(t *testing.T, c, peer *Conn) {
+	t.Helper()
+	for _, conn := range []*Conn{c, peer} {
+		if _, err := conn.multipath.issue(2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.multipath.application(2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq, id := range peer.multipath.path(2).local.active {
+		f := wire.PathNewConnectionIDFrame{PathID: 2, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, ConnectionID: id.cid, StatelessResetToken: id.token}}
+		if _, err := c.multipath.receiveNew(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Data rescued onto a path that then goes silent too is rescued again.
+func TestRescueSurvivesSecondSilentPath(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	c, _, now := silenced(t, c, silentPTOs)
+	third := c.multipath.path(2).application
+	third.sent.RTT.Smoothed = time.Hour // last choice, and no PTO of its own
+	if data, control, _ := queuedKinds(c.multipath.path(1).application); data != 1 || control != 1 {
+		t.Fatal("queued on path 1:", data, "data,", control, "control")
+	}
+	sendQueued(t, c, 1, now)
+	silencePath(t, c, 1, silentPTOs, now)
+	rescueDue(c)
+	if data, control, _ := queuedKinds(third); data != 1 || control != 1 {
+		t.Fatal("queued on path 2:", data, "data,", control, "control")
+	}
+}
+
+// A path that becomes usable takes over at the next output pass, not at the
+// silent path's next PTO.
+func TestNewPathRescuesSilentOne(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	second := c.multipath.path(1).application
+	validate := func() { second.validation.state = PathValidated }
+	c, _, now := silenced(t, c, 0)
+	second.validation.state = PathValidating
+	now = silencePath(t, c, 0, 4, now)
+	rescueDue(c)
+	if data, _, _ := queuedKinds(second); data != 0 {
+		t.Fatal("moved to a path not validated")
+	}
+	validate()
+	for range 4 {
+		if _, _, err := c.nextMultipathPacket(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := false
+	for _, item := range second.space.sent.all() {
+		_, data := item.frame.(wire.StreamFrame)
+		found = found || data
+	}
+	if !found {
+		t.Fatal("not sent on the new path")
+	}
+}
+
+// Everything that picks a path for the connection prefers one that answers.
+func TestSelectorsAvoidSilentPath(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	c, _, now := silenced(t, c, silentPTOs)
+	other := c.multipath.path(1).application
+	sendQueued(t, c, 1, now)
+	c.multipath.path(0).application.space.releaseQueue()
+	if id, _, ok := c.keepAlivePath(25 * time.Millisecond); !ok || id == 0 {
+		t.Fatal("keepalive on path", id)
+	}
+	if err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, control, _ := queuedKinds(other); control != 1 {
+		t.Fatal("control frame not on path 1")
+	}
+	for _, state := range c.multipath.all() {
+		network := pathTuple{}
+		state.application.network = &network
+	}
+	if err := c.abandonRequestedPath(2); err != nil {
+		t.Fatal(err)
+	}
+	if _, control, _ := queuedKinds(other); control != 2 {
+		t.Fatal("PATH_ABANDON not on path 1")
+	}
+}
+
+// With every path silent, the fastest is still the one used.
+func TestAllSilentPrefersFastest(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	sendQueued(t, c, 1, now)
+	sendQueued(t, c, 0, now)
+	silencePath(t, c, 1, silentPTOs, now)
+	for id, state := range c.multipath.all() {
+		state.application.sent.RTT.Smoothed = time.Duration(2-id) * time.Second
+	}
+	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
+		t.Fatal("chose path", id)
 	}
 }
 

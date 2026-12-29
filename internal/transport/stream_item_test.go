@@ -176,6 +176,7 @@ func TestSplitRecoverySelectsLeaves(t *testing.T) {
 		part.queued = false
 	}
 	dest.queue = nil
+	s.untracked = nil // as if sent again: a packet is lost only once
 	queueLostItems(s, dest, loss)
 	if len(dest.queue) != 1 || dest.queue[0] != leaves[0] {
 		t.Fatal("acknowledged children retransmitted")
