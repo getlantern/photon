@@ -19,8 +19,14 @@ sends NO_ERROR, unless the path is above the peer's own limit: the path was
 never open, and section 4 has the peer close on a frame naming it, so photon
 records the reply as sent without sending it (`TestPathAbandonAbovePeerLimit`).
 PATH_RESOURCE_LIMIT_REACHED and NO_CID_AVAILABLE_FOR_PATH have
-no sender: photon never abandons a path for those reasons. Received codes are
-validated but not surfaced to applications.
+no sender: photon never abandons a path for those reasons.
+
+**Telling the application.** `Path.Context` and `Conn.PathContext(id)` end when
+a path is abandoned, with the reason as their cause: `ErrPathClosed` if the
+application closed it, else a `*PathAbandonedError` holding the local failure or
+the peer's code (`TestPublicPathContext`, `TestPathContextCause`). When a
+network goes away while another works, its path is abandoned for good, so an
+application that wants it back opens a new path once the network returns.
 
 | Draft area | Implementation and focused evidence | Limits / remaining gates |
 | --- | --- | --- |

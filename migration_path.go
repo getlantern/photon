@@ -8,6 +8,7 @@ import (
 )
 
 // ErrPathClosed reports that a migration handle or its socket owner is closed.
+// It is also why a path's context ended if the application closed the path.
 var ErrPathClosed = transport.ErrPathClosed
 
 // ErrPathNotValidated reports an attempt to switch before Probe succeeds.
@@ -58,7 +59,7 @@ func (c *Conn) AddPath(t *Transport) (*Path, error) {
 		return nil, c.connectionError(err)
 	}
 	local, remote := migration.Addresses()
-	return &Path{server: c.server, conn: c.raw, migration: migration, local: local, remote: remote}, nil
+	return &Path{server: c.server, conn: c.raw, connection: c.ctx, migration: migration, local: local, remote: remote}, nil
 }
 
 // Probe validates an AddPath migration handle without switching ordinary traffic.

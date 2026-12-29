@@ -179,8 +179,9 @@ func TestNewPathOutlivesBadFirstSample(t *testing.T) {
 	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) <= minimumQUICMTU {
 		t.Fatal("first packet is", len(b), "bytes, not a size probe", err)
 	}
-	if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil || len(b) > 100 {
-		t.Fatal("second packet is", len(b), "bytes, not the PING", err)
+	ping, err := c.nextPacketOnPath(1, now)
+	if err != nil || ping == nil || len(ping) > 100 {
+		t.Fatal("second packet is", len(ping), "bytes, not the PING", err)
 	}
 	setRTT(c.multipath.path(0).application, 90*time.Millisecond)
 	app.sent.RTT = recovery.NewRTT()
@@ -188,7 +189,17 @@ func TestNewPathOutlivesBadFirstSample(t *testing.T) {
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 0 {
 		t.Fatal("chose", id, ok)
 	}
-	app.sent.RTT.Update(50*time.Millisecond, 0, 25*time.Millisecond, true)
+	// The PING's ACK is the second sample, though the peer delays it.
+	if err := peer.handleMultipathPacket(ping, now.Add(25*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := peer.nextPacketOnPath(1, now.Add(50*time.Millisecond))
+	if err != nil || ack == nil {
+		t.Fatal("no ACK of the PING", err)
+	}
+	if err := c.handleMultipathPacket(ack, now.Add(75*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal("chose", id, ok, "with smoothed", app.sent.RTT.Smoothed)
 	}

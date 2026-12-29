@@ -408,6 +408,7 @@ type Conn struct {
 	// migration (UDPServer.MigratePath) from its checks to its end.
 	familyMigrating bool
 	pathSnapshots   atomic.Pointer[pathAddressSnapshot]
+	pathContexts    pathContexts // why paths ended, for applications (path_context.go)
 	// multipath is populated by an address-aware owner after mutual negotiation.
 	multipath             *pathCIDs
 	pendingMultipath      []pendingMultipathPacket
