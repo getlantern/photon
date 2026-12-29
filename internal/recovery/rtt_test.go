@@ -98,29 +98,20 @@ func TestMinimumRTTAfterPersistentCongestion(t *testing.T) {
 }
 
 // A path is compared by an average that leaves out a first sample higher than
-// the second, until there are enough for it not to matter.
+// the second, for good.
 func TestRTTRank(t *testing.T) {
 	r := NewRTT()
 	if r.Rank() != InitialRTT {
 		t.Fatal("unsampled", r.Rank())
 	}
-	const high, real = 125 * time.Millisecond, 50 * time.Millisecond
+	const high, real = time.Second, 50 * time.Millisecond
 	r.Update(high, 0, 0, true)
 	if r.Rank() != high {
 		t.Fatal("one sample", r.Rank())
 	}
-	for n := 2; n < rankSamples; n++ {
+	for n := range 100 {
 		if r.Update(real, 0, 0, true); r.Rank() != real {
-			t.Fatal(n, "samples", r.Rank())
-		}
-	}
-	r.Update(real, 0, 0, true)
-	if r.Rank() != r.Smoothed || r.Smoothed > real+(high-real)/7 {
-		t.Fatal("enough samples", r.Rank(), r.Smoothed)
-	}
-	for n := range 600 { // the count doesn't wrap around
-		if r.Update([]time.Duration{high, real}[n%2], 0, 0, true); r.Rank() != r.Smoothed {
-			t.Fatal("many samples", r.Rank(), r.Smoothed)
+			t.Fatal(n, r.Rank())
 		}
 	}
 }
@@ -139,15 +130,30 @@ func TestRTTRankFollowsHigherSamples(t *testing.T) {
 		if r.Update(high, 0, 0, true); r.Rank() != low+(high-low)/8 {
 			t.Fatal(first, "then a high one gave", r.Rank())
 		}
+		before := r.Rank()
+		if r.Update(low, 0, 0, true); r.Rank() != weighted(before, 7, low, 1) {
+			t.Fatal(first, "then a high and a low one gave", r.Rank())
+		}
 	}
 }
 
-// The peer's ACK delay is taken out of all but the first sample.
-func TestRTTRankTakesOutACKDelay(t *testing.T) {
+// The peer's ACK delay is taken off every sample, up to what it may be.
+func TestRTTRankTakesOffACKDelay(t *testing.T) {
+	const real, delay = 50 * time.Millisecond, 25 * time.Millisecond
 	r := NewRTT()
-	r.Update(50*time.Millisecond, 0, 25*time.Millisecond, true)
-	r.Update(75*time.Millisecond, 25*time.Millisecond, 25*time.Millisecond, true)
-	if r.Rank() != 50*time.Millisecond {
-		t.Fatal(r.Rank())
+	r.Update(125*time.Millisecond, delay, delay, true)
+	if r.Rank() != 100*time.Millisecond {
+		t.Fatal("first", r.Rank())
+	}
+	for range 5 {
+		if r.Update(real+delay, delay, delay, true); r.Rank() != real {
+			t.Fatal(r.Rank())
+		}
+	}
+	if r.Update(real+delay, time.Second, delay, true); r.Rank() != real {
+		t.Fatal("a delay over the maximum", r.Rank())
+	}
+	if r.Update(delay, delay, delay, true); r.Rank() >= real || r.Rank() < real-delay/7 {
+		t.Fatal("a sample no longer than its delay", r.Rank())
 	}
 }

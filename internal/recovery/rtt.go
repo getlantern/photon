@@ -15,24 +15,20 @@ type RTT struct {
 	refreshMinimum                       bool
 	Latest, Minimum, Smoothed, Variation time.Duration
 	Sampled                              bool
-	samples                              uint8         // taken, up to rankSamples
-	early                                time.Duration // Rank until then
+	rank                                 time.Duration
+	one                                  bool // rank is the first sample alone
 }
 
-// rankSamples is how many samples leave little of the first in Smoothed: an
-// eighth.
-const rankSamples = 16
-
-// Rank is the estimate to compare paths by: Smoothed, or while the first sample
-// still weighs on it, the same average without that one if it was high. A new
-// path's first sample often is, holding the peer's ACK delay and perhaps an
-// address lookup or a radio waking up. Judged slow by it, the path would get no
-// data, and so few samples to correct it.
+// Rank is the estimate to compare paths by: an average like Smoothed, but
+// without the first sample if the second is lower, and with the peer's ACK delay
+// always taken off. A new path's first sample is often far too high, holding
+// perhaps an address lookup or a radio waking up. Judged slow by it, the path
+// would get no data, and so few samples to correct it.
 func (r *RTT) Rank() time.Duration {
-	if r.samples > 0 && r.samples < rankSamples {
-		return r.early
+	if r.rank == 0 {
+		return r.Smoothed
 	}
-	return r.Smoothed
+	return r.rank
 }
 
 func NewRTT() RTT { return RTT{Smoothed: InitialRTT, Variation: InitialRTT / 2} }
@@ -67,14 +63,17 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 		return
 	}
 	r.Latest = sample
-	r.samples = min(r.samples+1, rankSamples)
+	ackDelay = max(ackDelay, 0)
+	if confirmed {
+		ackDelay = min(ackDelay, max(maxAckDelay, 0))
+	}
+	r.updateRank(sample, ackDelay)
 	if !r.Sampled {
 		r.refreshMinimum = false
 		r.Minimum = sample
 		r.Smoothed = sample
 		r.Variation = sample / 2
 		r.Sampled = true
-		r.early = sample
 		return
 	}
 	if r.refreshMinimum {
@@ -82,10 +81,6 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 		r.refreshMinimum = false
 	} else {
 		r.Minimum = min(r.Minimum, sample)
-	}
-	ackDelay = max(ackDelay, 0)
-	if confirmed {
-		ackDelay = min(ackDelay, max(maxAckDelay, 0))
 	}
 	adjusted := sample
 	if sample-r.Minimum >= ackDelay {
@@ -97,11 +92,18 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 	}
 	r.Variation = weighted(r.Variation, 3, difference, 1)
 	r.Smoothed = weighted(r.Smoothed, 7, adjusted, 1)
-	if r.samples == 2 && adjusted < r.early {
-		r.early = adjusted
-	} else {
-		r.early = weighted(r.early, 7, adjusted, 1)
+}
+
+func (r *RTT) updateRank(sample, ackDelay time.Duration) {
+	if sample > ackDelay {
+		sample -= ackDelay
 	}
+	if !r.Sampled || r.one && sample < r.rank {
+		r.rank = sample
+	} else {
+		r.rank = weighted(r.rank, 7, sample, 1)
+	}
+	r.one = !r.Sampled
 }
 func (r *RTT) LossDelay() time.Duration {
 	base := max(r.Latest, r.Smoothed)
