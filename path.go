@@ -29,13 +29,14 @@ type PathAbandonedError = transport.PathAbandonedError
 
 // Context ends when the path is abandoned or the connection ends. Its cause
 // (context.Cause) says why: ErrPathClosed if the application closed it, a
-// *PathAbandonedError if its network went away or the peer abandoned it, or the
-// connection's error. A path whose network went away doesn't come back by
-// itself: open a new one there once it returns.
+// *PathAbandonedError if its network went away, it failed validation or the peer
+// abandoned it, or the connection's error. An abandoned path doesn't come back
+// by itself: open a new one once its network returns.
 //
-// It doesn't end when a path only stops getting answers, since that path is
-// used again once it does, nor when the connection's last path fails, unless
-// that ends the connection. An AddPath handle moves the primary path, so its
+// A network is known to be gone once sending on it fails. A path that only
+// stops getting answers is kept, and used again once it gets them, unless it is
+// being validated again, as after its packet size had to shrink. When the
+// connection's last path fails, this ends only if the connection does. An AddPath handle moves the primary path, so its
 // context is that path's (Conn.PathContext(0)), which Close doesn't end.
 func (p *Path) Context() context.Context {
 	if ctx, ok := p.conn.PathContext(p.connection, p.id); ok {

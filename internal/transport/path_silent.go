@@ -21,6 +21,34 @@ const silentPTOs = 2
 
 func (a *pathApplication) silent() bool { return a.timer.Backoff() >= silentPTOs }
 
+// quietPTOs is how many PTOs after the last data on a path it has gone quiet.
+const quietPTOs = 3
+
+// notePathData notes data coming in on path id. A client that only receives has
+// nothing in flight, so no PTO shows it that a path has gone silent, and no
+// write fails to show that its network is gone. So once a path that was
+// bringing data has gone quiet while another brings some, it sends one PING.
+func (c *Conn) notePathData(id uint64, now time.Time) {
+	if _, only := c.multipath.only(); only || c.config.Server {
+		return // only a client can open a path in place of a lost one
+	}
+	for other, state := range c.multipath.all() {
+		app := state.application
+		if app == nil {
+			continue
+		}
+		if other == id {
+			app.dataAt = now
+			continue
+		}
+		if app.dataAt.IsZero() || !c.answers(other, state) || now.Sub(app.dataAt) < quietPTOs*app.sent.RTT.PTO(true, true, c.keepAliveACKDelay(), 0) {
+			continue
+		}
+		app.dataAt = time.Time{}
+		app.space.appendQueue(&sendItem{frame: wire.PingFrame{}, queued: true})
+	}
+}
+
 // answers reports whether path id can be relied on: not silent, proven to
 // carry packets, and free to send, which a path moving to another network
 // isn't until it gets there.

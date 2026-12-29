@@ -266,6 +266,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	// After the packet's ACK, which can end the round trip counted so far.
 	if decoded.carriesData() {
 		c.notePeerData()
+		c.notePathData(decoded.pathID, now)
 	}
 	return nil
 }
