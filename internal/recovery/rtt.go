@@ -15,20 +15,22 @@ type RTT struct {
 	refreshMinimum                       bool
 	Latest, Minimum, Smoothed, Variation time.Duration
 	Sampled                              bool
-	samples                              uint8 // taken, up to rankSamples
+	samples                              uint8         // taken, up to rankSamples
+	early                                time.Duration // Rank until then
 }
 
-// rankSamples is how many samples make Smoothed fair to compare paths by. It
-// starts at the first, of which an eighth is left after 15 more.
+// rankSamples is how many samples leave little of the first in Smoothed: an
+// eighth.
 const rankSamples = 16
 
-// Rank is the estimate to compare paths by: Smoothed, or the least sample while
-// there are few. A new path's first sample is often far too high, holding the
-// peer's ACK delay and perhaps an address lookup or a radio waking up. Judged
-// slow by it, the path would get no data, and so few samples to correct it.
+// Rank is the estimate to compare paths by: Smoothed, or while the first sample
+// still weighs on it, the same average without that one if it was high. A new
+// path's first sample often is, holding the peer's ACK delay and perhaps an
+// address lookup or a radio waking up. Judged slow by it, the path would get no
+// data, and so few samples to correct it.
 func (r *RTT) Rank() time.Duration {
 	if r.samples > 0 && r.samples < rankSamples {
-		return r.Minimum
+		return r.early
 	}
 	return r.Smoothed
 }
@@ -72,6 +74,7 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 		r.Smoothed = sample
 		r.Variation = sample / 2
 		r.Sampled = true
+		r.early = sample
 		return
 	}
 	if r.refreshMinimum {
@@ -94,6 +97,11 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 	}
 	r.Variation = weighted(r.Variation, 3, difference, 1)
 	r.Smoothed = weighted(r.Smoothed, 7, adjusted, 1)
+	if r.samples == 2 && adjusted < r.early {
+		r.early = adjusted
+	} else {
+		r.early = weighted(r.early, 7, adjusted, 1)
+	}
 }
 func (r *RTT) LossDelay() time.Duration {
 	base := max(r.Latest, r.Smoothed)

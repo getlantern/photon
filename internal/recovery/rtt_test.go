@@ -97,8 +97,8 @@ func TestMinimumRTTAfterPersistentCongestion(t *testing.T) {
 	}
 }
 
-// A path is compared by its least sample until it has enough for the average,
-// which starts at the first, to be fair.
+// A path is compared by an average that leaves out a first sample higher than
+// the second, until there are enough for it not to matter.
 func TestRTTRank(t *testing.T) {
 	r := NewRTT()
 	if r.Rank() != InitialRTT {
@@ -118,9 +118,36 @@ func TestRTTRank(t *testing.T) {
 	if r.Rank() != r.Smoothed || r.Smoothed > real+(high-real)/7 {
 		t.Fatal("enough samples", r.Rank(), r.Smoothed)
 	}
-	for range 300 { // the count doesn't wrap around
-		if r.Update(high, 0, 0, true); r.Rank() != r.Smoothed {
+	for n := range 600 { // the count doesn't wrap around
+		if r.Update([]time.Duration{high, real}[n%2], 0, 0, true); r.Rank() != r.Smoothed {
 			t.Fatal("many samples", r.Rank(), r.Smoothed)
 		}
+	}
+}
+
+// A low sample, first or second, doesn't outweigh higher ones after it.
+func TestRTTRankFollowsHigherSamples(t *testing.T) {
+	const low, high = 45 * time.Millisecond, 120 * time.Millisecond
+	for _, first := range [][]time.Duration{{low}, {high, low}} {
+		r := NewRTT()
+		for _, sample := range first {
+			r.Update(sample, 0, 0, true)
+		}
+		if r.Rank() != low {
+			t.Fatal(first, "gave", r.Rank())
+		}
+		if r.Update(high, 0, 0, true); r.Rank() != low+(high-low)/8 {
+			t.Fatal(first, "then a high one gave", r.Rank())
+		}
+	}
+}
+
+// The peer's ACK delay is taken out of all but the first sample.
+func TestRTTRankTakesOutACKDelay(t *testing.T) {
+	r := NewRTT()
+	r.Update(50*time.Millisecond, 0, 25*time.Millisecond, true)
+	r.Update(75*time.Millisecond, 25*time.Millisecond, 25*time.Millisecond, true)
+	if r.Rank() != 50*time.Millisecond {
+		t.Fatal(r.Rank())
 	}
 }
