@@ -97,7 +97,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	haveQueued = c.selectPublishedQueue(s)
 	c.prioritizeStreams(s)
 	mtuSize, confirmProbe := 0, false
-	searchMTU := !c.avoided(app) // a dead path only teaches a smaller size
+	// A dead path only teaches a smaller size. And a size probe would go in place
+	// of a PTO's, though the path may not carry one that large.
+	searchMTU := !app.probePending && !c.avoided(app)
 	var f wire.Frame
 	var item *sendItem
 	ackState := c.multipath.path(ackPath)
