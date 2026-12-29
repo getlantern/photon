@@ -299,11 +299,28 @@ func TestRescueLeavesReinjectedCopy(t *testing.T) {
 	c, _, now := silencedPair(t, 1)
 	sendQueued(t, c, 0, now)
 	other := c.multipath.path(1).application
+	first := c.multipath.path(0).application
 	var item *sendItem
-	for _, sent := range c.multipath.path(0).application.space.sent.all() {
+	for _, sent := range first.space.sent.all() {
 		if _, ok := sent.frame.(wire.StreamFrame); ok {
 			item = sent
 		}
+	}
+	// A PTO can put it in a second packet, as queuePathProbe does.
+	item.queued = true
+	first.space.appendQueue(item)
+	sendQueued(t, c, 0, now)
+	packets := 0
+	for _, sent := range first.space.sent.all() {
+		visitSendLeaves(sent, func(part *sendItem) bool {
+			if part == item {
+				packets++
+			}
+			return false
+		})
+	}
+	if packets != 2 {
+		t.Fatal("setup: packets with the data:", packets)
 	}
 	// As nextReinjectedData does.
 	item.queued = true

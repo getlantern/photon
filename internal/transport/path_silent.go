@@ -131,15 +131,21 @@ func (c *Conn) rescueSilentPath(app *pathApplication, dest uint64) (survivor boo
 	if ok && pn < s.movedBelow {
 		pn, ok = s.sent.after(s.movedBelow - 1)
 	}
+	// Reinjected data, which a retransmission may have put in several packets.
+	var copied map[*sendItem]bool
 	for ; ok; pn, ok = s.sent.after(pn) {
 		if _, lost := s.untracked[pn]; lost {
 			continue // queued again when it was lost
 		}
 		visitSendLeaves(s.sent.get(pn), func(part *sendItem) bool {
 			switch {
-			case part.acked || part.queued || !rescuable(part.frame):
+			case part.acked || part.queued || copied[part] || !rescuable(part.frame):
 			case part.reinjected:
 				part.reinjected, survivor = false, true
+				if copied == nil {
+					copied = make(map[*sendItem]bool)
+				}
+				copied[part] = true
 			default:
 				part.queued = true
 				target.appendQueue(part)
