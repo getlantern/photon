@@ -218,7 +218,7 @@ func TestPTODoublesUnlessCutOff(t *testing.T) {
 	}
 }
 
-// A dead path beside a live one is probed at least every maxBesidePTO, however
+// A dead path beside a live one is probed at least every MaxBesidePTO, however
 // long it has been dead, unless its RTT is too long for that.
 func TestPTOBesideLivePath(t *testing.T) {
 	for _, rtt := range []time.Duration{50 * time.Millisecond, 9 * time.Second} {
@@ -231,7 +231,7 @@ func TestPTOBesideLivePath(t *testing.T) {
 		now := time.Unix(1000, 0)
 		state := TimerState{PeerValidated: true, Confirmed: true, Beside: true}
 		base := r.RTT.PTO(true, true, 0, 0)
-		limit := max(maxBesidePTO, slowPTOs*base)
+		limit := max(MaxBesidePTO, slowPTOs*base)
 		want := base
 		for n := uint64(0); n < 200; n++ {
 			sent(t, r, Application, n, now, true, true)
@@ -335,6 +335,41 @@ func TestForgetDividesLosses(t *testing.T) {
 		if got := r.PersistentCongestion(0); got == forget {
 			t.Fatal("forgotten", forget, "persistent congestion", got)
 		}
+	}
+}
+
+// ForgetBefore drops old packets the owner lets go, oldest first, but not the
+// last few in flight, and the ledger doesn't grow while it does.
+func TestForgetBefore(t *testing.T) {
+	r, err := NewSent(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 20000; n++ {
+		sent(t, r, Application, n, now, n%2 == 0, n%2 == 0)
+		now = now.Add(time.Second)
+		if _, ok := r.ForgetBefore(Application, now.Add(-time.Hour), 4, func(uint64) bool { return true }); ok != (n > 3600) {
+			t.Fatal("packet", n, "forgot", ok)
+		}
+		if n > 200 {
+			break
+		}
+	}
+	for n := uint64(202); n < 20000; n++ {
+		sent(t, r, Application, n, now, n%2 == 0, n%2 == 0)
+		now = now.Add(time.Second)
+		r.ForgetBefore(Application, now, 4, func(uint64) bool { return true })
+		if got := r.Outstanding(Application); got != 4 {
+			t.Fatal("in flight", got)
+		}
+	}
+	if slots := len(r.spaces[Application].ledger.slots); slots > 1024 {
+		t.Fatal("ledger grew to", slots, "slots")
+	}
+	first, _ := r.spaces[Application].ledger.first()
+	if _, ok := r.ForgetBefore(Application, now, 0, func(pn uint64) bool { return pn != first }); !ok || r.Outstanding(Application) != 1 {
+		t.Fatal("kept", r.Outstanding(Application), "of the one refused")
 	}
 }
 

@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -153,6 +152,9 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			c.armPathRecovery(id, now)
 			continue
 		}
+		if c.avoided(app) {
+			c.dropStale(app, now)
+		}
 		if err := c.queuePathProbe(id); err != nil {
 			return c.fail(err)
 		}
@@ -163,43 +165,49 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 	return nil
 }
 
-// keptProbes is how many unanswered probes of an avoided path stay tracked:
-// enough that losing them shows how long the path was dead, and well within the
-// ledger room they have (probeHeadroom).
+// keptProbes is how many of an avoided path's packets in flight always stay
+// tracked: enough that losing them shows how long the path was dead.
 const keptProbes = 16
 
-// noteAvoidedProbe records that packet pn went as a PTO probe of app, an
-// avoided path, and drops the oldest such one beyond keptProbes. With nothing
-// acknowledged, a long outage's would fill the ledger. Only packets whose loss
-// queues nothing are dropped: PINGs, and answers to the peer's challenges.
-func (c *Conn) noteAvoidedProbe(app *pathApplication, pn uint64) {
-	if !expendable(app.space.sent.get(pn)) {
+// dropStale stops tracking what app, an avoided path, sent before its last
+// probes and that needs no repair: PINGs, and what was moved to another path
+// (rescueSilentPath). With nothing acknowledged, a long outage's probes would
+// otherwise fill the ledger, and then none could go.
+func (c *Conn) dropStale(app *pathApplication, now time.Time) {
+	s := app.space
+	last, ok := app.sent.ForgetBefore(recovery.Application, now.Add(-recovery.MaxBesidePTO), keptProbes, func(pn uint64) bool {
+		item := s.sent.get(pn)
+		if item == nil {
+			return true
+		}
+		if visitSendLeaves(item, func(part *sendItem) bool { return !expendable(part.frame) && !s.movedOff(pn, part) }) {
+			return false
+		}
+		visitSendLeaves(item, func(part *sendItem) bool {
+			if expendable(part.frame) {
+				// Perhaps its last packet, so nothing would return its charge.
+				c.unqueue(part.bytes)
+				part.bytes = 0
+			}
+			return false
+		})
+		s.sent.remove(pn)
+		return true
+	})
+	if !ok {
 		return
 	}
-	if len(app.avoidedProbes) == keptProbes {
-		old := app.avoidedProbes[0]
-		app.avoidedProbes = slices.Delete(app.avoidedProbes, 0, 1)
-		app.sent.Forget(recovery.Application, old)
-		if item := app.space.sent.get(old); item != nil {
-			if !item.acked {
-				// Perhaps its last packet, so nothing would return its charge.
-				c.unqueue(item.bytes)
-				item.bytes = 0
-			}
-			app.space.sent.remove(old)
-			delete(app.space.untracked, old)
+	for pn := range s.untracked {
+		if pn < last {
+			s.sent.remove(pn)
+			delete(s.untracked, pn)
 		}
 	}
-	app.avoidedProbes = append(app.avoidedProbes, pn)
 }
 
-// expendable reports whether a packet that carried item needs no repair. A
-// packet with no item never does.
-func expendable(item *sendItem) bool {
-	if item == nil {
-		return true
-	}
-	_, ping := item.frame.(wire.PingFrame)
+// expendable reports whether a frame's loss needs no repair.
+func expendable(frame wire.Frame) bool {
+	_, ping := frame.(wire.PingFrame)
 	return ping
 }
 

@@ -52,18 +52,16 @@ type pathApplication struct {
 	peerProbes   probePace
 	probePending bool
 	armedBeside  bool // the timer was last armed as avoided
-	// avoidedProbes are the last PTO probes sent while avoided (noteAvoidedProbe).
-	avoidedProbes []uint64
-	evacuated     bool // sent items have surviving owners; the map only serves late ACKs
-	pacingAt      time.Time
-	validation    *pathValidation
-	budget        *Amplification
-	keyNumbers    keyPhaseNumbers
-	space         *numberSpace
-	sent          *recovery.Sent
-	congestion    recovery.Controller
-	timer         *recovery.Timer
-	pacer         *recovery.Pacer
+	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
+	pacingAt     time.Time
+	validation   *pathValidation
+	budget       *Amplification
+	keyNumbers   keyPhaseNumbers
+	space        *numberSpace
+	sent         *recovery.Sent
+	congestion   recovery.Controller
+	timer        *recovery.Timer
+	pacer        *recovery.Pacer
 }
 
 func newPathApplication(algorithm recovery.Algorithm) *pathApplication {

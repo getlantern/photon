@@ -668,6 +668,27 @@ func (r *Sent) Forget(space Space, number uint64) {
 	r.history.resolve(space, number)
 }
 
+// ForgetBefore forgets packets sent before cutoff, oldest first, for which drop
+// returns true, stopping when only keep in flight are left. It returns the last
+// one it forgot.
+func (r *Sent) ForgetBefore(space Space, cutoff time.Time, keep int, drop func(number uint64) bool) (last uint64, ok bool) {
+	if space > Application {
+		return 0, false
+	}
+	s := &r.spaces[space]
+	for pn, more := s.ledger.first(); more; pn, more = s.ledger.after(pn) {
+		p := &s.ledger.get(pn).packet
+		if !p.SentAt.Before(cutoff) || p.InFlight && r.Outstanding(space) <= keep {
+			break
+		}
+		if drop(pn) {
+			r.Forget(space, pn)
+			last, ok = pn, true
+		}
+	}
+	return last, ok
+}
+
 // ResetForPathChange starts a new network recovery context after migration.
 // Outstanding transmissions are returned for retransmission by the frame owner;
 // they are not congestion-loss events. Packet-number continuity and ACK-of-unsent

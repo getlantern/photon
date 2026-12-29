@@ -689,7 +689,7 @@ func TestSilentPathProbedThroughLongOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n := app.space.sent.len(); n > tracked+keptProbes || app.sent.Outstanding(recovery.Application) > tracked+keptProbes || probes == keptProbes && n < keptProbes {
+		if n := app.space.sent.len(); n > tracked+16 || app.sent.Outstanding(recovery.Application) > tracked+16 || probes == keptProbes && n < keptProbes {
 			t.Fatal(probes, "probes left", n, "packets tracked, from", tracked)
 		}
 		next := app.timer.Deadline()
@@ -780,47 +780,141 @@ func TestMomentWithoutAnswerLeavesProbesSoon(t *testing.T) {
 	}
 }
 
-// Whatever a silent path's probes carry, PINGs of several origins or answers to
-// the peer's challenges, a full ledger always has room for the next.
+// Whatever a silent path's probes carry, whenever they went, and whatever of
+// the room for them is taken when it falls silent, there is room for the next.
 func TestSilentPathProbesFitFullLedger(t *testing.T) {
-	for _, responses := range []bool{false, true} {
-		c, _, now := silencedPair(t, silentPTOs)
-		app := c.multipath.path(0).application
-		if !responses {
-			for range 5 {
-				app.probePending = false
-				if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+	for _, tc := range []struct {
+		name             string
+		responses, blink bool
+		taken            int
+	}{{name: "PINGs"}, {name: "responses", responses: true}, {name: "other path blinks", blink: true}, {name: "room taken", taken: probeHeadroom * 3 / 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, now := silencedPair(t, silentPTOs)
+			app, other := c.multipath.path(0).application, c.multipath.path(1).application
+			for n := app.sent.Outstanding(recovery.Application); n < maxSentPackets+tc.taken; n++ {
+				pn := app.space.nextPN
+				if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
 					t.Fatal(err)
+				}
+				// Something never dropped, or a PING.
+				var frame wire.Frame = wire.PathChallengeFrame{}
+				if n%4096 == 0 || n >= maxSentPackets {
+					frame = wire.PingFrame{}
+				}
+				app.space.sent.set(pn, &sendItem{frame: frame})
+				app.space.nextPN++
+			}
+			for n := range 5 * probeHeadroom {
+				if tc.responses {
+					if err := c.queueFrameOnPath(0, wire.PathResponseFrame{Data: [8]byte{byte(n)}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.blink {
+					other.validation.state = PathValidating
 				}
 				if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
-					t.Fatal("PING", err)
+					t.Fatal("probe", n, "didn't go:", err)
 				}
-			}
-		}
-		for app.sent.Outstanding(recovery.Application) < maxSentPackets {
-			pn := app.space.nextPN
-			if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
-				t.Fatal(err)
-			}
-			app.space.sent.set(pn, &sendItem{frame: wire.PaddingFrame{}})
-			app.space.nextPN++
-		}
-		app.probePending = true
-		for n := range 5 * probeHeadroom {
-			if responses {
-				if err := c.queueFrameOnPath(0, wire.PathResponseFrame{Data: [8]byte{byte(n)}}); err != nil {
+				other.validation.state = PathValidated
+				c.multipath.rescueDue = true
+				c.rescueSilentPaths(now)
+				now = app.timer.Deadline()
+				if err := c.expireMultipathRecovery(now); err != nil {
 					t.Fatal(err)
 				}
+				rescueDue(c)
 			}
-			if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
-				t.Fatal("responses", responses, "probe", n, "didn't go:", err)
-			}
-			now = app.timer.Deadline()
-			if err := c.expireMultipathRecovery(now); err != nil {
-				t.Fatal(err)
-			}
-			rescueDue(c)
+		})
+	}
+}
+
+// What a silent path was carrying takes no room after a long outage, but isn't
+// dropped before another path has it.
+func TestLongSilentPathReleasesLedger(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app, other := c.multipath.path(0).application, c.multipath.path(1).application
+	other.validation.state = PathValidating
+	// One declared lost before the outage, tracked for a late ACK alone.
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 0, now)
+	lost := app.space.nextPN - 1
+	app.sent.Forget(recovery.Application, lost)
+	app.space.untracked = map[uint64]struct{}{lost: {}}
+	carried := app.space.sent.len()
+	now = silencePath(t, c, 0, 12, now)
+	first := app.space.nextPN
+	probe := func() {
+		t.Helper()
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
 		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range keptProbes {
+		probe()
+	}
+	if carried == 0 || app.space.sent.len() < carried {
+		t.Fatal("dropped with no path answering")
+	}
+	other.validation.state = PathValidated
+	probe()
+	rescueDue(c)
+	if data, control, _ := queuedKinds(other); data != 1 || control != 1 {
+		t.Fatal("moved:", data, "data,", control, "control")
+	}
+	for range keptProbes + 2 {
+		probe()
+		rescueDue(c)
+	}
+	for pn, item := range app.space.sent.all() {
+		if pn < first {
+			t.Fatalf("packet %d still tracked: %T", pn, item.frame)
+		}
+	}
+	if n := app.sent.Outstanding(recovery.Application); n > keptProbes+1 {
+		t.Fatal(n, "in flight")
+	}
+}
+
+// A late ACK of anything a path sent just before it fell silent brings it back,
+// however much that was.
+func TestRecentPacketsStayTracked(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app := c.multipath.path(0).application
+	for range 3 * keptProbes {
+		if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := app.space.nextPN
+	sendQueued(t, c, 0, now)
+	for start := now; now.Sub(start) < 2*time.Second; {
+		now = silencePath(t, c, 0, 2, now)
+		rescueDue(c)
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+	}
+	for app.space.sent.get(first) == nil {
+		if first++; first >= app.space.nextPN {
+			t.Fatal("nothing tracked")
+		}
+	}
+	if app.space.sent.len() < 3*keptProbes || !app.silent() {
+		t.Fatal(app.space.sent.len(), "tracked, silent", app.silent())
+	}
+	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: first}}}}
+	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if app.silent() {
+		t.Fatal("still silent")
 	}
 }
 

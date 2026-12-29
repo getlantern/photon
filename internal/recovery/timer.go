@@ -40,7 +40,7 @@ type Timer struct {
 //
 // A dead path beside a live one is less urgent, as the live one carries the
 // connection, but would otherwise go unused for as long again as it was dead.
-// Its PTOs are held to maxBesidePTO, however many there are.
+// Its PTOs are held to MaxBesidePTO, however many there are.
 //
 // RFC 9002 section 6.2.1 has every PTO double the period. This departs from it
 // by about six more probes in 30 seconds on a 50 ms path, and beside a live
@@ -48,7 +48,7 @@ type Timer struct {
 // slowPTOs base PTOs still doubles, so that a slow path backs off as usual.
 const (
 	maxSilentPTO = 3 * time.Second
-	maxBesidePTO = 15 * time.Second
+	MaxBesidePTO = 15 * time.Second
 	maxHeldPTOs  = 20
 	slowPTOs     = 4
 )
@@ -58,7 +58,7 @@ const (
 func (t *Timer) period(rtt *RTT, space Space, state TimerState) (period time.Duration, held bool) {
 	application := space == Application
 	period = rtt.PTO(application, state.Confirmed, state.MaxACKDelay, t.backoff)
-	limit := maxBesidePTO
+	limit := MaxBesidePTO
 	if !state.Beside {
 		limit = maxSilentPTO
 	}
