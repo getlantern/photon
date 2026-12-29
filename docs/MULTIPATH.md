@@ -79,6 +79,9 @@ Data is bound to a path only when a packet is built:
   on. An ACK of a packet not yet declared lost brings the path back. With every path
   silent all are used as before, and the first to answer, or to open, takes
   over what the others had.
+  Only its own PTOs probe a silent path, and beside one that answers they back
+  off without limit (RFC 9002 section 6.2.1). So after a long outage a network
+  that has returned can go unused for up to about as long again.
 - **Receive windows** grow against the largest sampled path RTT
   (`growReceiveWindows`): the window must cover what is in flight there.
 - **Tail reinjection:** once no path has anything else to send, a faster
