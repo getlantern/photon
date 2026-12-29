@@ -17,14 +17,41 @@ const silentPTOs = 2
 
 func (a *pathApplication) silent() bool { return a.timer.Backoff() >= silentPTOs }
 
+// answers reports whether path id can be relied on: not silent, proven to
+// carry packets, and free to send, which a path moving to another network
+// isn't until it gets there.
+func (c *Conn) answers(id uint64, state *pathCIDState) bool {
+	app := state.application
+	if app == nil || c.multipath.abandonment(id) != nil || !state.usable() || app.silent() || app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {
+		return false
+	}
+	moving := app.heldMigration()
+	return moving == nil || moving.validation.state == PathValidationFailed
+}
+
+// answeringPath is the path that takes over from a silent one: the fastest that
+// answers, available paths before backups.
+func (c *Conn) answeringPath() (best uint64, ok bool) {
+	var bestState *pathCIDState
+	for id, state := range c.multipath.all() {
+		if !c.answers(id, state) {
+			continue
+		}
+		if !ok || !state.backup && bestState.backup || state.backup == bestState.backup && fasterRTT(&state.application.sent.RTT, &bestState.application.sent.RTT) < 0 {
+			best, bestState, ok = id, state, true
+		}
+	}
+	return best, ok
+}
+
 // avoided reports whether app is silent and another path could carry its
 // data. With every path silent, all are used as if none were.
 func (c *Conn) avoided(app *pathApplication) bool {
 	if !app.silent() {
 		return false
 	}
-	id, ok := c.applicationEnqueuePath()
-	return ok && !c.multipath.path(id).application.silent()
+	_, ok := c.answeringPath()
+	return ok
 }
 
 // rescueSilentPaths queues what each avoided path was carrying on a path that
@@ -42,7 +69,7 @@ func (c *Conn) rescueSilentPaths() {
 		}
 		p.rescueDue = true
 		if c.avoided(app) {
-			dest, _ := c.applicationEnqueuePath()
+			dest, _ := c.answeringPath()
 			survivor = c.rescueSilentPath(app, dest) || survivor
 		}
 	}
@@ -104,12 +131,8 @@ func (c *Conn) datagramRefuge(item *sendItem) *numberSpace {
 		return nil
 	}
 	for id, state := range c.multipath.all() {
-		app := state.application
-		if app == nil || c.multipath.abandonment(id) != nil || !state.usable() || app.silent() || app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {
-			continue
-		}
-		if c.borrowable(item, id) {
-			return app.space
+		if c.answers(id, state) && c.borrowable(item, id) {
+			return state.application.space
 		}
 	}
 	return nil

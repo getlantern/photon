@@ -471,6 +471,57 @@ func TestSelectorsAvoidSilentPath(t *testing.T) {
 	}
 }
 
+// A path not yet proven to work, or moving to another network, can't take over:
+// what goes to it may be lost, or wait.
+func TestOnlyWorkingPathTakesOver(t *testing.T) {
+	for _, moving := range []bool{false, true} {
+		c, _ := sendingPathPair(t, wire.Version1)
+		c, _, now := silenced(t, c, 0)
+		first, second := c.multipath.path(0).application, c.multipath.path(1).application
+		if moving {
+			second.localMigrations = []*migrationCandidate{{validation: pathValidation{state: PathValidating}}}
+		} else {
+			second.validation.state = PathValidating
+		}
+		silencePath(t, c, 0, 3, now)
+		rescueDue(c)
+		if data, control, _ := queuedKinds(second); data+control != 0 || c.avoided(first) {
+			t.Fatalf("moving=%v: moved to a path that can't carry it", moving)
+		}
+		if id, ok := c.survivingPath(^uint64(0)); !ok || id != 0 {
+			t.Fatalf("moving=%v: control frames go to path %d", moving, id)
+		}
+		if err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: 3}); err != nil {
+			t.Fatal(err)
+		}
+		if _, control, _ := queuedKinds(second); control != 0 {
+			t.Fatalf("moving=%v: control frame queued there", moving)
+		}
+	}
+}
+
+// A silent path is probed at least every 30 seconds while another answers, so
+// that a network back after a long outage is soon used again.
+func TestSilentPathProbedThroughLongOutage(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	sendQueued(t, c, 1, now)
+	acknowledgeLast(t, c, 1, now)
+	c.multipath.path(1).application.space.releaseQueue()
+	for range 40 {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		next := c.multipath.path(0).application.timer.Deadline()
+		if gap := next.Sub(now); gap > 30*time.Second {
+			t.Fatal("next probe in", gap)
+		}
+		now = next
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // With every path silent, the fastest is still the one used.
 func TestAllSilentPrefersFastest(t *testing.T) {
 	c, _, now := silencedPair(t, silentPTOs)

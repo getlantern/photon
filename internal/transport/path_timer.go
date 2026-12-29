@@ -26,7 +26,7 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
 	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
 	cutOff := mayHoldPTO(app.timer, app.sent) && c.cutOff()
-	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff)
+	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff, !cutOff && c.avoided(app))
 }
 
 // cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or
