@@ -96,3 +96,31 @@ func TestMinimumRTTAfterPersistentCongestion(t *testing.T) {
 		t.Fatal("minimum did not decrease")
 	}
 }
+
+// A path is compared by its least sample until it has enough for the average,
+// which starts at the first, to be fair.
+func TestRTTRank(t *testing.T) {
+	r := NewRTT()
+	if r.Rank() != InitialRTT {
+		t.Fatal("unsampled", r.Rank())
+	}
+	const high, real = 125 * time.Millisecond, 50 * time.Millisecond
+	r.Update(high, 0, 0, true)
+	if r.Rank() != high {
+		t.Fatal("one sample", r.Rank())
+	}
+	for n := 2; n < rankSamples; n++ {
+		if r.Update(real, 0, 0, true); r.Rank() != real {
+			t.Fatal(n, "samples", r.Rank())
+		}
+	}
+	r.Update(real, 0, 0, true)
+	if r.Rank() != r.Smoothed || r.Smoothed > real+(high-real)/7 {
+		t.Fatal("enough samples", r.Rank(), r.Smoothed)
+	}
+	for range 300 { // the count doesn't wrap around
+		if r.Update(high, 0, 0, true); r.Rank() != r.Smoothed {
+			t.Fatal("many samples", r.Rank(), r.Smoothed)
+		}
+	}
+}

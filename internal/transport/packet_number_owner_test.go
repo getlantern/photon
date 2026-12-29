@@ -60,8 +60,8 @@ func TestPacketNumberExhaustionOwners(t *testing.T) {
 				}
 				// The scheduler starts on idle path 1, the faster, which
 				// borrows data from path 0.
-				source.sent.RTT.Smoothed, dest.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
-				source.sent.RTT.Sampled, dest.sent.RTT.Sampled = true, true
+				setRTT(source, 100*time.Millisecond)
+				setRTT(dest, 10*time.Millisecond)
 				var data []byte
 				var err error
 				switch mode {

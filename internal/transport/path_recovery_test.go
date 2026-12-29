@@ -145,8 +145,8 @@ func TestLostStreamDataMovesToFastestPath(t *testing.T) {
 	slow, fast := c.multipath.paths[0].application, c.multipath.paths[1].application
 	fast.validation.state = PathValidated
 	fast.budget.Validate()
-	slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
-	slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
+	setRTT(slow, 100*time.Millisecond)
+	setRTT(fast, 10*time.Millisecond)
 	for _, f := range []wire.Frame{wire.StreamFrame{StreamID: 0, Data: []byte("lost")}, wire.MaxDataFrame{Maximum: 1 << 20}} {
 		if err := c.queueFrameOnPath(0, f); err != nil {
 			t.Fatal(err)
@@ -184,10 +184,10 @@ func TestDeclaredLossMovesStreamDataToFastestPath(t *testing.T) {
 				app.validation.state = PathValidated
 				app.budget.Validate()
 			}
-			slow.sent.RTT.Smoothed, fast.sent.RTT.Smoothed = 100*time.Millisecond, 10*time.Millisecond
+			setRTT(slow, 100*time.Millisecond)
+			setRTT(fast, 10*time.Millisecond)
 			// Sampled, so that the ACK's sample is averaged in rather than
 			// replacing the slow path's RTT.
-			slow.sent.RTT.Sampled, fast.sent.RTT.Sampled = true, true
 			now := time.Unix(101, 0)
 			packets := 2
 			if mode == "ack" {

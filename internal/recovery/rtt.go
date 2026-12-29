@@ -15,6 +15,22 @@ type RTT struct {
 	refreshMinimum                       bool
 	Latest, Minimum, Smoothed, Variation time.Duration
 	Sampled                              bool
+	samples                              uint8 // taken, up to rankSamples
+}
+
+// rankSamples is how many samples make Smoothed fair to compare paths by. It
+// starts at the first, of which an eighth is left after 15 more.
+const rankSamples = 16
+
+// Rank is the estimate to compare paths by: Smoothed, or the least sample while
+// there are few. A new path's first sample is often far too high, holding the
+// peer's ACK delay and perhaps an address lookup or a radio waking up. Judged
+// slow by it, the path would get no data, and so few samples to correct it.
+func (r *RTT) Rank() time.Duration {
+	if r.samples > 0 && r.samples < rankSamples {
+		return r.Minimum
+	}
+	return r.Smoothed
 }
 
 func NewRTT() RTT { return RTT{Smoothed: InitialRTT, Variation: InitialRTT / 2} }
@@ -49,6 +65,7 @@ func (r *RTT) Update(sample, ackDelay, maxAckDelay time.Duration, confirmed bool
 		return
 	}
 	r.Latest = sample
+	r.samples = min(r.samples+1, rankSamples)
 	if !r.Sampled {
 		r.refreshMinimum = false
 		r.Minimum = sample

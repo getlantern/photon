@@ -637,7 +637,7 @@ func TestAllSilentPrefersFastest(t *testing.T) {
 	sendQueued(t, c, 0, now)
 	silencePath(t, c, 1, silentPTOs, now)
 	for id, state := range c.multipath.all() {
-		state.application.sent.RTT.Smoothed = time.Duration(2-id) * time.Second
+		setRTT(state.application, time.Duration(2-id)*time.Second)
 	}
 	if id, ok := c.applicationEnqueuePath(); !ok || id != 1 {
 		t.Fatal("chose path", id)
