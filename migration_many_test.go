@@ -29,26 +29,34 @@ func TestManyMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		for {
+			stream, err := server.AcceptStream(ctx)
+			if err != nil {
+				return
+			}
+			io.Copy(stream, stream)
+			stream.Close()
+		}
+	}()
 	for n := range 80 {
 		if err := client.Migrate(ctx, bind); err != nil {
 			t.Fatal("move", n, err)
 		}
-	}
-	send, err := client.OpenUniStreamSync(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := send.Write([]byte("still here")); err != nil {
-		t.Fatal(err)
-	}
-	if err := send.Close(); err != nil {
-		t.Fatal(err)
-	}
-	receive, err := server.AcceptUniStream(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if data, err := io.ReadAll(receive); err != nil || string(data) != "still here" {
-		t.Fatalf("data=%q err=%v", data, err)
+		// Moves within a round trip or so of each other can outrun the peer's
+		// supply of connection IDs, so use each address before the next.
+		stream, err := client.OpenStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Write([]byte("still here")); err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := io.ReadAll(stream); err != nil || string(data) != "still here" {
+			t.Fatalf("move %d: data=%q err=%v", n, data, err)
+		}
 	}
 }
