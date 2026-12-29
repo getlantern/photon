@@ -455,7 +455,7 @@ func TestTailReinjectionSurvivorAfterRescue(t *testing.T) {
 		t.Fatal("reinjected data with two copies in flight", err)
 	}
 	*c.multipath.paths[2].application.timer = silentTimer(t)
-	c.rescueSilentPaths()
+	c.rescueSilentPaths(time.Unix(101, 0))
 	if b, err := c.nextReinjectedData(0, ids, now.Add(time.Millisecond)); err != nil || b == nil {
 		t.Fatal("the surviving original wasn't reinjected", err)
 	}
@@ -491,7 +491,7 @@ func TestRescueDistrustsCopyOnHeldUpPath(t *testing.T) {
 		if moving {
 			want += copied
 		}
-		c.rescueSilentPaths()
+		c.rescueSilentPaths(time.Unix(101, 0))
 		fast, _, _ := queuedKinds(c.multipath.paths[0].application)
 		third, _, _ := queuedKinds(c.multipath.paths[2].application)
 		if fast+third != want {
@@ -507,7 +507,7 @@ func TestNoTailReinjectionOfMovedData(t *testing.T) {
 	slow := c.multipath.paths[1].application
 	timer := *slow.timer
 	*slow.timer = silentTimer(t)
-	c.rescueSilentPaths()
+	c.rescueSilentPaths(time.Unix(101, 0))
 	if data, _, _ := queuedKinds(c.multipath.paths[0].application); data == 0 {
 		t.Fatal("nothing moved")
 	}

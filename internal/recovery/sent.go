@@ -644,6 +644,27 @@ func (r *Sent) Abandon(space Space) []Packet {
 	return lost
 }
 
+// Forget stops tracking a packet without taking its silence as evidence of
+// loss, congestion or ECN trouble. A late ACK of it is no progress.
+func (r *Sent) Forget(space Space, number uint64) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
+	if space > Application {
+		return
+	}
+	s := &r.spaces[space]
+	p, ok := s.ledger.packet(number)
+	if !ok {
+		return
+	}
+	r.ecnPath.forget(space, number)
+	r.remove(s, &p)
+	if e := r.history.lookup(transmissionID{space, number}); e != nil {
+		r.history.forget(e)
+	}
+}
+
 // ResetForPathChange starts a new network recovery context after migration.
 // Outstanding transmissions are returned for retransmission by the frame owner;
 // they are not congestion-loss events. Packet-number continuity and ACK-of-unsent

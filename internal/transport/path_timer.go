@@ -26,7 +26,7 @@ func (c *Conn) armPathRecovery(id uint64, now time.Time) {
 func (c *Conn) armApplication(app *pathApplication, cid int, now time.Time) {
 	blocked := cid == 0 || !app.budget.CanSend(1+cid+4+16+1)
 	cutOff := mayHoldPTO(app.timer, app.sent) && c.cutOff()
-	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff)
+	app.arm(now, time.Duration(c.peerParams.MaxAckDelay)*time.Millisecond, blocked, cutOff, c.avoided(app))
 }
 
 // cutOffPTOs is how many PTOs in a row mean that a path isn't answering. One or
@@ -161,6 +161,24 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 	return nil
 }
 
+// forgetProbes drops all but the last packet that carried ping, the PING an
+// avoided path is probed with. With nothing acknowledged, a long outage's
+// probes would fill the ledger room they need (probeHeadroom).
+func (a *pathApplication) forgetProbes(ping *sendItem) {
+	last, found := uint64(0), false
+	for pn, ok := a.space.sent.first(); ok; pn, ok = a.space.sent.after(pn) {
+		if a.space.sent.get(pn) != ping {
+			continue
+		}
+		if found {
+			a.sent.Forget(recovery.Application, last)
+			a.space.sent.remove(last)
+			delete(a.space.untracked, last)
+		}
+		last, found = pn, true
+	}
+}
+
 func (c *Conn) queuePathProbe(id uint64) error {
 	state := c.multipath.path(id)
 	app := state.application
@@ -220,6 +238,9 @@ func (c *Conn) queuePathProbe(id uint64) error {
 				})
 			}
 		}
+	}
+	if probeOnly && chosen != nil {
+		app.forgetProbes(chosen)
 	}
 	if chosen == nil && probeOnly {
 		chosen = &sendItem{frame: wire.PingFrame{}, queued: true}

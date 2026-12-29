@@ -219,6 +219,77 @@ func TestPTODoublesUnlessCutOff(t *testing.T) {
 	}
 }
 
+// A dead path beside a live one is probed at least every maxBesidePTO, however
+// long it has been dead, unless its RTT is too long for that.
+func TestPTOBesideLivePath(t *testing.T) {
+	for _, rtt := range []time.Duration{50 * time.Millisecond, 9 * time.Second} {
+		r, err := NewSent(256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = rtt, 0, true
+		var timer Timer
+		now := time.Unix(1000, 0)
+		state := TimerState{PeerValidated: true, Confirmed: true, Beside: true}
+		base := r.RTT.PTO(true, true, 0, 0)
+		limit := max(maxBesidePTO, slowPTOs*base)
+		want := base
+		for n := uint64(0); n < 200; n++ {
+			sent(t, r, Application, n, now, true, true)
+			state.CutOff = n%2 == 1 // makes no difference
+			timer.Arm(r, now, state)
+			if gap := timer.Deadline().Sub(now); gap != want {
+				t.Fatal("rtt", rtt, "probe", n, "gap", gap, "want", want)
+			}
+			now = timer.Deadline()
+			timer.Expire(r, now)
+			want = min(2*want, limit)
+		}
+	}
+}
+
+// A forgotten packet leaves flight as no evidence of anything, and a late ACK
+// of it passes without being progress.
+func TestForget(t *testing.T) {
+	r := tracker(t)
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 3; n++ {
+		sent(t, r, Application, n, now, true, true)
+	}
+	flight, lost := r.BytesInFlight, r.LostBytes()
+	r.Forget(Application, 1)
+	r.Forget(Application, 1)
+	if r.Outstanding(Application) != 2 || r.BytesInFlight != flight/3*2 || r.LostBytes() != lost {
+		t.Fatal("outstanding", r.Outstanding(Application), "flight", r.BytesInFlight, "of", flight, "lost", r.LostBytes())
+	}
+	events, err := r.OnACK(Application, ack(1, 1), now.Add(time.Millisecond), 0, 0, true)
+	if err != nil || len(events.Acked) != 0 {
+		t.Fatal("late ACK", events.Acked, err)
+	}
+	if events, err = r.OnACK(Application, ack(0, 2), now.Add(time.Millisecond), 0, 0, true); err != nil || len(events.Acked) != 2 || r.BytesInFlight != 0 {
+		t.Fatal("ACK of the rest", events.Acked, r.BytesInFlight, err)
+	}
+}
+
+// A forgotten packet no longer counts among those that test the path for ECN,
+// so a dead path's probes can't use the test up.
+func TestForgetECNProbe(t *testing.T) {
+	r := tracker(t)
+	r.ecnPath = *NewECNPath()
+	for n := uint64(0); n < 12; n++ {
+		if err := r.OnSent(Application, Packet{Number: n, SentAt: time.Unix(1000, 0), Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0}); err != nil {
+			t.Fatal(err)
+		}
+		if r.ecnPath.count != 1 {
+			t.Fatal("after packet", n, "probes", r.ecnPath.count)
+		}
+		r.Forget(Application, n)
+	}
+	if r.ecnPath.count != 0 || r.ecnPath.State() != ECNTesting {
+		t.Fatal("probes", r.ecnPath.count, "state", r.ecnPath.State())
+	}
+}
+
 // Each outage has its own held PTOs, even on a path that stays dead between.
 func TestHeldPTOsPerOutage(t *testing.T) {
 	r, err := NewSent(256)

@@ -54,7 +54,7 @@ func silenced(t *testing.T, c *Conn, n int) (*Conn, uint64, time.Time) {
 // rescueDue does what the next output pass would first.
 func rescueDue(c *Conn) {
 	if c.multipath.rescueDue {
-		c.rescueSilentPaths()
+		c.rescueSilentPaths(time.Unix(101, 0))
 	}
 }
 
@@ -661,4 +661,78 @@ func silentTimer(t *testing.T) (timer recovery.Timer) {
 		}
 	}
 	return timer
+}
+
+// However long a path has been silent beside a working one, its next probe is
+// at most 15 seconds away, and its probes don't use up the ledger.
+func TestSilentPathProbedThroughLongOutage(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	tracked := app.space.sent.len()
+	start, probes := now, 0
+	for now.Sub(start) < 24*time.Hour {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe after", now.Sub(start), err)
+		}
+		probes++
+		// The other path keeps answering.
+		sendQueued(t, c, 1, now)
+		if last := c.multipath.path(1).application; last.space.sent.len() > 0 {
+			ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: sentRanges(last)}}
+			if err := c.dispatchMultipathPacket(&pathPacket{pathID: 1, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := app.space.sent.len(); n > tracked+2 || app.sent.Outstanding(recovery.Application) > tracked+2 {
+			t.Fatal(probes, "probes left", n, "packets tracked, from", tracked)
+		}
+		next := app.timer.Deadline()
+		if next.IsZero() || next.Sub(now) > 15*time.Second {
+			t.Fatal("after", now.Sub(start), "the next probe is in", next.Sub(now))
+		}
+		now = next
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+		rescueDue(c)
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	if app.silent() {
+		t.Fatal("still silent after an answer")
+	}
+}
+
+// Paths silent together back off far. Once one answers, the other's next probe
+// is no longer as far off.
+func TestAnswerElsewhereHastensProbe(t *testing.T) {
+	c, _, now := silencedPair(t, 14)
+	other := c.multipath.path(1).application
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 1, now)
+	now = silencePath(t, c, 1, silentPTOs, now)
+	rescueDue(c)
+	app := c.multipath.path(0).application
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	if _, err := c.nextPacketOnPath(1, now); err != nil {
+		t.Fatal(err)
+	}
+	if wait := app.timer.Deadline().Sub(now); wait <= 15*time.Second {
+		t.Fatal("path 0 is probed in only", wait)
+	}
+	acknowledgeLast(t, c, 1, now)
+	if other.silent() {
+		t.Fatal("path 1 still silent")
+	}
+	c.multipath.rescueDue = true
+	c.rescueSilentPaths(now)
+	if wait := app.timer.Deadline().Sub(now); wait > 15*time.Second {
+		t.Fatal("path 0 is still not probed for", wait)
+	}
 }

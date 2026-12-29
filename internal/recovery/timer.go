@@ -11,6 +11,9 @@ type TimerState struct {
 	// CutOff means that none of the connection's paths is answering, this
 	// timer's own included. It matters only once the handshake is confirmed.
 	CutOff bool
+	// Beside means that this timer's path isn't answering but another of the
+	// connection's paths is.
+	Beside bool
 }
 
 // Timer implements the single RFC 9002 loss/PTO timer. The owner calls Arm
@@ -33,14 +36,19 @@ type Timer struct {
 // connection cut off for 11 seconds could take 10 more to resume, and one cut
 // off for 20 reach its idle timeout first. So while a connection is cut off, up
 // to maxHeldPTOs of a path's PTOs are held to maxSilentPTO, about a minute's
-// worth, before the period doubles on from where it was. A dead path beside a
-// live one backs off as usual: the live one carries the connection.
+// worth, before the period doubles on from where it was.
+//
+// A dead path beside a live one is less urgent, as the live one carries the
+// connection, but would otherwise go unused for as long again as it was dead.
+// Its PTOs are held to maxBesidePTO, however many there are.
 //
 // RFC 9002 section 6.2.1 has every PTO double the period. This departs from it
-// by about six more probes in 30 seconds on a 50 ms path. A period of up to
+// by about six more probes in 30 seconds on a 50 ms path, and beside a live
+// path by four a minute. A period of up to
 // slowPTOs base PTOs still doubles, so that a slow path backs off as usual.
 const (
 	maxSilentPTO = 3 * time.Second
+	maxBesidePTO = 15 * time.Second
 	maxHeldPTOs  = 20
 	slowPTOs     = 4
 )
@@ -50,10 +58,14 @@ const (
 func (t *Timer) period(rtt *RTT, space Space, state TimerState) (period time.Duration, held bool) {
 	application := space == Application
 	period = rtt.PTO(application, state.Confirmed, state.MaxACKDelay, t.backoff)
-	if !application || !state.CutOff || period <= maxSilentPTO || t.heldPTOs == maxHeldPTOs {
+	limit := maxBesidePTO
+	if !state.Beside {
+		limit = maxSilentPTO
+	}
+	if !application || !state.Beside && (!state.CutOff || t.heldPTOs == maxHeldPTOs) || period <= limit {
 		return period, false
 	}
-	limit := max(maxSilentPTO, multiply(rtt.PTO(true, state.Confirmed, state.MaxACKDelay, 0), slowPTOs))
+	limit = max(limit, multiply(rtt.PTO(true, state.Confirmed, state.MaxACKDelay, 0), slowPTOs))
 	return min(period, limit), limit < period
 }
 
