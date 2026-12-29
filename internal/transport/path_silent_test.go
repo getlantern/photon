@@ -1160,6 +1160,11 @@ func TestDataOnSilentPathProbed(t *testing.T) {
 	probed(true)
 	probed(false)
 	now = now.Add(c.basePTO(app))
+	app.mtuNeedsValidation = true // its challenges are paced elsewhere
+	if err := c.notePathData(0, now); err != nil || app.probePending || app.mtuChallenge != nil {
+		t.Fatal("probed while validating again", err)
+	}
+	app.mtuNeedsValidation = false
 	probed(true)
 	acknowledgeLast(t, c, 0, now)
 	if app.silent() {

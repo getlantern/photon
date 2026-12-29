@@ -31,12 +31,13 @@ const quietPTOs = 3
 //
 // Data on a silent path shows that its network is back, but only an ACK shows
 // that it carries what we send, and the path's next PTO can be 15 seconds away.
-// So it is probed at once, and again each PTO while data comes.
+// So it is probed at once, and again each PTO while data comes. One validating
+// again after its packet size shrank has few challenges, sent at their own pace.
 func (c *Conn) notePathData(id uint64, now time.Time) error {
 	if _, only := c.multipath.only(); only {
 		return nil
 	}
-	if app := c.multipath.path(id).application; c.multipath.abandonment(id) == nil && c.avoided(app) && !app.routeBlocked && !app.probePending && now.Sub(app.returnedAt) >= c.basePTO(app) {
+	if app := c.multipath.path(id).application; c.multipath.abandonment(id) == nil && c.avoided(app) && !app.routeBlocked && !app.probePending && !app.mtuNeedsValidation && now.Sub(app.returnedAt) >= c.basePTO(app) {
 		app.returnedAt = now
 		c.dropStale(app, now) // a full ledger would hold the probe
 		if err := c.queuePathProbe(id); err != nil {
