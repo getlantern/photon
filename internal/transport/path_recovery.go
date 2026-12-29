@@ -51,6 +51,7 @@ type pathApplication struct {
 	// peerProbes limits what the peer's migration probes make the path send.
 	peerProbes   probePace
 	probePending bool
+	armedBeside  bool // the timer was last armed as avoided
 	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
 	pacingAt     time.Time
 	validation   *pathValidation
@@ -247,11 +248,11 @@ func (c *Conn) pathHasData(id uint64) bool {
 
 // arm runs after send/ACK/credit changes. For post-handshake paths, no Initial
 // anti-deadlock timer is needed; path validation probes belong to the owner.
-func (a *pathApplication) arm(now time.Time, maxDelay time.Duration, amplificationBlocked, cutOff bool) {
+func (a *pathApplication) arm(now time.Time, maxDelay time.Duration, amplificationBlocked, cutOff, beside bool) {
 	if a.probePending {
 		return // Rearm only after the requested probe actually leaves the sender.
 	}
-	a.timer.Arm(a.sent, now, recovery.TimerState{Confirmed: true, PeerValidated: true, MaxACKDelay: maxDelay, AmplificationBlocked: amplificationBlocked, CutOff: cutOff})
+	a.timer.Arm(a.sent, now, recovery.TimerState{Confirmed: true, PeerValidated: true, MaxACKDelay: maxDelay, AmplificationBlocked: amplificationBlocked, CutOff: cutOff, Beside: beside})
 }
 
 // receiveReliableACK validates packet recovery first, then completes shared

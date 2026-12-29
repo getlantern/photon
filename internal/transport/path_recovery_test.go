@@ -92,8 +92,8 @@ func TestPathPTOIsolation(t *testing.T) {
 	now := time.Unix(100, 0)
 	sendPathPacket(t, a, now)
 	sendPathPacket(t, b, now.Add(time.Second))
-	a.arm(now, 25*time.Millisecond, false, false)
-	b.arm(now, 25*time.Millisecond, false, false)
+	a.arm(now, 25*time.Millisecond, false, false, false)
+	b.arm(now, 25*time.Millisecond, false, false, false)
 	if !a.timer.Deadline().Before(b.timer.Deadline()) {
 		t.Fatal("path deadlines shared")
 	}
@@ -112,7 +112,7 @@ func TestAbandonedPathLateACKAndRecovery(t *testing.T) {
 	sendPathPacket(t, a, now)
 	sendPathPacket(t, b, now)
 	sendPathPacket(t, b, now)
-	b.arm(now, 0, false, false)
+	b.arm(now, 0, false, false, false)
 	p.beginAbandon(1)
 	p.receiveAbandon(wire.PathAbandonFrame{PathID: 1}, now, time.Second)
 	if _, err := p.application(1); err == nil {

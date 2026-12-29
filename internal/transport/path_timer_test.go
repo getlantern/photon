@@ -290,7 +290,7 @@ func TestAbandonLeavesPathsCutOff(t *testing.T) {
 		if raw, err := c.nextPacketOnPath(1, now); err != nil || raw == nil {
 			t.Fatal("no probe", err)
 		}
-		if due := dead.timer.Deadline(); due.Sub(now) < time.Minute/2 {
+		if due := dead.timer.Deadline(); due.Sub(now) < 10*time.Second {
 			now = due
 			if err := c.expireMultipathRecovery(now); err != nil {
 				t.Fatal(err)

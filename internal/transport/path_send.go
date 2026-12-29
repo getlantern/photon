@@ -82,6 +82,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		s.queue = s.queue[1:]
 		haveQueued = c.selectPublishedQueue(s)
 	}
+	// Again after the PTO's own: another path may have answered since, with this
+	// probe waiting for room, and no other PTO comes until it goes.
+	if app.probePending && c.avoided(app) {
+		c.dropStale(app, now)
+	}
 	// A late ACK can complete the selected retransmission before the probe
 	// leaves. Re-select useful data (or PING) without consuming another PTO.
 	if !app.hasPathResponse() && app.probePending && app.budget.CanSend(1+len(peer.cid)+4+16+1) {
@@ -92,6 +97,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	haveQueued = c.selectPublishedQueue(s)
 	c.prioritizeStreams(s)
 	mtuSize, confirmProbe := 0, false
+	searchMTU := !c.avoided(app) // a dead path only teaches a smaller size
 	var f wire.Frame
 	var item *sendItem
 	ackState := c.multipath.path(ackPath)
@@ -124,7 +130,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		f = ack
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
-	} else if size, confirm, ok := mtuProbeDue(app, allowMTU || (allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
+	} else if size, confirm, ok := mtuProbeDue(app, searchMTU && (allowMTU || allowResponses && ackPath == id && haveQueued), id, haveQueued, now); ok {
 		if c.probesHeld() {
 			// The probe waits for the connection's queued writes, and so
 			// does everything else, or new batches would keep the queue
@@ -142,7 +148,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if haveQueued {
 		item = s.queue[0]
 		f = item.frame
-	} else if allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
+	} else if searchMTU && allowMTU && app.mtu != nil && (id == 0 || app.validation.state == PathValidated) && !c.probesHeld() {
 		if app.mtuBlackhole.confirming {
 			// mtuProbeDue has sent any probe that is due: only a pause
 			// needs a wakeup.

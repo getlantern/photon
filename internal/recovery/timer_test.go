@@ -196,8 +196,7 @@ func TestPTOWhileCutOff(t *testing.T) {
 	}
 }
 
-// Otherwise every PTO doubles the period: in the handshake, and on a dead path
-// beside a live one.
+// Otherwise every PTO doubles the period, in the handshake too.
 func TestPTODoublesUnlessCutOff(t *testing.T) {
 	for _, handshake := range []bool{false, true} {
 		r := tracker(t)
@@ -216,6 +215,226 @@ func TestPTODoublesUnlessCutOff(t *testing.T) {
 			now = timer.Deadline()
 			timer.Expire(r, now)
 		}
+	}
+}
+
+// A dead path beside a live one is probed at least every MaxBesidePTO, however
+// long it has been dead, unless its RTT is too long for that.
+func TestPTOBesideLivePath(t *testing.T) {
+	for _, rtt := range []time.Duration{50 * time.Millisecond, 9 * time.Second} {
+		r, err := NewSent(256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = rtt, 0, true
+		var timer Timer
+		now := time.Unix(1000, 0)
+		state := TimerState{PeerValidated: true, Confirmed: true, Beside: true}
+		base := r.RTT.PTO(true, true, 0, 0)
+		limit := max(MaxBesidePTO, slowPTOs*base)
+		want := base
+		for n := uint64(0); n < 200; n++ {
+			sent(t, r, Application, n, now, true, true)
+			state.CutOff = n%2 == 1 // makes no difference
+			timer.Arm(r, now, state)
+			if gap := timer.Deadline().Sub(now); gap != want {
+				t.Fatal("rtt", rtt, "probe", n, "gap", gap, "want", want)
+			}
+			now = timer.Deadline()
+			timer.Expire(r, now)
+			want = min(2*want, limit)
+		}
+	}
+}
+
+// A forgotten packet leaves flight as no evidence of anything, and a late ACK
+// of it passes without being progress.
+func TestForget(t *testing.T) {
+	r := tracker(t)
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 3; n++ {
+		sent(t, r, Application, n, now, true, true)
+	}
+	flight, lost := r.BytesInFlight, r.LostBytes()
+	r.Forget(Application, 1)
+	r.Forget(Application, 1)
+	if r.Outstanding(Application) != 2 || r.BytesInFlight != flight/3*2 || r.LostBytes() != lost {
+		t.Fatal("outstanding", r.Outstanding(Application), "flight", r.BytesInFlight, "of", flight, "lost", r.LostBytes())
+	}
+	events, err := r.OnACK(Application, ack(1, 1), now.Add(time.Millisecond), 0, 0, true)
+	if err != nil || len(events.Acked) != 0 {
+		t.Fatal("late ACK", events.Acked, err)
+	}
+	if events, err = r.OnACK(Application, ack(0, 2), now.Add(time.Millisecond), 0, 0, true); err != nil || len(events.Acked) != 2 || r.BytesInFlight != 0 {
+		t.Fatal("ACK of the rest", events.Acked, r.BytesInFlight, err)
+	}
+}
+
+// A forgotten packet no longer counts among those that test the path for ECN,
+// so a dead path's probes can't use the test up.
+func TestForgetECNProbe(t *testing.T) {
+	r := tracker(t)
+	r.ecnPath = *NewECNPath()
+	for n := uint64(0); n < 12; n++ {
+		if err := r.OnSent(Application, Packet{Number: n, SentAt: time.Unix(1000, 0), Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0}); err != nil {
+			t.Fatal(err)
+		}
+		if r.ecnPath.count != 1 {
+			t.Fatal("after packet", n, "probes", r.ecnPath.count)
+		}
+		r.Forget(Application, n)
+	}
+	if r.ecnPath.count != 0 || r.ecnPath.State() != ECNTesting {
+		t.Fatal("probes", r.ecnPath.count, "state", r.ecnPath.State())
+	}
+}
+
+// A late ACK of a forgotten packet has its ECN counts checked as any other's.
+func TestForgetKeepsECNEvidence(t *testing.T) {
+	for _, counts := range []*[3]uint64{nil, {0, 0, 1}, {1, 0, 0}} {
+		r := tracker(t)
+		now := time.Unix(1000, 0)
+		if err := r.OnSent(Application, Packet{SentAt: now, Bytes: 1200, AckEliciting: true, InFlight: true, ECN: ECT0}); err != nil {
+			t.Fatal(err)
+		}
+		r.ecnPath.state = ECNCapable
+		r.Forget(Application, 0)
+		late := ack(0, 0)
+		late.ECN = counts
+		events, err := r.OnACK(Application, late, now.Add(time.Second), 0, 0, true)
+		if err != nil || len(events.Acked) != 0 || events.ECN.Failed != (counts == nil) {
+			t.Fatalf("counts %v: %+v %v", counts, events, err)
+		}
+		if marked := counts != nil && counts[2] == 1; marked != (events.ECN.CE == 1) || marked && (!events.ECNCongestion || !events.ECNSentAt.Equal(now)) {
+			t.Fatalf("counts %v: %+v", counts, events)
+		}
+	}
+}
+
+// Losses on either side of a forgotten packet aren't one run of them: it may
+// have arrived.
+func TestForgetDividesLosses(t *testing.T) {
+	for _, forget := range []bool{false, true} {
+		r := tracker(t)
+		now := time.Unix(1000, 0)
+		r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = 50*time.Millisecond, 0, true
+		for n := uint64(0); n < 3; n++ {
+			sent(t, r, Application, n, now.Add(time.Duration(n)*10*time.Second), true, true)
+		}
+		if forget {
+			r.Forget(Application, 1)
+		}
+		now = now.Add(20*time.Second + time.Millisecond)
+		for n := uint64(3); n < 7; n++ {
+			sent(t, r, Application, n, now, true, true)
+		}
+		events, err := r.OnACK(Application, ack(6, 6), now.Add(50*time.Millisecond), 0, 0, true)
+		if err != nil || len(events.Lost) < 2 {
+			t.Fatal(events.Lost, err)
+		}
+		if got := r.PersistentCongestion(0); got == forget {
+			t.Fatal("forgotten", forget, "persistent congestion", got)
+		}
+	}
+}
+
+// ForgetBefore drops old packets the owner lets go, oldest first, but not the
+// last few in flight, and the ledger doesn't grow while it does.
+func TestForgetBefore(t *testing.T) {
+	r, err := NewSent(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 20000; n++ {
+		sent(t, r, Application, n, now, n%2 == 0, n%2 == 0)
+		now = now.Add(time.Second)
+		if _, ok := r.ForgetBefore(Application, now.Add(-time.Hour), 4, func(uint64) bool { return true }); ok != (n > 3600) {
+			t.Fatal("packet", n, "forgot", ok)
+		}
+		if n > 200 {
+			break
+		}
+	}
+	for n := uint64(202); n < 20000; n++ {
+		sent(t, r, Application, n, now, n%2 == 0, n%2 == 0)
+		now = now.Add(time.Second)
+		r.ForgetBefore(Application, now, 4, func(uint64) bool { return true })
+		if got := r.Outstanding(Application); got != 4 {
+			t.Fatal("in flight", got)
+		}
+	}
+	if slots := len(r.spaces[Application].ledger.slots); slots > 1024 {
+		t.Fatal("ledger grew to", slots, "slots")
+	}
+	if n := r.history.order.Len(); n > 16 {
+		t.Fatal("history of", n, "records")
+	}
+	// What the owner keeps doesn't count among the newest.
+	first, _ := r.spaces[Application].ledger.first()
+	first += first % 2 // the odd ones are ACKs alone
+	newest := r.spaces[Application].next - 2
+	if _, ok := r.ForgetBefore(Application, now, 1, func(pn uint64) bool { return pn != first }); !ok || r.Outstanding(Application) != 2 {
+		t.Fatal("left", r.Outstanding(Application), "in flight")
+	}
+	if _, ok := r.spaces[Application].ledger.packet(newest); !ok {
+		t.Fatal("the newest went")
+	}
+}
+
+// An old ACK alone just before the newest packets in flight goes too: a late ACK
+// of it would be progress.
+func TestForgetBeforeDropsLastACK(t *testing.T) {
+	r := tracker(t)
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 5; n++ {
+		sent(t, r, Application, n, now, n > 0, n > 0)
+	}
+	if last, ok := r.ForgetBefore(Application, now.Add(time.Second), 4, func(uint64) bool { return true }); !ok || last != 0 || r.Outstanding(Application) != 4 {
+		t.Fatal("forgot up to", last, ok, "leaving", r.Outstanding(Application))
+	}
+}
+
+// A lone old loss doesn't keep the latest packets out of the history, or its
+// index growing, however many were dropped since.
+func TestOldLossLeavesHistoryIndexed(t *testing.T) {
+	h := congestionHistory{capacity: 64}
+	now := time.Unix(1000, 0)
+	end := uint64(3 * maxLedgerSpan(h.capacity))
+	for n := range end {
+		h.sent(Application, &Packet{Number: n, SentAt: now.Add(time.Duration(n) * time.Second), AckEliciting: true}, true)
+		if n == 0 {
+			h.lost(Application, []Packet{{Number: 0}})
+		} else if n > 16 {
+			h.drop(Application, n-16)
+		}
+		if span := h.index[Application].span; h.order.Len() > 20 || span > maxLedgerSpan(h.capacity) {
+			t.Fatal("packet", n, "history of", h.order.Len(), "spanning", span)
+		}
+	}
+	h.lost(Application, []Packet{{Number: end - 2}, {Number: end - 1}})
+	if !h.detect(time.Second / 2) {
+		t.Fatal("the latest losses aren't in the history")
+	}
+}
+
+// Packets dropped after a loss leave one record between it and a later one.
+func TestForgottenRecordsMerge(t *testing.T) {
+	h := congestionHistory{capacity: 4096}
+	now := time.Unix(1000, 0)
+	for n := range uint64(1000) {
+		h.sent(Application, &Packet{Number: n, SentAt: now.Add(time.Duration(n) * time.Second), AckEliciting: true}, true)
+	}
+	h.lost(Application, []Packet{{Number: 0}})
+	for n := uint64(1); n < 999; n++ {
+		h.drop(Application, n)
+	}
+	h.lost(Application, []Packet{{Number: 999}})
+	if n := h.order.Len(); n != 3 {
+		t.Fatal(n, "records")
+	}
+	if h.detect(time.Second) {
+		t.Fatal("one run of losses across dropped packets")
 	}
 }
 

@@ -644,6 +644,55 @@ func (r *Sent) Abandon(space Space) []Packet {
 	return lost
 }
 
+// Forget stops tracking a packet without taking its silence as evidence of
+// loss, congestion or ECN trouble. A late ACK of it is no progress, but its ECN
+// counts are still checked, and losses before and after it are no single run of
+// them, as it may have arrived between.
+func (r *Sent) Forget(space Space, number uint64) {
+	if verifyECNEvidence {
+		defer r.checkECNEvidence()
+	}
+	if space > Application {
+		return
+	}
+	s := &r.spaces[space]
+	p, ok := s.ledger.packet(number)
+	if !ok {
+		return
+	}
+	r.ecnPath.forget(space, number)
+	r.remove(s, &p)
+	if _, ok := s.ecnPending[number]; ok {
+		s.ecnDropped.add(number)
+	}
+	r.history.drop(space, number)
+}
+
+// ForgetBefore forgets packets sent before cutoff, oldest first, for which drop
+// returns true, and never the newest keep in flight. It returns the last one it
+// forgot.
+func (r *Sent) ForgetBefore(space Space, cutoff time.Time, keep int, drop func(number uint64) bool) (last uint64, ok bool) {
+	if space > Application {
+		return 0, false
+	}
+	s := &r.spaces[space]
+	left := r.Outstanding(space)
+	for pn, more := s.ledger.first(); more; pn, more = s.ledger.after(pn) {
+		p := &s.ledger.get(pn).packet
+		if !p.SentAt.Before(cutoff) || p.InFlight && left <= keep {
+			break
+		}
+		if p.InFlight {
+			left--
+		}
+		if drop(pn) {
+			r.Forget(space, pn)
+			last, ok = pn, true
+		}
+	}
+	return last, ok
+}
+
 // ResetForPathChange starts a new network recovery context after migration.
 // Outstanding transmissions are returned for retransmission by the frame owner;
 // they are not congestion-loss events. Packet-number continuity and ACK-of-unsent

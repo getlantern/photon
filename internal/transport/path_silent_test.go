@@ -54,7 +54,7 @@ func silenced(t *testing.T, c *Conn, n int) (*Conn, uint64, time.Time) {
 // rescueDue does what the next output pass would first.
 func rescueDue(c *Conn) {
 	if c.multipath.rescueDue {
-		c.rescueSilentPaths()
+		c.rescueSilentPaths(time.Unix(101, 0))
 	}
 }
 
@@ -661,4 +661,376 @@ func silentTimer(t *testing.T) (timer recovery.Timer) {
 		}
 	}
 	return timer
+}
+
+// However long a path has been silent beside a working one, its next probe is
+// at most 15 seconds away, and its probes don't use up the ledger.
+func TestSilentPathProbedThroughLongOutage(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	if err := c.startPathMTUSearch(0, 1500); err != nil {
+		t.Fatal(err)
+	}
+	tracked := app.space.sent.len()
+	start, probes := now, 0
+	for now.Sub(start) < 24*time.Hour {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil || len(b) > 100 {
+			t.Fatal("after", now.Sub(start), "a probe of", len(b), "bytes", err)
+		}
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b != nil {
+			t.Fatal("after", now.Sub(start), "a second packet of", len(b), "bytes", err)
+		}
+		probes++
+		// The other path keeps answering.
+		sendQueued(t, c, 1, now)
+		if last := c.multipath.path(1).application; last.space.sent.len() > 0 {
+			ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: sentRanges(last)}}
+			if err := c.dispatchMultipathPacket(&pathPacket{pathID: 1, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := app.space.sent.len(); n > tracked+16 || app.sent.Outstanding(recovery.Application) > tracked+16 || probes == keptProbes && n < keptProbes {
+			t.Fatal(probes, "probes left", n, "packets tracked, from", tracked)
+		}
+		next := app.timer.Deadline()
+		if next.IsZero() || next.Sub(now) > 15*time.Second {
+			t.Fatal("after", now.Sub(start), "the next probe is in", next.Sub(now))
+		}
+		now = next
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+		rescueDue(c)
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	if app.silent() {
+		t.Fatal("still silent after an answer")
+	}
+}
+
+// Paths silent together back off far. Once one answers, the other's next probe
+// is no longer as far off.
+func TestAnswerElsewhereHastensProbe(t *testing.T) {
+	c, _, now := silencedPair(t, 14)
+	other := c.multipath.path(1).application
+	if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 1, now)
+	now = silencePath(t, c, 1, silentPTOs, now)
+	rescueDue(c)
+	app := c.multipath.path(0).application
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	if _, err := c.nextPacketOnPath(1, now); err != nil {
+		t.Fatal(err)
+	}
+	if wait := app.timer.Deadline().Sub(now); wait <= 15*time.Second {
+		t.Fatal("path 0 is probed in only", wait)
+	}
+	acknowledgeLast(t, c, 1, now)
+	if other.silent() {
+		t.Fatal("path 1 still silent")
+	}
+	c.multipath.rescueDue = true
+	c.rescueSilentPaths(now)
+	if wait := app.timer.Deadline().Sub(now); wait > 15*time.Second {
+		t.Fatal("path 0 is still not probed for", wait)
+	}
+}
+
+// A timer armed while no path answered for a moment, between output passes, is
+// armed again at the next one.
+func TestMomentWithoutAnswerLeavesProbesSoon(t *testing.T) {
+	c, peer := sendingPathPair(t, wire.Version1)
+	addThirdPath(t, c, peer)
+	c, _, now := silenced(t, c, 14)
+	c.multipath.path(1).application.sent.RTT.Smoothed = time.Hour
+	if err := c.queueFrameOnPath(2, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 2, now)
+	app, second, third := c.multipath.path(0).application, c.multipath.path(1).application, c.multipath.path(2).application
+	now = silencePath(t, c, 2, silentPTOs, now)
+	if _, err := c.nextPacketOnPath(2, now); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rescueDue(c)
+		if _, err := c.nextPacketOnPath(0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !third.silent() || !app.armedBeside {
+		t.Fatal("set up: third path silent", third.silent(), "first armed beside", app.armedBeside)
+	}
+	second.validation.state = PathValidating
+	c.armPathRecovery(0, now)
+	if wait := app.timer.Deadline().Sub(now); wait <= 15*time.Second {
+		t.Fatal("with no path answering, probed in only", wait)
+	}
+	second.validation.state = PathValidated
+	rescueDue(c)
+	if wait := app.timer.Deadline().Sub(now); wait > 15*time.Second {
+		t.Fatal("not probed for", wait)
+	}
+}
+
+// Whatever a silent path's probes carry, whenever they went, and whatever of
+// the room for them is taken when it falls silent, there is room for the next.
+func TestSilentPathProbesFitFullLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		responses, blink bool
+		taken            int
+	}{{name: "PINGs"}, {name: "responses", responses: true}, {name: "other path blinks", blink: true}, {name: "room taken", taken: probeHeadroom * 3 / 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, now := silencedPair(t, silentPTOs)
+			app, other := c.multipath.path(0).application, c.multipath.path(1).application
+			for n := app.sent.Outstanding(recovery.Application); n < maxSentPackets+tc.taken; n++ {
+				pn := app.space.nextPN
+				if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+					t.Fatal(err)
+				}
+				// Something never dropped, or a PING.
+				var frame wire.Frame = wire.PathChallengeFrame{}
+				if n%4096 == 0 || n >= maxSentPackets {
+					frame = wire.PingFrame{}
+				}
+				app.space.sent.set(pn, &sendItem{frame: frame})
+				app.space.nextPN++
+			}
+			for n := range 5 * probeHeadroom {
+				if tc.responses {
+					if err := c.queueFrameOnPath(0, wire.PathResponseFrame{Data: [8]byte{byte(n)}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.blink {
+					other.validation.state = PathValidating
+				}
+				if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+					t.Fatal("probe", n, "didn't go:", err)
+				}
+				other.validation.state = PathValidated
+				c.multipath.rescueDue = true
+				c.rescueSilentPaths(now)
+				now = app.timer.Deadline()
+				if err := c.expireMultipathRecovery(now); err != nil {
+					t.Fatal(err)
+				}
+				rescueDue(c)
+			}
+		})
+	}
+}
+
+// A probe that found no room while no path answered goes once another does.
+func TestWaitingProbeGoesWhenAnotherPathAnswers(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app, other := c.multipath.path(0).application, c.multipath.path(1).application
+	other.validation.state = PathValidating
+	for app.sent.Outstanding(recovery.Application) < maxSentPackets+probeHeadroom {
+		pn := app.space.nextPN
+		if err := app.sent.OnSent(recovery.Application, recovery.Packet{Number: pn, SentAt: now, Bytes: 50, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+		app.space.sent.set(pn, &sendItem{frame: wire.PingFrame{}})
+		app.space.nextPN++
+	}
+	now = now.Add(time.Minute)
+	c.multipath.rescueDue = true
+	for {
+		id, b, err := c.nextMultipathPacket(now)
+		if err != nil || b != nil && id == 0 {
+			t.Fatal("set up: path 0 sent", len(b), err)
+		}
+		if b == nil {
+			break
+		}
+	}
+	if !app.probePending {
+		t.Fatal("set up: no probe waiting")
+	}
+	other.validation.state = PathValidated
+	for range 10 {
+		id, b, err := c.nextMultipathPacket(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == 0 && b != nil {
+			if wait := app.timer.Deadline().Sub(now); app.probePending || wait <= 0 || wait > 15*time.Second {
+				t.Fatal("next probe in", wait, "waiting", app.probePending)
+			}
+			return
+		}
+	}
+	t.Fatal("the probe is still waiting")
+}
+
+// What a silent path was carrying takes no room after a long outage, but isn't
+// dropped before another path has it.
+func TestLongSilentPathReleasesLedger(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app, other := c.multipath.path(0).application, c.multipath.path(1).application
+	other.validation.state = PathValidating
+	// One declared lost before the outage, tracked for a late ACK alone.
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	sendQueued(t, c, 0, now)
+	lost := app.space.nextPN - 1
+	app.sent.Forget(recovery.Application, lost)
+	app.space.untracked = map[uint64]struct{}{lost: {}}
+	carried := app.space.sent.len()
+	now = silencePath(t, c, 0, 12, now)
+	first := app.space.nextPN
+	probe := func() {
+		t.Helper()
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range keptProbes {
+		probe()
+	}
+	if carried == 0 || app.space.sent.len() < carried {
+		t.Fatal("dropped with no path answering")
+	}
+	other.validation.state = PathValidated
+	probe()
+	rescueDue(c)
+	if data, control, _ := queuedKinds(other); data != 1 || control != 1 {
+		t.Fatal("moved:", data, "data,", control, "control")
+	}
+	for range keptProbes + 2 {
+		probe()
+		rescueDue(c)
+	}
+	for pn, item := range app.space.sent.all() {
+		if pn < first {
+			t.Fatalf("packet %d still tracked: %T", pn, item.frame)
+		}
+	}
+	if n := app.sent.Outstanding(recovery.Application); n > keptProbes+1 {
+		t.Fatal(n, "in flight")
+	}
+}
+
+// A late ACK of anything a path sent just before it fell silent brings it back,
+// however much that was.
+func TestRecentPacketsStayTracked(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app := c.multipath.path(0).application
+	for range 3 * keptProbes {
+		if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := app.space.nextPN
+	sendQueued(t, c, 0, now)
+	for start := now; now.Sub(start) < 2*time.Second; {
+		now = silencePath(t, c, 0, 2, now)
+		rescueDue(c)
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+	}
+	for app.space.sent.get(first) == nil {
+		if first++; first >= app.space.nextPN {
+			t.Fatal("nothing tracked")
+		}
+	}
+	if app.space.sent.len() < 3*keptProbes || !app.silent() {
+		t.Fatal(app.space.sent.len(), "tracked, silent", app.silent())
+	}
+	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: first}}}}
+	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if app.silent() {
+		t.Fatal("still silent")
+	}
+}
+
+// A PING charged to the send buffer has its charge returned once every packet
+// it went in is dropped.
+func TestDroppedProbeReturnsCharge(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	for _, item := range app.space.queue {
+		item.acked = true // the probe already waiting
+	}
+	before := c.queuedBytes
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * keptProbes {
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+		rescueDue(c)
+	}
+	if c.queuedBytes != before {
+		t.Fatal("still charged", c.queuedBytes-before, "bytes")
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	if c.queuedBytes != before {
+		t.Fatal("charge returned twice:", c.queuedBytes-before)
+	}
+}
+
+// A test of a suspected MTU black hole that an outage left unsettled goes on
+// once the path answers.
+func TestOutageLeavesBlackholeTestOpen(t *testing.T) {
+	c, _, now := silencedPair(t, 0)
+	app := c.multipath.path(0).application
+	if err := c.startPathMTUSearch(0, 1500); err != nil {
+		t.Fatal(err)
+	}
+	app.mtu.confirmed = 1400
+	app.mtuBlackhole.confirming = true
+	if b, err := c.nextPacketOnPath(0, now); err != nil || len(b) != 1400 || !app.mtuBlackhole.probing {
+		t.Fatal("confirmation of", len(b), "bytes", err)
+	}
+	now = silencePath(t, c, 0, 12, now)
+	for range keptProbes + 4 {
+		rescueDue(c)
+		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+			t.Fatal("no probe", err)
+		}
+		now = app.timer.Deadline()
+		if err := c.expireMultipathRecovery(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	acknowledgeLast(t, c, 0, now)
+	for range 5 {
+		b, err := c.nextPacketOnPath(0, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) == 1400 {
+			return
+		}
+	}
+	t.Fatalf("no confirmation: %+v", app.mtuBlackhole)
 }

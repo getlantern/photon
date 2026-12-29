@@ -1,6 +1,10 @@
 package transport
 
-import "github.com/getlantern/photon/internal/wire"
+import (
+	"time"
+
+	"github.com/getlantern/photon/internal/wire"
+)
 
 // A network can stop carrying packets without any error: a weak signal, or a
 // router that lost its uplink. Its path stays open, and data on it would wait
@@ -72,7 +76,7 @@ func (c *Conn) avoided(app *pathApplication) bool {
 // answers. A PTO leaving a path silent makes that due, and it stays due while
 // any path is silent: another may answer, or open, later, and the last path
 // left carries everything, silent or not, until then.
-func (c *Conn) rescueSilentPaths() {
+func (c *Conn) rescueSilentPaths(now time.Time) {
 	p := c.multipath
 	p.rescueDue = false
 	survivor := false
@@ -98,6 +102,9 @@ func (c *Conn) rescueSilentPaths() {
 			survivor = c.rescueSilentPath(app, dest) || survivor
 		} else {
 			app.rescued = false
+		}
+		if app.armedBeside != app.rescued {
+			c.armPathRecovery(id, now)
 		}
 	}
 	c.noteReinjectSurvivor(survivor)
