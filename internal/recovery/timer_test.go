@@ -382,6 +382,42 @@ func TestForgetBefore(t *testing.T) {
 	}
 }
 
+// An old ACK alone just before the newest packets in flight goes too: a late ACK
+// of it would be progress.
+func TestForgetBeforeDropsLastACK(t *testing.T) {
+	r := tracker(t)
+	now := time.Unix(1000, 0)
+	for n := uint64(0); n < 5; n++ {
+		sent(t, r, Application, n, now, n > 0, n > 0)
+	}
+	if last, ok := r.ForgetBefore(Application, now.Add(time.Second), 4, func(uint64) bool { return true }); !ok || last != 0 || r.Outstanding(Application) != 4 {
+		t.Fatal("forgot up to", last, ok, "leaving", r.Outstanding(Application))
+	}
+}
+
+// A lone old loss doesn't keep the latest packets out of the history, however
+// many were dropped since.
+func TestOldLossLeavesHistoryIndexed(t *testing.T) {
+	h := congestionHistory{capacity: 64}
+	now := time.Unix(1000, 0)
+	end := uint64(3 * maxLedgerSpan(h.capacity))
+	for n := range end {
+		h.sent(Application, &Packet{Number: n, SentAt: now.Add(time.Duration(n) * time.Second), AckEliciting: true}, true)
+		if n == 0 {
+			h.lost(Application, []Packet{{Number: 0}})
+		} else if n > 16 {
+			h.drop(Application, n-16)
+		}
+		if h.order.Len() > 20 {
+			t.Fatal("packet", n, "history of", h.order.Len())
+		}
+	}
+	h.lost(Application, []Packet{{Number: end - 2}, {Number: end - 1}})
+	if !h.detect(time.Second / 2) {
+		t.Fatal("the latest losses aren't in the history")
+	}
+}
+
 // Packets dropped after a loss leave one record between it and a later one.
 func TestForgottenRecordsMerge(t *testing.T) {
 	h := congestionHistory{capacity: 4096}

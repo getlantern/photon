@@ -679,7 +679,7 @@ func (r *Sent) ForgetBefore(space Space, cutoff time.Time, keep int, drop func(n
 	left := r.Outstanding(space)
 	for pn, more := s.ledger.first(); more; pn, more = s.ledger.after(pn) {
 		p := &s.ledger.get(pn).packet
-		if !p.SentAt.Before(cutoff) || left <= keep {
+		if !p.SentAt.Before(cutoff) || p.InFlight && left <= keep {
 			break
 		}
 		if p.InFlight {

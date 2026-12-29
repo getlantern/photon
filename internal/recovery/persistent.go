@@ -200,7 +200,10 @@ func (h *congestionHistory) forget(e *congestionRecord) {
 }
 
 func (h *congestionHistory) sent(space Space, p *Packet, sampled bool) {
-	for h.order.Len() >= h.capacity {
+	// The index spans packet numbers, so an old record left by itself, with
+	// those after it dropped, has to go as well. Numbers ascend within a space,
+	// from a counter; if one didn't, the history would start afresh.
+	for n := h.order.Len(); n > 0 && (n >= h.capacity || !h.index[space].fits(p.Number, maxLedgerSpan(h.capacity))); n-- {
 		h.removeFront()
 	}
 	id := transmissionID{space, p.Number}
@@ -217,13 +220,7 @@ func (h *congestionHistory) sent(space Space, p *Packet, sampled bool) {
 		h.lastSent = p.SentAt
 	}
 	h.order.PushBack(r)
-	// Numbers ascend within a space, from a counter, so this always holds
-	// in practice; if it didn't, the record would stay unindexed, unresolved
-	// until the history's bound evicts it, rather than the ring grow
-	// without limit.
-	if h.index[space].fits(p.Number, maxLedgerSpan(h.capacity)) {
-		h.index[space].add(p.Number, r)
-	}
+	h.index[space].add(p.Number, r)
 }
 func (h *congestionHistory) removeFront() {
 	e := h.order.Front()
