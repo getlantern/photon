@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"time"
 )
@@ -64,10 +63,6 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 	}); err != nil {
 		return err
 	}
-	network := "udp6"
-	if local.Addr().Unmap().Is4() {
-		network = "udp4"
-	}
 	// finish ends this call's reservation. A failed call also returns the
 	// automatic preferred-address attempt it claimed, leaving the connection
 	// as it found it.
@@ -80,14 +75,8 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			c.preferredAttempted = false
 		}
 	}
-	socket, err := net.ListenUDP(network, net.UDPAddrFromAddrPort(local))
+	socket, address, err := s.openSocket(ctx, local)
 	if err != nil {
-		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
-		return err
-	}
-	address := canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort())
-	if err = s.addSocket(ctx, socket); err != nil {
-		socket.Close()
 		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
 	}

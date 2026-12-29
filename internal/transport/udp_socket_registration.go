@@ -11,7 +11,7 @@ import (
 // The socket set and endpoint address registry change on the owner goroutine.
 // Rejected additions do not change socket ownership. Concurrent runtime close
 // may close an accepted socket before this call returns. Retired addresses are
-// not reused and the lifetime socket set is bounded at 64.
+// not reused (openSocket), and at most 64 sockets are registered at a time.
 func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 	if socket == nil {
 		return errors.New("quic: nil socket")
@@ -35,9 +35,9 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 			return ErrEndpointClosed
 		}
 		if s.sockets[address] != nil {
-			return errors.New("quic: duplicate socket address")
+			return errDuplicateSocket
 		}
-		if len(s.sockets) >= 64 {
+		if len(e.locals) >= maxSockets {
 			return errors.New("quic: socket limit reached")
 		}
 		if err := configureUDPSocket(socket); err != nil {
@@ -45,6 +45,7 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		}
 		configureReceiveECN(socket)
 		configureSocketBuffers(socket)
+		s.dropRetiredWriters(e)
 		s.sockets[address] = socket
 		e.locals[address] = true
 		e.socketsVersion++
@@ -52,6 +53,54 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		go s.readSocket(socket, address, s.packets)
 		return nil
 	})
+}
+
+const maxSockets = 64
+
+// portTries bounds how often openSocket asks for another port. The ports it
+// was refused are held, so even with half of them retired, the chance of
+// getting none is under one in 2^64.
+const portTries = 64
+
+var errDuplicateSocket = errors.New("quic: duplicate socket address")
+
+// listenUDP is net.ListenUDP, except in tests.
+var listenUDP = net.ListenUDP
+
+// openSocket binds a socket to local and registers it. With port zero the
+// system can choose one that a retired socket had, which stays taken: a late
+// error or close meant for the old socket would hit the new one. So it chooses
+// again, holding the ports refused so that none comes back.
+func (s *UDPServer) openSocket(ctx context.Context, local netip.AddrPort) (*net.UDPConn, netip.AddrPort, error) {
+	network := "udp6"
+	if local.Addr().Unmap().Is4() {
+		network = "udp4"
+	}
+	for tries := 0; ; tries++ {
+		socket, err := listenUDP(network, net.UDPAddrFromAddrPort(local))
+		if err != nil {
+			return nil, netip.AddrPort{}, err
+		}
+		err = s.addSocket(ctx, socket)
+		if err == nil {
+			return socket, canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort()), nil
+		}
+		defer socket.Close()
+		if !errors.Is(err, errDuplicateSocket) || local.Port() != 0 || tries == portTries {
+			return nil, netip.AddrPort{}, err
+		}
+	}
+}
+
+// closeFailedSocket closes a socket whose reader ended with an error, unless
+// it is borrowed: nothing reads or registers it any more, so nothing else
+// would before the runtime closes. Owner only.
+func (s *UDPServer) closeFailedSocket(address netip.AddrPort) {
+	s.socketMu.Lock()
+	defer s.socketMu.Unlock()
+	if socket := s.sockets[address]; socket != nil && (s.borrowedSocket == nil || address != s.primaryAddress) {
+		socket.Close()
+	}
 }
 
 var errSocketRemoved = errors.New("quic: local UDP socket removed")
