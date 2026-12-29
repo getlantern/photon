@@ -11,9 +11,6 @@ type TimerState struct {
 	// CutOff means that none of the connection's paths is answering, this
 	// timer's own included. It matters only once the handshake is confirmed.
 	CutOff bool
-	// Avoided means that this timer's path is silent while another carries the
-	// connection.
-	Avoided bool
 }
 
 // Timer implements the single RFC 9002 loss/PTO timer. The owner calls Arm
@@ -37,8 +34,7 @@ type Timer struct {
 // off for 20 reach its idle timeout first. So while a connection is cut off, up
 // to maxHeldPTOs of a path's PTOs are held to maxSilentPTO, about a minute's
 // worth, before the period doubles on from where it was. A dead path beside a
-// live one doubles its period only up to maxAvoidedPTO: the live one carries the
-// connection, and the dead one's probes only find out when it returns.
+// live one backs off as usual: the live one carries the connection.
 //
 // RFC 9002 section 6.2.1 has every PTO double the period. This departs from it
 // by about six more probes in 30 seconds on a 50 ms path. A period of up to
@@ -47,8 +43,6 @@ const (
 	maxSilentPTO = 3 * time.Second
 	maxHeldPTOs  = 20
 	slowPTOs     = 4
-
-	maxAvoidedPTO = 30 * time.Second
 )
 
 // period is how long after the space's last ack-eliciting packet its PTO is,
@@ -56,10 +50,6 @@ const (
 func (t *Timer) period(rtt *RTT, space Space, state TimerState) (period time.Duration, held bool) {
 	application := space == Application
 	period = rtt.PTO(application, state.Confirmed, state.MaxACKDelay, t.backoff)
-	if application && state.Avoided && !state.CutOff {
-		limit := max(maxAvoidedPTO, multiply(rtt.PTO(true, state.Confirmed, state.MaxACKDelay, 0), slowPTOs))
-		return min(period, limit), limit < period
-	}
 	if !application || !state.CutOff || period <= maxSilentPTO || t.heldPTOs == maxHeldPTOs {
 		return period, false
 	}

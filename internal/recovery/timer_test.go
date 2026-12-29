@@ -198,34 +198,6 @@ func TestPTOWhileCutOff(t *testing.T) {
 
 // Otherwise every PTO doubles the period: in the handshake, and on a dead path
 // beside a live one.
-// Beside a path that answers, a silent one's PTOs double to 30 seconds, or
-// four base PTOs, and stay there however long the outage.
-func TestPTOWhileAvoided(t *testing.T) {
-	state := TimerState{PeerValidated: true, Confirmed: true, Avoided: true, MaxACKDelay: 25 * time.Millisecond}
-	for _, rtt := range []time.Duration{50 * time.Millisecond, 10 * time.Second} {
-		r, err := NewSent(1024)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.RTT.Smoothed, r.RTT.Variation, r.RTT.Sampled = rtt, 0, true
-		base := r.RTT.PTO(true, true, state.MaxACKDelay, 0)
-		limit := max(maxAvoidedPTO, slowPTOs*base)
-		var timer Timer
-		now, want := time.Unix(1000, 0), base
-		for n := range uint64(300) {
-			sent(t, r, Application, n, now, true, true)
-			timer.Arm(r, now, state)
-			if got := timer.Deadline().Sub(now); got != want {
-				t.Fatalf("rtt %v, probe %d: gap %v, want %v", rtt, n, got, want)
-			}
-			now, want = timer.Deadline(), min(2*want, limit)
-			if _, ok := timer.Expire(r, now); !ok {
-				t.Fatal("not due")
-			}
-		}
-	}
-}
-
 func TestPTODoublesUnlessCutOff(t *testing.T) {
 	for _, handshake := range []bool{false, true} {
 		r := tracker(t)

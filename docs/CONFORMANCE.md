@@ -489,13 +489,9 @@ While none of a confirmed connection's paths is answering, up to 20 of a path's
 PTOs are held to 3 seconds, or to four base PTOs if that is longer. The period
 then doubles on from where it was. An ACK starts over, and so does abandoning a
 path, for those left. A path isn't answering once it has had three PTOs with no
-new acknowledgment since. Handshake PTOs double as the RFC says.
-
-A path that is silent while another answers carries only PINGs
-([MULTIPATH.md](MULTIPATH.md)), and its PTOs double up to 30 seconds, or four
-base PTOs if that is longer. Without a limit, a network that returned after ten
-minutes could go unused for ten more. That is up to two PINGs a minute, for as
-long as the connection keeps the path.
+new acknowledgment since. Handshake PTOs double as the RFC says, and so do those
+of a dead path beside one that is live or has nothing in flight: the live
+one carries the connection.
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
   timeout, each PTO allowing one packet past the congestion window. The idle
@@ -505,7 +501,7 @@ long as the connection keeps the path.
   and only probes can exceed the congestion window. New data still goes out
   while the window has room, as before.
 - **Limits:** with every path dead but one of them idle, the others back off as
-  if it answered until something is sent on it. So does a path that died
+  the RFC says until something is sent on the idle one. So does a path that died
   with a full packet ledger (16,384 in flight), once held probes have used half
   the ledger's probe headroom.
 

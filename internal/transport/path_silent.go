@@ -29,6 +29,20 @@ func (c *Conn) answers(id uint64, state *pathCIDState) bool {
 	return moving == nil || moving.validation.state == PathValidationFailed
 }
 
+// controlRank orders paths for frames any of them can carry. After those that
+// answer come those proven but held up, by a move or a new check of their
+// packet size, then silent and unproven ones.
+func (c *Conn) controlRank(id uint64, state *pathCIDState) int {
+	app := state.application
+	switch {
+	case c.answers(id, state):
+		return 2
+	case !app.silent() && (id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation):
+		return 1
+	}
+	return 0
+}
+
 // answeringPath is the path that takes over from a silent one: the fastest that
 // answers, available paths before backups.
 func (c *Conn) answeringPath() (best uint64, ok bool) {

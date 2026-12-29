@@ -28,7 +28,7 @@ func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 		if !found {
 			return errNoPathForControl
 		}
-		if !usable(preferred) || c.answers(id, c.multipath.path(id)) {
+		if !usable(preferred) || c.controlRank(id, c.multipath.path(id)) > c.controlRank(preferred, c.multipath.path(preferred)) {
 			selected = id
 		}
 	}

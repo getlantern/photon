@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -74,6 +75,19 @@ func acknowledgeLast(t *testing.T, c *Conn, id uint64, now time.Time) {
 	if err := c.dispatchMultipathPacket(&pathPacket{pathID: id, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// sentRanges acknowledges everything app has in flight, and none of the packet
+// numbers skipped in between.
+func sentRanges(app *pathApplication) (ranges []wire.AckRange) {
+	for pn := range app.space.sent.all() {
+		if len(ranges) > 0 && ranges[0].Largest+1 == pn {
+			ranges[0].Largest = pn
+		} else {
+			ranges = slices.Insert(ranges, 0, wire.AckRange{Smallest: pn, Largest: pn})
+		}
+	}
+	return ranges
 }
 
 // silencePath has path id's PTO expire n times, sending each probe but the
@@ -183,8 +197,7 @@ func TestSilentPathIsRescued(t *testing.T) {
 		t.Fatal("queued again after a loss:", data)
 	}
 	// The other path's copy completes the data.
-	first, _ := other.space.sent.first()
-	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: other.space.nextPN - 1}}}}
+	ack := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: sentRanges(other)}}
 	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 1, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -410,8 +423,7 @@ func TestRescueKeepsPacketsTracked(t *testing.T) {
 		t.Fatal("untracked packets:", len(silent.space.untracked))
 	}
 	sendQueued(t, c, 1, now)
-	first, _ := silent.space.sent.first()
-	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: first, Largest: silent.space.nextPN - 1}}}}
+	ack := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: sentRanges(silent)}}
 	if err := c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{ack}}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -488,36 +500,53 @@ func TestOnlyWorkingPathTakesOver(t *testing.T) {
 		if data, control, _ := queuedKinds(second); data+control != 0 || c.avoided(first) {
 			t.Fatalf("moving=%v: moved to a path that can't carry it", moving)
 		}
+		if moving {
+			continue // it can still take control frames
+		}
 		if id, ok := c.survivingPath(^uint64(0)); !ok || id != 0 {
-			t.Fatalf("moving=%v: control frames go to path %d", moving, id)
+			t.Fatal("control frames go to path", id)
 		}
 		if err := c.queuePathControl(0, wire.MaxPathIDFrame{Maximum: 3}); err != nil {
 			t.Fatal(err)
 		}
 		if _, control, _ := queuedKinds(second); control != 0 {
-			t.Fatalf("moving=%v: control frame queued there", moving)
+			t.Fatal("control frame queued on an unproven path")
 		}
 	}
 }
 
-// A silent path is probed at least every 30 seconds while another answers, so
-// that a network back after a long outage is soon used again.
-func TestSilentPathProbedThroughLongOutage(t *testing.T) {
+// Probes of a silent path don't put off the connection's keepalive, which the
+// path that answers needs.
+func TestSilentPathProbesLeaveKeepAlive(t *testing.T) {
 	c, _, now := silencedPair(t, silentPTOs)
+	c.config.KeepAlivePeriod = time.Second
 	sendQueued(t, c, 1, now)
-	acknowledgeLast(t, c, 1, now)
-	c.multipath.path(1).application.space.releaseQueue()
-	for range 40 {
-		if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
-			t.Fatal("no probe", err)
+	c.receivedIdleActivity(now)
+	due := c.keepAliveDeadline()
+	if due.IsZero() {
+		t.Fatal("setup: no keepalive due")
+	}
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no probe", err)
+	}
+	if got := c.keepAliveDeadline(); got != due {
+		t.Fatal("keepalive moved from", due, "to", got)
+	}
+}
+
+// With no path answering, one held up by a move, or by a new check of its
+// packet size, still carries control frames before a silent one.
+func TestControlPrefersHeldUpPathToSilentOne(t *testing.T) {
+	for _, moving := range []bool{false, true} {
+		c, _, _ := silencedPair(t, silentPTOs)
+		second := c.multipath.path(1).application
+		if moving {
+			second.localMigrations = []*migrationCandidate{{validation: pathValidation{state: PathValidating}}}
+		} else {
+			second.validation.state, second.mtuNeedsValidation = PathValidating, true
 		}
-		next := c.multipath.path(0).application.timer.Deadline()
-		if gap := next.Sub(now); gap > 30*time.Second {
-			t.Fatal("next probe in", gap)
-		}
-		now = next
-		if err := c.expireMultipathRecovery(now); err != nil {
-			t.Fatal(err)
+		if id, ok := c.survivingPath(^uint64(0)); !ok || id != 1 {
+			t.Fatalf("moving=%v: chose path %d", moving, id)
 		}
 	}
 }

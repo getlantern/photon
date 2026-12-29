@@ -395,7 +395,13 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if mtuSize == 0 {
 		ackApp.space.clearACK()
 	}
-	c.sentIdleActivity(now, wire.AckEliciting(f))
+	if probe && c.avoided(app) {
+		// It asks nothing of the path that answers, which still needs its
+		// keepalives.
+		c.probedIdleActivity(now)
+	} else {
+		c.sentIdleActivity(now, wire.AckEliciting(f))
+	}
 	if probe {
 		app.probePending = false
 	}
