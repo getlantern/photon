@@ -442,6 +442,82 @@ func TestTailReinjectionSurvivorReconsidered(t *testing.T) {
 	}
 }
 
+// So does moving the middle path's output off it once it is silent.
+func TestTailReinjectionSurvivorAfterRescue(t *testing.T) {
+	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	addValidatedPath(t, c, peer, 2, 20*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	ids := []uint64{0, 1, 2}
+	if b, err := c.nextReinjectedData(2, ids, now); err != nil || b == nil {
+		t.Fatal("no reinjection on the middle path", err)
+	}
+	if b, err := c.nextReinjectedData(0, ids, now); err != nil || b != nil {
+		t.Fatal("reinjected data with two copies in flight", err)
+	}
+	*c.multipath.paths[2].application.timer = silentTimer(t)
+	c.rescueSilentPaths()
+	if b, err := c.nextReinjectedData(0, ids, now.Add(time.Millisecond)); err != nil || b == nil {
+		t.Fatal("the surviving original wasn't reinjected", err)
+	}
+}
+
+// A copy on a path that is held up isn't relied on: a third path gets one.
+func TestRescueDistrustsCopyOnHeldUpPath(t *testing.T) {
+	for _, moving := range []bool{false, true} {
+		c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+		addValidatedPath(t, c, peer, 2, 20*time.Millisecond)
+		if b, err := c.nextReinjectedData(0, []uint64{0, 1, 2}, sent.Add(time.Millisecond)); err != nil || b == nil {
+			t.Fatal("no reinjection on the fastest path", err)
+		}
+		if moving {
+			c.multipath.paths[0].application.localMigrations = []*migrationCandidate{{validation: pathValidation{state: PathValidating}}}
+		}
+		*c.multipath.paths[1].application.timer = silentTimer(t)
+		copied, uncopied := 0, 0
+		for _, item := range c.multipath.paths[1].application.space.sent.all() {
+			visitSendLeaves(item, func(part *sendItem) bool {
+				if _, ok := part.frame.(wire.StreamFrame); ok && part.reinjected {
+					copied++
+				} else if ok {
+					uncopied++
+				}
+				return false
+			})
+		}
+		if copied != 1 {
+			t.Fatal("setup: reinjected items:", copied)
+		}
+		want := uncopied
+		if moving {
+			want += copied
+		}
+		c.rescueSilentPaths()
+		fast, _, _ := queuedKinds(c.multipath.paths[0].application)
+		third, _, _ := queuedKinds(c.multipath.paths[2].application)
+		if fast+third != want {
+			t.Fatalf("moving=%v: %d items queued, want %d", moving, fast+third, want)
+		}
+	}
+}
+
+// Data moved off a silent path isn't reinjected from there once it answers.
+func TestNoTailReinjectionOfMovedData(t *testing.T) {
+	c, _, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)
+	now := sent.Add(time.Millisecond)
+	slow := c.multipath.paths[1].application
+	timer := *slow.timer
+	*slow.timer = silentTimer(t)
+	c.rescueSilentPaths()
+	if data, _, _ := queuedKinds(c.multipath.paths[0].application); data == 0 {
+		t.Fatal("nothing moved")
+	}
+	sendQueued(t, c, 0, now)
+	*slow.timer = timer
+	if b, err := c.nextReinjectedData(0, []uint64{0, 1}, now); err != nil || b != nil {
+		t.Fatal("sent again", err)
+	}
+}
+
 // So does a migration reset that declares the middle path's copy lost.
 func TestTailReinjectionSurvivorAfterMigrationReset(t *testing.T) {
 	c, peer, _, _, sent := reinjectPair(t, time.Millisecond, 100*time.Millisecond)

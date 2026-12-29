@@ -82,9 +82,10 @@ func (c *Conn) keepAliveACKDelay() time.Duration {
 
 // keepAlivePath chooses a connection-liveness probe route, not a per-path
 // keepalive policy. The timer and enqueue use the same eligible-path selection.
-// Prefer the smallest base PTO so a slow retained path cannot delay a healthy
+// Prefer a path that is answering (path_silent.go), then the smallest base PTO so a slow retained path cannot delay a healthy
 // path's probe. Packet output still enforces pacing and congestion control.
 func (c *Conn) keepAlivePath(maxDelay time.Duration) (selected uint64, pto time.Duration, found bool) {
+	silent := false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
@@ -110,8 +111,9 @@ func (c *Conn) keepAlivePath(maxDelay time.Duration) (selected uint64, pto time.
 			continue
 		}
 		candidate := app.sent.RTT.PTO(true, c.confirmed, maxDelay, 0)
-		if !found || candidate < pto || (candidate == pto && id < selected) {
-			selected, pto, found = id, candidate, true
+		quiet := app.silent()
+		if !found || silent && !quiet || silent == quiet && (candidate < pto || (candidate == pto && id < selected)) {
+			selected, pto, found, silent = id, candidate, true, quiet
 		}
 	}
 	return

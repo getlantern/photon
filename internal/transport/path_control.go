@@ -23,16 +23,13 @@ func (c *Conn) queuePathControl(preferred uint64, frame wire.Frame) error {
 		return s != nil && s.application != nil && c.multipath.abandonment(id) == nil && s.usable()
 	}
 	selected := preferred
-	if !usable(selected) {
-		found := false
-		for id := range c.multipath.all() {
-			if usable(id) && (!found || id < selected) {
-				selected = id
-				found = true
-			}
-		}
+	if !usable(preferred) || c.multipath.path(preferred).application.silent() {
+		id, found := c.survivingPath(^uint64(0))
 		if !found {
 			return errNoPathForControl
+		}
+		if !usable(preferred) || c.controlRank(id, c.multipath.path(id)) > c.controlRank(preferred, c.multipath.path(preferred)) {
+			selected = id
 		}
 	}
 	return c.queueFrameOnPath(selected, frame)

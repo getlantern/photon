@@ -490,8 +490,8 @@ PTOs are held to 3 seconds, or to four base PTOs if that is longer. The period
 then doubles on from where it was. An ACK starts over, and so does abandoning a
 path, for those left. A path isn't answering once it has had three PTOs with no
 new acknowledgment since. Handshake PTOs double as the RFC says, and so do those
-of a dead path beside one that is live or has nothing in flight: its probes
-could take data the other would deliver.
+of a dead path beside one that is live or has nothing in flight: the live
+one carries the connection.
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
   timeout, each PTO allowing one packet past the congestion window. The idle
@@ -790,8 +790,8 @@ distinguishes connection idle expiry from optional per-path keepalives. It does
 not prescribe the path-selection or interval policy implemented here.
 
 `keepAlivePath` now supplies both timer calculation and PING enqueue. It chooses
-the smallest base PTO among eligible idle application paths, breaking ties by
-path ID. Eligibility excludes abandoned paths, missing peer CIDs, local migration,
+among eligible idle application paths, preferring one that answers to a silent
+one, then the smallest base PTO, then the lowest path ID. Eligibility excludes abandoned paths, missing peer CIDs, local migration,
 pending MTU validation, unvalidated nonzero paths and unacknowledged queued work.
 The selected path's PTO provides the saturating 1.5-PTO floor. Retained slow or
 abandoned paths do not raise another usable path's interval. With no eligible

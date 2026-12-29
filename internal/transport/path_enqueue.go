@@ -8,7 +8,8 @@ import (
 
 // applicationEnqueuePath is the path new stream/datagram frames, and lost
 // STREAM data, are queued on: the validated path with the lowest smoothed
-// RTT, preferring available paths to backups (fasterRTT). Packets are not bound to a path until they are
+// RTT, preferring available paths to backups (fasterRTT), and any path to a
+// silent one (path_silent.go). Packets are not bound to a path until they are
 // built: a slower path borrows queued data when the faster one has no room
 // (nextSharedPathData). Binding a write to a slow path at enqueue time would
 // leave it waiting there even when the fast path could deliver it first.
@@ -19,13 +20,13 @@ func (c *Conn) applicationEnqueuePath() (uint64, bool) {
 		usable := app != nil && p.abandonment(0) == nil && state.usable() && !app.mtuNeedsValidation
 		return 0, usable
 	}
-	for _, backup := range []bool{false, true} {
+	for _, group := range [...]struct{ silent, backup bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 		var best uint64
 		var bestRTT *recovery.RTT
 		haveBest := false
 		for id, state := range p.all() {
 			app := state.application
-			if app == nil || p.abandonment(id) != nil || state.backup != backup || !state.usable() {
+			if app == nil || p.abandonment(id) != nil || state.backup != group.backup || app.silent() != group.silent || !state.usable() {
 				continue
 			}
 			if app.mtuNeedsValidation || id != 0 && app.validation.state != PathValidated {

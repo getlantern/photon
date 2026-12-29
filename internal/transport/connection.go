@@ -264,9 +264,12 @@ type numberSpace struct {
 	// ACK can still mark their items delivered. ACK processing visits these
 	// and the packets recovery reports newly acknowledged, never all of sent.
 	untracked map[uint64]struct{}
-	skip      pnSkipper
-	queue     []*sendItem
-	queueBase []*sendItem // the start of queue's array, for push to reuse
+	// movedBelow is the packet number below which another path took over what
+	// this one had in flight (rescueSilentPath).
+	movedBelow uint64
+	skip       pnSkipper
+	queue      []*sendItem
+	queueBase  []*sendItem // the start of queue's array, for push to reuse
 	// uniformTail is the queue's last item when a priority scan last found
 	// nothing that could outrank its head: one stream's data, none of it a
 	// retransmission. Until the tail changes, which anything appended does,

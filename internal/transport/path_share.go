@@ -77,7 +77,7 @@ func (c *Conn) mayBorrow(dest uint64) bool {
 		return false
 	}
 	target := state.application
-	return !target.mtuNeedsValidation && !target.probePending && (dest == 0 || target.validation.state == PathValidated)
+	return !c.avoided(target) && !target.mtuNeedsValidation && !target.probePending && (dest == 0 || target.validation.state == PathValidated)
 }
 
 // mayLend reports whether path source's queue may lend to path dest.

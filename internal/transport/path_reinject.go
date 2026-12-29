@@ -45,6 +45,7 @@ func (c *Conn) nextReinjectedData(dest uint64, ids []uint64, now time.Time) ([]b
 		s := app.space
 		from := app.reinjectCursor(p, dest)
 		number, ok := s.sent.first()
+		*from = max(*from, s.movedBelow) // moved to another path since (rescueSilentPath)
 		if ok && number < *from {
 			number, ok = s.sent.after(*from - 1)
 		}

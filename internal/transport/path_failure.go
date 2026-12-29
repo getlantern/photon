@@ -13,13 +13,14 @@ func (c *Conn) survivingPath(exclude uint64) (uint64, bool) {
 		return 0, exclude != 0 && state.application != nil && c.multipath.abandonment(0) == nil && state.usable()
 	}
 	var selected uint64
-	found := false
+	found, best := false, 0
 	for id, state := range c.multipath.all() {
 		if id == exclude || state.application == nil || c.multipath.abandonment(id) != nil || !state.usable() {
 			continue
 		}
-		if !found || id < selected {
-			selected, found = id, true
+		rank := c.controlRank(id, state)
+		if !found || rank > best || rank == best && id < selected {
+			selected, found, best = id, true, rank
 		}
 	}
 	return selected, found
@@ -89,8 +90,16 @@ func (c *Conn) evacuatePathTo(id, dest uint64) {
 		return
 	}
 	app.evacuated = true
-	for _, item := range app.space.sent.all() {
-		visitSendLeaves(item, func(part *sendItem) bool { move(part); return false })
+	for pn, item := range app.space.sent.all() {
+		if _, done := app.space.untracked[pn]; done {
+			continue // queued again when it was lost
+		}
+		visitSendLeaves(item, func(part *sendItem) bool {
+			if !app.space.movedOff(pn, part) {
+				move(part)
+			}
+			return false
+		})
 	}
 	// The path may have been the last one answering, and those left may have
 	// backed off beside it (cutOff). A path's timer doesn't depend on when it
