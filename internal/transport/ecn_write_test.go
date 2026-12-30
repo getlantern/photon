@@ -20,7 +20,7 @@ func TestECNWriteFallback(t *testing.T) {
 		if err := sent.OnSent(recovery.Application, recovery.Packet{ECN: recovery.ECT0, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
 			t.Fatal(err)
 		}
-		out := &Outbound{ECN: recovery.ECT0, Data: []byte("ciphertext"), ecn: ecnCommit{sent, recovery.Application, 0}}
+		out := &Outbound{ECN: recovery.ECT0, Data: []byte("ciphertext"), ecn: ecnCommit{sent: sent, space: recovery.Application, number: 0}}
 		calls := 0
 		n, err := writeWithECNFallback(out, func(mark recovery.ECNMark) (int, error) {
 			calls++
@@ -58,7 +58,7 @@ func TestECNWriteDoesNotRetryOtherOutcomes(t *testing.T) {
 		if err := sent.OnSent(recovery.Application, recovery.Packet{ECN: recovery.ECT0}); err != nil {
 			t.Fatal(err)
 		}
-		out := &Outbound{ECN: recovery.ECT0, ecn: ecnCommit{sent, recovery.Application, 0}}
+		out := &Outbound{ECN: recovery.ECT0, ecn: ecnCommit{sent: sent, space: recovery.Application, number: 0}}
 		calls := 0
 		n, err := writeWithECNFallback(out, func(recovery.ECNMark) (int, error) { calls++; return tc.n, tc.err })
 		if calls != 1 || n != tc.n || !errors.Is(err, tc.err) || sent.ECNSent(recovery.Application) != [2]uint64{1, 0} {

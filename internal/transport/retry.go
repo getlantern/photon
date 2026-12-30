@@ -52,11 +52,10 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	s.sent, s.untracked = sentItems{}, nil
 	s.clearACK()
 	packetSize := c.basePacketPayloadLimit()
-	header, err := c.makeHeader(initialSpace, s.nextPN, packetSize)
+	capacity, err := c.cryptoChunk(initialSpace)
 	if err != nil {
 		return c.fail(err)
 	}
-	capacity := packetSize - len(header) - 16 - 17 // Worst-case CRYPTO type, offset and length.
 	if capacity < 1 {
 		return c.fail(errors.New("quic: Retry token exceeds Initial packet budget"))
 	}
@@ -73,11 +72,12 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	c.queueLost(applicationSpace, c.recovery.Abandon(recovery.Application))
 	c.spaces[applicationSpace].sent, c.spaces[applicationSpace].untracked = sentItems{}, nil
 	c.recovery.ResetForRetry()
+	c.recovery.RTT = recovery.NewHandshakeRTT()
 	c.congestion.Reset(uint64(packetSize))
 	c.pacer = recovery.Pacer{}
 	c.pacingAt = time.Time{}
 	c.timer.DiscardKeys()
-	c.probeAllowance = [3]bool{}
+	c.probeAllowance, c.handshakeProbes, c.probeOwed = false, 0, [2]bool{}
 	c.deferred = nil
 	c.deferredBytes = 0
 	c.armTimer(now)

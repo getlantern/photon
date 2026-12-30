@@ -26,7 +26,7 @@ func (c *Conn) validateMultipathPath(id uint64) error {
 	}
 	delay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	old := *app.validation
-	*app.validation = pathValidation{state: PathValidating, interval: app.sent.RTT.PTO(true, true, delay, 0)}
+	*app.validation = pathValidation{state: PathValidating, interval: patientPTO(app.sent.RTT, true, true, delay)}
 	if err := c.queueChallengeOnPath(id); err != nil {
 		*app.validation = old
 		return err

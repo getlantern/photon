@@ -38,14 +38,14 @@ func TestEngineCongestionWindowAndPTO(t *testing.T) {
 				t.Fatal(err)
 			}
 			probes := drain(t, client, deadline)
-			if len(probes) != 1 {
-				t.Fatal("PTO allowance must permit exactly one packet", len(probes))
+			if len(probes) != 2 {
+				t.Fatal("PTO allowance must permit exactly two datagrams", len(probes))
 			}
 			window, bytes = client.CongestionStats()
-			if window != iw || bytes != iw+1200 {
+			if window != iw || bytes != iw+2400 {
 				t.Fatal("PTO changed window or missed accounting", window, bytes)
 			}
-			if err := client.handleAck(initialSpace, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: uint64(packets)}}}, deadline.Add(10*time.Millisecond)); err != nil {
+			if err := client.handleAck(initialSpace, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: uint64(packets + 1)}}}, deadline.Add(10*time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
 			if _, bytes = client.CongestionStats(); bytes != 0 {

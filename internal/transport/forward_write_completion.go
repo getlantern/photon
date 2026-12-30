@@ -81,7 +81,7 @@ func (p *pendingForeignWrite) poll() (*Outbound, foreignWriteResult, bool) {
 		}
 		out := p.out
 		unsupported := errors.Is(result.err, errForeignECNUnsupported) || unsupportedECNError(result.err)
-		if result.n == 0 && result.err != nil && unsupported && out.ECN != recovery.NotECT && out.ecn.sent != nil && out.ecn.sent.RejectECNMarking(out.ecn.space, out.ecn.number) {
+		if result.n == 0 && result.err != nil && unsupported && out.ECN != recovery.NotECT && out.ecn.sent != nil && out.ecn.reject() {
 			out.ECN = recovery.NotECT
 			p.retry, p.result = true, nil
 		} else {

@@ -201,10 +201,11 @@ func (c *Conn) ackDeadline() time.Time {
 // cost a delivery ledger, and happen before the packet is known to be
 // sendable. An ACK that does not fit stays owed. bundled reports whether the
 // ACK was added, and largest is its largest acknowledged packet number; the
-// ACK itself is not returned, as it borrows the receive history's storage.
-func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, f wire.Frame, now time.Time) (payload []byte, largest uint64, bundled bool, err error) {
+// ACK itself is not returned, as it borrows the receive history's storage. room
+// limits a handshake packet's size.
+func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, f wire.Frame, room int, now time.Time) (payload []byte, largest uint64, bundled bool, err error) {
 	payload = c.payloadBuffer()
-	if space != applicationSpace || early || !ackBundleable(s, item, f) {
+	if early || !ackBundleable(s, item, f) {
 		payload, err = f.Append(payload)
 		return payload, 0, false, err
 	}
@@ -212,12 +213,26 @@ func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, 
 	if err != nil {
 		return nil, 0, false, err
 	}
+	if space != applicationSpace {
+		ack.Delay = 0
+	}
 	if payload, err = ack.Append(payload); err != nil {
 		return nil, 0, false, err
 	}
 	ackBytes := len(payload)
 	if payload, err = f.Append(payload); err != nil {
 		return nil, 0, false, err
+	}
+	if space != applicationSpace {
+		header, err := c.makeHeader(space, s.nextPN, len(payload)+16)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		if size := len(header) + len(payload) + 16; size <= room && c.budget.CanSend(size) {
+			return payload, ack.Ranges[0].Largest, true, nil
+		}
+		payload, err = f.Append(payload[:0])
+		return payload, 0, false, err
 	}
 	// A 1-RTT short header: first byte, the peer's CID, a 4-byte packet number.
 	// The ACK must not hold back a packet that could leave without it, so the

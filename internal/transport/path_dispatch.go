@@ -134,7 +134,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 			pto := c.retentionPTO(true, maxDelay)
 			if state := c.multipath.path(f.PathID); state != nil && state.application != nil {
-				pto = state.application.sent.RTT.PTO(true, true, maxDelay, 0)
+				pto = patientPTO(state.application.sent.RTT, true, true, maxDelay)
 			}
 			if err := c.multipath.validateAbandon(f, now, pto); err != nil {
 				return c.fail(err)

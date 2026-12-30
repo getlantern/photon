@@ -17,7 +17,7 @@ func TestEngineInitialPTO(t *testing.T) {
 				t.Fatal("missing first flight")
 			}
 			deadline := client.RecoveryDeadline()
-			if deadline != now.Add(999*time.Millisecond) {
+			if deadline != now.Add(300*time.Millisecond) {
 				t.Fatal("wrong initial PTO", deadline)
 			}
 			if !server.RecoveryDeadline().IsZero() {
@@ -33,10 +33,10 @@ func TestEngineInitialPTO(t *testing.T) {
 				t.Fatal(err)
 			}
 			probe := drain(t, client, deadline)
-			if len(probe) != 1 || len(probe[0]) != 1200 {
-				t.Fatal("expected one padded probe", len(probe))
+			if len(probe) != 2 || len(probe[0]) != 1200 || len(probe[1]) != 1200 {
+				t.Fatal("expected both padded Initials again", len(probe))
 			}
-			if client.timer.Backoff() != 1 || client.RecoveryDeadline() != deadline.Add(1998*time.Millisecond) {
+			if client.timer.Backoff() != 1 || client.RecoveryDeadline() != deadline.Add(600*time.Millisecond) {
 				t.Fatal("PTO did not back off")
 			}
 			if err := server.HandleDatagram(probe[0], deadline); err != nil {
@@ -56,8 +56,8 @@ func TestEngineInitialPTO(t *testing.T) {
 			if err := client.HandleTimeout(antiDeadlock); err != nil {
 				t.Fatal(err)
 			}
-			if ping := drain(t, client, antiDeadlock); len(ping) != 1 || len(ping[0]) != 1200 {
-				t.Fatal("missing padded anti-deadlock PING")
+			if ping := drain(t, client, antiDeadlock); len(ping) != 2 || len(ping[0]) != 1200 || len(ping[1]) != 1200 {
+				t.Fatal("missing padded anti-deadlock PINGs")
 			}
 		})
 	}

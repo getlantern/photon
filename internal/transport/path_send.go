@@ -329,7 +329,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		c.recordMetrics(app.sent.RTT, app.congestion.Window(), app.sent.BytesInFlight)
 	}
 	c.datagramECN = marking
-	c.datagramECNCommit = ecnCommit{app.sent, recovery.Application, pn}
+	c.datagramECNCommit = ecnCommit{sent: app.sent, space: recovery.Application, number: pn}
 	if confirmProbe {
 		app.sentBlackholeProbe(pn)
 	} else if mtuSize != 0 {

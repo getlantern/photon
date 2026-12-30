@@ -13,6 +13,9 @@ import (
 var ErrLocalClosed = errors.New("quic: connection closed locally")
 var ErrHandshakeUnconfirmed = errors.New("quic: handshake not confirmed")
 
+// errCloseTooLarge is a CONNECTION_CLOSE that fits no Initial beside its token.
+var errCloseTooLarge = errors.New("quic: token leaves no room to close the connection")
+
 type closingState struct {
 	pathID              uint64
 	network             *pathTuple
@@ -112,24 +115,28 @@ func (c *Conn) sealClosePacket(frame wire.ConnectionCloseFrame, space int) ([]by
 		return nil, c.exhaustPacketNumbers()
 	}
 	header, err := c.makeHeader(space, pn, len(payload)+16)
+	if err == nil && space == initialSpace {
+		// A long token may leave no room for the reason, or even for the type
+		// of the frame at fault, where zero means unknown.
+		limit := c.basePacketPayloadLimit()
+		for _, shorter := range []wire.ConnectionCloseFrame{
+			{ErrorCode: frame.ErrorCode, TriggerFrame: frame.TriggerFrame},
+			{ErrorCode: frame.ErrorCode},
+		} {
+			if len(header)+len(payload)+16 <= limit {
+				break
+			}
+			if payload, err = shorter.Append(nil); err != nil {
+				return nil, err
+			}
+		}
+		if len(header)+len(payload)+16 > limit {
+			return nil, errCloseTooLarge
+		}
+		header, payload, err = c.padInitial(payload, pn, minimumQUICMTU)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if space == initialSpace {
-		for len(header)+len(payload)+16 < 1200 {
-			payload = append(payload, make([]byte, 1200-len(header)-len(payload)-16)...)
-			header, err = c.makeHeader(space, pn, len(payload)+16)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if excess := len(header) + len(payload) + 16 - 1200; excess > 0 {
-			payload = payload[:len(payload)-excess]
-			header, err = c.makeHeader(space, pn, len(payload)+16)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 	packet, err := keys.Seal(header, payload, pn)
 	if err != nil {
@@ -148,6 +155,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	highest := initialSpace
 	var closePath uint64
 	var validatedPackets [][]byte
+	var tooLarge error
 	if c.multipath != nil && c.confirmed {
 		id, packet, err := c.sealMultipathClose(frame)
 		if err != nil {
@@ -163,6 +171,10 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 			continue
 		}
 		packet, err := c.sealClosePacket(frame, space)
+		if err == errCloseTooLarge {
+			tooLarge = err
+			continue // a Handshake packet carries no token
+		}
 		if err != nil {
 			return err
 		}
@@ -170,6 +182,9 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		highest = space
 	}
 	if len(packets) == 0 {
+		if tooLarge != nil {
+			return c.fail(tooLarge)
+		}
 		return ErrHandshakeUnconfirmed
 	}
 	maxDelay := 25 * time.Millisecond

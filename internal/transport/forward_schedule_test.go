@@ -162,7 +162,7 @@ func TestForwardSchedulePTOBypassesHeldCID(t *testing.T) {
 			c.multipath.paths[0].application.probePending = true
 			packet, err = c.nextPacketOnPath(0, time.Unix(102, 0))
 		} else {
-			c.probeAllowance[applicationSpace] = true
+			c.probeAllowance = true
 			packet, err = c.NextDatagram(time.Unix(102, 0))
 		}
 		if err != nil || len(packet) == 0 {

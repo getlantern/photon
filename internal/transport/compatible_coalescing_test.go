@@ -75,7 +75,7 @@ func TestCompatibleVersionCoalescedTransition(t *testing.T) {
 				if server.config.Version != selected || server.spaces[initialSpace].received != numbers || server.recovery != recovery || server.spaces[initialSpace].nextPN != beforePN {
 					t.Fatal("switch reset connection state")
 				}
-				flight := drain(t, server, now)
+				flight := drainPackets(t, server, now)
 				initials, handshakes := 0, 0
 				for _, p := range flight {
 					h, err := server.parseHeader(p)

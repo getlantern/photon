@@ -946,3 +946,26 @@ Extension-specific remembered state, v2/compatible negotiation, migration and
 multipath require separate maps. Existing test volume does not substitute for
 that review. See [remaining requirements](REMAINING.md) for the broader objective
 and [interop exceptions](../interop/KNOWN_FAILURES.md) for excluded failures.
+
+## RFC 9002 section 6.2.2: the first handshake PTO (2026-12-30)
+
+A departure from a SHOULD. With no earlier RTT for the network, the RFC would
+start a connection from a 333 ms round trip, so a first PTO of about a second. A
+new connection here starts from 100 ms, a first PTO of 300 ms
+(`NewHandshakeRTT`), as quic-go does. A path added to an established connection
+keeps 333 ms, and so does an established connection that moves.
+So do the idle timeout's floor and the closing and draining periods, until a round
+trip has been measured.
+
+At 15% loss each way, starting from a second left too few tries before the
+handshake timed out. Each PTO also sends the two datagrams section 6.2.4 allows
+(`addHandshakeProbe`), and handshake packets share datagrams
+(`internal/transport/coalesce.go`), which leaves fewer to lose.
+
+- **Result:** on a 60 ms link at 15% loss each way, 1,200 of 1,200 connections
+  succeeded, where 1-2% had timed out before.
+- **Cost:** when the round trip is over 300 ms, some handshake data is sent
+  again though nothing was lost. On a clean 600 ms link a connection and a
+  one-byte exchange still took no more packets than before, as sharing
+  datagrams saves about as many.
+- `TestEngineInitialPTO`, `TestHandshakePTO*`, `TestHandshakeOnLossyLink`.

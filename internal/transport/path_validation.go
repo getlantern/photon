@@ -57,7 +57,7 @@ func (c *Conn) ValidatePath() error {
 	if c.peerParams != nil {
 		delay = time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	}
-	c.validation = pathValidation{state: PathValidating, interval: c.recovery.RTT.PTO(true, true, delay, 0)}
+	c.validation = pathValidation{state: PathValidating, interval: patientPTO(c.recovery.RTT, true, true, delay)}
 	return c.queuePathChallenge()
 }
 func (c *Conn) queuePathChallenge() error {

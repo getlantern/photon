@@ -8,6 +8,9 @@ import "time"
 type TimerState struct {
 	PeerValidated, HandshakeKeys, Confirmed, AmplificationBlocked bool
 	MaxACKDelay                                                   time.Duration
+	// InitialBlocked means that the address has credit for some probe, but not
+	// for an Initial, whose PTO then waits for more.
+	InitialBlocked bool
 	// CutOff means that none of the connection's paths is answering, this
 	// timer's own included. It matters only once the handshake is confirmed.
 	CutOff bool
@@ -117,10 +120,13 @@ func (t *Timer) Arm(r *Sent, now time.Time, state TimerState) {
 		if s.eliciting == 0 {
 			continue
 		}
-		anyEliciting = true
-		if Space(i) == Application && !state.Confirmed {
+		if Space(i) == Initial && state.InitialBlocked {
 			continue
 		}
+		if Space(i) == Application && !state.Confirmed {
+			continue // no PTO of its own, so it mustn't stop the one below
+		}
+		anyEliciting = true
 		period, held := t.period(&r.RTT, Space(i), state)
 		at := s.lastEliciting.Add(period)
 		if t.at.IsZero() || at.Before(t.at) {

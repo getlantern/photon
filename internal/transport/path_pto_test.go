@@ -128,3 +128,42 @@ func TestMultipathIdlePTOFloor(t *testing.T) {
 		}
 	}
 }
+
+// Path zero takes over the connection's RTT, which may not be measured yet.
+func TestPathZeroRetentionUnsampled(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	client.recovery.RTT = recovery.NewHandshakeRTT()
+	want := client.retentionPTO(true, 25*time.Millisecond)
+	p, err := adoptPathZero(client, 3, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.multipath = p
+	if got := client.retentionPTO(true, 25*time.Millisecond); got != want || got < time.Second {
+		t.Fatal("retention", got, "want", want)
+	}
+}
+
+// Validation gives up after three of its intervals, so an RTT not measured yet
+// must not shorten them.
+func TestValidationIntervalUnsampled(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	client.recovery.RTT = recovery.NewHandshakeRTT()
+	if err := client.ValidatePath(); err != nil {
+		t.Fatal(err)
+	}
+	if client.validation.interval < time.Second {
+		t.Fatal("interval", client.validation.interval)
+	}
+	client, server = testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	attachSlowPath(t, client).sent.RTT = recovery.NewHandshakeRTT()
+	if err := client.validateMultipathPath(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.multipath.path(1).application.validation.interval; got < time.Second {
+		t.Fatal("path interval", got)
+	}
+}

@@ -472,7 +472,10 @@ type Conn struct {
 	recovery              *recovery.Sent
 	timer                 recovery.Timer
 	congestion            recovery.Controller
-	probeAllowance        [3]bool
+	probeAllowance        bool    // the next application packet is a PTO probe
+	handshakeProbes       int     // datagrams a handshake PTO may still send
+	handshakeProbed       bool    // the datagram being built is one of them
+	probeOwed             [2]bool // the handshake spaces that PTO has yet to send a packet in
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool
@@ -701,6 +704,7 @@ func NewConn(config Config) (*Conn, error) {
 		return nil, err
 	}
 	c.recovery, _ = recovery.NewSent(maxSentPackets + probeHeadroom)
+	c.recovery.RTT = recovery.NewHandshakeRTT()
 	congestion, err := recovery.NewController(config.CongestionControl, uint64(config.InitialPacketSize))
 	if err != nil {
 		h.Close()
@@ -1048,8 +1052,15 @@ func (c *Conn) syncTLS() error {
 		if space < 0 {
 			return c.fail(errors.New("quic: unsupported TLS encryption level"))
 		}
+		chunk, err := c.cryptoChunk(space)
+		if err == nil && chunk < 1 {
+			err = errors.New("quic: token exceeds Initial packet budget")
+		}
+		if err != nil {
+			return c.fail(err)
+		}
 		for offset := 0; offset < len(flight.Data); {
-			end := min(offset+900, len(flight.Data))
+			end := min(offset+chunk, len(flight.Data))
 			frame := wire.CryptoFrame{Offset: flight.Offset + uint64(offset), Data: clone(flight.Data[offset:end])}
 			if err := c.enqueue(space, frame, len(frame.Data)); err != nil {
 				return err
@@ -1095,7 +1106,18 @@ func (c *Conn) discard(space int) {
 	// The space's packets leave flight with it.
 	c.refreshMetrics()
 	c.timer.DiscardKeys()
-	c.probeAllowance[space] = false
+	switch space {
+	case initialSpace:
+		if c.config.Server {
+			c.endProbing(space) // the client has its Handshake keys
+		} else {
+			c.probeOwed[space] = false
+		}
+	case handshakeSpace:
+		c.handshakeProbes, c.probeOwed = 0, [2]bool{}
+	case applicationSpace:
+		c.probeAllowance = false
+	}
 	s.clearACK()
 	// Several transmissions can refer to one item, including a queued probe.
 	seen := make(map[*sendItem]bool)
@@ -1526,7 +1548,11 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	c.recordLost(space, events.Lost, false, noPath)
 	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	if len(events.Acked) > 0 {
-		c.probeAllowance[space] = false
+		if space == applicationSpace {
+			c.probeAllowance = false
+		} else {
+			c.endProbing(space)
+		}
 	}
 	if err := acknowledgeItems(s, f, events.Acked, func(item *sendItem) error {
 		if space == applicationSpace {
@@ -1634,7 +1660,27 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return nil, c.fail(&TransportError{Code: 0x10, Reason: "minimum path size validation failed"})
 		}
 	}
-	for space := range c.spaces {
+	c.handshakeProbed = false
+	first := initialSpace
+	if c.probeOwed[handshakeSpace] {
+		order, _ := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
+		first = order[0]
+	}
+	out, err := c.nextSpacePacket(first, nil, now)
+	if out == nil && err == nil && first != initialSpace {
+		out, err = c.nextSpacePacket(initialSpace, nil, now)
+	}
+	if c.handshakeProbed && c.handshakeProbes > 0 {
+		c.handshakeProbes-- // once, whichever of its packets were probes
+	}
+	return out, err
+}
+
+// nextSpacePacket builds the next base-path packet of the spaces from first
+// on, with any that can share its datagram after it. follow is nil unless the
+// packet itself is to share the datagram of an earlier one.
+func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]byte, error) {
+	for space := first; space < len(c.spaces); space++ {
 		if c.batch.open && space != applicationSpace {
 			continue // a batch holds only application packets
 		}
@@ -1659,7 +1705,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			s.queue = s.queue[1:]
 			haveQueued = c.selectPublishedQueue(s)
 		}
-		if c.forwardingBlocked && c.probeAllowance[space] && !haveQueued {
+		if c.forwardingBlocked && space == applicationSpace && c.probeAllowance && !haveQueued {
 			if err := c.enqueue(space, wire.PingFrame{}, 32); err != nil {
 				return nil, err
 			}
@@ -1674,8 +1720,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if early && c.batch.open {
 			return c.declineForBatch()
 		}
+		if early && follow != nil {
+			continue
+		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
-		if s.ackPending && !early && !(c.probeAllowance[space] && haveQueued) {
+		if s.ackPending && !early && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
 			if err != nil {
 				return nil, c.fail(err)
@@ -1687,6 +1736,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		} else if space == applicationSpace && c.baseMTUChallenge != nil {
 			f = *c.baseMTUChallenge // held below while writes are queued
 		} else if haveQueued {
+			if space == initialSpace {
+				if err := c.splitQueuedCrypto(); err != nil {
+					return nil, c.fail(err)
+				}
+			}
 			item = s.queue[0]
 			f = item.frame
 		} else {
@@ -1697,6 +1751,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			case wire.StreamFrame, wire.DatagramFrame:
 				continue
 			}
+		}
+		if follow != nil && !follow.carries(f) {
+			continue
 		}
 		if _, challenge := f.(wire.PathChallengeFrame); challenge && c.probesHeld() {
 			return nil, nil // a path challenge waits for queued writes
@@ -1730,7 +1787,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			}
 			keys = c.writeKeys(space)
 		}
-		if item != nil && !reclaimSent(s, c.probeAllowance[space] && wire.AckEliciting(f)) {
+		if item != nil && !reclaimSent(s, c.probing(space) && wire.AckEliciting(f)) {
 			// The ledger is full of packets in flight: wait for ACKs.
 			continue
 		}
@@ -1746,7 +1803,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if pn >= wire.MaxVarint {
 			return nil, c.exhaustPacketNumbers()
 		}
-		payload, bundledLargest, bundled, err := c.bundleACK(s, space, early, item, f, now)
+		room := minimumQUICMTU
+		if follow != nil {
+			room = min(room, follow.room)
+		}
+		payload, bundledLargest, bundled, err := c.bundleACK(s, space, early, item, f, room, now)
 		if err != nil {
 			return nil, c.fail(err)
 		}
@@ -1758,25 +1819,19 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return nil, c.fail(err)
 		}
 		packetLimit := c.basePacketPayloadLimit()
+		if space == initialSpace {
+			packetLimit = c.initialPacketSize(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
+		}
+		if follow != nil && len(header)+len(payload)+16 > follow.room {
+			continue
+		}
 		if len(header)+len(payload)+16 > packetLimit {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
+		unpadded := len(header) + len(payload) + 16
 		if space == initialSpace {
-			// Recompute the length field after padding. Its varint width can grow.
-			for len(header)+len(payload)+16 < packetLimit {
-				payload = append(payload, make([]byte, packetLimit-len(header)-len(payload)-16)...)
-				header, err = c.makeHeader(space, pn, len(payload)+16)
-				if err != nil {
-					return nil, c.fail(err)
-				}
-			}
-			// A width change from a very short ACK can overshoot by one byte.
-			if excess := len(header) + len(payload) + 16 - packetLimit; excess > 0 {
-				payload = payload[:len(payload)-excess]
-				header, err = c.makeHeader(space, pn, len(payload)+16)
-				if err != nil {
-					return nil, c.fail(err)
-				}
+			if header, payload, err = c.padInitial(payload, pn, packetLimit); err != nil {
+				return nil, c.fail(err)
 			}
 		}
 		if (f.Type() == 0x1a || f.Type() == 0x1b) && c.budget.CanSend(1200) {
@@ -1793,11 +1848,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return c.declineForBatch()
 		}
 		inFlight := space == initialSpace || wire.InFlightFrame(f)
-		probe := c.probeAllowance[space] && wire.AckEliciting(f)
-		if !c.congestion.CanSend(c.recovery.BytesInFlight, size, inFlight, probe) {
+		probe := c.probing(space) && wire.AckEliciting(f)
+		admitted := follow != nil && follow.admitted
+		if !admitted && !c.congestion.CanSend(c.recovery.BytesInFlight, size, inFlight, probe) {
 			continue
 		}
-		if inFlight {
+		if inFlight && !admitted {
 			delay := c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size)
 			if !probe && delay > 0 {
 				at := now.Add(delay)
@@ -1811,8 +1867,11 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if !c.recovery.CanRecord(recovery.Space(space), inFlight) || inFlight && !probe && c.recovery.Outstanding(recovery.Space(space)) >= maxSentPackets {
 			continue
 		}
-		if !c.budget.CanSend(size) {
+		if !admitted && !c.budget.CanSend(size) {
 			continue
+		}
+		if follow != nil && c.recovery.ECNMarkingAt(recovery.Space(space), now) != follow.ecn {
+			continue // one marking covers the datagram
 		}
 		if c.batch.open && c.recovery.ECNMarkingAt(recovery.Space(space), now) != c.batch.ecn {
 			return c.declineForBatch() // one control message marks every segment
@@ -1824,6 +1883,27 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			// After the skip above, so a batch opened by this packet holds
 			// only numbers that were sent.
 			c.recovery.CheckpointBatch()
+		}
+		if c.config.enableECN {
+			c.recovery.EnableECN()
+		}
+		marking := c.recovery.ECNMarkingAt(recovery.Space(space), now)
+		var rest []byte // the packets after this one in the datagram
+		var also *ecnCommit
+		if space == initialSpace {
+			// Built first, as this packet pads the datagram to its full size,
+			// which congestion control and pacing have just allowed.
+			payload = clone(payload[:unpadded-len(header)-16])
+			rest, also, err = c.followers(space, &follower{room: packetLimit - unpadded, admitted: true, ecn: marking}, now)
+			if err != nil {
+				return nil, err
+			}
+			if header, payload, err = c.padInitial(payload, pn, packetLimit-len(rest)); err != nil {
+				return nil, c.fail(err)
+			}
+			size = len(header) + len(payload) + 16
+			// With no padding left, an ACK alone isn't in flight.
+			inFlight = wire.InFlightFrame(f) || size > unpadded
 		}
 		var out []byte
 		if space == applicationSpace && !early {
@@ -1845,10 +1925,6 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		if err = c.budget.Sent(len(out)); err != nil {
 			return nil, c.fail(err)
 		}
-		if c.config.enableECN {
-			c.recovery.EnableECN()
-		}
-		marking := c.recovery.ECNMarkingAt(recovery.Space(space), now)
 		sent := recovery.SentEvent{Bytes: len(out), Flight: c.recovery.BytesInFlight, AppLimited: c.recovery.AppLimited(), Now: now}
 		if err := c.recovery.OnSent(recovery.Space(space), recovery.Packet{ECN: marking, Number: s.nextPN, SentAt: now, Bytes: len(out), AckEliciting: wire.AckEliciting(f), InFlight: inFlight, EarlyData: early}); err != nil {
 			return nil, c.fail(err)
@@ -1869,7 +1945,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		// rejects it, just as a bundled one is.
 		c.lastBaseACK, c.lastBaseACKSent, c.lastBaseACKGeneration = bundled || ackOnly, c.applicationKeys.ackSent, c.applicationKeys.generation
 		c.datagramECN = marking
-		c.datagramECNCommit = ecnCommit{c.recovery, recovery.Space(space), s.nextPN}
+		c.datagramECNCommit = ecnCommit{sent: c.recovery, space: recovery.Space(space), number: s.nextPN, also: also}
 		if space == applicationSpace && !early {
 			c.noteKeyPhaseACK(f)
 			if bundled {
@@ -1885,7 +1961,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 		s.sentAny = true
 		if probe {
-			c.probeAllowance[space] = false
+			if space == applicationSpace {
+				c.probeAllowance = false
+			} else {
+				c.handshakeProbed = true
+				c.probeOwed[space] = false
+			}
 		}
 		s.largestSent = s.nextPN
 		if item != nil {
@@ -1918,12 +1999,36 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			s.clearACK()
 		}
 		s.nextPN++
-		if !c.config.Server && space == handshakeSpace {
+		// A client is done with Initial packets once it sends a Handshake one,
+		// but one sharing an Initial's datagram goes out with it. Discarding
+		// clears the recovery timer, so this comes before arming it.
+		if !c.config.Server && (space == handshakeSpace && (follow == nil || !follow.admitted) || space == initialSpace && c.spaces[handshakeSpace].sentAny) {
 			c.discard(initialSpace)
 		}
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 		c.armTimer(now)
 		c.sentTotals.emitted(len(out))
+		if space == handshakeSpace {
+			// Kept to the minimum size: only an application packet sent alone
+			// can be rolled back when a write finds its datagram too large.
+			next := follower{room: minimumQUICMTU, ecn: marking}
+			if follow != nil {
+				next = *follow
+			}
+			next.room -= len(out)
+			if follow == nil {
+				next.room = c.followerRoom(next.room)
+			}
+			if rest, also, err = c.followers(space, &next, now); err != nil {
+				return nil, err
+			}
+			c.datagramECN = marking
+			c.datagramECNCommit = ecnCommit{sent: c.recovery, space: recovery.Space(space), number: pn, also: also}
+		}
+		if len(rest) > 0 {
+			out = append(out, rest...)
+			c.lastBaseApplication, c.lastBaseBatchable, c.lastBaseDatagram, c.lastBaseACK = false, false, false, false
+		}
 		c.publishStatistics()
 		return out, nil
 	}
@@ -1953,6 +2058,12 @@ func (c *Conn) makeHeader(space int, pn uint64, payloadLen int) ([]byte, error) 
 	header, err := wire.AppendLongHeader(nil, c.config.Version, packetTypes[space], c.peerCID, c.config.LocalCID, token, pn, 4, payloadLen)
 	if err == nil {
 		header[0] = c.greaseQUICBit(header[0])
+		if payloadLen+4 < 64 && space == initialSpace {
+			// Always two bytes for the length, so that padding never changes
+			// the header's size (RFC 9000 section 16 allows either).
+			at := len(header) - 5
+			header = append(header[:at], 0x40, header[at], byte(pn>>24), byte(pn>>16), byte(pn>>8), byte(pn))
+		}
 	}
 	return header, err
 }

@@ -288,13 +288,13 @@ These are the places photon hard-codes its wire image today (survey of main, 202
 
 | Hard-coded today | Change |
 |---|---|
-| CRYPTO cut into fixed 900-byte frames (`internal/transport/connection.go`, `Drain` loop) | A `FlightBuilder` cuts the client's first flight. Later flights and servers keep the current cutter |
-| One frame per Initial and Handshake packet, PADDING always last (`nextBaseDatagram`) | Each packet may hold several frames, ordered as the plan says. PADDING is placed by the plan |
+| CRYPTO cut into frames that fill a 1200-byte packet beside an ACK (`cryptoChunk` in `internal/transport/coalesce.go`) | A `FlightBuilder` cuts the client's first flight. Later flights and servers keep the current cutter |
+| One frame per Initial and Handshake packet, with any ACK before it, PADDING always last (`nextSpacePacket`) | Each packet may hold several frames, ordered as the plan says. PADDING is placed by the plan |
 | 4-byte packet numbers always | The plan sets per-packet lengths, validated against RFC 9000 §17.1 |
 | Initial packet numbers start at 0, and `recovery.Sent.OnSent` requires contiguous numbering from 0 | The plan sets the starting number. The Initial space's send counter *and* its recovery ledger both start there, the numbers below it are recorded as never sent, and an ACK of any of them is rejected as an ACK of an unsent packet |
 | 8-byte client DCID (`dialAttempt`) | The plan sets the length |
 | Transport parameters in a fixed order, no GREASE (`TransportParameters.Marshal`) | The order comes from the profile's list. GREASE and raw parameters are added |
-| No coalescing | Initial-only first; then Initial + 0-RTT, as browsers send it |
+| Coalescing of Initial, Handshake and 1-RTT, but never 0-RTT, and at most one packet of each (`internal/transport/coalesce.go`) | Initial-only first; then Initial + 0-RTT, as browsers send it |
 
 Retransmission keeps working. A PTO probe or lost Initial is resent through the same plan, re-cut by its CRYPTO-range rules, rather than falling back to the default cutter. Otherwise the retransmission would reveal the library.
 

@@ -24,7 +24,7 @@ func (c *Conn) armTimer(now time.Time) {
 	// Only an unvalidated server path has an amplification ceiling. Avoid
 	// constructing a probe header/payload merely to size it on every ACK/data
 	// timer update after validation (or for a client).
-	blocked := false
+	blocked, initialBlocked := false, false
 	if c.config.Server && !c.budget.Validated() {
 		// The smallest legal probe determines whether credit permits progress.
 		space := initialSpace
@@ -35,6 +35,7 @@ func (c *Conn) armTimer(now time.Time) {
 			space = applicationSpace
 		}
 		blocked = !c.budget.CanSend(c.probeSize(space, wire.PingFrame{}))
+		initialBlocked = !c.budget.CanSend(minimumQUICMTU)
 	}
 	c.timer.Arm(c.recovery, now, recovery.TimerState{
 		CutOff:               mayHoldPTO(&c.timer, c.recovery),
@@ -42,6 +43,7 @@ func (c *Conn) armTimer(now time.Time) {
 		HandshakeKeys:        c.writeKeys(handshakeSpace) != nil,
 		Confirmed:            c.confirmed,
 		AmplificationBlocked: blocked,
+		InitialBlocked:       initialBlocked,
 		MaxACKDelay:          maxDelay,
 	})
 }
@@ -193,7 +195,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		c.armTimer(now)
 		return nil
 	}
-	c.probeAllowance[space] = true
+	c.probeAllowance = c.probeAllowance || space == applicationSpace
 	s := &c.spaces[space]
 	// Prefer queued data, then the oldest outstanding item, then PING. Only
 	// choose data that fits the current path credit; PTO cannot bypass it.
@@ -237,5 +239,8 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	s.queue[0] = chosen
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
+	if space != applicationSpace {
+		return c.addHandshakeProbe(space)
+	}
 	return nil
 }
