@@ -425,7 +425,7 @@ func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
 		}
 		want := "H"
 		if datagrams == 2 {
-			want = "I | I+H"
+			want = "I | H"
 		}
 		if got := flightTypes(t, drain(t, server, now)); got != want {
 			t.Fatal("credit for", datagrams, "sent", got)
@@ -771,7 +771,7 @@ func TestHandshakePTOExemptsTwoDatagrams(t *testing.T) {
 		room                 uint64 // left in the congestion window
 		want                 string
 	}{
-		"both Initials first":          {2, 1, 0, "I | I"},
+		"Initials ahead of the probe":  {2, 1, 0, "I | H"},
 		"probe follows an ACK":         {0, 3, 1500, "I+H | H"},
 		"probe follows a sent Initial": {1, 3, 0, "I | H"},
 	} {
@@ -801,7 +801,7 @@ func TestHandshakePTOExemptsTwoDatagrams(t *testing.T) {
 		if got := flightTypes(t, drain(t, server, now)); got != tc.want {
 			t.Fatal(name, "sent", got, "want", tc.want)
 		}
-		if server.probing(initialSpace) || server.probing(handshakeSpace) {
+		if server.probing(initialSpace) || server.probing(handshakeSpace) || server.handshakeOwed {
 			t.Fatal(name, "left an exemption")
 		}
 	}
@@ -819,5 +819,36 @@ func TestHandshakeACKEndsProbing(t *testing.T) {
 	}
 	if server.probing(handshakeSpace) {
 		t.Fatal("still exempt")
+	}
+}
+
+// A Handshake PTO sends a Handshake packet, whatever Initials are queued: one
+// must not take the last of the credit, nor an ACK for one end the exemption.
+func TestHandshakePTOSendsHandshake(t *testing.T) {
+	for _, acked := range []bool{false, true} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.budget = Amplification{credit: 100000}
+		drain(t, server, now)
+		for space := range 2 {
+			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, 1000)}, 1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		if acked {
+			if err := server.handleAck(initialSpace, wire.AckFrame{Ranges: []wire.AckRange{{}}}, now.Add(time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			server.budget = Amplification{credit: 1200}
+		}
+		server.recovery.BytesInFlight = server.congestion.Window()
+		if got := flightTypes(t, drain(t, server, now)); !strings.Contains(got, "H") {
+			t.Fatal("sent", got, "after an ACK", acked)
+		}
 	}
 }

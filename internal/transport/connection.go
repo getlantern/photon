@@ -475,6 +475,7 @@ type Conn struct {
 	probeAllowance        bool // the next application packet is a PTO probe
 	handshakeProbes       int  // datagrams a handshake PTO may still send
 	handshakeProbed       bool // the datagram being built is one of them
+	handshakeOwed         bool // a Handshake PTO has yet to send a Handshake packet
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool
@@ -1107,7 +1108,7 @@ func (c *Conn) discard(space int) {
 	c.timer.DiscardKeys()
 	switch space {
 	case handshakeSpace:
-		c.handshakeProbes = 0
+		c.handshakeProbes, c.handshakeOwed = 0, false
 	case applicationSpace:
 		c.probeAllowance = false
 	}
@@ -1543,8 +1544,8 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	if len(events.Acked) > 0 {
 		if space == applicationSpace {
 			c.probeAllowance = false
-		} else {
-			c.handshakeProbes = 0
+		} else if space == handshakeSpace || !c.handshakeOwed {
+			c.handshakeProbes, c.handshakeOwed = 0, false
 		}
 	}
 	if err := acknowledgeItems(s, f, events.Acked, func(item *sendItem) error {
@@ -1654,7 +1655,14 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 		}
 	}
 	c.handshakeProbed = false
-	out, err := c.nextSpacePacket(initialSpace, nil, now)
+	first := initialSpace
+	if c.handshakeOwed && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
+		first = handshakeSpace // an Initial could take the credit it needs
+	}
+	out, err := c.nextSpacePacket(first, nil, now)
+	if out == nil && err == nil && first != initialSpace {
+		out, err = c.nextSpacePacket(initialSpace, nil, now)
+	}
 	if c.handshakeProbed && c.handshakeProbes > 0 {
 		c.handshakeProbes-- // once, whichever of its packets were probes
 	}
@@ -1946,6 +1954,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 				c.probeAllowance = false
 			} else {
 				c.handshakeProbed = true
+				c.handshakeOwed = c.handshakeOwed && space != handshakeSpace
 			}
 		}
 		s.largestSent = s.nextPN

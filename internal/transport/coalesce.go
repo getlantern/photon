@@ -118,6 +118,9 @@ func (c *Conn) probing(space int) bool {
 	if space == applicationSpace {
 		return c.probeAllowance
 	}
+	if space == initialSpace && c.handshakeOwed {
+		return c.handshakeProbes > 1 // the last is for the Handshake packet
+	}
 	return c.handshakeProbes > 0
 }
 
@@ -146,7 +149,7 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 // drops every try before the handshake times out. Both are exempt from
 // congestion control, but not from the address's credit.
 func (c *Conn) addHandshakeProbe(space int) error {
-	c.handshakeProbes = 2
+	c.handshakeProbes, c.handshakeOwed = 2, space == handshakeSpace
 	// A server may be waiting for a Handshake packet to validate this address
 	// (section 6.2.2.1), which an Initial doesn't do.
 	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil && len(hs.queue) == 0 && hs.sent.len() == 0 {
