@@ -123,7 +123,7 @@ func (c *Conn) probing(space int) bool {
 	if space == applicationSpace {
 		return c.probeAllowance
 	}
-	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] && c.nextHandshakeItem(handshakeSpace-space) != nil {
+	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] && c.queuedHandshakeItem(handshakeSpace-space) != nil {
 		_, together := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
 		return together
 	}
@@ -260,8 +260,13 @@ type probePlan struct {
 // planProbes is what the PTO's two datagrams would carry of the items queued in
 // the Initial and Handshake spaces, given the address's credit.
 func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
-	owed := c.probeOwed
-	defer func() { c.probeOwed = owed }()
+	// Sending changes what is owed, so work on that and put it back. A Handshake
+	// packet's ACK gives way if it doesn't fit, so only an Initial's matters.
+	owed, initial := c.probeOwed, &c.spaces[initialSpace]
+	pending, eliciting := initial.ackPending, initial.unackedEliciting
+	defer func() {
+		c.probeOwed, initial.ackPending, initial.unackedEliciting = owed, pending, eliciting
+	}()
 	for ; p.datagrams < 2; p.datagrams++ {
 		next := [2]*sendItem{}
 		for space, items := range queued {
@@ -277,7 +282,7 @@ func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 			}
 			size := c.initialPacketSize(next[initialSpace], next[handshakeSpace], p.used)
 			if space == handshakeSpace {
-				size = c.handshakePacketSize(space, next[space], minimumQUICMTU)
+				size = c.handshakePacketSize(space, next[space], c.creditRoom(p.used))
 			}
 			if !c.budget.CanSend(p.used + size) {
 				continue
@@ -286,6 +291,9 @@ func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 			for level := range queued {
 				if level != space && !together {
 					continue
+				}
+				if level == initialSpace && c.handshakePacketSize(level, next[level], minimumQUICMTU) > c.handshakePacketSize(level, next[level], 0) {
+					initial.ackPending, initial.unackedEliciting = false, 0 // it takes the ACK along
 				}
 				queued[level] = queued[level][1:]
 				c.probeOwed[level] = false
@@ -317,7 +325,7 @@ func (c *Conn) probeOrder(initial, handshake *sendItem, used int) (order [2]int,
 	if c.budget.CanSend(used+size) && c.shareDatagram(initial, handshake, size) {
 		return order, true
 	}
-	if c.probeOwed[handshakeSpace] && !c.budget.CanSend(used+size+c.handshakePacketSize(handshakeSpace, handshake, minimumQUICMTU)) {
+	if c.probeOwed[handshakeSpace] && !c.budget.CanSend(used+size+c.handshakePacketSize(handshakeSpace, handshake, c.creditRoom(used+size))) {
 		order = [2]int{handshakeSpace, initialSpace}
 	}
 	return order, false
@@ -326,19 +334,48 @@ func (c *Conn) probeOrder(initial, handshake *sendItem, used int) (order [2]int,
 // nextHandshakeItem is the next item space would send, nil if none. An Initial
 // ACK owed counts, as its packet takes a whole datagram too.
 func (c *Conn) nextHandshakeItem(space int) *sendItem {
-	s := &c.spaces[space]
-	if c.writeKeys(space) == nil {
-		return nil
+	if item := c.queuedHandshakeItem(space); item != nil {
+		return item
 	}
-	for _, item := range s.queue {
-		if !item.acked {
-			return item
-		}
-	}
-	if space == initialSpace && s.ackPending {
+	if space == initialSpace && c.spaces[space].ackPending && c.writeKeys(space) != nil {
 		return &sendItem{frame: wire.PingFrame{}}
 	}
 	return nil
+}
+
+// queuedHandshakeItem is the next item queued in space, nil if none.
+func (c *Conn) queuedHandshakeItem(space int) *sendItem {
+	if c.writeKeys(space) != nil {
+		for _, item := range c.spaces[space].queue {
+			if !item.acked {
+				return item
+			}
+		}
+	}
+	return nil
+}
+
+// creditRoom is how large a handshake packet the address's credit allows once
+// used bytes of it are spent.
+func (c *Conn) creditRoom(used int) int {
+	if c.budget.CanSend(used + minimumQUICMTU) {
+		return minimumQUICMTU
+	}
+	return max(int(c.budget.credit)-used, 0)
+}
+
+// followerRoom is how much of room a 1-RTT packet may use behind a Handshake
+// one, leaving credit for the next if there is enough. An Initial needs no such
+// care: a Handshake packet goes first only if both can't be sent (probeOrder).
+func (c *Conn) followerRoom(room int) int {
+	item := c.queuedHandshakeItem(handshakeSpace)
+	if item == nil {
+		return room
+	}
+	if size := c.handshakePacketSize(handshakeSpace, item, 0); c.budget.CanSend(size) && !c.budget.CanSend(size+room) {
+		return int(c.budget.credit) - size
+	}
+	return room
 }
 
 // handshakePacketSize is the size of a packet carrying item before padding, with

@@ -2016,6 +2016,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 				next = *follow
 			}
 			next.room -= len(out)
+			if follow == nil {
+				next.room = c.followerRoom(next.room)
+			}
 			if rest, also, err = c.followers(space, &next, now); err != nil {
 				return nil, err
 			}
