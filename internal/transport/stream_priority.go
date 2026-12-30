@@ -50,7 +50,8 @@ const maxQueuedFrames = 1024
 // One dropped unacknowledged leaves the count high, so only an exact count,
 // taken when the count reaches the bound, can fail the connection.
 func (c *Conn) checkRetirements(path uint64, adding int, frameType uint64) error {
-	limit := 2 * int(max(c.config.Parameters.ActiveConnectionIDLimit, 2))
+	// The parameter may be as large as a varint: keep its multiples in an int.
+	limit := 2 * int(min(max(c.config.Parameters.ActiveConnectionIDLimit, 2), 1<<28))
 	if frameType != 0 {
 		limit *= 2
 	}

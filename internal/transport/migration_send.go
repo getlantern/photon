@@ -261,14 +261,6 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			}
 			add(f)
 		}
-		if nonProbing {
-			for _, item := range c.unacknowledgedRetires(id) {
-				if !add(item.frame) {
-					break // the rest go once these are acknowledged
-				}
-				retires = append(retires, item)
-			}
-		}
 	}
 	if ping {
 		// The ACK owed waits with the rest of the held output, and the
@@ -279,6 +271,15 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 				return nil, pathTuple{}, c.fail(err)
 			}
 			add(c.pathWireFrame(ack))
+		}
+	}
+	// Last: with a large connection ID limit they alone could fill the packet.
+	if repeats && nonProbing {
+		for _, item := range c.unacknowledgedRetires(id) {
+			if !add(item.frame) {
+				break // the rest go once these are acknowledged
+			}
+			retires = append(retires, item)
 		}
 	}
 	if invalid != nil {

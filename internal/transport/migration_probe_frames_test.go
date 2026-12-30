@@ -241,6 +241,47 @@ func TestProbeRepeatsOnlyWhatFits(t *testing.T) {
 	}
 }
 
+// Those RETIREs leave room for the ACK owed, which the peer may need before it
+// can retire more itself.
+func TestProbeACKGoesBeforeRepeats(t *testing.T) {
+	l := newRapidLink(t, wire.Version1, time.Millisecond)
+	l.toClientOn(probeClient, 1000, ECNUnknown, wire.PingFrame{})
+	app := l.c.multipath.path(0).application
+	for seq := range uint64(900) {
+		item := &sendItem{frame: wire.RetireConnectionIDFrame{Sequence: seq}, queued: true, bytes: 32}
+		app.space.appendQueue(item)
+		l.c.countRetire(item)
+		l.c.queuedBytes += item.bytes
+	}
+	_, raw := startMove(t, l)
+	acks, retires := 0, 0
+	for _, f := range probeFrames(t, l.s, raw, l.now) {
+		switch f.Type() {
+		case 0x02, 0x03:
+			acks++
+		case 0x19:
+			retires++
+		}
+	}
+	if acks != 1 || retires == 0 {
+		t.Fatal("carries", acks, "ACKs and", retires, "RETIREs")
+	}
+}
+
+// The largest active_connection_id_limit a peer accepts doesn't overflow the
+// bound on RETIREs into one that any RETIRE exceeds.
+func TestRetireBoundWithLargestIDLimit(t *testing.T) {
+	c, _ := testPair(t, wire.Version1, streamParameters())
+	for _, limit := range []uint64{1 << 61, wire.MaxVarint} {
+		c.config.Parameters.ActiveConnectionIDLimit = limit
+		for _, frameType := range []uint64{0, 0x18} {
+			if err := c.checkRetirements(0, 1, frameType); err != nil {
+				t.Fatal(limit, frameType, err)
+			}
+		}
+	}
+}
+
 // The history of packets whose ID frames were applied on a probed socket is
 // bounded. A packet older than it reaches may not have been applied, so it
 // isn't acknowledged there, and is applied if it arrives where it belongs.
