@@ -7,6 +7,7 @@ import "github.com/getlantern/photon/internal/wire"
 // not ordinary application traffic or the primary connection's lifetime.
 // The path controller can inspect the publication error and remove that route.
 func (e *ServerEndpoint) refreshForwardPublication(c *Conn) (bool, error) {
+	c.forwardsCIDs = false
 	if e.router.handoff == nil {
 		c.forwardingBlocked = false
 		return true, nil

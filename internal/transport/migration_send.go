@@ -116,10 +116,12 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if candidate.responsePending != nil {
 			candidate.pacingAt = now.Add(delay)
 		}
-		if !ready && !(local && candidate.offerIDs) {
+		if !ready && !(local && candidate.offerIDs && !c.forwardingBlocked) {
 			return nil, pathTuple{}, nil
 		}
-		if !local && delay > 0 {
+		// An offer of IDs alone answers the peer's RETIRE, so it is paced
+		// like its probes.
+		if (!local || !ready) && delay > 0 {
 			candidate.pacingAt = now.Add(delay)
 			return nil, pathTuple{}, nil
 		}
@@ -210,18 +212,39 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if pn >= wire.MaxVarint {
 		return nil, pathTuple{}, c.exhaustPacketNumbers()
 	}
+	room := size - 1 - len(peer.cid) - 4 - 16
 	var frames []wire.Frame
+	var invalid error
+	add := func(f wire.Frame) bool {
+		b, err := f.Append(nil)
+		if err != nil {
+			invalid = err
+		}
+		if err != nil || len(b) > room {
+			return false
+		}
+		room -= len(b)
+		frames = append(frames, f)
+		return true
+	}
 	if frame != nil {
-		frames = append(frames, frame)
+		add(frame)
+	}
+	if ping {
+		add(wire.PingFrame{})
 	}
 	// A move spends a connection ID at each end, and each end replaces one
 	// once the other retires it. That can't wait for the path's ordinary
 	// packets: a Migrate holds the client's until its probe is answered, and
-	// the server's go to the last address it validated, which a client that
-	// moves on quickly has left. So the packets that make the move repeat
-	// both, or the ends run out of IDs, the server can answer nowhere, and
-	// the connection is lost.
+	// the server's may go to an address the client has left, the last one
+	// validated. So the packets that make the move repeat both, or the ends
+	// run out of IDs, the server can answer nowhere, and the connection is
+	// lost.
 	nominated := !local && app.migration != nil && candidate == app.migration.candidate && (!candidate.requiresNomination || app.migration.candidateNominated)
+	// Neither end may send a non-probing frame where the client only probes
+	// (RFC 9000 §9.1), nor the server from its preferred address before it
+	// has validated the client there (§9.6.2).
+	nonProbing := ping || nominated && !candidate.preferred
 	var retires []*sendItem
 	repeats := (local && challengePacket || nominated) && size == minimumQUICMTU
 	if ping && ready && len(candidate.validation.probes) > 0 {
@@ -229,19 +252,25 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			return nil, pathTuple{}, err
 		}
 	}
+	withheld := false
 	if repeats {
-		// Neither end may send a non-probing frame where the client only
-		// probes (RFC 9000 §9.1).
-		frames = append(frames, state.local.unusedByPeer(id, ping || nominated)...)
-		if ping || nominated {
-			retires = c.unacknowledgedRetires(id)
-			for _, item := range retires {
-				frames = append(frames, item.frame)
+		for _, f := range state.local.unusedByPeer(id, nonProbing) {
+			if c.blocksCIDAdvertisement(f) && !state.local.sent[newIDSequence(f)] {
+				withheld = true // no other socket routes it yet
+				continue
+			}
+			add(f)
+		}
+		if nonProbing {
+			for _, item := range c.unacknowledgedRetires(id) {
+				if !add(item.frame) {
+					break // the rest go once these are acknowledged
+				}
+				retires = append(retires, item)
 			}
 		}
 	}
 	if ping {
-		frames = append(frames, wire.PingFrame{})
 		// The ACK owed waits with the rest of the held output, and the
 		// server may need it to retire more. It stays owed.
 		if _, any := app.space.received.Largest(); any && (app.space.ackPending || app.space.unackedEliciting > 0) {
@@ -249,10 +278,11 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 			if err != nil {
 				return nil, pathTuple{}, c.fail(err)
 			}
-			if f := c.pathWireFrame(ack); fitsProbe(f) {
-				frames = append(frames, f)
-			}
+			add(c.pathWireFrame(ack))
 		}
+	}
+	if invalid != nil {
+		return nil, pathTuple{}, c.fail(invalid)
 	}
 	out, err := c.sealProbeDatagram(id, peer.cid, frames, size, pn, now)
 	if err != nil || out == nil {
@@ -260,14 +290,14 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	}
 	app.noteRetireRepeat(pn, retires)
 	if repeats {
-		candidate.offerIDs = false
-		for _, f := range frames {
-			switch f := f.(type) {
-			case wire.NewConnectionIDFrame:
-				state.local.markSent(f.Sequence)
-			case wire.PathNewConnectionIDFrame:
-				state.local.markSent(f.Sequence)
-			}
+		candidate.offerIDs = withheld
+	}
+	for _, f := range frames {
+		switch f.(type) {
+		case wire.NewConnectionIDFrame, wire.PathNewConnectionIDFrame:
+			state.local.markSent(newIDSequence(f))
+		case wire.AckFrame, wire.PathAckFrame:
+			c.noteKeyPhaseACK(f)
 		}
 	}
 	if frame == nil {
@@ -291,7 +321,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if err := app.detachPacketNumber(pn); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	if !challengePacket || !local {
+	if !challengePacket || !local || !ready {
 		app.peerProbes.sent(now, app.sent.RTT.Smoothed)
 	}
 	peer.used = true
@@ -321,14 +351,20 @@ func (c *Conn) renewLocalIDs(id uint64) error {
 			return c.fail(err)
 		}
 	}
+	// Another socket learns to route them only after this packet is built
+	// (refreshForwardPublication), so they wait until then.
+	if len(frames) > 0 && c.forwardsCIDs {
+		c.forwardingBlocked = true
+	}
 	return nil
 }
 
-// fitsProbe reports whether ack leaves a full-size probe room for the frames
-// it repeats, which take less than half of it.
-func fitsProbe(ack wire.Frame) bool {
-	b, err := ack.Append(nil)
-	return err == nil && len(b) <= minimumQUICMTU/2
+// newIDSequence returns the sequence number of the connection ID f issues.
+func newIDSequence(f wire.Frame) uint64 {
+	if f, ok := f.(wire.PathNewConnectionIDFrame); ok {
+		return f.Sequence
+	}
+	return f.(wire.NewConnectionIDFrame).Sequence
 }
 
 // sealProbeDatagram seals frames, padded to size, as path id's packet pn to

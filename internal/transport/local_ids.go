@@ -269,8 +269,15 @@ func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 	before := l.retireBefore
 	l.retireBefore = l.highest + 1
 	frames, err := l.issue(peerLimit)
-	if len(frames) == 0 {
-		l.retireBefore = before // none can be issued: keep those there are
+	if len(frames) < 2 {
+		// Too few to answer a move with, one being for the address in use:
+		// keep those there are.
+		for _, f := range frames {
+			delete(l.active, f.Sequence)
+			l.highest--
+		}
+		l.retireBefore = before
+		return nil, err
 	}
 	return frames, err
 }

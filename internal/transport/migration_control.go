@@ -11,11 +11,16 @@ import (
 // retirement/replacement can deadlock validation or fallback when all unused
 // IDs are consumed. A separate history prevents duplicate candidate packets
 // from repeatedly queuing retirement responses, and dispatch skips the CID
-// frames already applied here.
-func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) error {
+// frames already applied here. It reports whether the packet's CID frames have
+// been applied, now or before: not if the packet is too old for the history to
+// tell, and so left alone.
+func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) (bool, error) {
 	app := c.multipath.path(packet.pathID).application
-	if receivedPacketNumber(app.space.received, packet.number) || receivedPacketNumber(app.candidateCIDControls, packet.number) {
-		return nil
+	if receivedPacketNumber(app.space.received, packet.number) || app.appliedCandidateControls(packet.number) {
+		return true, nil
+	}
+	if receivedPacketNumber(app.candidateCIDControls, packet.number) {
+		return false, nil
 	}
 	handled := false
 	for _, frame := range packet.frames {
@@ -26,7 +31,7 @@ func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) err
 			control.receipt = NewPacket
 			control.frames = []wire.Frame{frame}
 			if err := c.dispatchMultipathPacket(&control, now); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
@@ -35,7 +40,17 @@ func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) err
 			app.candidateCIDControls, _ = NewReceived(64)
 		}
 		_, err := app.candidateCIDControls.Record(packet.number, now)
-		return err
+		return true, err
 	}
-	return nil
+	return true, nil
+}
+
+// appliedCandidateControls reports whether packet pn's CID frames are known to
+// have been applied when it arrived on a candidate's tuple. Packets below the
+// history's floor aren't: those frames change nothing the second time, but
+// skipping frames never applied would lose them once the packet is
+// acknowledged.
+func (a *pathApplication) appliedCandidateControls(pn uint64) bool {
+	r := a.candidateCIDControls
+	return r != nil && pn >= r.floor && receivedPacketNumber(r, pn)
 }

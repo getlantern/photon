@@ -13,7 +13,7 @@ import (
 // RETIREs and leaves nothing to dispatch. A bounded response FIFO limits
 // authenticated challenge floods; output uses the candidate's CID and credit,
 // and answers a pace of their own (probePace).
-func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now time.Time) error {
+func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now time.Time, marking ECN) error {
 	if c.config.Server {
 		return nil
 	}
@@ -31,7 +31,7 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 	if selected := c.multipath.path(id).application; selected == nil || !selected.migratingTo(tuple.remote) {
 		return nil
 	}
-	authenticated, err := c.authenticateMultipathPacket(raw, now)
+	authenticated, err := c.authenticateMultipathPacketECN(raw, now, marking)
 	if err != nil || authenticated == nil {
 		return err
 	}
@@ -63,7 +63,8 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 		return nil
 	}
 	proof(candidate)
-	if err := c.receiveMigrationCIDControl(&authenticated.packet, now); err != nil {
+	applied, err := c.receiveMigrationCIDControl(&authenticated.packet, now)
+	if err != nil {
 		return err
 	}
 	if _, ok := state.peer.migrationID(candidate, candidate.peerSequence); !ok {
@@ -98,7 +99,7 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 			return nil
 		}
 	}
-	if !retired {
+	if !retired || !applied {
 		return nil
 	}
 	_, err = c.recordMultipathPacket(authenticated, now)

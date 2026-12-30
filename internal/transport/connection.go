@@ -304,6 +304,7 @@ type Conn struct {
 	ackScratch            []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)
 	carefulResume         carefulResumeState
 	forwardingBlocked     bool // CID advertisements await foreign reservations.
+	forwardsCIDs          bool // Foreign sockets also route this connection's CIDs.
 	lifetimeContext       context.Context
 	cancelLifetimeContext context.CancelCauseFunc
 	statistics            statisticsPublication

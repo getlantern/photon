@@ -398,8 +398,8 @@ func TestStagedProbeOffersOnlyProbingFrames(t *testing.T) {
 }
 
 // The server's answer repeats the RETIREs the client hasn't acknowledged, and
-// the IDs the client hasn't used, but
-// only where the client has moved to, and only in a full-size packet.
+// the IDs the client hasn't used, but only where the client has moved to, and
+// only in a full-size packet.
 func TestMigrationAnswerRepeatsRetirements(t *testing.T) {
 	for _, mode := range []string{"moved", "probed", "small"} {
 		t.Run(mode, func(t *testing.T) {

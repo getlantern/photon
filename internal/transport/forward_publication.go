@@ -33,6 +33,7 @@ func (r *Router) publishForwardCIDs(c *Conn, notify chan<- struct{}) (bool, erro
 	if h.closed {
 		return false, ErrEndpointClosed
 	}
+	c.forwardsCIDs = len(h.connections[c]) > 0
 	ready := true
 	for route, publication := range h.connections[c] {
 		route.publishResetHints(c)

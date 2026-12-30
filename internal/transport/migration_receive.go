@@ -145,7 +145,7 @@ func (c *Conn) receiveMigrationCandidateECN(raw []byte, tuple pathTuple, now tim
 	if candidate == nil {
 		return c.answerProbe(app, packet, tuple, freshCID, datagramBytes, now)
 	}
-	if err := c.receiveMigrationCIDControl(packet, now); err != nil {
+	if _, err := c.receiveMigrationCIDControl(packet, now); err != nil {
 		return err
 	}
 	freshChallenges, err := app.recordCandidateChallenges(packet.number, packet.frames, now)

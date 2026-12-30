@@ -60,7 +60,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			// It can change whether any path can send (a CID), which its
 			// recovery timer is armed from.
 			c.markArmsStale()
-			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
+			if c.multipath.path(decoded.pathID).application.appliedCandidateControls(decoded.number) {
 				continue
 			}
 			retire, err := c.multipath.receiveNew(f)
@@ -85,7 +85,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				c.syncPeerCID()
 			}
 		case wire.RetireConnectionIDFrame, wire.PathRetireConnectionIDFrame:
-			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
+			if c.multipath.path(decoded.pathID).application.appliedCandidateControls(decoded.number) {
 				continue
 			}
 			changed, err := c.multipath.receiveRetire(f, decoded.destinationCID)
