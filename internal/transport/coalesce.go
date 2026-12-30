@@ -14,11 +14,12 @@ import (
 
 // cryptoOverhead is the most an Initial or Handshake packet adds to CRYPTO
 // data, but for a token: 55 bytes of header with 20-byte connection IDs, the
-// 16-byte tag, 11 of CRYPTO type, offset and length, and 22 for an ACK.
-const cryptoOverhead = 55 + 16 + 11 + 22
+// 16-byte tag, 11 of CRYPTO type, offset and length, and an ACK. The peer's ID
+// may yet grow: it can change after a Retry.
+const cryptoOverhead = 55 + 16 + 11 + ackAllowance
 
-// minimumCryptoChunk bounds how small a long token makes the pieces.
-const minimumCryptoChunk = 256
+// ackAllowance is room for an ACK of a few ranges.
+const ackAllowance = 22
 
 // follower describes what may join a datagram after its earlier packets.
 type follower struct {
@@ -64,13 +65,20 @@ func (c *Conn) padInitial(payload []byte, pn uint64, size int) ([]byte, []byte, 
 	return header, payload, err
 }
 
-// cryptoChunk is how much handshake data one packet of space carries.
-func (c *Conn) cryptoChunk(space int) int {
+// cryptoChunk is how much handshake data one packet of space carries, below one
+// if a token leaves no room for any. A token that nearly fills the packet leaves
+// what fits now, with nothing kept for an ACK or a longer connection ID.
+func (c *Conn) cryptoChunk(space int) (int, error) {
 	size := minimumQUICMTU - cryptoOverhead
-	if space == initialSpace {
-		size -= len(c.retryToken)
+	if space != initialSpace {
+		return size, nil
 	}
-	return max(size, minimumCryptoChunk)
+	if size -= len(c.retryToken); size >= 64 {
+		return size, nil
+	}
+	limit := c.basePacketPayloadLimit()
+	header, err := c.makeHeader(space, 0, limit)
+	return limit - len(header) - 16 - 11, err
 }
 
 // handshakeDataSendable reports whether queued handshake data can leave now,
@@ -82,24 +90,34 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 		c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size) <= 0 && c.budget.CanSend(size)
 }
 
-// addHandshakeProbe gives a handshake PTO, whose first probe is queued, the
-// second datagram RFC 9002 section 6.2.4 allows. It queues other handshake
-// data not yet acknowledged, oldest first, and all of it again if one datagram
-// holds it: with a single datagram per PTO, a lossy link too often drops every
-// try before the handshake times out. All but the first packet are sent under
-// the usual congestion limits.
-func (c *Conn) addHandshakeProbe() {
+// addHandshakeProbe gives a handshake PTO of space, whose first probe is
+// queued, the second datagram RFC 9002 section 6.2.4 allows. It queues other
+// handshake data not yet acknowledged, oldest first, and all of it again if one
+// datagram holds it: with a single datagram per PTO, a lossy link too often
+// drops every try before the handshake times out. All but the first packet are
+// sent under the usual congestion limits.
+func (c *Conn) addHandshakeProbe(space int) error {
+	// A server may be waiting for a Handshake packet to validate this address
+	// (section 6.2.2.1), which an Initial doesn't do.
+	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil && len(hs.queue) == 0 && hs.sent.len() == 0 {
+		if err := c.enqueue(handshakeSpace, wire.PingFrame{}, 1); err != nil {
+			return err
+		}
+	}
 	var queued [2][]*sendItem // by space
-	for space := initialSpace; space <= handshakeSpace; space++ {
-		for _, item := range c.spaces[space].queue {
+	for level := range queued {
+		for _, item := range c.spaces[level].queue {
 			if !item.acked {
-				queued[space] = append(queued[space], item)
+				queued[level] = append(queued[level], item)
 			}
 		}
 	}
-	for space := initialSpace; space <= handshakeSpace; space++ {
-		s := &c.spaces[space]
-		for c.writeKeys(space) != nil {
+	for level := range queued {
+		s := &c.spaces[level]
+		if level < space && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
+			continue // it would go first, and leave the probe no credit
+		}
+		for c.writeKeys(level) != nil {
 			var oldest *sendItem
 			first := ^uint64(0)
 			for pn, item := range s.sent.all() {
@@ -111,7 +129,7 @@ func (c *Conn) addHandshakeProbe() {
 				break
 			}
 			with := queued
-			with[space] = append(with[space], oldest)
+			with[level] = append(with[level], oldest)
 			if c.handshakeDatagrams(with) > 2 {
 				break
 			}
@@ -120,33 +138,48 @@ func (c *Conn) addHandshakeProbe() {
 			s.appendQueue(oldest)
 		}
 	}
-	if c.handshakeDatagrams(queued) != 1 {
-		return
+	if c.handshakeDatagrams(queued) == 1 {
+		for level, items := range queued {
+			// Several packets may carry one item, and an ACK for any of them
+			// drops it from the queue.
+			c.spaces[level].appendQueue(items...)
+		}
 	}
-	for space, items := range queued {
-		// Several packets may carry one item, and an ACK for any of them drops
-		// it from the queue.
-		c.spaces[space].appendQueue(items...)
-	}
+	return nil
 }
 
 // handshakeDatagrams is how many datagrams the queued items of the Initial and
-// Handshake spaces take, at most: each holds one packet of a space, and the
-// Initial's token takes room from what follows it.
+// Handshake spaces take, each holding at most one packet of a space.
 func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
 	initials, handshakes := queued[initialSpace], queued[handshakeSpace]
 	for ; len(initials)+len(handshakes) > 0; n++ {
-		room := c.basePacketPayloadLimit()
-		if len(initials) > 0 {
-			room -= initials[0].bytes + cryptoOverhead + len(c.retryToken)
-			initials = initials[1:]
-		} else {
+		if len(initials) == 0 {
 			handshakes = handshakes[1:]
 			continue
 		}
-		if len(handshakes) > 0 && handshakes[0].bytes+cryptoOverhead <= room {
+		room := c.basePacketPayloadLimit() - c.handshakePacketSize(initialSpace, initials[0])
+		initials = initials[1:]
+		if len(handshakes) > 0 && c.handshakePacketSize(handshakeSpace, handshakes[0]) <= room {
 			handshakes = handshakes[1:]
 		}
 	}
 	return n
+}
+
+// handshakePacketSize is the size of a packet carrying item before padding,
+// with room for the ACK its space owes.
+func (c *Conn) handshakePacketSize(space int, item *sendItem) int {
+	s := &c.spaces[space]
+	payload, err := item.frame.Append(nil)
+	if err != nil {
+		return minimumQUICMTU
+	}
+	if s.ackPending || s.unackedEliciting > 0 {
+		payload = append(payload, make([]byte, ackAllowance)...)
+	}
+	header, err := c.makeHeader(space, s.nextPN, len(payload)+16)
+	if err != nil {
+		return minimumQUICMTU
+	}
+	return len(header) + len(payload) + 16
 }

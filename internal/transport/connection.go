@@ -1049,8 +1049,15 @@ func (c *Conn) syncTLS() error {
 		if space < 0 {
 			return c.fail(errors.New("quic: unsupported TLS encryption level"))
 		}
+		chunk, err := c.cryptoChunk(space)
+		if err == nil && chunk < 1 {
+			err = errors.New("quic: token exceeds Initial packet budget")
+		}
+		if err != nil {
+			return c.fail(err)
+		}
 		for offset := 0; offset < len(flight.Data); {
-			end := min(offset+c.cryptoChunk(space), len(flight.Data))
+			end := min(offset+chunk, len(flight.Data))
 			frame := wire.CryptoFrame{Offset: flight.Offset + uint64(offset), Data: clone(flight.Data[offset:end])}
 			if err := c.enqueue(space, frame, len(frame.Data)); err != nil {
 				return err
@@ -1852,6 +1859,8 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 				return nil, c.fail(err)
 			}
 			size = len(header) + len(payload) + 16
+			// With no padding left, an ACK alone isn't in flight.
+			inFlight = wire.InFlightFrame(f) || size > unpadded
 		}
 		var out []byte
 		if space == applicationSpace && !early {

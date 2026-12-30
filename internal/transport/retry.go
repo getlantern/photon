@@ -52,11 +52,10 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	s.sent, s.untracked = sentItems{}, nil
 	s.clearACK()
 	packetSize := c.basePacketPayloadLimit()
-	header, err := c.makeHeader(initialSpace, s.nextPN, packetSize)
+	capacity, err := c.cryptoChunk(initialSpace)
 	if err != nil {
 		return c.fail(err)
 	}
-	capacity := packetSize - len(header) - 16 - 17 // Worst-case CRYPTO type, offset and length.
 	if capacity < 1 {
 		return c.fail(errors.New("quic: Retry token exceeds Initial packet budget"))
 	}

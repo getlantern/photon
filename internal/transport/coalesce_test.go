@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -134,6 +135,9 @@ func TestSharedDatagramECNRejection(t *testing.T) {
 // a Handshake packet shares its datagram. A refused marking must still leave
 // the datagram free to go unmarked.
 func TestClientSharedDatagramECNFallback(t *testing.T) {
+	if !unsupportedECNError(syscall.EINVAL) {
+		t.Skip("no marking to refuse here")
+	}
 	client, server := testPair(t, wire.Version1)
 	now := time.Unix(100, 0)
 	deliver(t, server, drain(t, client, now), now)
@@ -181,7 +185,7 @@ func TestFollowerDeclines(t *testing.T) {
 // Without an Initial, a shared datagram stays at the minimum size, and isn't
 // taken for an application packet that a rejected write can roll back.
 func TestHandshakeLedDatagram(t *testing.T) {
-	for _, size := range []int{100, 900} {
+	for _, size := range []int{100, 750} {
 		client, server := testPair(t, wire.Version1, streamParameters())
 		server.config.InitialPacketSize = 1400
 		client.config.Parameters.MaxUDPPayloadSize = 1452
@@ -204,7 +208,7 @@ func TestHandshakeLedDatagram(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "H+1RTT"
-		if size == 900 {
+		if size == 750 {
 			want = "H"
 		}
 		if got := flightTypes(t, [][]byte{b}); got != want || len(b) > minimumQUICMTU {
@@ -265,6 +269,150 @@ func TestHandshakePTOWithLongToken(t *testing.T) {
 		if got := client.spaces[initialSpace].nextPN - before; got != 2 {
 			t.Fatal("token of", size, "made a PTO send", got)
 		}
+	}
+}
+
+// The peer may switch to a longer connection ID after a Retry, while pieces cut
+// for the shorter one are still to be sent again.
+func TestRetryLeavesRoomForLongerCID(t *testing.T) {
+	client, _ := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	drain(t, client, now)
+	if err := client.HandleDatagram(retryPacket(t, client, []byte("four"), bytes.Repeat([]byte{7}, 100)), now); err != nil {
+		t.Fatal(err)
+	}
+	client.peerCID = bytes.Repeat([]byte{9}, 20)
+	drain(t, client, now)
+
+	client.config.LocalCID = client.peerCID
+	header, err := client.makeHeader(initialSpace, 0, 1100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk, err := client.cryptoChunk(initialSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := wire.CryptoFrame{Offset: wire.MaxVarint - 2000, Data: make([]byte, chunk)}.Append(nil)
+	if size := len(header) + len(frame) + ackAllowance + 16; err != nil || size > minimumQUICMTU {
+		t.Fatal("largest packet", size, err)
+	}
+}
+
+// Whether data shares a datagram depends on the ACK that goes with it.
+func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
+	client, _ := testPair(t, wire.Version1)
+	s := &client.spaces[initialSpace]
+	without := client.handshakePacketSize(initialSpace, s.queue[0])
+	s.ackPending = true
+	if with := client.handshakePacketSize(initialSpace, s.queue[0]); with != without+ackAllowance {
+		t.Fatal(without, with)
+	}
+}
+
+// A Handshake PTO with credit for one datagram spends it on the Handshake
+// packet, not on an Initial in front of it.
+func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
+	for _, datagrams := range []int{1, 2} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		drain(t, server, now)
+		item := func(space int) *sendItem {
+			for _, item := range server.spaces[space].sent.all() {
+				if _, ok := item.frame.(wire.CryptoFrame); ok {
+					return item
+				}
+			}
+			t.Fatal("no handshake data sent")
+			return nil
+		}
+		// Too large to share a datagram.
+		h := item(handshakeSpace)
+		h.frame = wire.CryptoFrame{Data: make([]byte, 1000)}
+		h.queued = true
+		server.spaces[handshakeSpace].appendQueue(h)
+		server.probeAllowance[handshakeSpace] = true
+		server.budget = Amplification{credit: 1200 * uint64(datagrams)}
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		want := "H"
+		if datagrams == 2 {
+			want = "I | I+H"
+		}
+		if got := flightTypes(t, drain(t, server, now)); got != want {
+			t.Fatal("credit for", datagrams, "sent", got)
+		}
+	}
+}
+
+// A client that has Handshake keys but nothing to send with them adds a PING:
+// only a Handshake packet proves its address to the server.
+func TestClientPTOProvesAddress(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	for _, b := range drainPackets(t, server, now) {
+		h, err := client.parseHeader(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The acknowledgment of the ClientHello is lost with the rest.
+		if h.Type == wire.Initial {
+			deliver(t, client, [][]byte{b}, now)
+		}
+	}
+	if client.writeKeys(handshakeSpace) == nil || client.spaces[handshakeSpace].sentAny {
+		t.Fatal("fixture")
+	}
+	if err := client.addHandshakeProbe(initialSpace); err != nil {
+		t.Fatal(err)
+	}
+	if got := flightTypes(t, drain(t, client, now)); !strings.Contains(got, "H") {
+		t.Fatal("no Handshake packet", got)
+	}
+}
+
+// An ACK-only Initial is in flight for its padding alone (RFC 9002 section 2),
+// and has none when the packet after it fills the datagram exactly.
+func TestInitialWithoutPaddingNotInFlight(t *testing.T) {
+	exact := 0
+	for size := 1040; size < 1120; size++ {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.spaces[initialSpace].releaseQueue()
+		server.spaces[applicationSpace].releaseQueue()
+		s := &server.spaces[handshakeSpace]
+		s.queue[0].frame = wire.CryptoFrame{Data: make([]byte, size)}
+		b, err := server.NextDatagram(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := wire.ParseHeader(b, 0)
+		if err != nil || h.Type != wire.Initial {
+			t.Fatal("fixture", h.Type, err)
+		}
+		want := uint64(len(b))
+		if handshake := len(b) - h.PacketLen; handshake > 0 {
+			_, plain, _, err := server.initialWrite.Open(bytes.Clone(b[:h.PacketLen]), h.PNOffset, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, n, err := wire.ConsumeFrame(plain); err != nil {
+				t.Fatal(err)
+			} else if n == len(plain) {
+				exact++
+				want = uint64(handshake)
+			}
+		}
+		if got := server.recovery.BytesInFlight; got != want {
+			t.Fatal("size", size, "in flight", got, "want", want)
+		}
+	}
+	if exact == 0 {
+		t.Fatal("no size filled the datagram exactly")
 	}
 }
 

@@ -238,7 +238,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
 	if space != applicationSpace {
-		c.addHandshakeProbe()
+		return c.addHandshakeProbe(space)
 	}
 	return nil
 }
