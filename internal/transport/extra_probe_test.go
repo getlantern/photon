@@ -175,6 +175,20 @@ func TestProbeTurnKeepsRefusedData(t *testing.T) {
 	}
 }
 
+// Only what may be chosen is checked, not all that is in flight: a check encodes
+// the frame.
+func TestProbeChecksFewItems(t *testing.T) {
+	var s numberSpace
+	for pn := range uint64(5000) {
+		s.sent.set(pn, &sendItem{frame: wire.MaxDataFrame{Maximum: pn}})
+	}
+	checked := 0
+	got := s.nextToProbe(func(*sendItem) bool { checked++; return true })
+	if checked != 1 || got.frame.(wire.MaxDataFrame).Maximum != 0 {
+		t.Fatal("checked", checked, "items for", got.frame)
+	}
+}
+
 // A PING in flight takes no turn from data.
 func TestProbePrefersDataToPING(t *testing.T) {
 	var s numberSpace

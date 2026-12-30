@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -280,21 +282,37 @@ func (s *numberSpace) oldestSent(eligible func(*sendItem) bool) (oldest *sendIte
 // nil: the one last sent longest ago, so that probes take up what is in flight
 // in turn. Always the one in the oldest packet would resend a single item PTO
 // after PTO while the rest waited for an ACK. A PING goes only if no data can.
-func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) (next *sendItem) {
-	last := make(map[*sendItem]uint64)
+func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
+	last := make(map[*sendItem]uint64, s.sent.len())
 	for pn, item := range s.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool {
-			if !part.queued && eligible(part) {
+			if !part.queued {
 				last[part] = max(last[part], pn)
 			}
 			return false
 		})
 	}
-	ping := func(item *sendItem) bool { _, ok := item.frame.(wire.PingFrame); return ok }
+	type candidate struct {
+		item *sendItem
+		ping int
+		pn   uint64
+	}
+	turns := make([]candidate, 0, len(last))
 	for item, pn := range last {
-		if next == nil || ping(next) && !ping(item) || ping(next) == ping(item) && pn < last[next] {
-			next = item
+		c := candidate{item: item, pn: pn}
+		if _, ok := item.frame.(wire.PingFrame); ok {
+			c.ping = 1
+		}
+		turns = append(turns, c)
+	}
+	slices.SortFunc(turns, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.ping, b.ping), cmp.Compare(a.pn, b.pn))
+	})
+	// eligible encodes the frame, too much to do for all that is in flight.
+	for _, c := range turns {
+		if eligible(c.item) {
+			return c.item
 		}
 	}
-	return next
+	return nil
 }
