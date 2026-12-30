@@ -221,6 +221,15 @@ func (p *pathCIDs) evictPeerHistory() bool {
 }
 
 func (p *pathCIDs) issue(id uint64) ([]wire.PathNewConnectionIDFrame, error) {
+	return p.issueWith(id, (*localIDs).issue)
+}
+
+// renew replaces every ID issued for path id (localIDs.renew).
+func (p *pathCIDs) renew(id uint64) ([]wire.PathNewConnectionIDFrame, error) {
+	return p.issueWith(id, (*localIDs).renew)
+}
+
+func (p *pathCIDs) issueWith(id uint64, issue func(*localIDs, uint64) ([]wire.NewConnectionIDFrame, error)) ([]wire.PathNewConnectionIDFrame, error) {
 	if id > min(p.localMax, p.peerMax) {
 		return nil, errors.New("quic: path exceeds negotiated CID issuance limits")
 	}
@@ -228,7 +237,7 @@ func (p *pathCIDs) issue(id uint64) ([]wire.PathNewConnectionIDFrame, error) {
 	if err != nil {
 		return nil, err
 	}
-	frames, err := s.local.issue(p.peerLimit)
+	frames, err := issue(s.local, p.peerLimit)
 	if len(frames) > 0 {
 		p.setPath(id, s)
 	}

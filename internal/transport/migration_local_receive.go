@@ -8,8 +8,9 @@ import (
 
 // receiveLocalMigrationCandidate accepts validation and CID control on the
 // nominated tuple, and response proof on other local tuples with the same peer.
-// It does not record/ACK or dispatch application frames before
-// the socket owner commits migration. A bounded response FIFO limits
+// It does not dispatch application frames before the socket owner commits
+// migration, nor record or acknowledge a packet, but for one that repeats
+// RETIREs and leaves nothing to dispatch. A bounded response FIFO limits
 // authenticated challenge floods; output uses the candidate's CID and credit,
 // and answers a pace of their own (probePace).
 func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now time.Time) error {
@@ -85,5 +86,21 @@ func (c *Conn) receiveLocalMigrationCandidate(raw []byte, tuple pathTuple, now t
 			}
 		}
 	}
-	return nil
+	// Acknowledge a packet that repeated RETIREs, so the server can count
+	// them delivered, unless it also carries a frame left out here.
+	retired := false
+	for _, frame := range authenticated.packet.frames {
+		switch frame.(type) {
+		case wire.RetireConnectionIDFrame, wire.PathRetireConnectionIDFrame:
+			retired = true
+		case wire.PaddingFrame, wire.PingFrame, wire.PathChallengeFrame, wire.PathResponseFrame, wire.NewConnectionIDFrame, wire.PathNewConnectionIDFrame:
+		default:
+			return nil
+		}
+	}
+	if !retired {
+		return nil
+	}
+	_, err = c.recordMultipathPacket(authenticated, now)
+	return err
 }

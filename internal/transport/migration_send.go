@@ -214,25 +214,52 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if frame != nil {
 		frames = append(frames, frame)
 	}
-	if local && challengePacket {
-		frames = append(frames, state.local.unusedByPeer(id, ping)...)
+	// A move spends a connection ID at each end, and each end replaces one
+	// once the other retires it. That can't wait for the path's ordinary
+	// packets: a Migrate holds the client's until its probe is answered, and
+	// the server's go to the last address it validated, which a client that
+	// moves on quickly has left. So the packets that make the move repeat
+	// both, or the ends run out of IDs, the server can answer nowhere, and
+	// the connection is lost.
+	nominated := !local && app.migration != nil && candidate == app.migration.candidate && (!candidate.requiresNomination || app.migration.candidateNominated)
+	var retires []*sendItem
+	repeats := (local && challengePacket || nominated) && size == minimumQUICMTU
+	if ping && ready && len(candidate.validation.probes) > 0 {
+		if err := c.renewLocalIDs(id); err != nil {
+			return nil, pathTuple{}, err
+		}
 	}
-	// A nominated address is where the peer is now, and may be the only one
-	// it still reads. The path's packets go to the last validated address
-	// meanwhile. If the RETIREs went only there, a peer that moves on before
-	// each address is validated would never learn of them, nor replace the
-	// IDs, and this end would run out of IDs to answer it with.
-	if !local && size == minimumQUICMTU && app.migration != nil && candidate == app.migration.candidate && (!candidate.requiresNomination || app.migration.candidateNominated) {
-		frames = append(frames, c.unacknowledgedRetires(id)...)
+	if repeats {
+		// Neither end may send a non-probing frame where the client only
+		// probes (RFC 9000 §9.1).
+		frames = append(frames, state.local.unusedByPeer(id, ping || nominated)...)
+		if ping || nominated {
+			retires = c.unacknowledgedRetires(id)
+			for _, item := range retires {
+				frames = append(frames, item.frame)
+			}
+		}
 	}
 	if ping {
 		frames = append(frames, wire.PingFrame{})
+		// The ACK owed waits with the rest of the held output, and the
+		// server may need it to retire more. It stays owed.
+		if _, any := app.space.received.Largest(); any && (app.space.ackPending || app.space.unackedEliciting > 0) {
+			ack, err := app.ack(id, now, uint8(c.config.Parameters.AckDelayExponent))
+			if err != nil {
+				return nil, pathTuple{}, c.fail(err)
+			}
+			if f := c.pathWireFrame(ack); fitsProbe(f) {
+				frames = append(frames, f)
+			}
+		}
 	}
 	out, err := c.sealProbeDatagram(id, peer.cid, frames, size, pn, now)
 	if err != nil || out == nil {
 		return nil, pathTuple{}, err
 	}
-	if local && challengePacket {
+	app.noteRetireRepeat(pn, retires)
+	if repeats {
 		candidate.offerIDs = false
 		for _, f := range frames {
 			switch f := f.(type) {
@@ -274,6 +301,34 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	c.sentTotals.emitted(len(out))
 	c.publishStatistics()
 	return out, candidate.tuple, nil
+}
+
+// renewLocalIDs replaces the IDs the server has for path id, when a Migrate's
+// probe has gone unanswered. The server may be out of IDs to answer with: one
+// that spent them on addresses this client has since left can't say so, and
+// its RETIREs went there too. They are queued as well, for the old address
+// should this move fail.
+func (c *Conn) renewLocalIDs(id uint64) error {
+	if c.availableSendBytes() < 64*int(issueTarget(c.multipath.peerLimit)) {
+		return nil
+	}
+	frames, err := c.multipath.renew(id)
+	if err != nil {
+		return c.fail(err)
+	}
+	for _, f := range frames {
+		if err := c.queuePathControl(id, f); err != nil {
+			return c.fail(err)
+		}
+	}
+	return nil
+}
+
+// fitsProbe reports whether ack leaves a full-size probe room for the frames
+// it repeats, which take less than half of it.
+func fitsProbe(ack wire.Frame) bool {
+	b, err := ack.Append(nil)
+	return err == nil && len(b) <= minimumQUICMTU/2
 }
 
 // sealProbeDatagram seals frames, padded to size, as path id's packet pn to

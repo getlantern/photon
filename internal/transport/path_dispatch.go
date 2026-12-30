@@ -235,6 +235,13 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err != nil {
 				return c.fail(err)
 			}
+			if state != nil && state.application != nil {
+				ack, ok := f.(wire.AckFrame)
+				if !ok {
+					ack = f.(wire.PathAckFrame).AckFrame
+				}
+				c.ackRetireRepeats(state.application, ack)
+			}
 			c.noteKeyPhaseWriteACK(f, now)
 			c.recordLost(applicationSpace, events.Lost, false, acknowledgedPath)
 			if state != nil && state.application != nil {

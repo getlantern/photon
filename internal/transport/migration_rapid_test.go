@@ -2,6 +2,7 @@ package transport
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"testing"
 	"time"
@@ -86,23 +87,34 @@ func (l *rapidLink) step() {
 	}
 }
 
-// move takes the client to local as Migrate does, and reports how long the
-// server took to answer.
-func (l *rapidLink) move(local netip.AddrPort) time.Duration {
+// move takes the client to local as Migrate does. It reports how long the
+// server took to answer, and whether it did: if not, the client stays where it
+// was.
+func (l *rapidLink) move(local netip.AddrPort) (time.Duration, bool) {
 	l.t.Helper()
 	start := l.now
 	old := l.c.multipath.path(0).application.network.local
 	l.open[local] = true
 	candidate, err := l.c.prepareLocalMigration(0, local, l.now)
-	for ; err == errPathCIDCapacity && l.now.Sub(start) < 3*time.Second; candidate, err = l.c.prepareLocalMigration(0, local, l.now) {
+	for ; err == errPathCIDCapacity && l.now.Sub(start) < 5*time.Second; candidate, err = l.c.prepareLocalMigration(0, local, l.now) {
 		l.step()
+	}
+	if err == errPathCIDCapacity {
+		delete(l.open, local)
+		return l.now.Sub(start), false
 	}
 	if err != nil {
 		l.t.Fatal(local, err)
 	}
 	for candidate.validation.state != PathValidated {
-		if candidate.validation.state == PathValidationFailed || l.now.Sub(start) > 4*time.Second {
-			l.t.Fatal(local, "no answer from the server")
+		if candidate.validation.state == PathValidationFailed {
+			if l.c.multipath.path(0).application.ownsLocalMigration(candidate) {
+				if err := l.c.cancelLocalMigration(0, candidate); err != nil {
+					l.t.Fatal(err)
+				}
+			}
+			delete(l.open, local)
+			return l.now.Sub(start), false
 		}
 		l.step()
 	}
@@ -110,7 +122,7 @@ func (l *rapidLink) move(local netip.AddrPort) time.Duration {
 		l.t.Fatal(local, err)
 	}
 	delete(l.open, old)
-	return l.now.Sub(start)
+	return l.now.Sub(start), true
 }
 
 // A client may move on as soon as the server has answered at its new address,
@@ -136,8 +148,8 @@ func TestRapidMigrations(t *testing.T) {
 						last = netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + n%3)}), uint16(5000+n))
 						// The server may need a round trip for an ID to
 						// answer with, and its answers are paced.
-						if took := l.move(last); took > 6*delay+20*time.Millisecond {
-							t.Fatalf("move %d took %s", n, took)
+						if took, ok := l.move(last); !ok || took > 6*delay+20*time.Millisecond {
+							t.Fatalf("move %d took %s, answered: %v", n, took, ok)
 						}
 						for range pause {
 							l.step()
@@ -154,6 +166,56 @@ func TestRapidMigrations(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Packet loss can fail a move halfway, with the server at an address the
+// client gave up, and spend IDs neither end hears of. Whatever is lost, the
+// connection must come back.
+func TestRapidMigrationsWithLoss(t *testing.T) {
+	const seeds, moves = 24, 30
+	failed := 0
+	for seed := range uint64(seeds) {
+		l := newRapidLink(t, wire.Version1, 10*time.Millisecond)
+		random := rand.New(rand.NewPCG(seed, 1))
+		l.drop = func([]byte, netip.AddrPort, bool) bool { return random.IntN(100) < 12 }
+		id, err := l.c.OpenStream(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := probeClient
+		for n := range moves {
+			if _, err := l.c.WriteStream(id, make([]byte, 100), false); err != nil {
+				t.Fatal(err)
+			}
+			next := netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + n%3)}), uint16(5000+n))
+			if _, ok := l.move(next); ok {
+				at = next
+			} else {
+				failed++
+			}
+			for range random.IntN(40) {
+				l.step()
+			}
+		}
+		l.drop = nil
+		settled := func() bool {
+			app := l.s.multipath.path(0).application
+			return *app.network == (pathTuple{probeServer, at}) && (app.migration == nil || app.migration.validated.remote == at) && !l.c.HasOutstanding()
+		}
+		start := l.now
+		for !settled() && l.now.Sub(start) < 15*time.Second {
+			l.step()
+		}
+		if !settled() {
+			t.Fatalf("seed %d: the server never came back to the client's address", seed)
+		}
+	}
+	// A move gives up after three probes, each needing two packets to arrive:
+	// about 1 in 90 of them.
+	if failed > seeds*moves/30 {
+		t.Fatalf("%d of %d moves failed", failed, seeds*moves)
+	}
+	t.Logf("%d of %d moves failed", failed, seeds*moves)
 }
 
 // probeFrames authenticates raw at to and returns its frames but padding.
@@ -239,7 +301,12 @@ func TestMigrateOffersNewIDsAtOnce(t *testing.T) {
 				t.Fatal("no first probe", err)
 			}
 			offered, others := newIDs(t, id, probeFrames(t, s, raw, now))
-			if fmt.Sprint(others) != fmt.Sprint([]uint64{0x1a, 0x01}) {
+			ack := uint64(0x02)
+			if id != 0 {
+				ack = 0x3e
+			}
+			// The ACK is of the PING: the held output can't carry it.
+			if fmt.Sprint(others) != fmt.Sprint([]uint64{0x1a, 0x01, ack}) {
 				t.Fatalf("first probe's other frames: %x", others)
 			}
 			for _, seq := range offered {
@@ -269,7 +336,7 @@ func TestMigrateOffersNewIDsAtOnce(t *testing.T) {
 				t.Fatal("the replacement wasn't offered at once", tuple, len(raw), err)
 			}
 			again, others := newIDs(t, id, probeFrames(t, s, raw, now))
-			if fmt.Sprint(others) != fmt.Sprint([]uint64{0x01}) {
+			if fmt.Sprint(others) != fmt.Sprint([]uint64{0x01, ack}) {
 				t.Fatalf("the offer's other frames: %x", others)
 			}
 			fresh := false
@@ -330,7 +397,8 @@ func TestStagedProbeOffersOnlyProbingFrames(t *testing.T) {
 	}
 }
 
-// The server's answer repeats the RETIREs the client hasn't acknowledged, but
+// The server's answer repeats the RETIREs the client hasn't acknowledged, and
+// the IDs the client hasn't used, but
 // only where the client has moved to, and only in a full-size packet.
 func TestMigrationAnswerRepeatsRetirements(t *testing.T) {
 	for _, mode := range []string{"moved", "probed", "small"} {
@@ -370,14 +438,200 @@ func TestMigrationAnswerRepeatsRetirements(t *testing.T) {
 			if (len(raw) == minimumQUICMTU) != (mode != "small") {
 				t.Fatal("answer of", len(raw), "bytes")
 			}
-			retires := 0
+			retires, ids := 0, 0
 			for _, f := range probeFrames(t, c, raw, now) {
-				if f.Type() == 0x19 {
+				switch f.Type() {
+				case 0x19:
 					retires++
+				case 0x18:
+					ids++
 				}
+			}
+			if (ids > 0) != (mode == "moved") {
+				t.Fatal("answer offers", ids, "IDs")
 			}
 			if want := map[string]int{"moved": 1}[mode]; retires != want {
 				t.Fatal("answer retires", retires, "IDs, want", want)
+			}
+		})
+	}
+}
+
+// A Migrate the server doesn't answer has it replace every ID it holds: it may
+// have none it can use at the new address, and no way to say so.
+func TestUnansweredMigrateRenewsIDs(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("staged=%v", staged), func(t *testing.T) {
+			l := newRapidLink(t, wire.Version1, time.Millisecond)
+			c, s, now := l.c, l.s, l.now
+			next := netip.MustParseAddrPort("192.0.2.10:5000")
+			prepare := c.prepareLocalMigration
+			if staged {
+				prepare = c.prepareLocalPathProbe
+			}
+			candidate, err := prepare(0, next, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := c.multipath.path(0).local
+			highest := local.highest
+			probe := func() (raw []byte, floor uint64, ids int) {
+				t.Helper()
+				raw, _, err := c.nextLocalMigrationProbe(0, now)
+				if err != nil || raw == nil {
+					t.Fatal("no probe", err)
+				}
+				for _, f := range probeFrames(t, s, raw, now) {
+					if f, ok := f.(wire.NewConnectionIDFrame); ok {
+						ids++
+						floor = max(floor, f.RetirePriorTo)
+					}
+				}
+				return raw, floor, ids
+			}
+			if _, floor, _ := probe(); floor != 0 {
+				t.Fatal("the first probe retires IDs before", floor)
+			}
+			queued := c.queuedBytes
+			now = candidate.validation.next
+			raw, floor, ids := probe()
+			if staged {
+				// The connection works without this path.
+				if floor != 0 || local.highest != highest {
+					t.Fatal("a staged probe replaced the IDs")
+				}
+				return
+			}
+			if floor != highest+1 || ids != 4 || c.queuedBytes == queued {
+				t.Fatalf("retires before %d, want %d, with %d new IDs, queued %d bytes", floor, highest+1, ids, c.queuedBytes-queued)
+			}
+			// Not again before the server has retired those (RFC 9000 §5.1.2).
+			highest = local.highest
+			now = candidate.validation.next
+			if _, again, _ := probe(); again != floor || local.highest != highest {
+				t.Fatal("replaced the IDs twice")
+			}
+
+			// A server whose IDs are all spent can answer again.
+			peers := s.multipath.path(0).peer
+			for seq, id := range peers.active {
+				id.used = true
+				if seq != peers.current {
+					id.reservation = spentMigrationID
+				}
+				peers.setActive(seq, id)
+			}
+			if err := s.handleBoundMultipathPacket(raw, probeServer, next, now); err != nil {
+				t.Fatal(err)
+			}
+			if raw, tuple, err := s.nextMigrationProbe(0, now); err != nil || raw == nil || tuple.remote != next {
+				t.Fatal("the server still can't answer", tuple, err)
+			}
+			for seq := range peers.active {
+				if seq < floor {
+					t.Fatal("the server kept ID", seq)
+				}
+			}
+		})
+	}
+}
+
+// The ACK of an answer that repeated RETIREs settles them, and comes with the
+// client's next probe if it moves on at once.
+func TestRepeatedRetirementsAcknowledged(t *testing.T) {
+	l := newRapidLink(t, wire.Version1, time.Millisecond)
+	c, s, now := l.c, l.s, l.now
+	if err := s.RotatePeerID(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := s.nextPacketOnPath(0, now); err != nil || raw == nil {
+		t.Fatal("no retirement sent", err) // and lost
+	}
+	if s.retiresOutstanding[0] != 1 {
+		t.Fatal("outstanding", s.retiresOutstanding)
+	}
+	var candidate *migrationCandidate
+	exchange := func(local netip.AddrPort) {
+		t.Helper()
+		now = now.Add(20 * time.Millisecond)
+		var err error
+		if candidate, err = c.prepareLocalMigration(0, local, now); err != nil {
+			t.Fatal(err)
+		}
+		raw, _, err := c.nextLocalMigrationProbe(0, now)
+		if err != nil || raw == nil {
+			t.Fatal("no probe", err)
+		}
+		if err := s.handleBoundMultipathPacket(raw, probeServer, local, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := netip.MustParseAddrPort("192.0.2.10:5000"), netip.MustParseAddrPort("192.0.2.11:5000")
+	exchange(first)
+	raw, tuple, err := s.nextMigrationProbe(0, now)
+	if err != nil || raw == nil || tuple.remote != first {
+		t.Fatal("no answer", err)
+	}
+	if err := c.handleBoundMultipathPacket(raw, first, probeServer, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.commitLocalMigration(0, candidate, now); err != nil {
+		t.Fatal(err)
+	}
+	before := s.queuedBytes
+	exchange(second) // nothing else sent from first
+	if s.retiresOutstanding[0] != 0 || s.queuedBytes >= before {
+		t.Fatal("outstanding", s.retiresOutstanding, "queued", s.queuedBytes, "from", before)
+	}
+	if n := len(s.multipath.path(0).application.retireRepeats); n != 0 {
+		t.Fatal("still remembered:", n)
+	}
+}
+
+// The handshake's ID was never issued in a frame, and has no token to repeat.
+func TestUnusedByPeerLeavesHandshakeID(t *testing.T) {
+	l := newLocalIDs([]byte{1, 2, 3, 4})
+	if _, err := l.issue(4); err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := newIDs(t, 0, l.unusedByPeer(0, false))
+	if fmt.Sprint(ids) != "[1 2 3]" {
+		t.Fatal("offered", ids)
+	}
+}
+
+// A packet that repeats RETIREs on a socket the client only probes from is
+// acknowledged, but not if it carries data, which the client doesn't take
+// there: the server must send that again.
+func TestProbedSocketAcknowledgesOnlyWholePackets(t *testing.T) {
+	for _, data := range []bool{false, true} {
+		t.Run(fmt.Sprintf("data=%v", data), func(t *testing.T) {
+			l := newRapidLink(t, wire.Version1, time.Millisecond)
+			c, s, now := l.c, l.s, l.now
+			next := netip.MustParseAddrPort("192.0.2.10:5000")
+			if _, err := c.prepareLocalMigration(0, next, now); err != nil {
+				t.Fatal(err)
+			}
+			unused := c.multipath.path(0).local.unusedByPeer(0, true)[0].(wire.NewConnectionIDFrame).Sequence
+			payload, err := (wire.RetireConnectionIDFrame{Sequence: unused}).Append(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data {
+				if payload, err = (wire.StreamFrame{StreamID: 1, Data: []byte("kept back"), Fin: true}).Append(payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pn := s.multipath.path(0).application.space.nextPN
+			raw := sealPathPayload(t, s.writeKeys(applicationSpace), s.peerCID, 0, pn, payload)
+			if err := c.handleBoundMultipathPacket(raw, next, probeServer, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, active := c.multipath.path(0).local.active[unused]; active {
+				t.Fatal("the RETIRE wasn't taken")
+			}
+			if got := receivedPacketNumber(c.multipath.path(0).application.space.received, pn); got == data {
+				t.Fatal("acknowledges the packet:", got)
 			}
 		})
 	}
