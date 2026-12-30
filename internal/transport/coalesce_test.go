@@ -391,7 +391,7 @@ func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
 	client, _ := testPair(t, wire.Version1)
 	now := time.Unix(100, 0)
 	s := &client.spaces[initialSpace]
-	item := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, 1000)}}
+	item := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, 1100)}}
 	without := client.handshakePacketSize(initialSpace, item)
 	for i := range 100 { // each a range of its own, at last too many to fit
 		if _, err := s.received.Record(uint64(2*i), now); err != nil {
@@ -933,5 +933,40 @@ func TestHandshakePTOTakesInitialAlong(t *testing.T) {
 				t.Fatal("Handshake data of", size, "sent", got, "want", want, "Initial already sent", sent)
 			}
 		}
+	}
+}
+
+// On short credit, an Initial already sent that fits beside no Handshake packet
+// must not keep a second Handshake packet from going out.
+func TestHandshakePTOSpendsShortCredit(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	server.budget = Amplification{credit: 100000}
+	drain(t, server, now)
+	server.spaces[applicationSpace].clearACK()
+	for space, sizes := range [][]int{{900}, {1050, 600}} {
+		s := &server.spaces[space]
+		s.sent, s.queue = sentItems{}, nil
+		s.clearACK()
+		for _, n := range sizes {
+			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, n)}, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, item := range s.queue {
+			if space == initialSpace || i > 0 { // all but the probe
+				item.queued = false
+				s.sent.set(uint64(i), item)
+			}
+		}
+		s.queue = s.queue[:space]
+	}
+	server.budget = Amplification{credit: 2000}
+	if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+		t.Fatal(err)
+	}
+	if got := flightTypes(t, drain(t, server, now)); got != "H | H" {
+		t.Fatal("sent", got)
 	}
 }

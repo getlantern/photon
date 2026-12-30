@@ -167,6 +167,12 @@ func (c *Conn) addHandshakeProbe(space int) error {
 	}
 	for level := range queued {
 		s := &c.spaces[level]
+		most := 2
+		if level < space && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
+			// An Initial that doesn't fit beside the probe couldn't be sent, and
+			// would take the place of a Handshake packet that could.
+			most = 1
+		}
 		for c.writeKeys(level) != nil {
 			var oldest *sendItem
 			first := ^uint64(0)
@@ -180,7 +186,7 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			}
 			with := queued
 			with[level] = append(with[level], oldest)
-			if c.handshakeDatagrams(with) > 2 {
+			if c.handshakeDatagrams(with) > most {
 				break
 			}
 			queued = with
