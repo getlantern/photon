@@ -223,6 +223,23 @@ func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
 	return n
 }
 
+// handshakePacketsFit reports whether the next Initial and Handshake packets
+// share a datagram.
+func (c *Conn) handshakePacketsFit() bool {
+	size := 0
+	for space := range handshakeSpace + 1 {
+		next := &sendItem{frame: wire.PingFrame{}} // or an ACK alone
+		for _, item := range c.spaces[space].queue {
+			if !item.acked {
+				next = item
+				break
+			}
+		}
+		size += c.handshakePacketSize(space, next)
+	}
+	return size <= c.initialPacketSize()
+}
+
 // handshakePacketSize is the size of a packet carrying item before padding,
 // with room for the ACK its space owes.
 func (c *Conn) handshakePacketSize(space int, item *sendItem) int {

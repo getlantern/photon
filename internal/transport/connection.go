@@ -1656,7 +1656,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 	}
 	c.handshakeProbed = false
 	first := initialSpace
-	if c.handshakeOwed && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
+	if c.handshakeOwed && !c.budget.CanSend(2*c.basePacketPayloadLimit()) && !c.handshakePacketsFit() {
 		first = handshakeSpace // an Initial could take the credit it needs
 	}
 	out, err := c.nextSpacePacket(first, nil, now)

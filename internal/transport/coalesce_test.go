@@ -425,7 +425,7 @@ func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
 		}
 		want := "H"
 		if datagrams == 2 {
-			want = "I | H"
+			want = "I | I+H"
 		}
 		if got := flightTypes(t, drain(t, server, now)); got != want {
 			t.Fatal("credit for", datagrams, "sent", got)
@@ -849,6 +849,33 @@ func TestHandshakePTOSendsHandshake(t *testing.T) {
 		server.recovery.BytesInFlight = server.congestion.Window()
 		if got := flightTypes(t, drain(t, server, now)); !strings.Contains(got, "H") {
 			t.Fatal("sent", got, "after an ACK", acked)
+		}
+	}
+}
+
+// With credit for one datagram, a Handshake PTO still takes along an Initial
+// that fits: without it, the client may not have the keys for the rest.
+func TestHandshakePTOTakesInitialAlong(t *testing.T) {
+	for size, want := range map[int]string{300: "I+H", 1000: "H"} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.budget = Amplification{credit: 100000}
+		drain(t, server, now)
+		server.spaces[applicationSpace].clearACK()
+		for space, n := range []int{300, size} {
+			s := &server.spaces[space]
+			s.sent, s.queue = sentItems{}, nil
+			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, n)}, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		server.budget = Amplification{credit: 1300}
+		if got := flightTypes(t, drain(t, server, now)); got != want {
+			t.Fatal("Handshake data of", size, "sent", got, "want", want)
 		}
 	}
 }
