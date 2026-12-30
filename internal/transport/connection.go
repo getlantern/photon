@@ -1993,9 +1993,6 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		// clears the recovery timer, so this comes before arming it.
 		if !c.config.Server && (space == handshakeSpace && (follow == nil || !follow.admitted) || space == initialSpace && c.spaces[handshakeSpace].sentAny) {
 			c.discard(initialSpace)
-			if space == initialSpace && also != nil {
-				c.datagramECNCommit = *also // its marking went with the space
-			}
 		}
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 		c.armTimer(now)

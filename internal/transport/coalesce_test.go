@@ -854,28 +854,37 @@ func TestHandshakePTOSendsHandshake(t *testing.T) {
 }
 
 // With credit for one datagram, a Handshake PTO still takes along an Initial
-// that fits: without it, the client may not have the keys for the rest.
+// that fits, queued or already sent: without it, the client may not have the
+// keys for the rest.
 func TestHandshakePTOTakesInitialAlong(t *testing.T) {
 	for size, want := range map[int]string{300: "I+H", 1000: "H"} {
-		client, server := testPair(t, wire.Version1)
-		now := time.Unix(100, 0)
-		deliver(t, server, drain(t, client, now), now)
-		server.budget = Amplification{credit: 100000}
-		drain(t, server, now)
-		server.spaces[applicationSpace].clearACK()
-		for space, n := range []int{300, size} {
-			s := &server.spaces[space]
-			s.sent, s.queue = sentItems{}, nil
-			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, n)}, n); err != nil {
+		for _, sent := range []bool{false, true} {
+			client, server := testPair(t, wire.Version1)
+			now := time.Unix(100, 0)
+			deliver(t, server, drain(t, client, now), now)
+			server.budget = Amplification{credit: 100000}
+			drain(t, server, now)
+			server.spaces[applicationSpace].clearACK()
+			for space, n := range []int{300, size} {
+				s := &server.spaces[space]
+				s.sent, s.queue = sentItems{}, nil
+				if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, n)}, n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s := &server.spaces[initialSpace]; sent {
+				s.clearACK()
+				s.queue[0].queued = false
+				s.sent.set(0, s.queue[0])
+				s.queue = nil
+			}
+			server.budget = Amplification{credit: 1300}
+			if err := server.addHandshakeProbe(handshakeSpace); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
-			t.Fatal(err)
-		}
-		server.budget = Amplification{credit: 1300}
-		if got := flightTypes(t, drain(t, server, now)); got != want {
-			t.Fatal("Handshake data of", size, "sent", got, "want", want)
+			if got := flightTypes(t, drain(t, server, now)); got != want {
+				t.Fatal("Handshake data of", size, "sent", got, "want", want, "Initial already sent", sent)
+			}
 		}
 	}
 }

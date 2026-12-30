@@ -167,9 +167,6 @@ func (c *Conn) addHandshakeProbe(space int) error {
 	}
 	for level := range queued {
 		s := &c.spaces[level]
-		if level < space && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
-			continue // it would go first, and leave the probe no credit
-		}
 		for c.writeKeys(level) != nil {
 			var oldest *sendItem
 			first := ^uint64(0)
