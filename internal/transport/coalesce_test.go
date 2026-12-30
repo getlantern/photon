@@ -1013,8 +1013,8 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 					for flags := range 16 {
 						for _, credit := range []uint64{100, 700, 1200, 1300, 1500, 1900, 2148, 2350, 2450, 2600, 1 << 20} {
 							mix := [2][]int{initials, handshakes}
-							if len(mix[pto]) == 0 {
-								continue
+							if len(mix[pto]) == 0 || pto == initialSpace && credit < minimumQUICMTU {
+								continue // the timer waits for more credit
 							}
 							checked++
 							name := fmt.Sprintf("limit %d, PTO of space %d, Initial %v, Handshake %v, flags %04b, credit %d", limit, pto, initials, handshakes, flags, credit)
@@ -1277,5 +1277,53 @@ func TestProbeNotKeptForEmptySpace(t *testing.T) {
 	server.spaces[handshakeSpace].queue[0].acked = true // by a late ACK of a packet declared lost
 	if got := flightTypes(t, drain(t, server, now)); got != "I | I" {
 		t.Fatal("sent", got)
+	}
+}
+
+// A server without credit for an Initial has no Initial PTO, but resends its
+// ServerHello as soon as the client's next datagram brings credit.
+func TestInitialPTOWaitsForCredit(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	hello := drain(t, client, now)
+	deliver(t, server, hello, now)
+	drain(t, server, now) // lost
+	if client.writeKeys(handshakeSpace) != nil {
+		t.Fatal("fixture")
+	}
+	server.budget = Amplification{credit: 600}
+	server.armTimer(now)
+	for range 3 {
+		now = server.timer.Deadline()
+		if now.IsZero() {
+			t.Fatal("no Handshake PTO")
+		}
+		if err := server.HandleTimeout(now); err != nil {
+			t.Fatal(err)
+		}
+		next := uint64(0)
+		for _, item := range server.spaces[initialSpace].queue {
+			f, ok := item.frame.(wire.CryptoFrame)
+			if !ok || f.Offset != next {
+				t.Fatalf("Initial %T queued, want the ServerHello from %d once", item.frame, next)
+			}
+			next += uint64(len(f.Data))
+		}
+		if next == 0 {
+			t.Fatal("ServerHello not queued")
+		}
+		if got := flightTypes(t, drain(t, server, now)); strings.Contains(got, "I") || got == "" {
+			t.Fatal("sent", got)
+		}
+		server.budget = Amplification{credit: 600}
+		server.armTimer(now)
+	}
+	if err := client.HandleTimeout(client.timer.Deadline()); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, server, drain(t, client, now), now)
+	deliver(t, client, drain(t, server, now), now)
+	if client.writeKeys(handshakeSpace) == nil {
+		t.Fatal("no ServerHello")
 	}
 }

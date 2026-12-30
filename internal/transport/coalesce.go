@@ -219,8 +219,9 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			with := queued
 			with[level] = append(slices.Clip(with[level]), item)
 			// A peer that lost an Initial can't read the rest, so one may take
-			// the place of a Handshake packet.
-			if next := c.planProbes(with); next.sent[0]+next.sent[1] > plan.sent[0]+plan.sent[1] || next.sent[initialSpace] > plan.sent[initialSpace] {
+			// the place of a Handshake packet, and one there is no credit for is
+			// ready for when there is: its own PTO waits (armTimer).
+			if next := c.planProbes(with); level == initialSpace && !c.budget.CanSend(minimumQUICMTU) || next.sent[0]+next.sent[1] > plan.sent[0]+plan.sent[1] || next.sent[initialSpace] > plan.sent[initialSpace] {
 				queued, plan = with, next
 				item.queued = true
 				s.appendQueue(item)
