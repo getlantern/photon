@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -63,8 +64,9 @@ func (c *heldPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 type streamArrival struct{ id, end uint64 }
 
 type streamArrivalTrace struct {
-	mu     sync.Mutex
-	frames []streamArrival
+	mu      sync.Mutex
+	frames  []streamArrival
+	numbers []uint64 // of the 1-RTT packets received
 }
 
 func (t *streamArrivalTrace) AddProducer() qlogwriter.Recorder { return t }
@@ -77,6 +79,9 @@ func (t *streamArrivalTrace) RecordEvent(event qlogwriter.Event) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if p.Header.PacketType == qlog.PacketType1RTT {
+		t.numbers = append(t.numbers, uint64(p.Header.PacketNumber))
+	}
 	for _, frame := range p.Frames {
 		if f, ok := frame.Frame.(*qlog.StreamFrame); ok {
 			t.frames = append(t.frames, streamArrival{uint64(f.StreamID), uint64(f.Offset + f.Length)})
@@ -167,9 +172,18 @@ func arrivalOrderViolations(frames []streamArrival, ids []uint64, priorities []s
 	return violations
 }
 
-// resentData reports whether any stream's data arrived out of order or twice, as
-// it does after a loss.
-func resentData(frames []streamArrival) bool {
+// lostPackets reports whether packets were lost on the way. Packet numbers are
+// missing then, and a number is also skipped now and then on purpose (RFC 9000
+// section 21.4), never two in a row. So one missing number alone counts only if
+// data arrived out of order.
+func lostPackets(numbers []uint64, frames []streamArrival) bool {
+	seen := map[uint64]bool{}
+	for _, n := range numbers {
+		seen[n] = true
+	}
+	if len(seen) != 0 && slices.Max(numbers)-slices.Min(numbers)+1 > uint64(len(seen))+1 {
+		return true
+	}
 	high := map[uint64]uint64{}
 	for _, f := range frames {
 		if f.end <= high[f.id] {
@@ -186,10 +200,12 @@ func TestStreamPriorityIndependent(t *testing.T) {
 			// A busy peer's socket buffer overflows and loses a run of packets.
 			// The first packet past the hole puts its stream far ahead, whatever
 			// order they were sent in, so an attempt with losses shows no fault.
-			const attempts = 10
+			// Nor would it show one in the order of data sent after a loss, which
+			// TestStreamPriorityLostPacket in internal/transport covers.
+			const attempts = 5
 			for attempt := 1; ; attempt++ {
-				violations, resent := streamPriorityAttempt(t, version)
-				if len(violations) != 0 && resent && attempt < attempts {
+				violations, lost := streamPriorityAttempt(t, version)
+				if len(violations) != 0 && lost && attempt < attempts {
 					t.Log("attempt", attempt, "lost packets:", violations)
 					continue
 				}
@@ -203,9 +219,9 @@ func TestStreamPriorityIndependent(t *testing.T) {
 }
 
 // streamPriorityAttempt sends streams of several priorities to an independent
-// peer. It returns how their arrival broke the priorities, and whether any data
-// was sent again.
-func streamPriorityAttempt(t *testing.T, version quic.Version) (violations []string, resent bool) {
+// peer. It returns how their arrival broke the priorities, and whether any
+// packets were lost.
+func streamPriorityAttempt(t *testing.T, version quic.Version) (violations []string, lost bool) {
 	ct, st := tlsConfigs(t)
 	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -271,7 +287,7 @@ func streamPriorityAttempt(t *testing.T, version quic.Version) (violations []str
 		}
 	}
 	trace.mu.Lock()
-	frames := append([]streamArrival(nil), trace.frames...)
+	frames, numbers := slices.Clone(trace.frames), slices.Clone(trace.numbers)
 	trace.mu.Unlock()
 	ids := make([]uint64, len(streams))
 	for i, s := range streams {
@@ -279,7 +295,7 @@ func streamPriorityAttempt(t *testing.T, version quic.Version) (violations []str
 	}
 	// Retransmissions legitimately precede fresh data of any priority,
 	// so allow a few packets rather than requiring exactly zero.
-	return arrivalOrderViolations(frames, ids, priorities, size, prioritySlack), resentData(frames)
+	return arrivalOrderViolations(frames, ids, priorities, size, prioritySlack), lostPackets(numbers, frames)
 }
 
 // The order assertion must reject each way the scheduler could ignore part of
@@ -335,18 +351,23 @@ func TestStreamPriorityArrivalOrderControls(t *testing.T) {
 	}
 }
 
-func TestResentDataControls(t *testing.T) {
+func TestLostPacketsControls(t *testing.T) {
+	inOrder := []streamArrival{{2, 10}, {6, 10}, {2, 20}, {6, 20}}
 	for _, tc := range []struct {
-		name   string
-		frames []streamArrival
-		want   bool
+		name    string
+		numbers []uint64
+		frames  []streamArrival
+		want    bool
 	}{
-		{"in order", []streamArrival{{2, 10}, {6, 10}, {2, 20}, {6, 20}}, false},
-		{"hole never filled", []streamArrival{{2, 10}, {2, 30}}, false},
-		{"hole filled", []streamArrival{{2, 10}, {2, 30}, {2, 20}}, true},
-		{"twice", []streamArrival{{2, 10}, {6, 10}, {2, 10}}, true},
+		{"none", []uint64{3, 4, 5, 6}, inOrder, false},
+		{"reordered", []uint64{3, 5, 4, 6}, inOrder, false},
+		{"skipped number", []uint64{3, 4, 6, 7}, inOrder, false},
+		{"lost tail", []uint64{3, 4, 7, 8}, inOrder, true},
+		{"one lost beside a skipped number", []uint64{3, 5, 7, 8}, inOrder, true},
+		{"one lost", []uint64{3, 5, 6}, []streamArrival{{2, 10}, {2, 30}, {2, 20}}, true},
+		{"sent twice", []uint64{3, 4, 5}, []streamArrival{{2, 10}, {6, 10}, {2, 10}}, true},
 	} {
-		if got := resentData(tc.frames); got != tc.want {
+		if got := lostPackets(tc.numbers, tc.frames); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
