@@ -498,7 +498,8 @@ four small packets a minute for as long as the path is dead
 (`TestPTOBesideLivePath`, `TestSilentPathProbedThroughLongOutage`).
 
 - **Cost:** on a 50 ms path, about six more probes before a 30-second idle
-  timeout, each PTO allowing one packet past the congestion window. The idle
+  timeout, each PTO allowing one packet past the congestion window, and each of
+  an outage's first three two (see below). The idle
   timeout still ends a silent connection: probes don't extend it (RFC 9000
   §10.1).
 - **Congestion:** a path whose own round trip is long still backs off fourfold,
@@ -946,6 +947,24 @@ Extension-specific remembered state, v2/compatible negotiation, migration and
 multipath require separate maps. Existing test volume does not substitute for
 that review. See [remaining requirements](REMAINING.md) for the broader objective
 and [interop exceptions](../interop/KNOWN_FAILURES.md) for excluded failures.
+
+## RFC 9002 section 6.2.4: two probes a PTO (2026-12-30)
+
+Section 6.2.4 lets a PTO send one or two packets, and says a sender may alternate
+what it resends. Each application PTO sends two (`allowExtraProbe`), and probes
+take up the data in flight in turn (`nextToProbe`). An ACK cancels a second probe
+that hasn't gone. Resending only the oldest item left a request waiting behind,
+for example, a NEW_CONNECTION_ID, for as long as every try at that one was lost.
+
+These send one: a path after three PTOs in a row, as more would only add to an
+outage; a silent path beside one that answers, whose data the other carries; and
+a path checking its packet size again, whose challenges are few.
+
+- **Result:** on a 60 ms link at 25% loss each way, the slowest 1% of first
+  replies took at least 1.3 s after connecting, where they had taken 2.8 s.
+- **Cost:** up to three more small packets per path in an outage, and one more
+  for a PTO that was too early.
+- `TestPTOProbesTakeTurns`, `TestACKCancelsExtraProbe`, `TestExtraProbe*`.
 
 ## RFC 9002 section 6.2.2: the first handshake PTO (2026-12-30)
 

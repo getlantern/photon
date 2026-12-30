@@ -18,7 +18,7 @@ func (a *pathApplication) resetMigrationRecovery() (survivor bool) {
 	a.congestion.Reset(1200)
 	*a.timer = recovery.Timer{}
 	*a.pacer = recovery.Pacer{}
-	a.probePending = false
+	a.probePending, a.space.extraProbe = false, false
 	a.pacingAt = time.Time{}
 	// The timer is cleared, not armed: the path's next packet arms it.
 	a.armStale = true

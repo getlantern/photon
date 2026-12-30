@@ -88,8 +88,9 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		c.dropStale(app, now)
 	}
 	// A late ACK can complete the selected retransmission before the probe
-	// leaves. Re-select useful data (or PING) without consuming another PTO.
-	if !app.hasPathResponse() && app.probePending && app.budget.CanSend(1+len(peer.cid)+4+16+1) {
+	// leaves. Re-select useful data (or PING) without consuming another PTO. A
+	// PTO's second probe is selected here first.
+	if !app.hasPathResponse() && app.probing() && app.budget.CanSend(1+len(peer.cid)+4+16+1) {
 		if err := c.queuePathProbe(id); err != nil {
 			return nil, c.fail(err)
 		}
@@ -99,7 +100,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	mtuSize, confirmProbe := 0, false
 	// A dead path only teaches a smaller size. And a size probe would go in place
 	// of a PTO's, though the path may not carry one that large.
-	searchMTU := !app.probePending && !c.avoided(app)
+	searchMTU := !app.probing() && !c.avoided(app)
 	var f wire.Frame
 	var item *sendItem
 	ackState := c.multipath.path(ackPath)
@@ -124,7 +125,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if allowResponses && ackPath == id && app.queuedPathResponse() {
 		item = s.queue[0]
 		f = item.frame
-	} else if ackApp.space.ackPending && (!allowResponses || !(ackPath == id && app.probePending && haveQueued)) {
+	} else if ackApp.space.ackPending && (!allowResponses || !(ackPath == id && app.probing() && haveQueued)) {
 		ack, err := ackApp.ack(ackPath, now, uint8(c.config.Parameters.AckDelayExponent))
 		if err != nil {
 			return nil, c.fail(err)
@@ -228,7 +229,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		}
 		return nil, nil
 	}
-	if item != nil && !reclaimSent(s, app.probePending && wire.AckEliciting(f)) {
+	if item != nil && !reclaimSent(s, app.probing() && wire.AckEliciting(f)) {
 		// The ledger is full of packets in flight: wait for ACKs.
 		return fallbackACK()
 	}
@@ -255,7 +256,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		}
 	}
 	inFlight := wire.InFlightFrame(f)
-	probe := app.probePending && wire.AckEliciting(f)
+	probe := app.probing() && wire.AckEliciting(f)
 	bundled, bundledLargest := false, uint64(0)
 	if mtuSize == 0 && ackPath == id && ackBundleable(ackApp.space, item, f) && len(header)+len(payload)+minACKSize+16 <= app.packetPayloadLimit() {
 		if payload, bundledLargest, bundled, err = c.bundlePathACK(app, ackPath, f, len(header), inFlight, probe, now); err != nil {
@@ -411,7 +412,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 	}
 	if probe {
-		app.probePending = false
+		app.probePending, s.extraProbe = false, app.probePending && s.extraProbe
 	}
 	c.sentTotals.emitted(len(out))
 	if !c.batch.fast {

@@ -267,6 +267,11 @@ type numberSpace struct {
 	// movedBelow is the packet number below which another path took over what
 	// this one had in flight (rescueSilentPath).
 	movedBelow uint64
+	// probeFrom is the packet number from which the next PTO probe looks for
+	// data to resend, so that each takes up what the one before didn't.
+	probeFrom uint64
+	// extraProbe allows a PTO's second probe (allowExtraProbe).
+	extraProbe bool
 	skip       pnSkipper
 	queue      []*sendItem
 	queueBase  []*sendItem // the start of queue's array, for push to reuse
@@ -1549,7 +1554,7 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	if len(events.Acked) > 0 {
 		if space == applicationSpace {
-			c.probeAllowance = false
+			c.probeAllowance, s.extraProbe = false, false
 		} else {
 			c.endProbing(space)
 		}
@@ -1960,9 +1965,11 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			}
 		}
 		s.sentAny = true
+		second := false // a PTO's second probe is due after this packet
 		if probe {
 			if space == applicationSpace {
-				c.probeAllowance = false
+				second = c.probeAllowance && s.extraProbe
+				c.probeAllowance, s.extraProbe = false, second
 			} else {
 				c.handshakeProbed = true
 				c.probeOwed[space] = false
@@ -1999,6 +2006,11 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			s.clearACK()
 		}
 		s.nextPN++
+		if second {
+			if err := c.queueProbe(space); err != nil {
+				return nil, c.fail(err)
+			}
+		}
 		// A client is done with Initial packets once it sends a Handshake one,
 		// but one sharing an Initial's datagram goes out with it. Discarding
 		// clears the recovery timer, so this comes before arming it.

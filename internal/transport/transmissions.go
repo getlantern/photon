@@ -159,6 +159,7 @@ func (s *numberSpace) releaseQueue() {
 	clear(s.queue)
 	clear(s.queueBase[:cap(s.queueBase)])
 	s.queue, s.queueBase = nil, nil
+	s.extraProbe = false
 }
 
 // appendQueue appends to the queue, moving queueBase to the queue's array

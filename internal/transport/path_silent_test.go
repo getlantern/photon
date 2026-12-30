@@ -306,10 +306,10 @@ func TestRescueLeavesReinjectedCopy(t *testing.T) {
 			item = sent
 		}
 	}
-	// A PTO can put it in a second packet, as queuePathProbe does.
-	item.queued = true
-	first.space.appendQueue(item)
-	sendQueued(t, c, 0, now)
+	// The PTO's second probe puts it in a second packet.
+	if b, err := c.nextPacketOnPath(0, now); err != nil || b == nil {
+		t.Fatal("no second probe", err)
+	}
 	packets := 0
 	for _, sent := range first.space.sent.all() {
 		visitSendLeaves(sent, func(part *sendItem) bool {

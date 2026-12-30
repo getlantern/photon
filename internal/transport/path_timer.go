@@ -159,6 +159,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			return c.fail(err)
 		}
 		app.probePending = true
+		app.space.extraProbe = allowExtraProbe(app.timer) && !c.avoided(app) && !app.mtuNeedsValidation
 		c.multipath.rescueDue = c.multipath.rescueDue || app.silent()
 	}
 	c.noteCutOff(now)
@@ -256,21 +257,10 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		}
 	}
 	if chosen == nil {
-		oldest := ^uint64(0)
-		for pn, item := range app.space.sent.all() {
-			if pn < oldest {
-				visitSendLeaves(item, func(part *sendItem) bool {
-					if _, ping := part.frame.(wire.PingFrame); probeOnly && !ping {
-						return false
-					}
-					if !part.queued && eligible(part) {
-						chosen, oldest = part, pn
-						return true
-					}
-					return false
-				})
-			}
-		}
+		chosen = app.space.nextToProbe(func(item *sendItem) bool {
+			_, ping := item.frame.(wire.PingFrame)
+			return (ping || !probeOnly) && eligible(item)
+		})
 	}
 	if chosen == nil && probeOnly {
 		chosen = &sendItem{frame: wire.PingFrame{}, queued: true}

@@ -67,6 +67,9 @@ type pathApplication struct {
 	pacer        *recovery.Pacer
 }
 
+// probing reports whether a's next packet may be a PTO's probe.
+func (a *pathApplication) probing() bool { return a.probePending || a.space.extraProbe }
+
 func newPathApplication(algorithm recovery.Algorithm) *pathApplication {
 	received, _ := NewReceived(128)
 	sent, _ := recovery.NewSent(maxSentPackets + probeHeadroom)
@@ -177,6 +180,9 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 		a.updateMTURaise(now)
 	}
 	a.timer.Progress(events, true)
+	if len(events.Acked) > 0 {
+		a.space.extraProbe = false
+	}
 	if events.ECNCongestion {
 		a.congestion.OnECN(events.ECNSentAt, now)
 	}

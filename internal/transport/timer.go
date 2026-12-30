@@ -196,8 +196,27 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		return nil
 	}
 	c.probeAllowance = c.probeAllowance || space == applicationSpace
+	if err := c.queueProbe(space); err != nil {
+		return err
+	}
+	if space != applicationSpace {
+		return c.addHandshakeProbe(space)
+	}
+	c.spaces[space].extraProbe = allowExtraProbe(&c.timer)
+	return nil
+}
+
+// allowExtraProbe reports whether a PTO may send the second probe RFC 9002
+// section 6.2.4 allows: with one, a lossy link too often drops every try while
+// the period doubles. The timer doesn't wait for it, and an ACK cancels it.
+// After cutOffPTOs in a row nothing is answering, and more than one probe a PTO
+// would only add to an outage.
+func allowExtraProbe(timer *recovery.Timer) bool { return timer.Backoff() <= cutOffPTOs }
+
+// queueProbe puts what a PTO probe of space is to carry at the head of its queue.
+func (c *Conn) queueProbe(space int) error {
 	s := &c.spaces[space]
-	// Prefer queued data, then the oldest outstanding item, then PING. Only
+	// Prefer queued data, then outstanding data, then PING. Only
 	// choose data that fits the current path credit; PTO cannot bypass it.
 	var chosen *sendItem
 	for _, item := range s.queue {
@@ -207,17 +226,11 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		}
 	}
 	if chosen == nil {
-		oldest := ^uint64(0)
-		for pn, item := range s.sent.all() {
-			if pn < oldest {
-				visitSendLeaves(item, func(part *sendItem) bool {
-					if !part.queued && c.budget.CanSend(c.probeSize(space, part.frame)) {
-						chosen, oldest = part, pn
-						return true
-					}
-					return false
-				})
-			}
+		eligible := func(item *sendItem) bool { return c.budget.CanSend(c.probeSize(space, item.frame)) }
+		if space == applicationSpace {
+			chosen = s.nextToProbe(eligible)
+		} else {
+			chosen, _ = s.oldestSent(0, eligible)
 		}
 	}
 	if chosen == nil {
@@ -239,8 +252,37 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	s.queue[0] = chosen
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
-	if space != applicationSpace {
-		return c.addHandshakeProbe(space)
-	}
 	return nil
+}
+
+// oldestSent returns the oldest eligible item sent in packet from or later and
+// not queued again, and its packet, or nil.
+func (s *numberSpace) oldestSent(from uint64, eligible func(*sendItem) bool) (oldest *sendItem, packet uint64) {
+	packet = ^uint64(0)
+	for pn, item := range s.sent.all() {
+		if pn >= from && pn < packet {
+			visitSendLeaves(item, func(part *sendItem) bool {
+				if !part.queued && eligible(part) {
+					oldest, packet = part, pn
+					return true
+				}
+				return false
+			})
+		}
+	}
+	return oldest, packet
+}
+
+// nextToProbe returns the item the next probe is to resend, or nil: the oldest
+// one after the last probe's, then the oldest again. Always the oldest would
+// resend one item PTO after PTO while the rest waited for an ACK.
+func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
+	item, packet := s.oldestSent(s.probeFrom, eligible)
+	if item == nil {
+		item, packet = s.oldestSent(0, eligible)
+	}
+	if item != nil {
+		s.probeFrom = packet + 1
+	}
+	return item
 }

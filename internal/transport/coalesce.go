@@ -121,7 +121,7 @@ func (c *Conn) splitQueuedCrypto() error {
 // for a space still owed one, unless both spaces' packets share its datagram.
 func (c *Conn) probing(space int) bool {
 	if space == applicationSpace {
-		return c.probeAllowance
+		return c.probeAllowance || c.spaces[space].extraProbe
 	}
 	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] && c.queuedHandshakeItem(handshakeSpace-space) != nil {
 		_, together := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
