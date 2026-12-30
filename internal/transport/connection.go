@@ -475,7 +475,7 @@ type Conn struct {
 	probeAllowance        bool // the next application packet is a PTO probe
 	handshakeProbes       int  // datagrams a handshake PTO may still send
 	handshakeProbed       bool // the datagram being built is one of them
-	handshakeOwed         bool // a Handshake PTO has yet to send a Handshake packet
+	handshakeOwed         bool // a PTO has yet to send the Handshake packet it needs to
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool

@@ -152,10 +152,13 @@ func (c *Conn) addHandshakeProbe(space int) error {
 	c.handshakeProbes, c.handshakeOwed = 2, space == handshakeSpace
 	// A server may be waiting for a Handshake packet to validate this address
 	// (section 6.2.2.1), which an Initial doesn't do.
-	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil && len(hs.queue) == 0 && hs.sent.len() == 0 {
-		if err := c.enqueue(handshakeSpace, wire.PingFrame{}, 1); err != nil {
-			return err
+	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil {
+		if len(hs.queue) == 0 && hs.sent.len() == 0 {
+			if err := c.enqueue(handshakeSpace, wire.PingFrame{}, 1); err != nil {
+				return err
+			}
 		}
+		c.handshakeOwed = len(hs.queue) > 0
 	}
 	var queued [2][]*sendItem // by space
 	for level := range queued {

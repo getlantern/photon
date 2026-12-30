@@ -970,3 +970,44 @@ func TestHandshakePTOSpendsShortCredit(t *testing.T) {
 		t.Fatal("sent", got)
 	}
 }
+
+// That Handshake packet goes out even if it fits beside no Initial.
+func TestClientPTOProvesAddressBesideFullInitials(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		for _, b := range drainPackets(t, server, now) {
+			h, err := client.parseHeader(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Type == wire.Initial {
+				deliver(t, client, [][]byte{b}, now)
+			}
+		}
+		client.retryToken = make([]byte, 1100)
+		chunk, err := client.cryptoChunk(initialSpace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.spaces[initialSpace].clearACK()
+		for range 2 {
+			if err := client.enqueue(initialSpace, wire.CryptoFrame{Data: make([]byte, chunk)}, chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if queued {
+			if err := client.enqueue(handshakeSpace, wire.CryptoFrame{Data: make([]byte, 50)}, 50); err != nil {
+				t.Fatal(err)
+			}
+		}
+		client.recovery.BytesInFlight = 1 << 30
+		if err := client.addHandshakeProbe(initialSpace); err != nil {
+			t.Fatal(err)
+		}
+		if got := flightTypes(t, drain(t, client, now)); got != "I | H" {
+			t.Fatal("Handshake data queued", queued, "probes", got)
+		}
+	}
+}
