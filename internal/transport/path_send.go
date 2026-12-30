@@ -87,6 +87,8 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if app.probePending && c.avoided(app) {
 		c.dropStale(app, now)
 	}
+	// Another path may have answered since the PTO, and carries this one's data.
+	s.extraProbe = s.extraProbe && !c.avoided(app)
 	// A late ACK can complete the selected retransmission before the probe
 	// leaves. Re-select useful data (or PING) without consuming another PTO. A
 	// PTO's second probe is selected here first.

@@ -160,7 +160,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			return c.fail(err)
 		}
 		app.probePending = true
-		app.space.extraProbe = allowExtraProbe(unanswered) && !c.avoided(app)
+		app.space.extraProbe = allowExtraProbe(unanswered)
 		c.multipath.rescueDue = c.multipath.rescueDue || app.silent()
 	}
 	c.noteCutOff(now)

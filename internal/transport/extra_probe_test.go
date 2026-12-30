@@ -321,3 +321,22 @@ func TestExtraProbeForgotten(t *testing.T) {
 		})
 	}
 }
+
+// A path left silent when another answers between its probes sends no second one.
+func TestAnswerElsewhereCancelsExtraProbe(t *testing.T) {
+	e := newExtraProbeCase(t, true)
+	other := e.c.multipath.paths[1].application
+	e.pto(t)
+	e.send(t)
+	e.pto(t)
+	if b, err := e.next(e.now); err != nil || b == nil || !e.space.extraProbe {
+		t.Fatal("set up: no second probe due", err)
+	}
+	other.validation.state = PathValidated
+	if !e.c.avoided(e.c.multipath.paths[0].application) {
+		t.Fatal("set up: the path isn't avoided")
+	}
+	if got := e.send(t); len(got) != 0 {
+		t.Fatalf("sent %x", got)
+	}
+}

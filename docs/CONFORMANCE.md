@@ -961,7 +961,8 @@ outage; a silent path beside one that answers, whose data the other carries; and
 a path checking its packet size again, whose challenges are few.
 
 - **Result:** on a 60 ms link at 25% loss each way, the slowest 1% of first
-  replies took at least 1.3 s after connecting, where they had taken 2.8 s.
+  replies took at least 1.2-1.5 s after connecting over four runs, where they had
+  taken 2.3-3.0 s.
 - **Cost:** up to three more small packets per path in an outage, and one more
   for a PTO that was too early.
 - `TestPTOProbesTakeTurns`, `TestACKCancelsExtraProbe`, `TestExtraProbe*`.
