@@ -1778,14 +1778,6 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		if len(header)+len(payload)+16 > packetLimit {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
-		if space == initialSpace {
-			if need := minimumPaddedPayload - len(payload); need > 0 {
-				payload = append(payload, make([]byte, need)...)
-				if header, err = c.makeHeader(space, pn, len(payload)+16); err != nil {
-					return nil, c.fail(err)
-				}
-			}
-		}
 		unpadded := len(header) + len(payload) + 16
 		if space == initialSpace {
 			if header, payload, err = c.padInitial(payload, pn, packetLimit); err != nil {
@@ -1955,6 +1947,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		// clears the recovery timer, so this comes before arming it.
 		if !c.config.Server && (space == handshakeSpace && (follow == nil || !follow.admitted) || space == initialSpace && c.spaces[handshakeSpace].sentAny) {
 			c.discard(initialSpace)
+			if space == initialSpace && also != nil {
+				c.datagramECNCommit = *also // its marking went with the space
+			}
 		}
 		c.sentIdleActivity(now, wire.AckEliciting(f))
 		c.armTimer(now)
@@ -2006,6 +2001,12 @@ func (c *Conn) makeHeader(space int, pn uint64, payloadLen int) ([]byte, error) 
 	header, err := wire.AppendLongHeader(nil, c.config.Version, packetTypes[space], c.peerCID, c.config.LocalCID, token, pn, 4, payloadLen)
 	if err == nil {
 		header[0] = c.greaseQUICBit(header[0])
+		if payloadLen+4 < 64 && space == initialSpace {
+			// Always two bytes for the length, so that padding never changes
+			// the header's size (RFC 9000 section 16 allows either).
+			at := len(header) - 5
+			header = append(header[:at], 0x40, header[at], byte(pn>>24), byte(pn>>16), byte(pn>>8), byte(pn))
+		}
 	}
 	return header, err
 }

@@ -117,10 +117,10 @@ func (t *Timer) Arm(r *Sent, now time.Time, state TimerState) {
 		if s.eliciting == 0 {
 			continue
 		}
-		anyEliciting = true
 		if Space(i) == Application && !state.Confirmed {
-			continue
+			continue // no PTO of its own, so it mustn't stop the one below
 		}
+		anyEliciting = true
 		period, held := t.period(&r.RTT, Space(i), state)
 		at := s.lastEliciting.Add(period)
 		if t.at.IsZero() || at.Before(t.at) {

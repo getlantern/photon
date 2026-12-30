@@ -465,3 +465,34 @@ func TestHeldPTOsPerOutage(t *testing.T) {
 		timer.Expire(r, now)
 	}
 }
+
+// Early data unacknowledged before the handshake is confirmed has no PTO, so
+// it mustn't stop a client probing for a server that may be out of credit.
+func TestAntiDeadlockDespiteEarlyData(t *testing.T) {
+	start := time.Unix(1000, 0)
+	r := tracker(t)
+	if err := r.OnSent(Application, Packet{SentAt: start, Bytes: 100, AckEliciting: true, InFlight: true, EarlyData: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, keys := range []bool{false, true} {
+		var timer Timer
+		timer.Arm(r, start, TimerState{HandshakeKeys: keys})
+		want := Initial
+		if keys {
+			want = Handshake
+		}
+		if timer.Deadline().IsZero() || timer.space != want {
+			t.Fatal("no anti-deadlock timer", keys, timer.space, timer.Deadline())
+		}
+	}
+}
+
+// Only a new connection starts from the shorter estimate, not one that moves.
+func TestPathChangeKeepsInitialRTT(t *testing.T) {
+	r := tracker(t)
+	r.RTT = NewHandshakeRTT()
+	r.ResetForPathChange()
+	if r.RTT != NewRTT() {
+		t.Fatal("RTT after a path change", r.RTT)
+	}
+}

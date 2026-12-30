@@ -90,8 +90,8 @@ func TestInitialPacketSizeUpstream(t *testing.T) {
 					}
 					select {
 					case got := <-trace.initial:
-						// Packets sharing the Initial's datagram take from its padding.
-						if got > want || got < want-100 {
+						// In a server's, packets after the Initial take from its padding.
+						if got > want || got < want-100 || !serverRole && got != want {
 							t.Fatal("peer observed Initial size", got, want)
 						}
 					case <-ctx.Done():

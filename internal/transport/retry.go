@@ -73,6 +73,7 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	c.queueLost(applicationSpace, c.recovery.Abandon(recovery.Application))
 	c.spaces[applicationSpace].sent, c.spaces[applicationSpace].untracked = sentItems{}, nil
 	c.recovery.ResetForRetry()
+	c.recovery.RTT = recovery.NewHandshakeRTT()
 	c.congestion.Reset(uint64(packetSize))
 	c.pacer = recovery.Pacer{}
 	c.pacingAt = time.Time{}

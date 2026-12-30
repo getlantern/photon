@@ -12,10 +12,6 @@ import (
 // an Initial's padding. A datagram holds at most one packet of each space, in
 // the order of the spaces, so a 1-RTT packet, which has no length, is last.
 
-// minimumPaddedPayload keeps an Initial's length field two bytes wide, so
-// padding never changes the size of its header.
-const minimumPaddedPayload = 64
-
 // cryptoOverhead is the most an Initial or Handshake packet adds to CRYPTO
 // data, but for a token: 55 bytes of header with 20-byte connection IDs, the
 // 16-byte tag, 11 of CRYPTO type, offset and length, and 22 for an ACK.
@@ -54,8 +50,8 @@ func (c *Conn) followers(space int, follow *follower, now time.Time) ([]byte, *e
 	return rest, &also, nil
 }
 
-// padInitial pads the Initial packet pn, whose payload is at least
-// minimumPaddedPayload, to size bytes and returns its header and payload.
+// padInitial pads the Initial packet pn to size bytes and returns its header
+// and payload.
 func (c *Conn) padInitial(payload []byte, pn uint64, size int) ([]byte, []byte, error) {
 	header, err := c.makeHeader(initialSpace, pn, len(payload)+16)
 	if err != nil {
@@ -86,25 +82,24 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 		c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size) <= 0 && c.budget.CanSend(size)
 }
 
-// addHandshakeProbe gives a handshake PTO, whose first probe is chosen, the
+// addHandshakeProbe gives a handshake PTO, whose first probe is queued, the
 // second datagram RFC 9002 section 6.2.4 allows. It queues other handshake
 // data not yet acknowledged, oldest first, and all of it again if one datagram
 // holds it: with a single datagram per PTO, a lossy link too often drops every
 // try before the handshake times out. All but the first packet are sent under
 // the usual congestion limits.
-func (c *Conn) addHandshakeProbe(space int, chosen *sendItem) {
-	type probe struct {
-		s    *numberSpace
-		item *sendItem
-	}
-	probes := []probe{{&c.spaces[space], chosen}}
-	total := chosen.bytes + cryptoOverhead
-	for level := initialSpace; level <= handshakeSpace; level++ {
-		s := &c.spaces[level]
-		if c.writeKeys(level) == nil {
-			continue
+func (c *Conn) addHandshakeProbe() {
+	var queued [2][]*sendItem // by space
+	for space := initialSpace; space <= handshakeSpace; space++ {
+		for _, item := range c.spaces[space].queue {
+			if !item.acked {
+				queued[space] = append(queued[space], item)
+			}
 		}
-		for {
+	}
+	for space := initialSpace; space <= handshakeSpace; space++ {
+		s := &c.spaces[space]
+		for c.writeKeys(space) != nil {
 			var oldest *sendItem
 			first := ^uint64(0)
 			for pn, item := range s.sent.all() {
@@ -112,21 +107,46 @@ func (c *Conn) addHandshakeProbe(space int, chosen *sendItem) {
 					oldest, first = item, pn
 				}
 			}
-			if oldest == nil || total+oldest.bytes+cryptoOverhead > 2*minimumQUICMTU {
+			if oldest == nil {
 				break
 			}
-			total += oldest.bytes + cryptoOverhead
+			with := queued
+			with[space] = append(with[space], oldest)
+			if c.handshakeDatagrams(with) > 2 {
+				break
+			}
+			queued = with
 			oldest.queued = true
 			s.appendQueue(oldest)
-			probes = append(probes, probe{s, oldest})
 		}
 	}
-	if total > minimumQUICMTU {
+	if c.handshakeDatagrams(queued) != 1 {
 		return
 	}
-	for _, p := range probes {
+	for space, items := range queued {
 		// Several packets may carry one item, and an ACK for any of them drops
 		// it from the queue.
-		p.s.appendQueue(p.item)
+		c.spaces[space].appendQueue(items...)
 	}
+}
+
+// handshakeDatagrams is how many datagrams the queued items of the Initial and
+// Handshake spaces take, at most: each holds one packet of a space, and the
+// Initial's token takes room from what follows it.
+func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
+	initials, handshakes := queued[initialSpace], queued[handshakeSpace]
+	for ; len(initials)+len(handshakes) > 0; n++ {
+		room := c.basePacketPayloadLimit()
+		if len(initials) > 0 {
+			room -= initials[0].bytes + cryptoOverhead + len(c.retryToken)
+			initials = initials[1:]
+		} else {
+			handshakes = handshakes[1:]
+			continue
+		}
+		if len(handshakes) > 0 && handshakes[0].bytes+cryptoOverhead <= room {
+			handshakes = handshakes[1:]
+		}
+	}
+	return n
 }

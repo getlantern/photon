@@ -1,8 +1,10 @@
 package transport
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"syscall"
 	"testing"
 	"time"
 
@@ -84,7 +86,7 @@ func TestHandshakePacketsShareDatagrams(t *testing.T) {
 // shares it, so every size of what follows must be padded exactly.
 func TestInitialPadsAroundFollowers(t *testing.T) {
 	client, _ := testPair(t, wire.Version1)
-	for payload := minimumPaddedPayload; payload < 200; payload++ {
+	for payload := 1; payload < 200; payload++ {
 		for size := payload + 60; size <= 1200; size++ {
 			header, padded, err := client.padInitial(make([]byte, payload), 7, size)
 			if err != nil {
@@ -125,6 +127,144 @@ func TestSharedDatagramECNRejection(t *testing.T) {
 	}
 	if got := marked(); got != before-3 {
 		t.Fatal("marked packets", got, "want", before-3)
+	}
+}
+
+// The client's Initial keys, and with them the Initial's marking, are gone once
+// a Handshake packet shares its datagram. A refused marking must still leave
+// the datagram free to go unmarked.
+func TestClientSharedDatagramECNFallback(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	deliver(t, client, drain(t, server, now), now)
+	client.config.enableECN = true
+	b, err := client.NextDatagram(now)
+	if err != nil || flightTypes(t, [][]byte{b}) != "I+H+1RTT" || client.datagramECN != recovery.ECT0 {
+		t.Fatal("fixture", err, client.datagramECN)
+	}
+	out := &Outbound{Conn: client, Data: b, ECN: client.datagramECN, ecn: client.datagramECNCommit}
+	var tried []recovery.ECNMark
+	if _, err := writeWithECNFallback(out, func(m recovery.ECNMark) (int, error) {
+		tried = append(tried, m)
+		if m != recovery.NotECT {
+			return 0, syscall.EINVAL
+		}
+		return len(b), nil
+	}); err != nil || len(tried) != 2 || tried[1] != recovery.NotECT {
+		t.Fatal("not sent unmarked", tried, err)
+	}
+	if client.recovery.ECNSent(recovery.Handshake) != [2]uint64{} || client.recovery.ECNSent(recovery.Application) != [2]uint64{} {
+		t.Fatal("refused marking still counted")
+	}
+}
+
+func TestFollowerDeclines(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	server.config.enableECN = true
+	deliver(t, server, drain(t, client, now), now)
+	server.recovery.EnableECN()
+	// The Handshake packet would be marked, so it can't join one that isn't.
+	if rest, _, err := server.followers(initialSpace, &follower{room: 1200, admitted: true, ecn: recovery.NotECT}, now); err != nil || rest != nil {
+		t.Fatal("joined a datagram with another marking", len(rest), err)
+	}
+	if rest, _, err := server.followers(initialSpace, &follower{room: 1200, admitted: true, ecn: recovery.ECT0}, now); err != nil || rest == nil {
+		t.Fatal("didn't join", err)
+	}
+	f := &follower{}
+	if f.carries(wire.PathChallengeFrame{}) || f.carries(wire.PathResponseFrame{}) || !f.carries(wire.PingFrame{}) {
+		t.Fatal("wrong frames may follow")
+	}
+}
+
+// Without an Initial, a shared datagram stays at the minimum size, and isn't
+// taken for an application packet that a rejected write can roll back.
+func TestHandshakeLedDatagram(t *testing.T) {
+	for _, size := range []int{100, 900} {
+		client, server := testPair(t, wire.Version1, streamParameters())
+		server.config.InitialPacketSize = 1400
+		client.config.Parameters.MaxUDPPayloadSize = 1452
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		drain(t, server, now)
+		server.discard(initialSpace) // as if the client's Handshake packet came
+		id, err := server.OpenStream(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.WriteStream(id, make([]byte, size), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.QueueProbe(); err != nil { // the Handshake data again
+			t.Fatal(err)
+		}
+		b, err := server.NextDatagram(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "H+1RTT"
+		if size == 900 {
+			want = "H"
+		}
+		if got := flightTypes(t, [][]byte{b}); got != want || len(b) > minimumQUICMTU {
+			t.Fatal(size, got, len(b))
+		}
+		if server.lastBaseApplication || server.lastBaseACK {
+			t.Fatal("shared datagram taken for an application packet")
+		}
+	}
+}
+
+func TestHandshakeACKHasNoDelay(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	s := &server.spaces[initialSpace]
+	payload, _, bundled, err := server.bundleACK(s, initialSpace, false, s.queue[0], s.queue[0].frame, now.Add(20*time.Millisecond))
+	if err != nil || !bundled {
+		t.Fatal("no ACK beside handshake data", err)
+	}
+	f, _, err := wire.ConsumeFrame(payload)
+	if ack, ok := f.(wire.AckFrame); err != nil || !ok || ack.Delay != 0 {
+		t.Fatal("ACK", f, err)
+	}
+}
+
+// However many Initials a token's length makes of the ClientHello, a PTO sends
+// two of them. A token leaving almost no room still works.
+func TestHandshakePTOWithLongToken(t *testing.T) {
+	for _, size := range []int{0, 300, 700, 900, 1000, 1080, 1100, 1110, 1115} {
+		client, _ := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		drain(t, client, now)
+		if err := client.HandleDatagram(retryPacket(t, client, []byte("retrycid"), bytes.Repeat([]byte{7}, max(size, 1))), now); err != nil {
+			t.Fatal(size, err)
+		}
+		if got := client.recovery.RTT; got != recovery.NewHandshakeRTT() {
+			t.Fatal("RTT after Retry", got)
+		}
+		for i := range 200 {
+			b, err := client.NextDatagram(now.Add(time.Duration(i) * 50 * time.Millisecond / 10))
+			if err != nil {
+				t.Fatal("token of", size, err)
+			}
+			if b != nil && len(b) != 1200 {
+				t.Fatal("token of", size, "made a datagram of", len(b))
+			}
+		}
+		now = client.timer.Deadline()
+		before := client.spaces[initialSpace].nextPN
+		if len(client.spaces[initialSpace].queue) > 0 {
+			continue // the window is full: the probe is all that may go
+		}
+		if err := client.HandleTimeout(now); err != nil {
+			t.Fatal(err)
+		}
+		drain(t, client, now)
+		if got := client.spaces[initialSpace].nextPN - before; got != 2 {
+			t.Fatal("token of", size, "made a PTO send", got)
+		}
 	}
 }
 
