@@ -101,6 +101,13 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				if err != nil {
 					return c.fail(err)
 				}
+				if len(replacements) > 0 {
+					if app := c.multipath.path(id).application; app != nil {
+						if held := app.heldMigration(); held != nil {
+							held.offerIDs = true
+						}
+					}
+				}
 				for _, response := range replacements {
 					if err := c.queuePathControl(decoded.pathID, response); err != nil {
 						return c.fail(err)

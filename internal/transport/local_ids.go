@@ -309,6 +309,33 @@ func (l *localIDs) markSent(sequence uint64) {
 	}
 }
 
+// unusedByPeer returns the frames that issued path id's IDs the peer hasn't
+// used, for a client's probe to repeat. A Migrate holds ordinary output, new
+// IDs with it, until the server answers its probe, and a server whose IDs are
+// all in use or retired needs one of them to answer. The probe is also the
+// only packet that arrives if the old network is gone. NEW_CONNECTION_ID is a
+// probing frame (RFC 9000 §9.1); PATH_NEW_CONNECTION_ID goes only in probes
+// that aren't limited to those.
+func (l *localIDs) unusedByPeer(id uint64, nonProbing bool) []wire.Frame {
+	if id != 0 && !nonProbing {
+		return nil
+	}
+	var frames []wire.Frame
+	for _, seq := range slices.Sorted(maps.Keys(l.active)) {
+		cid := l.active[seq]
+		if _, used := l.observed[seq]; used || !cid.hasToken {
+			continue
+		}
+		f := wire.NewConnectionIDFrame{Sequence: seq, ConnectionID: cid.cid, StatelessResetToken: cid.token}
+		if id == 0 {
+			frames = append(frames, f)
+		} else {
+			frames = append(frames, wire.PathNewConnectionIDFrame{PathID: id, NewConnectionIDFrame: f})
+		}
+	}
+	return frames
+}
+
 // noteReceived records authenticated use only after established-tuple admission.
 func (l *localIDs) noteReceived(cid []byte, tuple pathTuple) {
 	seq, ok := l.match(cid)

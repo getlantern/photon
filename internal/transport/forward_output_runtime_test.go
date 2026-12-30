@@ -90,7 +90,7 @@ func TestForwardOutputRuntimeProbeAndSwitch(t *testing.T) {
 						challenge = f
 						found = true
 					default:
-						if frame.Type() != 0 {
+						if !wire.ProbingFrame(frame) {
 							t.Fatalf("staged probe carried non-probing frame %x", frame.Type())
 						}
 					}

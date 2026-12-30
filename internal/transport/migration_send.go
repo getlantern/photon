@@ -116,14 +116,16 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if candidate.responsePending != nil {
 			candidate.pacingAt = now.Add(delay)
 		}
-		if !ready {
+		if !ready && !(local && candidate.offerIDs) {
 			return nil, pathTuple{}, nil
 		}
 		if !local && delay > 0 {
 			candidate.pacingAt = now.Add(delay)
 			return nil, pathTuple{}, nil
 		}
-		frame = challenge
+		if ready {
+			frame = challenge
+		}
 	} else {
 		frame = *candidate.responsePending
 	}
@@ -184,7 +186,8 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		return nil, pathTuple{}, nil
 	}
 	size := 1 + len(peer.cid) + 4 + 16 + 9
-	if local && !candidate.preferred && !candidate.explicitSwitch && challengePacket {
+	ping := local && !candidate.preferred && !candidate.explicitSwitch && challengePacket
+	if ping {
 		size++
 	}
 	// While the path sends to the candidate's address provisionally, the
@@ -207,11 +210,44 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if pn >= wire.MaxVarint {
 		return nil, pathTuple{}, c.exhaustPacketNumbers()
 	}
-	out, err := c.sealProbeDatagram(id, peer.cid, frame, size, local && !candidate.preferred && !candidate.explicitSwitch && challengePacket, pn, now)
+	var frames []wire.Frame
+	if frame != nil {
+		frames = append(frames, frame)
+	}
+	if local && challengePacket {
+		frames = append(frames, state.local.unusedByPeer(id, ping)...)
+	}
+	// A nominated address is where the peer is now, and may be the only one
+	// it still reads. The path's packets go to the last validated address
+	// meanwhile. If the RETIREs went only there, a peer that moves on before
+	// each address is validated would never learn of them, nor replace the
+	// IDs, and this end would run out of IDs to answer it with.
+	if !local && size == minimumQUICMTU && app.migration != nil && candidate == app.migration.candidate && (!candidate.requiresNomination || app.migration.candidateNominated) {
+		frames = append(frames, c.unacknowledgedRetires(id)...)
+	}
+	if ping {
+		frames = append(frames, wire.PingFrame{})
+	}
+	out, err := c.sealProbeDatagram(id, peer.cid, frames, size, pn, now)
 	if err != nil || out == nil {
 		return nil, pathTuple{}, err
 	}
-	if challenge, ok := frame.(wire.PathChallengeFrame); ok {
+	if local && challengePacket {
+		candidate.offerIDs = false
+		for _, f := range frames {
+			switch f := f.(type) {
+			case wire.NewConnectionIDFrame:
+				state.local.markSent(f.Sequence)
+			case wire.PathNewConnectionIDFrame:
+				state.local.markSent(f.Sequence)
+			}
+		}
+	}
+	if frame == nil {
+		if err := candidate.budget.Sent(len(out)); err != nil {
+			return nil, pathTuple{}, c.fail(err)
+		}
+	} else if challenge, ok := frame.(wire.PathChallengeFrame); ok {
 		if err := candidate.sent(challenge, len(out), now); err != nil {
 			return nil, pathTuple{}, c.fail(err)
 		}
@@ -240,10 +276,9 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	return out, candidate.tuple, nil
 }
 
-// sealProbeDatagram seals frame, padded to size, as path id's packet pn to
-// cid, with a PING after it when ping is set. Nil means no keys yet; an error
-// has already failed the connection.
-func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frame wire.Frame, size int, ping bool, pn uint64, now time.Time) ([]byte, error) {
+// sealProbeDatagram seals frames, padded to size, as path id's packet pn to
+// cid. Nil means no keys yet; an error has already failed the connection.
+func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frames []wire.Frame, size int, pn uint64, now time.Time) ([]byte, error) {
 	if err := c.prepareApplicationKeys(); err != nil {
 		return nil, c.fail(err)
 	}
@@ -264,12 +299,12 @@ func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frame wire.Frame, size i
 	}
 	header := append([]byte{first}, cid...)
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
-	payload, err := frame.Append(c.payloadBuffer())
-	if err != nil {
-		return nil, c.fail(err)
-	}
-	if ping {
-		payload = append(payload, 1)
+	payload := c.payloadBuffer()
+	for _, frame := range frames {
+		var err error
+		if payload, err = frame.Append(payload); err != nil {
+			return nil, c.fail(err)
+		}
 	}
 	payload = append(payload, make([]byte, size-len(header)-16-len(payload))...)
 	out, err := keys.SealPathInto(c.sealStorage, header, payload, pn, uint32(id))

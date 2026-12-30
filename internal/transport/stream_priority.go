@@ -75,9 +75,23 @@ func (c *Conn) checkRetirements(path uint64, adding int, frameType uint64) error
 func (c *Conn) countRetirements(path uint64) int {
 	c.retireRecounts++
 	n := 0
+	c.visitRetirements(path, func(wire.Frame) { n++ })
+	return n
+}
+
+// unacknowledgedRetires returns the RETIRE_CONNECTION_IDs for path that the
+// peer hasn't acknowledged, at most as many as checkRetirements allows.
+func (c *Conn) unacknowledgedRetires(path uint64) (frames []wire.Frame) {
+	if c.retiresOutstanding[path] > 0 {
+		c.visitRetirements(path, func(f wire.Frame) { frames = append(frames, f) })
+	}
+	return frames
+}
+
+func (c *Conn) visitRetirements(path uint64, retire func(wire.Frame)) {
 	visit := func(item *sendItem) {
 		if p, ok := retirementPath(item.frame); ok && p == path && !item.acked {
-			n++
+			retire(item.frame)
 		}
 	}
 	spaces := []*numberSpace{&c.spaces[applicationSpace]}
@@ -103,7 +117,6 @@ func (c *Conn) countRetirements(path uint64) int {
 			}
 		}
 	}
-	return n
 }
 
 // retirementPath reports the path a RETIRE_CONNECTION_ID frame retires on.
