@@ -50,7 +50,7 @@ func TestConnectionDeferredECN(t *testing.T) {
 			}
 		}
 		var initials, handshakes [][]byte
-		for _, raw := range drain(t, server, now) {
+		for _, raw := range drainPackets(t, server, now) {
 			h, err := wire.ParseHeader(raw, len(client.config.LocalCID))
 			if err != nil {
 				t.Fatal(err)
@@ -105,7 +105,7 @@ func TestConnectionCoalescedECN(t *testing.T) {
 		}
 		var datagram []byte
 		var counts [2]uint64
-		for _, raw := range drain(t, server, now) {
+		for _, raw := range drainPackets(t, server, now) {
 			h, err := wire.ParseHeader(raw, len(client.config.LocalCID))
 			if err != nil {
 				t.Fatal(err)

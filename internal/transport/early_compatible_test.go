@@ -22,7 +22,7 @@ func TestEarlySendAfterCompatibleInitial(t *testing.T) {
 			}
 		}
 		var pending [][]byte
-		for _, b := range drain(t, s, now) {
+		for _, b := range drainPackets(t, s, now) {
 			h, err := wire.ParseHeader(b, 8)
 			if err != nil {
 				t.Fatal(err)

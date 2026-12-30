@@ -64,14 +64,14 @@ func TestIdleTimeoutIsSilentAndSticky(t *testing.T) {
 	now := time.Unix(100, 0)
 	drain(t, client, now)
 	deadline := client.IdleDeadline()
-	if deadline != now.Add(2997*time.Millisecond) {
+	if deadline != now.Add(900*time.Millisecond) {
 		t.Fatal("initial three-PTO floor", deadline)
 	}
 	// PTO traffic may be sent, but cannot keep a silent peer alive indefinitely.
-	if err := client.HandleTimeout(now.Add(999 * time.Millisecond)); err != nil {
+	if err := client.HandleTimeout(now.Add(300 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	drain(t, client, now.Add(999*time.Millisecond))
+	drain(t, client, now.Add(300*time.Millisecond))
 	if client.IdleDeadline() != deadline {
 		t.Fatal("probe moved idle deadline")
 	}

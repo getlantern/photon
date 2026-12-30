@@ -29,7 +29,7 @@ func pendingWriteFixture(t *testing.T) (*pendingForeignWrite, *packetWriter, *re
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := &Outbound{Conn: &Conn{}, Peer: netip.MustParseAddrPort("127.0.0.1:443"), Data: []byte("ciphertext"), ECN: recovery.ECT0, ecn: ecnCommit{sent, recovery.Application, 0}}
+	out := &Outbound{Conn: &Conn{}, Peer: netip.MustParseAddrPort("127.0.0.1:443"), Data: []byte("ciphertext"), ECN: recovery.ECT0, ecn: ecnCommit{sent: sent, space: recovery.Application}}
 	p, err := beginForeignWrite(ticket, out, route.target.changed)
 	if err != nil {
 		t.Fatal(err)

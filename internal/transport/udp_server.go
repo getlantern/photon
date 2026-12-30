@@ -1502,7 +1502,7 @@ func (s *UDPServer) writeOutbound(out *Outbound) (int, error) {
 			})
 		}
 		if out.ECN != recovery.NotECT {
-			if out.ecn.sent == nil || !out.ecn.sent.RejectECNMarking(out.ecn.space, out.ecn.number) {
+			if out.ecn.sent == nil || !out.ecn.reject() {
 				return 0, errors.New("quic: ECN marking on generic PacketConn")
 			}
 			out.ECN = recovery.NotECT

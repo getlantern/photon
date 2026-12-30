@@ -63,9 +63,16 @@ func TestAddressTokenAdmission(t *testing.T) {
 					cfg.AddressTokens = nil // Token policy belongs to the listener.
 					return cfg, nil
 				}
-				// Initial serialization already supports the token slot. Client cache/API
-				// integration is separate; this fixture supplies the previously issued value.
-				client.retryToken = opaque
+				config := client.config
+				config.InitialToken = opaque
+				client.Close()
+				if client, err = NewConn(config); err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				if err := client.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
 				packets := drain(t, client, now)
 				server, response, err := AdmitInitial(context.Background(), template, retries, packets[0], address, now)
 				valid := mode == "valid" || mode == "changed-port"

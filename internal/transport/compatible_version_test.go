@@ -90,7 +90,7 @@ func TestCompatibleInitialAuthenticationAndRetention(t *testing.T) {
 	if server.authenticatedPackets <= before {
 		t.Fatal("original Initial retransmission was not authenticated")
 	}
-	flight := drain(t, server, now)
+	flight := drainPackets(t, server, now)
 	for _, p := range flight {
 		bad := append([]byte(nil), p...)
 		bad[len(bad)-1] ^= 1

@@ -80,7 +80,7 @@ func TestPeerCloseDuringHandshake(t *testing.T) {
 	if err := server.HandleDatagram(raw, now); !errors.Is(err, ErrPeerClosed) {
 		t.Fatal(err)
 	}
-	if server.RecoveryDeadline() != now.Add(2997*time.Millisecond) {
+	if server.RecoveryDeadline() != now.Add(900*time.Millisecond) {
 		t.Fatal("handshake draining duration", server.RecoveryDeadline())
 	}
 	if server.initialRead != nil || server.initialWrite != nil {

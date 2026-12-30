@@ -610,6 +610,7 @@ func (r *Sent) ResetForRetry() {
 	}
 	fresh, _ := NewSent(r.capacity)
 	*r = *fresh
+	r.RTT = NewHandshakeRTT()
 	if previousECN != ECNDisabled {
 		r.EnableECN()
 	}

@@ -83,13 +83,50 @@ func drain(t testing.TB, c *Conn, now time.Time) [][]byte {
 			}
 			return out
 		}
-		if c.sentTotals.packets != before.packets+1 || c.sentTotals.bytes != before.bytes+uint64(len(b)) {
+		if c.sentTotals.packets != before.packets+packetsIn(t, b) || c.sentTotals.bytes != before.bytes+uint64(len(b)) {
 			t.Fatal("emitted packet accounting mismatch", before, c.sentTotals, len(b))
 		}
 		out = append(out, b)
 	}
 	t.Fatal("output did not quiesce")
 	return nil
+}
+
+// drainPackets is drain with each packet in a datagram of its own. Only a
+// client accepts them so: a server drops small datagrams holding an Initial.
+func drainPackets(t testing.TB, server *Conn, now time.Time) [][]byte {
+	t.Helper()
+	var out [][]byte
+	for _, b := range drain(t, server, now) {
+		for packetsIn(t, b) > 1 {
+			h, err := wire.ParseHeaderWithQUICBit(b, 0, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, b[:h.PacketLen:h.PacketLen])
+			b = b[h.PacketLen:]
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// packetsIn counts the QUIC packets sharing datagram b.
+func packetsIn(t testing.TB, b []byte) uint64 {
+	t.Helper()
+	n := uint64(0)
+	for len(b) > 0 {
+		n++
+		if b[0]&0x80 == 0 {
+			break // a short header has no length: the rest is its packet
+		}
+		h, err := wire.ParseHeaderWithQUICBit(b, 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = b[h.PacketLen:]
+	}
+	return n
 }
 func drivePair(t testing.TB, client, server *Conn, reverse, loss bool) {
 	t.Helper()
@@ -301,7 +338,7 @@ func TestEngineCoalesced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	flights := drain(t, server, now)
+	flights := drainPackets(t, server, now)
 	if len(flights) < 2 {
 		t.Fatal("expected server flight")
 	}
@@ -580,7 +617,7 @@ func TestEngineLostClientFinished(t *testing.T) {
 					t.Fatal(err)
 				}
 				count++
-				if dropHandshakeFlight && h.Type == wire.Handshake {
+				if dropHandshakeFlight && (h.Type == wire.Handshake || h.Type == wire.Initial && packetsIn(t, b) > 1) {
 					// The first client Handshake packet can be a pure ACK. Drop all
 					// Handshake output from this flight, including Finished, instead.
 					dropped = true

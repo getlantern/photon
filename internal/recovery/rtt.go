@@ -33,6 +33,17 @@ func (r *RTT) Rank() time.Duration {
 
 func NewRTT() RTT { return RTT{Smoothed: InitialRTT, Variation: InitialRTT / 2} }
 
+// handshakeRTT is the estimate a new connection starts from: its first PTO is
+// then 300 ms, not the second RFC 9002 section 6.2.2 recommends. A lost first
+// flight otherwise costs a second, and at high loss the doubling waits leave
+// too few tries before the handshake times out. A round trip over 300 ms costs
+// a few needless handshake packets instead. quic-go starts from the same value.
+const handshakeRTT = 100 * time.Millisecond
+
+// NewHandshakeRTT is NewRTT for a connection being established. A new path of
+// an established one keeps NewRTT: nobody waits for its first packet.
+func NewHandshakeRTT() RTT { return RTT{Smoothed: handshakeRTT, Variation: handshakeRTT / 2} }
+
 // weighted computes a nonnegative weighted average without overflowing duration.
 func weighted(a time.Duration, aw int64, b time.Duration, bw int64) time.Duration {
 	d := time.Duration(aw + bw)

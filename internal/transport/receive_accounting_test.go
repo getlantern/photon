@@ -76,7 +76,7 @@ func TestDeferredReplayDoesNotCountArrival(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			flights := drain(t, server, now)
+			flights := drainPackets(t, server, now)
 			want := client.receivedTotals
 			deferred := false
 			for i := len(flights) - 1; i >= 0; i-- {
