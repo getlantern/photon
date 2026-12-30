@@ -77,13 +77,13 @@ func (c *Conn) mayBorrow(dest uint64) bool {
 		return false
 	}
 	target := state.application
-	return !c.avoided(target) && !target.mtuNeedsValidation && !target.probePending && (dest == 0 || target.validation.state == PathValidated)
+	return !c.avoided(target) && !target.mtuNeedsValidation && !target.probing() && (dest == 0 || target.validation.state == PathValidated)
 }
 
 // mayLend reports whether path source's queue may lend to path dest.
 func (c *Conn) mayLend(source, dest uint64) bool {
 	state := c.multipath.path(source)
-	return source != dest && state != nil && state.application != nil && c.multipath.abandonment(source) == nil && !state.application.probePending
+	return source != dest && state != nil && state.application != nil && c.multipath.abandonment(source) == nil && !state.application.probing()
 }
 
 // borrowable reports whether item, queued on another path, can be carried by

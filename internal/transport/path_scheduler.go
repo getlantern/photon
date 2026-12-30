@@ -211,7 +211,7 @@ func (c *Conn) nextMultipathPacket(now time.Time) (uint64, []byte, error) {
 // data. A queued frame behind data is moved to the queue's head, keeping the
 // order of the frames it passes, so that the next packet starts with it.
 func (c *Conn) urgentOutputFirst(app *pathApplication) bool {
-	if app.probePending || app.mtuChallenge != nil {
+	if app.probing() || app.mtuChallenge != nil {
 		return true // the packet builder selects these before queued data
 	}
 	if app.mtuNeedsValidation && app.validation.state != PathValidating && app.validation.state != PathValidationFailed {

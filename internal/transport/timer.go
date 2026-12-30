@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -182,6 +184,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	if err := c.expirePathValidation(now); err != nil {
 		return err
 	}
+	unanswered := c.timer.Backoff()
 	event, ok := c.timer.Expire(c.recovery, now)
 	if !ok {
 		return nil
@@ -196,28 +199,43 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		return nil
 	}
 	c.probeAllowance = c.probeAllowance || space == applicationSpace
+	if err := c.queueProbe(space); err != nil {
+		return err
+	}
+	if space != applicationSpace {
+		return c.addHandshakeProbe(space)
+	}
+	c.spaces[space].extraProbe = allowExtraProbe(unanswered)
+	return nil
+}
+
+// allowExtraProbe reports whether a PTO after this many unanswered in a row may
+// send the second probe RFC 9002 section 6.2.4 allows: with one, a lossy link too often drops every try while
+// the period doubles. The timer doesn't wait for it, and an ACK cancels it.
+// After cutOffPTOs nothing is answering, and more than one probe a PTO would
+// only add to an outage.
+func allowExtraProbe(unanswered uint32) bool { return unanswered < cutOffPTOs }
+
+// queueProbe puts what a PTO probe of space is to carry at the head of its queue.
+func (c *Conn) queueProbe(space int) error {
 	s := &c.spaces[space]
-	// Prefer queued data, then the oldest outstanding item, then PING. Only
+	// Prefer queued data, then outstanding data, then PING. Only
 	// choose data that fits the current path credit; PTO cannot bypass it.
+	eligible := func(item *sendItem) bool {
+		return !c.blocksCIDAdvertisement(item.frame) && c.budget.CanSend(c.probeSize(space, item.frame))
+	}
 	var chosen *sendItem
 	for _, item := range s.queue {
-		if !item.acked && c.budget.CanSend(c.probeSize(space, item.frame)) {
+		if !item.acked && eligible(item) {
 			chosen = item
 			break
 		}
 	}
 	if chosen == nil {
-		oldest := ^uint64(0)
-		for pn, item := range s.sent.all() {
-			if pn < oldest {
-				visitSendLeaves(item, func(part *sendItem) bool {
-					if !part.queued && c.budget.CanSend(c.probeSize(space, part.frame)) {
-						chosen, oldest = part, pn
-						return true
-					}
-					return false
-				})
-			}
+		if space == applicationSpace {
+			chosen = s.nextToProbe(eligible)
+		} else {
+			chosen = s.oldestSent(eligible)
 		}
 	}
 	if chosen == nil {
@@ -239,8 +257,62 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	s.queue[0] = chosen
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
-	if space != applicationSpace {
-		return c.addHandshakeProbe(space)
+	return nil
+}
+
+// oldestSent returns the eligible item in the oldest packet and not queued again,
+// or nil.
+func (s *numberSpace) oldestSent(eligible func(*sendItem) bool) (oldest *sendItem) {
+	packet := ^uint64(0)
+	for pn, item := range s.sent.all() {
+		if pn < packet {
+			visitSendLeaves(item, func(part *sendItem) bool {
+				if !part.queued && eligible(part) {
+					oldest, packet = part, pn
+					return true
+				}
+				return false
+			})
+		}
+	}
+	return oldest
+}
+
+// nextToProbe returns the eligible item an application probe is to resend, or
+// nil: the one last sent longest ago, so that probes take up what is in flight
+// in turn. Always the one in the oldest packet would resend a single item PTO
+// after PTO while the rest waited for an ACK. A PING goes only if no data can.
+func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
+	last := make(map[*sendItem]uint64, s.sent.len())
+	for pn, item := range s.sent.all() {
+		visitSendLeaves(item, func(part *sendItem) bool {
+			if !part.queued {
+				last[part] = max(last[part], pn)
+			}
+			return false
+		})
+	}
+	type candidate struct {
+		item *sendItem
+		ping int
+		pn   uint64
+	}
+	turns := make([]candidate, 0, len(last))
+	for item, pn := range last {
+		c := candidate{item: item, pn: pn}
+		if _, ok := item.frame.(wire.PingFrame); ok {
+			c.ping = 1
+		}
+		turns = append(turns, c)
+	}
+	slices.SortFunc(turns, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.ping, b.ping), cmp.Compare(a.pn, b.pn))
+	})
+	// eligible encodes the frame, too much to do for all that is in flight.
+	for _, c := range turns {
+		if eligible(c.item) {
+			return c.item
+		}
 	}
 	return nil
 }
