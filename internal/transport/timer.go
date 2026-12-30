@@ -233,7 +233,7 @@ func (c *Conn) queueProbe(space int) error {
 		if space == applicationSpace {
 			chosen = s.nextToProbe(eligible)
 		} else {
-			chosen, _ = s.oldestSent(0, false, eligible)
+			chosen = s.oldestSent(eligible)
 		}
 	}
 	if chosen == nil {
@@ -258,16 +258,12 @@ func (c *Conn) queueProbe(space int) error {
 	return nil
 }
 
-// oldestSent returns the oldest eligible item sent in packet from or later and
-// not queued again, and its packet, or nil. With tracked, only packets recovery
-// still tracks count.
-func (s *numberSpace) oldestSent(from uint64, tracked bool, eligible func(*sendItem) bool) (oldest *sendItem, packet uint64) {
-	packet = ^uint64(0)
+// oldestSent returns the eligible item in the oldest packet and not queued again,
+// or nil.
+func (s *numberSpace) oldestSent(eligible func(*sendItem) bool) (oldest *sendItem) {
+	packet := ^uint64(0)
 	for pn, item := range s.sent.all() {
-		if _, gone := s.untracked[pn]; tracked && gone {
-			continue
-		}
-		if pn >= from && pn < packet {
+		if pn < packet {
 			visitSendLeaves(item, func(part *sendItem) bool {
 				if !part.queued && eligible(part) {
 					oldest, packet = part, pn
@@ -277,20 +273,28 @@ func (s *numberSpace) oldestSent(from uint64, tracked bool, eligible func(*sendI
 			})
 		}
 	}
-	return oldest, packet
+	return oldest
 }
 
-// nextToProbe returns the item the next probe is to resend, or nil: the oldest
-// one after the last probe's, then the oldest again. Always the oldest would
-// resend one item PTO after PTO while the rest waited for an ACK. A packet
-// already declared lost doesn't count: what it carried has gone out again since.
-func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
-	item, packet := s.oldestSent(s.probeFrom, true, eligible)
-	if item == nil {
-		item, packet = s.oldestSent(0, true, eligible)
+// nextToProbe returns the eligible item an application probe is to resend, or
+// nil: the one last sent longest ago, so that probes take up what is in flight
+// in turn. Always the one in the oldest packet would resend a single item PTO
+// after PTO while the rest waited for an ACK. A PING goes only if no data can.
+func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) (next *sendItem) {
+	last := make(map[*sendItem]uint64)
+	for pn, item := range s.sent.all() {
+		visitSendLeaves(item, func(part *sendItem) bool {
+			if !part.queued && eligible(part) {
+				last[part] = max(last[part], pn)
+			}
+			return false
+		})
 	}
-	if item != nil {
-		s.probeFrom = packet + 1
+	ping := func(item *sendItem) bool { _, ok := item.frame.(wire.PingFrame); return ok }
+	for item, pn := range last {
+		if next == nil || ping(next) && !ping(item) || ping(next) == ping(item) && pn < last[next] {
+			next = item
+		}
 	}
-	return item
+	return next
 }

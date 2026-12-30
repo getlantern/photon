@@ -267,9 +267,6 @@ type numberSpace struct {
 	// movedBelow is the packet number below which another path took over what
 	// this one had in flight (rescueSilentPath).
 	movedBelow uint64
-	// probeFrom is the packet number from which the next PTO probe looks for
-	// data to resend, so that each takes up what the one before didn't.
-	probeFrom uint64
 	// extraProbe allows a PTO's second probe (allowExtraProbe).
 	extraProbe bool
 	skip       pnSkipper

@@ -158,14 +158,38 @@ func TestTimerIgnoresExtraProbe(t *testing.T) {
 	})
 }
 
-// With nothing after the last probe's packet to resend, the turn starts over.
-func TestProbeTurnStartsOver(t *testing.T) {
+// Data that couldn't go is next once it can, however many probes went meanwhile.
+func TestProbeTurnKeepsRefusedData(t *testing.T) {
 	var s numberSpace
-	item := &sendItem{frame: wire.PingFrame{}}
-	s.sent.set(3, item)
-	s.probeFrom = 5
-	if got := s.nextToProbe(func(*sendItem) bool { return true }); got != item || s.probeFrom != 4 {
-		t.Fatal("got", got, "next from", s.probeFrom)
+	refused, other := &sendItem{frame: wire.HandshakeDoneFrame{}}, &sendItem{frame: wire.MaxDataFrame{}}
+	s.sent.set(1, refused)
+	s.sent.set(2, other)
+	for pn := range uint64(5) {
+		if s.nextToProbe(func(item *sendItem) bool { return item != refused }) != other {
+			t.Fatal("not the data that can go")
+		}
+		s.sent.set(3+pn, other)
+	}
+	if s.nextToProbe(func(*sendItem) bool { return true }) != refused {
+		t.Fatal("the data that waited isn't next")
+	}
+}
+
+// A PING in flight takes no turn from data.
+func TestProbePrefersDataToPING(t *testing.T) {
+	var s numberSpace
+	ping, data := &sendItem{frame: wire.PingFrame{}}, &sendItem{frame: wire.MaxDataFrame{}}
+	s.sent.set(1, ping)
+	s.sent.set(2, data)
+	if s.nextToProbe(func(*sendItem) bool { return true }) != data {
+		t.Fatal("probed with the PING")
+	}
+	if s.nextToProbe(func(item *sendItem) bool { return item == ping }) != ping {
+		t.Fatal("not the PING, with no data that can go")
+	}
+	data.queued = true // on another path, say
+	if s.nextToProbe(func(*sendItem) bool { return true }) != ping {
+		t.Fatal("probed with data already waiting to go")
 	}
 }
 
@@ -217,17 +241,15 @@ func TestHeldPTOSendsOneProbe(t *testing.T) {
 	})
 }
 
-// The packet number of a lost transmission doesn't earn its item a second turn.
+// Data sent again after a loss has its turn by the newer packet.
 func TestProbeTurnSkipsLostPackets(t *testing.T) {
 	var s numberSpace
-	again, other := &sendItem{frame: wire.PingFrame{}}, &sendItem{frame: wire.PingFrame{}}
-	s.sent.set(1, again)
-	s.untracked = map[uint64]struct{}{1: {}}
-	s.sent.set(2, again)
-	s.sent.set(3, other)
-	any := func(*sendItem) bool { return true }
-	if first, second := s.nextToProbe(any), s.nextToProbe(any); first != again || second != other {
-		t.Fatal("the resent item was probed twice")
+	again, other := &sendItem{frame: wire.HandshakeDoneFrame{}}, &sendItem{frame: wire.MaxDataFrame{}}
+	s.sent.set(1, again) // lost
+	s.sent.set(2, other)
+	s.sent.set(3, again)
+	if s.nextToProbe(func(*sendItem) bool { return true }) != other {
+		t.Fatal("the resent item goes first")
 	}
 }
 
