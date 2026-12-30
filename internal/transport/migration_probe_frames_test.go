@@ -293,6 +293,12 @@ func TestRenewKeepsIDsWhenFewAreLeft(t *testing.T) {
 		for n := 0; l.remainingLifetime() > left; n++ {
 			l.ids.remember(fmt.Appendf(nil, "spent %d", n))
 		}
+		// An application's generator, which can't take an ID back.
+		generated := 0
+		l.generate = func() ([]byte, error) {
+			generated++
+			return []byte{9, 9, 9, byte(generated)}, nil
+		}
 		frames, err := l.renew(4)
 		if err != nil {
 			t.Fatal(err)
@@ -301,8 +307,8 @@ func TestRenewKeepsIDsWhenFewAreLeft(t *testing.T) {
 			if len(frames) != 0 || l.retireBefore != 0 || l.highest != 3 || len(l.active) != 4 || l.current() != 4 {
 				t.Fatal(left, "left: renewed with", len(frames), "IDs, retiring before", l.retireBefore, "active", len(l.active), "highest", l.highest)
 			}
-			if l.remainingLifetime() != left {
-				t.Fatal(left, "left: spent", left-l.remainingLifetime())
+			if l.remainingLifetime() != left || generated != 0 {
+				t.Fatal(left, "left: spent", left-l.remainingLifetime(), "and generated", generated)
 			}
 		} else if len(frames) != left || l.retireBefore != 4 {
 			t.Fatal(left, "left: issued", len(frames), "retiring before", l.retireBefore)

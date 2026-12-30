@@ -266,6 +266,9 @@ func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 			return nil, nil
 		}
 	}
+	if l.ids.stream == nil && l.remainingLifetime() < 2 {
+		return nil, nil // an application's generator can't take an ID back
+	}
 	before, shared := l.retireBefore, l.ids
 	l.retireBefore, l.ids = l.highest+1, shared.clone()
 	frames, err := l.issue(peerLimit)
