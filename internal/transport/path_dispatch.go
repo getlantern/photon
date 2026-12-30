@@ -171,6 +171,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			if err := c.evacuatePath(f.PathID); err != nil {
 				return c.fail(err)
 			}
+			c.endPath(f.PathID, &PathAbandonedError{Remote: true, ErrorCode: f.ErrorCode})
 			if err := c.refreshPathLimits(); err != nil {
 				return c.fail(err)
 			}
@@ -265,6 +266,9 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 	// After the packet's ACK, which can end the round trip counted so far.
 	if decoded.carriesData() {
 		c.notePeerData()
+		if err := c.notePathData(decoded.pathID, now); err != nil {
+			return c.fail(err)
+		}
 	}
 	return nil
 }

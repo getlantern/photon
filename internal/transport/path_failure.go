@@ -130,6 +130,7 @@ func (c *Conn) abandonFailedPath(id uint64) error {
 	if err := c.evacuatePath(id); err != nil {
 		return c.fail(err)
 	}
+	c.endPath(id, &PathAbandonedError{ErrorCode: wire.PathAbandonUnstable, Err: errPathValidationFailed})
 	return nil
 }
 

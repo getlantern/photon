@@ -56,6 +56,7 @@ func (c *Conn) abandonRequestedPath(id uint64) error {
 		return c.fail(err)
 	}
 	c.evacuatePathTo(id, dest)
+	c.endPath(id, ErrPathClosed)
 	return nil
 }
 

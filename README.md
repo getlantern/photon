@@ -38,6 +38,9 @@ address. Elsewhere, bind listeners to a concrete IP and set the client's
 `ConnectionState.SupportsMultipath` reports negotiation.
 `Conn.OpenPath(ctx, id, local, remote)` opens and validates additional client
 paths, with IDs in increasing initiation order; `Path.Close` abandons the path and closes its socket.
+`Path.Context()` ends when the path does, and its cause says why, such as a
+network that went away: open a new path there once it returns.
+`Conn.PathContext(id)` does the same for the primary path (0) and a server's.
 At most four paths are open at once. As abandoned paths are released, each
 endpoint raises its maximum path ID with MAX_PATH_ID, so a connection can use
 up to 4,095 path IDs over its life, or fewer if it first issues its lifetime

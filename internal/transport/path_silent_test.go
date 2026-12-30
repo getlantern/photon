@@ -1034,3 +1034,142 @@ func TestOutageLeavesBlackholeTestOpen(t *testing.T) {
 	}
 	t.Fatalf("no confirmation: %+v", app.mtuBlackhole)
 }
+
+// A client that only receives checks a path once it has gone quiet while
+// another brings data, with one PING until the path brings data again.
+func TestQuietPathChecked(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		server, spare bool // the receiver is the server; path 1 never brings data
+		want          int
+	}{{name: "client", want: 1}, {name: "server", server: true}, {name: "spare", spare: true}} {
+		c, peer := sendingPathPair(t, wire.Version1)
+		if test.server {
+			c, peer = peer, c
+		}
+		for _, end := range []*Conn{c, peer} {
+			for id := range uint64(2) {
+				app := end.multipath.path(id).application
+				app.budget.Validate()
+				app.validation.state = PathValidated
+				setRTT(app, 50*time.Millisecond)
+			}
+		}
+		id, err := peer.OpenStream(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now, offset := time.Unix(100, 0), uint64(0)
+		data := func(path uint64, after time.Duration) {
+			t.Helper()
+			now = now.Add(after)
+			if err := peer.queueFrameOnPath(path, wire.StreamFrame{StreamID: uint64(id), Offset: offset, Data: make([]byte, 100)}); err != nil {
+				t.Fatal(err)
+			}
+			offset += 100
+			packet, err := peer.nextPacketOnPath(path, now)
+			if err != nil || packet == nil {
+				t.Fatal("no packet", err)
+			}
+			if err := c.handleMultipathPacket(packet, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pings := func(path uint64) (n int) {
+			for _, item := range c.multipath.path(path).application.space.queue {
+				if item.frame == (wire.PingFrame{}) {
+					n++
+				}
+			}
+			return n
+		}
+		if !test.spare {
+			data(1, 0)
+		}
+		data(0, 0)
+		data(0, 100*time.Millisecond)
+		if n := pings(1); n != 0 {
+			t.Fatal(test.name, "checked too soon", n)
+		}
+		data(0, time.Second)
+		data(0, time.Second)
+		if n := pings(1); n != test.want {
+			t.Fatal(test.name, n, "PINGs, want", test.want)
+		}
+		if test.want == 0 {
+			continue
+		}
+		data(1, time.Second) // it is back
+		data(0, time.Second)
+		if n := pings(1); n != 2 {
+			t.Fatal("not checked again", n)
+		}
+		if n := pings(0); n != 1 {
+			t.Fatal(n, "PINGs for the first path's own silence, want 1")
+		}
+	}
+}
+
+// A path that is silent already has its PTO's PINGs, and an abandoned one
+// needs none.
+func TestQuietPathLeftAlone(t *testing.T) {
+	silent, _, now := silencedPair(t, silentPTOs)
+	abandoned, _ := sendingPathPair(t, wire.Version1)
+	if _, err := abandoned.multipath.beginAbandon(0); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []*Conn{silent, abandoned} {
+		app := c.multipath.path(0).application
+		if app.silent() != (c == silent) {
+			t.Fatal("silent", app.silent())
+		}
+		queued := len(app.space.queue)
+		app.dataAt = now
+		if err := c.notePathData(1, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(app.space.queue) - queued; n != 0 {
+			t.Fatal([]string{"silent", "abandoned"}[i], n, "more PINGs")
+		}
+	}
+}
+
+// Data coming in on a silent path has it probed at once, once a PTO, even with
+// its window full, and the ACK brings it back.
+func TestDataOnSilentPathProbed(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	app := c.multipath.path(0).application
+	for b := []byte{1}; b != nil; { // the PTO's own
+		var err error
+		if b, err = c.nextPacketOnPath(0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.sent.BytesInFlight = app.congestion.Window()
+	now = now.Add(time.Second)
+	probed := func(want bool) {
+		t.Helper()
+		if err := c.notePathData(0, now); err != nil {
+			t.Fatal(err)
+		}
+		before := app.space.nextPN
+		if b, err := c.nextPacketOnPath(0, now); err != nil || (b != nil) != want || want && app.space.nextPN == before {
+			t.Fatal("sent", len(b), "bytes", err)
+		}
+	}
+	probed(true)
+	probed(false)
+	now = now.Add(c.basePTO(app))
+	app.mtuNeedsValidation = true // its challenges are paced elsewhere
+	if err := c.notePathData(0, now); err != nil || app.probePending || app.mtuChallenge != nil {
+		t.Fatal("probed while validating again", err)
+	}
+	app.mtuNeedsValidation = false
+	probed(true)
+	acknowledgeLast(t, c, 0, now)
+	if app.silent() {
+		t.Fatal("still silent")
+	}
+	now = now.Add(time.Second)
+	probed(false)
+}

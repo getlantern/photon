@@ -100,7 +100,7 @@ func (e *ServerEndpoint) failLocalSocket(local netip.AddrPort, cause error) {
 // failPaths abandons c's affected paths, whose socket or route has failed,
 // and moves what they carried to a surviving path. Without one it removes c.
 func (e *ServerEndpoint) failPaths(c *Conn, affected []uint64, cause error) {
-	if !c.abandonFailedPaths(affected) {
+	if !c.abandonFailedPaths(affected, cause) {
 		c.fail(cause)
 		e.Remove(c)
 		return
@@ -108,9 +108,10 @@ func (e *ServerEndpoint) failPaths(c *Conn, affected []uint64, cause error) {
 	e.sync(c)
 }
 
-// abandonFailedPaths reports false when no usable path is left or a path
-// can't be abandoned; the connection can't go on then.
-func (c *Conn) abandonFailedPaths(affected []uint64) bool {
+// abandonFailedPaths abandons the affected paths because of cause. It reports
+// false when no usable path is left or a path can't be abandoned; the
+// connection can't go on then.
+func (c *Conn) abandonFailedPaths(affected []uint64, cause error) bool {
 	// All stop first, so none is chosen to carry another's data.
 	for _, id := range affected {
 		if _, err := c.multipath.stop(id); err != nil {
@@ -131,6 +132,9 @@ func (c *Conn) abandonFailedPaths(affected []uint64) bool {
 		if err := c.evacuatePath(id); err != nil {
 			return false
 		}
+	}
+	for _, id := range affected {
+		c.endPath(id, &PathAbandonedError{ErrorCode: wire.PathAbandonUnstable, Err: cause})
 	}
 	return true
 }

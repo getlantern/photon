@@ -19,8 +19,14 @@ sends NO_ERROR, unless the path is above the peer's own limit: the path was
 never open, and section 4 has the peer close on a frame naming it, so photon
 records the reply as sent without sending it (`TestPathAbandonAbovePeerLimit`).
 PATH_RESOURCE_LIMIT_REACHED and NO_CID_AVAILABLE_FOR_PATH have
-no sender: photon never abandons a path for those reasons. Received codes are
-validated but not surfaced to applications.
+no sender: photon never abandons a path for those reasons.
+
+**Telling the application.** `Path.Context` and `Conn.PathContext(id)` end when
+a path is abandoned, with the reason as their cause: `ErrPathClosed` if the
+application closed it, else a `*PathAbandonedError` holding the local failure (a
+failed write or validation) or the peer's code (`TestPublicPathContext`, `TestPathContextCause`). When a
+network goes away while another works, its path is abandoned for good, so an
+application that wants it back opens a new path once the network returns.
 
 | Draft area | Implementation and focused evidence | Limits / remaining gates |
 | --- | --- | --- |
@@ -82,6 +88,11 @@ Data is bound to a path only when a packet is built:
   on. An ACK of a packet not yet declared lost brings the path back. With every path
   silent all are used as before, and the first to answer, or to open, takes
   over what the others had.
+  A client that only receives on a path has nothing in flight there to go
+  unanswered, and no write to fail. So once a path that was bringing data has
+  brought none for three PTOs while another brings some, it sends one PING
+  (`notePathData`). And data that comes in on a silent path has it probed at
+  once, not up to 15 seconds later, so that what we send can use it again.
   Only its own PTOs probe a silent path. Beside one that answers they back off
   to 15 seconds and no further (`MaxBesidePTO`), a departure from RFC 9002
   section 6.2.1: doubling without limit, a network back after an outage could

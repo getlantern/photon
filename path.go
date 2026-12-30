@@ -18,8 +18,31 @@ type Path struct {
 	migration     *transport.MigrationPath
 	server        *transport.UDPServer
 	conn          *transport.Conn
+	connection    context.Context
 	id            uint64
 	local, remote netip.AddrPort
+}
+
+// PathAbandonedError is the cause of a path's context ending when a failure or
+// the peer ended the path. It unwraps to the local failure, if there was one.
+type PathAbandonedError = transport.PathAbandonedError
+
+// Context ends when the path is abandoned or the connection ends. Its cause
+// (context.Cause) says why: ErrPathClosed if the application closed it, a
+// *PathAbandonedError if its network went away, it failed validation or the peer
+// abandoned it, or the connection's error. An abandoned path doesn't come back
+// by itself: open a new one once its network returns.
+//
+// A network is known to be gone once sending on it fails. A path that only
+// stops getting answers is kept, and used again once it gets them, unless it is
+// being validated again, as after its packet size had to shrink. When the
+// connection's last path fails, this ends only if the connection does. An AddPath handle moves the primary path, so its
+// context is that path's (Conn.PathContext(0)), which Close doesn't end.
+func (p *Path) Context() context.Context {
+	if ctx, ok := p.conn.PathContext(p.connection, p.id); ok {
+		return ctx
+	}
+	return p.connection
 }
 
 func (p *Path) ID() uint64 { return p.id }
@@ -63,6 +86,16 @@ func (c *Conn) PathAddresses(id uint64) (local, remote net.Addr, ok bool) {
 	return net.UDPAddrFromAddrPort(l), net.UDPAddrFromAddrPort(r), true
 }
 
+// PathContext returns the context of a negotiated multipath path by its ID, as
+// Path.Context does, for paths without a Path: the primary path, 0, and a
+// server's. It reports false for a path PathAddresses has no addresses for.
+func (c *Conn) PathContext(id uint64) (context.Context, bool) {
+	if c.raw == nil {
+		return nil, false
+	}
+	return c.raw.PathContext(c.ctx, id)
+}
+
 // Migrate moves this path to a new concrete local socket, retaining its path ID.
 // Port zero chooses a free port. The address family must remain unchanged:
 // only the primary path can move to the other family (Conn.Migrate), because
@@ -97,8 +130,8 @@ func (p *Path) Close() error {
 // maximum path ID by one per path released. While it waits for the peer's
 // limit or CIDs, the client sends PATHS_BLOCKED or PATH_CIDS_BLOCKED.
 // When a path's network goes away, so that sending on it fails, the path is
-// abandoned if another can carry on. To use the network again once it returns,
-// open a new path there, with a new ID.
+// abandoned if another can carry on, and its Context ends. To use the network
+// again once it returns, open a new path there, with a new ID.
 // Both addresses require concrete IPs; local port zero selects a free port.
 // The peer must permit active migration to its handshake address.
 // The context bounds CID exchange and validation. Cancellation closes the new
@@ -117,7 +150,7 @@ func (c *Conn) OpenPath(ctx context.Context, id uint64, local, remote *net.UDPAd
 	if err != nil {
 		return nil, c.connectionError(err)
 	}
-	return &Path{server: c.server, conn: c.raw, id: id, local: address, remote: remote.AddrPort()}, nil
+	return &Path{server: c.server, conn: c.raw, connection: c.ctx, id: id, local: address, remote: remote.AddrPort()}, nil
 }
 
 // AbandonPath retires one negotiated path, including primary path ID zero.

@@ -21,6 +21,56 @@ const silentPTOs = 2
 
 func (a *pathApplication) silent() bool { return a.timer.Backoff() >= silentPTOs }
 
+// quietPTOs is how many PTOs after the last data on a path it has gone quiet.
+const quietPTOs = 3
+
+// notePathData notes data coming in on path id. A client that only receives has
+// nothing in flight, so no PTO shows it that a path has gone silent, and no
+// write fails to show that its network is gone. So once a path that was
+// bringing data has gone quiet while another brings some, it sends one PING.
+//
+// Data on a silent path shows that its network is back, but only an ACK shows
+// that it carries what we send, and the path's next PTO can be 15 seconds away.
+// So it is probed at once, and again each PTO while data comes. One validating
+// again after its packet size shrank has few challenges, sent at their own pace.
+func (c *Conn) notePathData(id uint64, now time.Time) error {
+	if _, only := c.multipath.only(); only {
+		return nil
+	}
+	if app := c.multipath.path(id).application; c.multipath.abandonment(id) == nil && c.avoided(app) && !app.routeBlocked && !app.probePending && !app.mtuNeedsValidation && now.Sub(app.returnedAt) >= c.basePTO(app) {
+		app.returnedAt = now
+		c.dropStale(app, now) // a full ledger would hold the probe
+		if err := c.queuePathProbe(id); err != nil {
+			return err
+		}
+		app.probePending = true
+	}
+	if c.config.Server {
+		return nil // only a client can open a path in place of a lost one
+	}
+	for other, state := range c.multipath.all() {
+		app := state.application
+		if app == nil {
+			continue
+		}
+		if other == id {
+			app.dataAt = now
+			continue
+		}
+		if app.dataAt.IsZero() || !c.answers(other, state) || now.Sub(app.dataAt) < quietPTOs*c.basePTO(app) {
+			continue
+		}
+		app.dataAt = time.Time{}
+		app.space.appendQueue(&sendItem{frame: wire.PingFrame{}, queued: true})
+	}
+	return nil
+}
+
+// basePTO is app's PTO without backoff.
+func (c *Conn) basePTO(app *pathApplication) time.Duration {
+	return app.sent.RTT.PTO(true, true, c.keepAliveACKDelay(), 0)
+}
+
 // answers reports whether path id can be relied on: not silent, proven to
 // carry packets, and free to send, which a path moving to another network
 // isn't until it gets there.
