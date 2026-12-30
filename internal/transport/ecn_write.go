@@ -11,10 +11,15 @@ type ecnCommit struct {
 	also   *ecnCommit
 }
 
-// reject rolls back the marking of every packet in the datagram.
+// reject rolls back the marking of every packet in the datagram. A handshake
+// space discarded since has nothing left to roll back, which is no reason not to
+// send the datagram unmarked.
 func (e *ecnCommit) reject() bool {
 	ok := true
 	for ; e != nil; e = e.also {
+		if e.space != recovery.Application && e.sent.ECNSent(e.space) == [2]uint64{} {
+			continue
+		}
 		ok = e.sent.RejectECNMarking(e.space, e.number) && ok
 	}
 	return ok

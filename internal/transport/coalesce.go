@@ -67,8 +67,8 @@ func (c *Conn) padInitial(payload []byte, pn uint64, size int) ([]byte, []byte, 
 
 // cryptoChunk is how much handshake data one packet of space carries, below one
 // if a token leaves no room for any. A token that nearly fills the packet leaves
-// what fits without an ACK, and with a longer connection ID
-// unless that would take most of it.
+// what fits without an ACK or a longer connection ID: splitQueuedCrypto cuts it
+// again if the ID grows.
 func (c *Conn) cryptoChunk(space int) (int, error) {
 	size := minimumQUICMTU - cryptoOverhead
 	if space != initialSpace {
@@ -79,11 +79,43 @@ func (c *Conn) cryptoChunk(space int) (int, error) {
 	}
 	limit := c.basePacketPayloadLimit()
 	header, err := c.makeHeader(space, 0, limit)
-	size = limit - len(header) - 16 - 11
-	if longer := size - (20 - len(c.peerCID)); longer >= size/2 && longer > 0 {
-		size = longer
+	return limit - len(header) - 16 - 11, err
+}
+
+// splitQueuedCrypto cuts the first queued Initial data to what a packet now
+// carries. Beside a long token, it may have been cut for a shorter connection
+// ID than the server then chose. An ACK for the uncut data is ignored, so its
+// pieces may be sent needlessly.
+func (c *Conn) splitQueuedCrypto() error {
+	s := &c.spaces[initialSpace]
+	item := s.queue[0]
+	f, ok := item.frame.(wire.CryptoFrame)
+	if !ok || len(c.retryToken) == 0 {
+		return nil
 	}
-	return size, err
+	chunk, err := c.cryptoChunk(initialSpace)
+	if err != nil || chunk < 1 || len(f.Data) <= chunk {
+		return err
+	}
+	item.acked, item.queued = true, false
+	pieces := make([]*sendItem, 0, (len(f.Data)+chunk-1)/chunk+len(s.queue)-1)
+	for offset := 0; offset < len(f.Data); offset += chunk {
+		data := f.Data[offset:min(offset+chunk, len(f.Data))]
+		piece := &sendItem{frame: wire.CryptoFrame{Offset: f.Offset + uint64(offset), Data: data}, queued: true, transmitted: item.transmitted}
+		piece.bytes = len(data)
+		if offset == 0 {
+			piece.bytes = item.bytes - len(f.Data) + len(data)
+		}
+		pieces = append(pieces, piece)
+	}
+	s.queue = append(pieces, s.queue[1:]...)
+	return nil
+}
+
+// probing reports whether space's next ack-eliciting packet is a PTO probe,
+// which congestion control and pacing must not hold back.
+func (c *Conn) probing(space int) bool {
+	return c.probeAllowance[space] || space != applicationSpace && c.handshakeProbes > 0
 }
 
 // initialPacketSize is the size to pad an Initial's datagram to: the usual one,
@@ -108,16 +140,16 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 // queued, the second datagram RFC 9002 section 6.2.4 allows. It queues other
 // handshake data not yet acknowledged, oldest first, and all of it again if one
 // datagram holds it: with a single datagram per PTO, a lossy link too often
-// drops every try before the handshake times out. All but the first packet are
-// sent under the usual congestion limits.
+// drops every try before the handshake times out. Both are exempt from
+// congestion control, but not from the address's credit.
 func (c *Conn) addHandshakeProbe(space int) error {
+	c.handshakeProbes = 2
 	// A server may be waiting for a Handshake packet to validate this address
 	// (section 6.2.2.1), which an Initial doesn't do.
 	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil && len(hs.queue) == 0 && hs.sent.len() == 0 {
 		if err := c.enqueue(handshakeSpace, wire.PingFrame{}, 1); err != nil {
 			return err
 		}
-		c.probeAllowance[handshakeSpace] = true
 	}
 	var queued [2][]*sendItem // by space
 	for level := range queued {
@@ -173,7 +205,7 @@ func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
 			handshakes = handshakes[1:]
 			continue
 		}
-		room := c.basePacketPayloadLimit() - c.handshakePacketSize(initialSpace, initials[0])
+		room := c.initialPacketSize() - c.handshakePacketSize(initialSpace, initials[0])
 		initials = initials[1:]
 		if len(handshakes) > 0 && c.handshakePacketSize(handshakeSpace, handshakes[0]) <= room {
 			handshakes = handshakes[1:]

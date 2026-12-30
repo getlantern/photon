@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"strings"
 	"syscall"
@@ -259,9 +260,6 @@ func TestHandshakePTOWithLongToken(t *testing.T) {
 		}
 		now = client.timer.Deadline()
 		before := client.spaces[initialSpace].nextPN
-		if len(client.spaces[initialSpace].queue) > 0 {
-			continue // the window is full: the probe is all that may go
-		}
 		if err := client.HandleTimeout(now); err != nil {
 			t.Fatal(err)
 		}
@@ -277,14 +275,51 @@ func TestHandshakePTOWithLongToken(t *testing.T) {
 func TestRetryLeavesRoomForLongerCID(t *testing.T) {
 	now := time.Unix(100, 0)
 	var client *Conn
-	for _, size := range []int{100, 1050, 1080} {
+	for _, size := range []int{100, 1050, 1080, 1100, 1116} {
 		client, _ = testPair(t, wire.Version1)
 		drain(t, client, now)
 		if err := client.HandleDatagram(retryPacket(t, client, []byte("four"), bytes.Repeat([]byte{7}, size)), now); err != nil {
 			t.Fatal(err)
 		}
+		// What of the ClientHello is queued or sent, by offset.
+		s := &client.spaces[initialSpace]
+		hello := func() map[uint64]byte {
+			data := map[uint64]byte{}
+			add := func(item *sendItem) {
+				if f, ok := item.frame.(wire.CryptoFrame); ok && !item.acked {
+					for i, b := range f.Data {
+						data[f.Offset+uint64(i)] = b
+					}
+				}
+			}
+			for _, item := range s.queue {
+				add(item)
+			}
+			for _, item := range s.sent.all() {
+				add(item)
+			}
+			return data
+		}
+		want := hello()
+		if b, err := client.NextDatagram(now); err != nil || b == nil {
+			t.Fatal(err)
+		}
 		client.peerCID = bytes.Repeat([]byte{9}, 20)
-		drain(t, client, now)
+		at := now
+		for range 5 { // the queued pieces, then ones already sent
+			drain(t, client, at)
+			at = client.RecoveryDeadline()
+			if err := client.HandleTimeout(at); err != nil {
+				t.Fatal("token of", size, err)
+			}
+		}
+		if !maps.Equal(hello(), want) {
+			t.Fatal("token of", size, "lost some of the ClientHello")
+		}
+		client.discard(initialSpace)
+		if client.queuedBytes != 0 {
+			t.Fatal("token of", size, "leaves", client.queuedBytes, "bytes charged")
+		}
 	}
 	client.retryToken = client.retryToken[:100]
 
@@ -303,22 +338,51 @@ func TestRetryLeavesRoomForLongerCID(t *testing.T) {
 	}
 }
 
-// Leaving that room must not cut a long token's pieces to almost nothing.
-func TestLongTokenKeepsPiecesUsable(t *testing.T) {
-	client, _ := testPair(t, wire.Version1)
-	for size := 900; size < 1200; size++ {
-		client.retryToken = make([]byte, size)
-		chunk, err := client.cryptoChunk(initialSpace)
-		if err != nil {
-			t.Fatal(err)
+// An Initial's datagram may be smaller than configured, which leaves less room
+// beside it.
+func TestHandshakeDatagramsWithinCredit(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	server.config.InitialPacketSize = 1280
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	server.peerParams.MaxUDPPayloadSize = 1452
+	queued := [2][]*sendItem{
+		{{frame: wire.CryptoFrame{Data: make([]byte, 500)}}},
+		{{frame: wire.CryptoFrame{Data: make([]byte, 100)}}},
+	}
+	size := server.handshakePacketSize(initialSpace, queued[initialSpace][0]) + server.handshakePacketSize(handshakeSpace, queued[handshakeSpace][0])
+	queued[handshakeSpace][0].frame = wire.CryptoFrame{Data: make([]byte, 100+1240-size)}
+	for credit, want := range map[uint64]int{1220: 2, 5000: 1} {
+		server.budget = Amplification{credit: credit}
+		if got := server.handshakeDatagrams(queued); got != want {
+			t.Fatal("credit of", credit, "gives", got, "datagrams, want", want)
 		}
-		header, err := client.makeHeader(initialSpace, 0, 1200)
-		if err != nil {
-			t.Fatal(err)
+	}
+}
+
+// A handshake space may be discarded while a write is pending. If the marking is
+// then refused, the datagram still goes unmarked.
+func TestDiscardedSpaceECNRejection(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	server.config.enableECN = true
+	deliver(t, server, drain(t, client, now), now)
+	for {
+		b, err := server.NextDatagram(now)
+		if err != nil || b == nil {
+			t.Fatal("no shared datagram", err)
 		}
-		if room := 1200 - len(header) - 16 - 11; room > 0 && (chunk > room || chunk < room/2 || chunk < 1) {
-			t.Fatal("token of", size, "leaves", room, "but pieces are", chunk)
+		if packetsIn(t, b) == 3 {
+			break
 		}
+	}
+	before := server.recovery.ECNSent(recovery.Application)[0]
+	server.discard(handshakeSpace)
+	if server.datagramECN != recovery.ECT0 || !server.datagramECNCommit.reject() {
+		t.Fatal("the datagram can't go unmarked")
+	}
+	if got := server.recovery.ECNSent(recovery.Application)[0]; got != before-1 {
+		t.Fatal("marked application packets", got, "want", before-1)
 	}
 }
 
@@ -402,11 +466,12 @@ func TestClientPTOProvesAddress(t *testing.T) {
 	if err := client.addHandshakeProbe(initialSpace); err != nil {
 		t.Fatal(err)
 	}
-	if !client.probeAllowance[handshakeSpace] {
-		t.Fatal("the Handshake probe isn't exempt from the congestion window")
-	}
+	client.recovery.BytesInFlight = 1 << 30
 	if got := flightTypes(t, drain(t, client, now)); got != "I+H | H" {
 		t.Fatal("probes", got)
+	}
+	if client.probing(initialSpace) || client.probing(handshakeSpace) {
+		t.Fatal("a third datagram would be exempt")
 	}
 }
 
@@ -635,4 +700,47 @@ func TestHandshakeOnLossyLink(t *testing.T) {
 		t.Fatal(slow, "of", trials, "handshakes took over a second")
 	}
 	t.Log(slow, "of", trials, "took over a second")
+}
+
+// The largest close frame goes out without the type of the frame at fault, and
+// no close is sent at all rather than one larger than the packet limit.
+func TestCloseBesideLongToken(t *testing.T) {
+	for _, grown := range []bool{false, true} {
+		client, _ := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		drain(t, client, now)
+		if err := client.HandleDatagram(retryPacket(t, client, []byte("retrycid"), bytes.Repeat([]byte{7}, 1140)), now); err != nil {
+			t.Fatal(err)
+		}
+		if grown {
+			client.peerCID = bytes.Repeat([]byte{9}, 20)
+		}
+		keys, pn := client.initialWrite, client.spaces[initialSpace].nextPN
+		err := client.CloseTransportError(wire.MaxVarint, wire.MaxVarint, "reason", now)
+		if grown {
+			if err == nil || client.err == nil {
+				t.Fatal("oversized close", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := client.NextDatagram(now)
+		if err != nil || len(b) != 1200 {
+			t.Fatal("closes with", len(b), err)
+		}
+		h, err := wire.ParseHeader(b, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, plain, _, err := keys.Open(bytes.Clone(b), h.PNOffset, pn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := wire.ConsumeFrame(plain)
+		if frame, ok := f.(wire.ConnectionCloseFrame); err != nil || !ok || frame.ErrorCode != wire.MaxVarint || frame.TriggerFrame != 0 {
+			t.Fatal("close", f, err)
+		}
+	}
 }

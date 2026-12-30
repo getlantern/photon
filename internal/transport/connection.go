@@ -473,6 +473,7 @@ type Conn struct {
 	timer                 recovery.Timer
 	congestion            recovery.Controller
 	probeAllowance        [3]bool
+	handshakeProbes       int // datagrams a handshake PTO may still send
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool
@@ -1104,6 +1105,9 @@ func (c *Conn) discard(space int) {
 	c.refreshMetrics()
 	c.timer.DiscardKeys()
 	c.probeAllowance[space] = false
+	if space == handshakeSpace {
+		c.handshakeProbes = 0
+	}
 	s.clearACK()
 	// Several transmissions can refer to one item, including a queued probe.
 	seen := make(map[*sendItem]bool)
@@ -1693,7 +1697,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			continue
 		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
-		if s.ackPending && !early && !(haveQueued && (c.probeAllowance[space] || space != applicationSpace && c.handshakeDataSendable(s, now))) {
+		if s.ackPending && !early && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
 			if err != nil {
 				return nil, c.fail(err)
@@ -1705,6 +1709,11 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		} else if space == applicationSpace && c.baseMTUChallenge != nil {
 			f = *c.baseMTUChallenge // held below while writes are queued
 		} else if haveQueued {
+			if space == initialSpace {
+				if err := c.splitQueuedCrypto(); err != nil {
+					return nil, c.fail(err)
+				}
+			}
 			item = s.queue[0]
 			f = item.frame
 		} else {
@@ -1751,7 +1760,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			}
 			keys = c.writeKeys(space)
 		}
-		if item != nil && !reclaimSent(s, c.probeAllowance[space] && wire.AckEliciting(f)) {
+		if item != nil && !reclaimSent(s, c.probing(space) && wire.AckEliciting(f)) {
 			// The ledger is full of packets in flight: wait for ACKs.
 			continue
 		}
@@ -1808,7 +1817,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			return c.declineForBatch()
 		}
 		inFlight := space == initialSpace || wire.InFlightFrame(f)
-		probe := c.probeAllowance[space] && wire.AckEliciting(f)
+		probe := c.probing(space) && wire.AckEliciting(f)
 		admitted := follow != nil && follow.admitted
 		if !admitted && !c.congestion.CanSend(c.recovery.BytesInFlight, size, inFlight, probe) {
 			continue
@@ -1922,6 +1931,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		s.sentAny = true
 		if probe {
 			c.probeAllowance[space] = false
+			if space != applicationSpace && follow == nil {
+				c.handshakeProbes--
+			}
 		}
 		s.largestSent = s.nextPN
 		if item != nil {

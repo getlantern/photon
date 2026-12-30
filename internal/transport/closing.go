@@ -113,12 +113,22 @@ func (c *Conn) sealClosePacket(frame wire.ConnectionCloseFrame, space int) ([]by
 	}
 	header, err := c.makeHeader(space, pn, len(payload)+16)
 	if err == nil && space == initialSpace {
-		if len(header)+len(payload)+16 > c.basePacketPayloadLimit() && len(frame.Reason) > 0 {
-			// A long token leaves no room for the reason.
-			frame.Reason = nil
-			if payload, err = frame.Append(nil); err != nil {
+		// A long token may leave no room for the reason, or even for the type
+		// of the frame at fault, where zero means unknown.
+		limit := c.basePacketPayloadLimit()
+		for _, shorter := range []wire.ConnectionCloseFrame{
+			{ErrorCode: frame.ErrorCode, TriggerFrame: frame.TriggerFrame},
+			{ErrorCode: frame.ErrorCode},
+		} {
+			if len(header)+len(payload)+16 <= limit {
+				break
+			}
+			if payload, err = shorter.Append(nil); err != nil {
 				return nil, err
 			}
+		}
+		if len(header)+len(payload)+16 > limit {
+			return nil, c.fail(errors.New("quic: token leaves no room to close the connection"))
 		}
 		header, payload, err = c.padInitial(payload, pn, minimumQUICMTU)
 	}
