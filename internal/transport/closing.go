@@ -112,24 +112,18 @@ func (c *Conn) sealClosePacket(frame wire.ConnectionCloseFrame, space int) ([]by
 		return nil, c.exhaustPacketNumbers()
 	}
 	header, err := c.makeHeader(space, pn, len(payload)+16)
+	if err == nil && space == initialSpace {
+		if len(header)+len(payload)+16 > c.basePacketPayloadLimit() && len(frame.Reason) > 0 {
+			// A long token leaves no room for the reason.
+			frame.Reason = nil
+			if payload, err = frame.Append(nil); err != nil {
+				return nil, err
+			}
+		}
+		header, payload, err = c.padInitial(payload, pn, minimumQUICMTU)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if space == initialSpace {
-		for len(header)+len(payload)+16 < 1200 {
-			payload = append(payload, make([]byte, 1200-len(header)-len(payload)-16)...)
-			header, err = c.makeHeader(space, pn, len(payload)+16)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if excess := len(header) + len(payload) + 16 - 1200; excess > 0 {
-			payload = payload[:len(payload)-excess]
-			header, err = c.makeHeader(space, pn, len(payload)+16)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 	packet, err := keys.Seal(header, payload, pn)
 	if err != nil {

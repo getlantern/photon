@@ -1779,6 +1779,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			return nil, c.fail(err)
 		}
 		packetLimit := c.basePacketPayloadLimit()
+		if space == initialSpace {
+			packetLimit = c.initialPacketSize()
+		}
 		if follow != nil && len(header)+len(payload)+16 > follow.room {
 			continue
 		}

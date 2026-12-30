@@ -275,14 +275,18 @@ func TestHandshakePTOWithLongToken(t *testing.T) {
 // The peer may switch to a longer connection ID after a Retry, while pieces cut
 // for the shorter one are still to be sent again.
 func TestRetryLeavesRoomForLongerCID(t *testing.T) {
-	client, _ := testPair(t, wire.Version1)
 	now := time.Unix(100, 0)
-	drain(t, client, now)
-	if err := client.HandleDatagram(retryPacket(t, client, []byte("four"), bytes.Repeat([]byte{7}, 100)), now); err != nil {
-		t.Fatal(err)
+	var client *Conn
+	for _, size := range []int{100, 1050, 1080} {
+		client, _ = testPair(t, wire.Version1)
+		drain(t, client, now)
+		if err := client.HandleDatagram(retryPacket(t, client, []byte("four"), bytes.Repeat([]byte{7}, size)), now); err != nil {
+			t.Fatal(err)
+		}
+		client.peerCID = bytes.Repeat([]byte{9}, 20)
+		drain(t, client, now)
 	}
-	client.peerCID = bytes.Repeat([]byte{9}, 20)
-	drain(t, client, now)
+	client.retryToken = client.retryToken[:100]
 
 	client.config.LocalCID = client.peerCID
 	header, err := client.makeHeader(initialSpace, 0, 1100)
@@ -366,11 +370,73 @@ func TestClientPTOProvesAddress(t *testing.T) {
 	if client.writeKeys(handshakeSpace) == nil || client.spaces[handshakeSpace].sentAny {
 		t.Fatal("fixture")
 	}
+	// Even with the window full, and with both pieces of the ClientHello to
+	// send, the PTO's two datagrams each carry one.
+	s := &client.spaces[initialSpace]
+	s.clearACK()
+	for range 2 {
+		if err := client.enqueue(initialSpace, wire.CryptoFrame{Data: make([]byte, 100)}, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.probeAllowance[initialSpace] = true
 	if err := client.addHandshakeProbe(initialSpace); err != nil {
 		t.Fatal(err)
 	}
-	if got := flightTypes(t, drain(t, client, now)); !strings.Contains(got, "H") {
-		t.Fatal("no Handshake packet", got)
+	if !client.probeAllowance[handshakeSpace] {
+		t.Fatal("the Handshake probe isn't exempt from the congestion window")
+	}
+	if got := flightTypes(t, drain(t, client, now)); got != "I+H | H" {
+		t.Fatal("probes", got)
+	}
+}
+
+// Credit for a 1200-byte datagram is enough for an Initial, whatever the
+// configured size.
+func TestInitialShrinksToCredit(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	server.config.InitialPacketSize = 1280
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	server.peerParams.MaxUDPPayloadSize = 1452
+	server.budget = Amplification{credit: 1220}
+	b, err := server.NextDatagram(now)
+	if err != nil || len(b) != 1200 {
+		t.Fatal("datagram of", len(b), err)
+	}
+}
+
+// Closing after a Retry whose token nearly fills the packet still sends a
+// whole CONNECTION_CLOSE, without its reason if there is no room for that.
+func TestCloseWithLongToken(t *testing.T) {
+	for _, size := range []int{1, 300, 700, 1000, 1080, 1100, 1110, 1130, 1140, 1154} {
+		client, _ := testPair(t, wire.Version1)
+		client.config.InitialPacketSize = 1280
+		now := time.Unix(100, 0)
+		drain(t, client, now)
+		if err := client.HandleDatagram(retryPacket(t, client, []byte("retrycid"), bytes.Repeat([]byte{7}, size)), now); err != nil {
+			t.Fatal(size, err)
+		}
+		keys, pn := client.initialWrite, client.spaces[initialSpace].nextPN
+		if err := client.CloseTransportError(0xa, 6, strings.Repeat("x", 800), now); err != nil {
+			t.Fatal(size, err)
+		}
+		b, err := client.NextDatagram(now)
+		if err != nil || len(b) < 1200 || len(b) > 1280 {
+			t.Fatal("token of", size, "closes with", len(b), err)
+		}
+		h, err := wire.ParseHeader(b, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, plain, _, err := keys.Open(bytes.Clone(b), h.PNOffset, pn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := wire.ConsumeFrame(plain)
+		if frame, ok := f.(wire.ConnectionCloseFrame); err != nil || !ok || frame.ErrorCode != 0xa || len(frame.Reason) != 0 && len(frame.Reason) != 800 {
+			t.Fatal("token of", size, "close", f, err)
+		}
 	}
 }
 

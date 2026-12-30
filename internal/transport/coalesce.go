@@ -67,7 +67,7 @@ func (c *Conn) padInitial(payload []byte, pn uint64, size int) ([]byte, []byte, 
 
 // cryptoChunk is how much handshake data one packet of space carries, below one
 // if a token leaves no room for any. A token that nearly fills the packet leaves
-// what fits now, with nothing kept for an ACK or a longer connection ID.
+// what fits without an ACK, and with a longer connection ID if it can.
 func (c *Conn) cryptoChunk(space int) (int, error) {
 	size := minimumQUICMTU - cryptoOverhead
 	if space != initialSpace {
@@ -78,13 +78,26 @@ func (c *Conn) cryptoChunk(space int) (int, error) {
 	}
 	limit := c.basePacketPayloadLimit()
 	header, err := c.makeHeader(space, 0, limit)
-	return limit - len(header) - 16 - 11, err
+	size = limit - len(header) - 16 - 11
+	if longer := size - (20 - len(c.peerCID)); longer >= 1 {
+		size = longer
+	}
+	return size, err
+}
+
+// initialPacketSize is the size to pad an Initial's datagram to: the usual one,
+// or the least allowed if the address has credit only for that.
+func (c *Conn) initialPacketSize() int {
+	if limit := c.basePacketPayloadLimit(); c.budget.CanSend(limit) {
+		return limit
+	}
+	return minimumQUICMTU
 }
 
 // handshakeDataSendable reports whether queued handshake data can leave now,
 // so an ACK owed in its space can go with it rather than by itself.
 func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
-	size := c.basePacketPayloadLimit()
+	size := c.initialPacketSize()
 	return ackBundleable(s, s.queue[0], s.queue[0].frame) && reclaimSent(s, false) &&
 		c.congestion.CanSend(c.recovery.BytesInFlight, size, true, false) &&
 		c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size) <= 0 && c.budget.CanSend(size)
@@ -103,6 +116,7 @@ func (c *Conn) addHandshakeProbe(space int) error {
 		if err := c.enqueue(handshakeSpace, wire.PingFrame{}, 1); err != nil {
 			return err
 		}
+		c.probeAllowance[handshakeSpace] = true
 	}
 	var queued [2][]*sendItem // by space
 	for level := range queued {
@@ -149,7 +163,8 @@ func (c *Conn) addHandshakeProbe(space int) error {
 }
 
 // handshakeDatagrams is how many datagrams the queued items of the Initial and
-// Handshake spaces take, each holding at most one packet of a space.
+// Handshake spaces take, each holding at most one packet of a space. A client's
+// first Handshake packet is the end of its Initials.
 func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
 	initials, handshakes := queued[initialSpace], queued[handshakeSpace]
 	for ; len(initials)+len(handshakes) > 0; n++ {
@@ -161,6 +176,9 @@ func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
 		initials = initials[1:]
 		if len(handshakes) > 0 && c.handshakePacketSize(handshakeSpace, handshakes[0]) <= room {
 			handshakes = handshakes[1:]
+			if !c.config.Server {
+				initials = nil
+			}
 		}
 	}
 	return n
