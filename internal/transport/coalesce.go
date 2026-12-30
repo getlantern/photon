@@ -237,20 +237,31 @@ func (c *Conn) handshakePacketsFit() bool {
 	return size <= c.initialPacketSize()
 }
 
-// handshakePacketSize is the size of a packet carrying item before padding,
-// with room for the ACK its space owes.
+// handshakePacketSize is the size of a packet carrying item before padding, with
+// the ACK its space owes if bundleACK would add it.
 func (c *Conn) handshakePacketSize(space int, item *sendItem) int {
 	s := &c.spaces[space]
-	payload, err := item.frame.Append(nil)
-	if err != nil {
-		return minimumQUICMTU
+	size := func(payload []byte, err error) int {
+		if err != nil {
+			return minimumQUICMTU
+		}
+		header, err := c.makeHeader(space, s.nextPN, len(payload)+16)
+		if err != nil {
+			return minimumQUICMTU
+		}
+		return len(header) + len(payload) + 16
 	}
-	if s.ackPending || s.unackedEliciting > 0 {
-		payload = append(payload, make([]byte, ackAllowance)...)
+	if ackBundleable(s, item, item.frame) {
+		if ack, err := s.received.ackView(time.Time{}, 0); err == nil {
+			ack.Delay = 0
+			payload, err := ack.Append(nil)
+			if err == nil {
+				payload, err = item.frame.Append(payload)
+			}
+			if n := size(payload, err); n <= minimumQUICMTU {
+				return n
+			}
+		}
 	}
-	header, err := c.makeHeader(space, s.nextPN, len(payload)+16)
-	if err != nil {
-		return minimumQUICMTU
-	}
-	return len(header) + len(payload) + 16
+	return size(item.frame.Append(nil))
 }

@@ -389,11 +389,58 @@ func TestDiscardedSpaceECNRejection(t *testing.T) {
 // Whether data shares a datagram depends on the ACK that goes with it.
 func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
 	client, _ := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
 	s := &client.spaces[initialSpace]
-	without := client.handshakePacketSize(initialSpace, s.queue[0])
-	s.ackPending = true
-	if with := client.handshakePacketSize(initialSpace, s.queue[0]); with != without+ackAllowance {
-		t.Fatal(without, with)
+	item := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, 1000)}}
+	without := client.handshakePacketSize(initialSpace, item)
+	for i := range 100 { // each a range of its own, at last too many to fit
+		if _, err := s.received.Record(uint64(2*i), now); err != nil {
+			t.Fatal(err)
+		}
+		s.ackPending = true
+		got := client.handshakePacketSize(initialSpace, item)
+		payload, _, bundled, err := client.bundleACK(s, initialSpace, false, item, item.frame, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, err := client.makeHeader(initialSpace, s.nextPN, len(payload)+16)
+		if want := len(header) + len(payload) + 16; err != nil || got != want || bundled && got == without {
+			t.Fatal("ranges", i+1, "size", got, "want", want, err)
+		}
+	}
+}
+
+// An ACK of many ranges can keep an Initial and a Handshake packet apart. With
+// credit for one datagram, that must not cost the Handshake probe its place.
+func TestHandshakePTOWithFragmentedACK(t *testing.T) {
+	for ranges, want := range map[int]string{1: "I+H", 60: "H"} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.budget = Amplification{credit: 100000}
+		drain(t, server, now)
+		server.spaces[applicationSpace].clearACK()
+		for space := range 2 {
+			s := &server.spaces[space]
+			s.sent, s.queue = sentItems{}, nil
+			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, 520)}, 520); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &server.spaces[initialSpace]
+		for i := range ranges {
+			if _, err := s.received.Record(uint64(2*i), now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.ackPending = true
+		server.budget = Amplification{credit: 1200}
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		if got := flightTypes(t, drain(t, server, now)); got != want {
+			t.Fatal("ACK of", ranges, "ranges sent", got, "want", want)
+		}
 	}
 }
 
