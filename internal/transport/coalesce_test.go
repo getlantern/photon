@@ -303,6 +303,25 @@ func TestRetryLeavesRoomForLongerCID(t *testing.T) {
 	}
 }
 
+// Leaving that room must not cut a long token's pieces to almost nothing.
+func TestLongTokenKeepsPiecesUsable(t *testing.T) {
+	client, _ := testPair(t, wire.Version1)
+	for size := 900; size < 1200; size++ {
+		client.retryToken = make([]byte, size)
+		chunk, err := client.cryptoChunk(initialSpace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, err := client.makeHeader(initialSpace, 0, 1200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if room := 1200 - len(header) - 16 - 11; room > 0 && (chunk > room || chunk < room/2 || chunk < 1) {
+			t.Fatal("token of", size, "leaves", room, "but pieces are", chunk)
+		}
+	}
+}
+
 // Whether data shares a datagram depends on the ACK that goes with it.
 func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
 	client, _ := testPair(t, wire.Version1)

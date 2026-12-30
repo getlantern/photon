@@ -64,7 +64,7 @@ func TestIdleTimeoutIsSilentAndSticky(t *testing.T) {
 	now := time.Unix(100, 0)
 	drain(t, client, now)
 	deadline := client.IdleDeadline()
-	if deadline != now.Add(900*time.Millisecond) {
+	if deadline != now.Add(2997*time.Millisecond) {
 		t.Fatal("initial three-PTO floor", deadline)
 	}
 	// PTO traffic may be sent, but cannot keep a silent peer alive indefinitely.

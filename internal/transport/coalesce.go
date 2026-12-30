@@ -67,7 +67,8 @@ func (c *Conn) padInitial(payload []byte, pn uint64, size int) ([]byte, []byte, 
 
 // cryptoChunk is how much handshake data one packet of space carries, below one
 // if a token leaves no room for any. A token that nearly fills the packet leaves
-// what fits without an ACK, and with a longer connection ID if it can.
+// what fits without an ACK, and with a longer connection ID
+// unless that would take most of it.
 func (c *Conn) cryptoChunk(space int) (int, error) {
 	size := minimumQUICMTU - cryptoOverhead
 	if space != initialSpace {
@@ -79,7 +80,7 @@ func (c *Conn) cryptoChunk(space int) (int, error) {
 	limit := c.basePacketPayloadLimit()
 	header, err := c.makeHeader(space, 0, limit)
 	size = limit - len(header) - 16 - 11
-	if longer := size - (20 - len(c.peerCID)); longer >= 1 {
+	if longer := size - (20 - len(c.peerCID)); longer >= size/2 && longer > 0 {
 		size = longer
 	}
 	return size, err

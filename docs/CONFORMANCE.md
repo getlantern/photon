@@ -954,6 +954,8 @@ start a connection from a 333 ms round trip, so a first PTO of about a second. A
 new connection here starts from 100 ms, a first PTO of 300 ms
 (`NewHandshakeRTT`), as quic-go does. A path added to an established connection
 keeps 333 ms, and so does an established connection that moves.
+So do the idle timeout's floor and the closing and draining periods, until a round
+trip has been measured.
 
 At 15% loss each way, starting from a second left too few tries before the
 handshake timed out. Each PTO also sends the two datagrams section 6.2.4 allows
