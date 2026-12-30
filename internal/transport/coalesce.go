@@ -115,7 +115,10 @@ func (c *Conn) splitQueuedCrypto() error {
 // probing reports whether space's next ack-eliciting packet is a PTO probe,
 // which congestion control and pacing must not hold back.
 func (c *Conn) probing(space int) bool {
-	return c.probeAllowance[space] || space != applicationSpace && c.handshakeProbes > 0
+	if space == applicationSpace {
+		return c.probeAllowance
+	}
+	return c.handshakeProbes > 0
 }
 
 // initialPacketSize is the size to pad an Initial's datagram to: the usual one,

@@ -419,7 +419,6 @@ func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
 		h.frame = wire.CryptoFrame{Data: make([]byte, 1000)}
 		h.queued = true
 		server.spaces[handshakeSpace].appendQueue(h)
-		server.probeAllowance[handshakeSpace] = true
 		server.budget = Amplification{credit: 1200 * uint64(datagrams)}
 		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
 			t.Fatal(err)
@@ -462,7 +461,6 @@ func TestClientPTOProvesAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client.probeAllowance[initialSpace] = true
 	if err := client.addHandshakeProbe(initialSpace); err != nil {
 		t.Fatal(err)
 	}
@@ -762,5 +760,64 @@ func TestCloseSkipsFullInitial(t *testing.T) {
 	got := flightTypes(t, drain(t, client, now))
 	if !strings.Contains(got, "H") || strings.Contains(got, "I") {
 		t.Fatal("closed with", got)
+	}
+}
+
+// A handshake PTO exempts two datagrams from the congestion window, however
+// its packets are spread over them.
+func TestHandshakePTOExemptsTwoDatagrams(t *testing.T) {
+	for name, tc := range map[string]struct {
+		initials, handshakes int
+		room                 uint64 // left in the congestion window
+		want                 string
+	}{
+		"both Initials first":          {2, 1, 0, "I | I"},
+		"probe follows an ACK":         {0, 3, 1500, "I+H | H"},
+		"probe follows a sent Initial": {1, 3, 0, "I | H"},
+	} {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.budget = Amplification{credit: 100000}
+		drain(t, server, now)
+		for space, n := range []int{tc.initials, tc.handshakes} {
+			s := &server.spaces[space]
+			s.sent, s.queue = sentItems{}, nil
+			s.clearACK()
+			for range n {
+				if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, 1000)}, 1000); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		server.spaces[applicationSpace].clearACK()
+		if tc.initials == 0 {
+			server.spaces[initialSpace].ackPending = true
+		}
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		server.recovery.BytesInFlight = server.congestion.Window() - tc.room
+		if got := flightTypes(t, drain(t, server, now)); got != tc.want {
+			t.Fatal(name, "sent", got, "want", tc.want)
+		}
+		if server.probing(initialSpace) || server.probing(handshakeSpace) {
+			t.Fatal(name, "left an exemption")
+		}
+	}
+}
+
+// An exemption nothing used ends with the ACK that makes probing needless.
+func TestHandshakeACKEndsProbing(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	drain(t, server, now)
+	server.handshakeProbes = 1
+	if err := server.handleAck(initialSpace, wire.AckFrame{Ranges: []wire.AckRange{{}}}, now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if server.probing(handshakeSpace) {
+		t.Fatal("still exempt")
 	}
 }

@@ -103,7 +103,7 @@ func (c *Conn) rejectEarlyStreams() {
 	s.releaseQueue()
 	s.sent, s.untracked = sentItems{}, nil
 	c.recovery.Discard(recovery.Application)
-	c.probeAllowance[applicationSpace] = false
+	c.probeAllowance = false
 	c.pendingDatagrams = 0
 	for _, st := range c.streams.objects {
 		c.releaseResetReservation(st)

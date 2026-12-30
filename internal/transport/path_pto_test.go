@@ -128,3 +128,19 @@ func TestMultipathIdlePTOFloor(t *testing.T) {
 		}
 	}
 }
+
+// Path zero takes over the connection's RTT, which may not be measured yet.
+func TestPathZeroRetentionUnsampled(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	client.recovery.RTT = recovery.NewHandshakeRTT()
+	want := client.retentionPTO(true, 25*time.Millisecond)
+	p, err := adoptPathZero(client, 3, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.multipath = p
+	if got := client.retentionPTO(true, 25*time.Millisecond); got != want || got < time.Second {
+		t.Fatal("retention", got, "want", want)
+	}
+}

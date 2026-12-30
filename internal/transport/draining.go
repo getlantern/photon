@@ -77,7 +77,7 @@ func (c *Conn) releaseTransportBuffers() {
 	c.reservedResetBytes = 0
 	c.timer.DiscardKeys()
 	c.pacingAt = time.Time{}
-	c.probeAllowance, c.handshakeProbes = [3]bool{}, 0
+	c.probeAllowance, c.handshakeProbes = false, 0
 	if c.multipath != nil {
 		for _, state := range c.multipath.all() {
 			app := state.application

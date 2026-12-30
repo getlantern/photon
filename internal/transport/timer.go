@@ -193,7 +193,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 		c.armTimer(now)
 		return nil
 	}
-	c.probeAllowance[space] = true
+	c.probeAllowance = c.probeAllowance || space == applicationSpace
 	s := &c.spaces[space]
 	// Prefer queued data, then the oldest outstanding item, then PING. Only
 	// choose data that fits the current path credit; PTO cannot bypass it.

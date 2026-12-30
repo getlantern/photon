@@ -117,7 +117,7 @@ func TestPathZeroHandoffPendingProbe(t *testing.T) {
 	if err := client.HandleTimeout(deadline); err != nil {
 		t.Fatal(err)
 	}
-	if !client.probeAllowance[applicationSpace] {
+	if !client.probeAllowance {
 		t.Fatal("missing pending probe")
 	}
 	client.recovery.BytesInFlight = client.congestion.Window()

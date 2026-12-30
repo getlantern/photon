@@ -472,8 +472,9 @@ type Conn struct {
 	recovery              *recovery.Sent
 	timer                 recovery.Timer
 	congestion            recovery.Controller
-	probeAllowance        [3]bool
-	handshakeProbes       int // datagrams a handshake PTO may still send
+	probeAllowance        bool // the next application packet is a PTO probe
+	handshakeProbes       int  // datagrams a handshake PTO may still send
+	handshakeProbed       bool // the datagram being built is one of them
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool
@@ -1104,9 +1105,11 @@ func (c *Conn) discard(space int) {
 	// The space's packets leave flight with it.
 	c.refreshMetrics()
 	c.timer.DiscardKeys()
-	c.probeAllowance[space] = false
-	if space == handshakeSpace {
+	switch space {
+	case handshakeSpace:
 		c.handshakeProbes = 0
+	case applicationSpace:
+		c.probeAllowance = false
 	}
 	s.clearACK()
 	// Several transmissions can refer to one item, including a queued probe.
@@ -1538,7 +1541,11 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	c.recordLost(space, events.Lost, false, noPath)
 	c.recordMetrics(c.recovery.RTT, c.congestion.Window(), c.recovery.BytesInFlight)
 	if len(events.Acked) > 0 {
-		c.probeAllowance[space] = false
+		if space == applicationSpace {
+			c.probeAllowance = false
+		} else {
+			c.handshakeProbes = 0
+		}
 	}
 	if err := acknowledgeItems(s, f, events.Acked, func(item *sendItem) error {
 		if space == applicationSpace {
@@ -1646,7 +1653,12 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 			return nil, c.fail(&TransportError{Code: 0x10, Reason: "minimum path size validation failed"})
 		}
 	}
-	return c.nextSpacePacket(initialSpace, nil, now)
+	c.handshakeProbed = false
+	out, err := c.nextSpacePacket(initialSpace, nil, now)
+	if c.handshakeProbed && c.handshakeProbes > 0 {
+		c.handshakeProbes-- // once, whichever of its packets were probes
+	}
+	return out, err
 }
 
 // nextSpacePacket builds the next base-path packet of the spaces from first
@@ -1678,7 +1690,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			s.queue = s.queue[1:]
 			haveQueued = c.selectPublishedQueue(s)
 		}
-		if c.forwardingBlocked && c.probeAllowance[space] && !haveQueued {
+		if c.forwardingBlocked && space == applicationSpace && c.probeAllowance && !haveQueued {
 			if err := c.enqueue(space, wire.PingFrame{}, 32); err != nil {
 				return nil, err
 			}
@@ -1930,9 +1942,10 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		s.sentAny = true
 		if probe {
-			c.probeAllowance[space] = false
-			if space != applicationSpace && follow == nil {
-				c.handshakeProbes--
+			if space == applicationSpace {
+				c.probeAllowance = false
+			} else {
+				c.handshakeProbed = true
 			}
 		}
 		s.largestSent = s.nextPN

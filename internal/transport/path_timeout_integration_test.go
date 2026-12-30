@@ -40,7 +40,7 @@ func TestMultipathConnectionTimeoutDispatch(t *testing.T) {
 		if err := client.HandleTimeout(deadline); err != nil {
 			t.Fatal(err)
 		}
-		if !app.probePending || client.probeAllowance[applicationSpace] {
+		if !app.probePending || client.probeAllowance {
 			t.Fatal("used legacy timeout handler")
 		}
 		if got := client.RecoveryDeadline(); !got.IsZero() {
