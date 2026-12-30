@@ -472,10 +472,10 @@ type Conn struct {
 	recovery              *recovery.Sent
 	timer                 recovery.Timer
 	congestion            recovery.Controller
-	probeAllowance        bool // the next application packet is a PTO probe
-	handshakeProbes       int  // datagrams a handshake PTO may still send
-	handshakeProbed       bool // the datagram being built is one of them
-	handshakeOwed         bool // a PTO has yet to send the Handshake packet it needs to
+	probeAllowance        bool    // the next application packet is a PTO probe
+	handshakeProbes       int     // datagrams a handshake PTO may still send
+	handshakeProbed       bool    // the datagram being built is one of them
+	probeOwed             [2]bool // the handshake spaces that PTO has yet to send a packet in
 	handshakeACK          bool
 	peerCID               []byte
 	peerCIDKnown          bool
@@ -1107,8 +1107,10 @@ func (c *Conn) discard(space int) {
 	c.refreshMetrics()
 	c.timer.DiscardKeys()
 	switch space {
+	case initialSpace:
+		c.probeOwed[space] = false
 	case handshakeSpace:
-		c.handshakeProbes, c.handshakeOwed = 0, false
+		c.handshakeProbes, c.probeOwed = 0, [2]bool{}
 	case applicationSpace:
 		c.probeAllowance = false
 	}
@@ -1544,8 +1546,8 @@ func (c *Conn) handleAck(space int, f wire.AckFrame, now time.Time) error {
 	if len(events.Acked) > 0 {
 		if space == applicationSpace {
 			c.probeAllowance = false
-		} else if space == handshakeSpace || !c.handshakeOwed {
-			c.handshakeProbes, c.handshakeOwed = 0, false
+		} else {
+			c.endProbing(space)
 		}
 	}
 	if err := acknowledgeItems(s, f, events.Acked, func(item *sendItem) error {
@@ -1656,8 +1658,9 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 	}
 	c.handshakeProbed = false
 	first := initialSpace
-	if c.handshakeOwed && !c.budget.CanSend(2*c.basePacketPayloadLimit()) && !c.handshakePacketsFit() {
-		first = handshakeSpace // an Initial could take the credit it needs
+	if c.probeOwed[handshakeSpace] {
+		order, _ := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
+		first = order[0]
 	}
 	out, err := c.nextSpacePacket(first, nil, now)
 	if out == nil && err == nil && first != initialSpace {
@@ -1796,7 +1799,11 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		if pn >= wire.MaxVarint {
 			return nil, c.exhaustPacketNumbers()
 		}
-		payload, bundledLargest, bundled, err := c.bundleACK(s, space, early, item, f, now)
+		room := minimumQUICMTU
+		if follow != nil {
+			room = min(room, follow.room)
+		}
+		payload, bundledLargest, bundled, err := c.bundleACK(s, space, early, item, f, room, now)
 		if err != nil {
 			return nil, c.fail(err)
 		}
@@ -1809,7 +1816,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		packetLimit := c.basePacketPayloadLimit()
 		if space == initialSpace {
-			packetLimit = c.initialPacketSize()
+			packetLimit = c.initialPacketSize(0)
 		}
 		if follow != nil && len(header)+len(payload)+16 > follow.room {
 			continue
@@ -1954,7 +1961,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 				c.probeAllowance = false
 			} else {
 				c.handshakeProbed = true
-				c.handshakeOwed = c.handshakeOwed && space != handshakeSpace
+				c.probeOwed[space] = false
 			}
 		}
 		s.largestSent = s.nextPN

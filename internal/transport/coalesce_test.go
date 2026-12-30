@@ -226,7 +226,7 @@ func TestHandshakeACKHasNoDelay(t *testing.T) {
 	now := time.Unix(100, 0)
 	deliver(t, server, drain(t, client, now), now)
 	s := &server.spaces[initialSpace]
-	payload, _, bundled, err := server.bundleACK(s, initialSpace, false, s.queue[0], s.queue[0].frame, now.Add(20*time.Millisecond))
+	payload, _, bundled, err := server.bundleACK(s, initialSpace, false, s.queue[0], s.queue[0].frame, minimumQUICMTU, now.Add(20*time.Millisecond))
 	if err != nil || !bundled {
 		t.Fatal("no ACK beside handshake data", err)
 	}
@@ -338,28 +338,6 @@ func TestRetryLeavesRoomForLongerCID(t *testing.T) {
 	}
 }
 
-// An Initial's datagram may be smaller than configured, which leaves less room
-// beside it.
-func TestHandshakeDatagramsWithinCredit(t *testing.T) {
-	client, server := testPair(t, wire.Version1)
-	server.config.InitialPacketSize = 1280
-	now := time.Unix(100, 0)
-	deliver(t, server, drain(t, client, now), now)
-	server.peerParams.MaxUDPPayloadSize = 1452
-	queued := [2][]*sendItem{
-		{{frame: wire.CryptoFrame{Data: make([]byte, 500)}}},
-		{{frame: wire.CryptoFrame{Data: make([]byte, 100)}}},
-	}
-	size := server.handshakePacketSize(initialSpace, queued[initialSpace][0]) + server.handshakePacketSize(handshakeSpace, queued[handshakeSpace][0])
-	queued[handshakeSpace][0].frame = wire.CryptoFrame{Data: make([]byte, 100+1240-size)}
-	for credit, want := range map[uint64]int{1220: 2, 5000: 1} {
-		server.budget = Amplification{credit: credit}
-		if got := server.handshakeDatagrams(queued); got != want {
-			t.Fatal("credit of", credit, "gives", got, "datagrams, want", want)
-		}
-	}
-}
-
 // A handshake space may be discarded while a write is pending. If the marking is
 // then refused, the datagram still goes unmarked.
 func TestDiscardedSpaceECNRejection(t *testing.T) {
@@ -392,14 +370,14 @@ func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
 	now := time.Unix(100, 0)
 	s := &client.spaces[initialSpace]
 	item := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, 1100)}}
-	without := client.handshakePacketSize(initialSpace, item)
+	without := client.handshakePacketSize(initialSpace, item, minimumQUICMTU)
 	for i := range 100 { // each a range of its own, at last too many to fit
 		if _, err := s.received.Record(uint64(2*i), now); err != nil {
 			t.Fatal(err)
 		}
 		s.ackPending = true
-		got := client.handshakePacketSize(initialSpace, item)
-		payload, _, bundled, err := client.bundleACK(s, initialSpace, false, item, item.frame, now)
+		got := client.handshakePacketSize(initialSpace, item, minimumQUICMTU)
+		payload, _, bundled, err := client.bundleACK(s, initialSpace, false, item, item.frame, minimumQUICMTU, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +391,7 @@ func TestHandshakePacketSizeCountsOwedACK(t *testing.T) {
 // An ACK of many ranges can keep an Initial and a Handshake packet apart. With
 // credit for one datagram, that must not cost the Handshake probe its place.
 func TestHandshakePTOWithFragmentedACK(t *testing.T) {
-	for ranges, want := range map[int]string{1: "I+H", 60: "H"} {
+	for ranges, want := range map[int]string{1: "I+H", 60: "H | H"} {
 		client, server := testPair(t, wire.Version1)
 		now := time.Unix(100, 0)
 		deliver(t, server, drain(t, client, now), now)
@@ -463,7 +441,7 @@ func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
 		}
 		// Too large to share a datagram.
 		h := item(handshakeSpace)
-		h.frame = wire.CryptoFrame{Data: make([]byte, 1000)}
+		h.frame = wire.CryptoFrame{Data: make([]byte, 1100)}
 		h.queued = true
 		server.spaces[handshakeSpace].appendQueue(h)
 		server.budget = Amplification{credit: 1200 * uint64(datagrams)}
@@ -472,7 +450,7 @@ func TestHandshakePTOKeepsCreditForItsProbe(t *testing.T) {
 		}
 		want := "H"
 		if datagrams == 2 {
-			want = "I | I+H"
+			want = "I | H"
 		}
 		if got := flightTypes(t, drain(t, server, now)); got != want {
 			t.Fatal("credit for", datagrams, "sent", got)
@@ -848,7 +826,7 @@ func TestHandshakePTOExemptsTwoDatagrams(t *testing.T) {
 		if got := flightTypes(t, drain(t, server, now)); got != tc.want {
 			t.Fatal(name, "sent", got, "want", tc.want)
 		}
-		if server.probing(initialSpace) || server.probing(handshakeSpace) || server.handshakeOwed {
+		if server.probing(initialSpace) || server.probing(handshakeSpace) || server.probeOwed != [2]bool{} {
 			t.Fatal(name, "left an exemption")
 		}
 	}
@@ -1009,5 +987,193 @@ func TestClientPTOProvesAddressBesideFullInitials(t *testing.T) {
 		if got := flightTypes(t, drain(t, client, now)); got != "I | H" {
 			t.Fatal("Handshake data queued", queued, "probes", got)
 		}
+	}
+}
+
+// Every mix of what a server has queued, sent and owes in the two handshake
+// spaces, at every kind of credit, with the congestion window full. Whatever
+// the mix, a PTO must send what RFC 9002 section 6.2.4 asks and waste nothing.
+func TestHandshakePTOEveryMix(t *testing.T) {
+	const small, medium, large = 100, 500, 1050
+	mixes := [][]int{{}, {small}, {medium}, {large}, {small, small}, {large, small}, {medium, medium}, {small, large}, {large, medium}, {large, large, small}}
+	checked := 0
+	for _, limit := range []uint16{1200, 1280} {
+		for pto := range 2 {
+			for _, initials := range mixes {
+				for _, handshakes := range mixes {
+					// Afresh, as nothing sent is ever acknowledged.
+					client, server := testPair(t, wire.Version1)
+					server.config.InitialPacketSize = limit
+					now := time.Unix(100, 0)
+					deliver(t, server, drain(t, client, now), now)
+					server.peerParams.MaxUDPPayloadSize = 1452
+					server.budget = Amplification{credit: 1 << 20}
+					drain(t, server, now)
+					server.spaces[applicationSpace].clearACK()
+					for flags := range 16 {
+						for _, credit := range []uint64{700, 1200, 1300, 1500, 1900, 2100, 2350, 2450, 2600, 1 << 20} {
+							mix := [2][]int{initials, handshakes}
+							if len(mix[pto]) == 0 {
+								continue
+							}
+							checked++
+							name := fmt.Sprintf("limit %d, PTO of space %d, Initial %v, Handshake %v, flags %04b, credit %d", limit, pto, initials, handshakes, flags, credit)
+							var all [2][]*sendItem
+							for space, sizes := range mix {
+								s := &server.spaces[space]
+								s.sent, s.queue = sentItems{}, nil
+								s.clearACK()
+								if flags&(1<<space) != 0 {
+									s.ackPending = space == initialSpace // due, or a Handshake ACK could go alone
+									s.unackedEliciting = 1
+									if _, ok := s.received.Largest(); !ok {
+										if _, err := s.received.Record(0, now); err != nil {
+											t.Fatal(err)
+										}
+									}
+								}
+								for i, n := range sizes {
+									item := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, n)}, transmitted: true}
+									all[space] = append(all[space], item)
+									// The PTO has queued its probe, and the rest is
+									// either still queued or in flight.
+									if space == pto && i == 0 || flags&(4<<space) != 0 {
+										item.queued = true
+										s.appendQueue(item)
+									} else {
+										s.sent.set(uint64(i), item)
+									}
+								}
+							}
+							server.budget = Amplification{credit: credit}
+							size := func(space, i int) int {
+								if space == initialSpace {
+									return minimumQUICMTU
+								}
+								return server.handshakePacketSize(space, all[space][i], 0)
+							}
+							probeFits := uint64(size(pto, 0)) <= credit
+							together := len(initials) > 0 && len(handshakes) > 0 && credit >= 1200 &&
+								server.handshakePacketSize(initialSpace, all[initialSpace][0], minimumQUICMTU)+server.handshakePacketSize(handshakeSpace, all[handshakeSpace][0], 0) <= 1200
+
+							if err := server.addHandshakeProbe(pto); err != nil {
+								t.Fatal(name, err)
+							}
+							plan := server.planProbes([2][]*sendItem{server.spaces[initialSpace].queue, server.spaces[handshakeSpace].queue})
+							server.recovery.BytesInFlight = server.congestion.Window()
+							var flight [][]byte
+							for {
+								b, err := server.NextDatagram(now)
+								if err != nil {
+									t.Fatal(name, err)
+								}
+								if b == nil {
+									break
+								}
+								flight = append(flight, b)
+							}
+							got := flightTypes(t, flight)
+							left := server.budget.credit
+							packets := strings.Count(got, "I") + strings.Count(got, "H")
+							if len(flight) > 2 || len(flight) != plan.datagrams || packets != plan.packets || strings.Count(got, "I") != plan.initials {
+								t.Fatal(name, "sent", got, "planned", plan)
+							}
+							if probeFits && !strings.Contains(got, []string{"I", "H"}[pto]) {
+								t.Fatal(name, "sent", got, "without the probe")
+							}
+							if together && !strings.Contains(got, "I") {
+								t.Fatal(name, "sent", got, "without the Initial that fits")
+							}
+							if len(flight) == 1 && got[0] == 'I' {
+								left = credit - minimumQUICMTU // it needn't be larger
+							}
+							if len(flight) < 2 && probeFits { // else one is kept for it
+								for space := range all {
+									// Queued data goes in order: only the front counts.
+									front := server.nextHandshakeItem(space)
+									for i, item := range all[space] {
+										if (front == nil || item == front) && uint64(size(space, i)) <= left {
+											t.Fatal(name, "sent", got, "leaving credit of", left)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if checked < 10000 {
+		t.Fatal("only", checked, "mixes")
+	}
+}
+
+// An ACK gives way if only it keeps a Handshake packet out of an Initial's
+// datagram.
+func TestACKGivesWayToSharing(t *testing.T) {
+	shared := 0
+	for n := 900; n < 1100; n++ {
+		client, server := testPair(t, wire.Version1)
+		now := time.Unix(100, 0)
+		deliver(t, server, drain(t, client, now), now)
+		server.budget = Amplification{credit: 1 << 20}
+		drain(t, server, now)
+		server.spaces[applicationSpace].clearACK()
+		for space, size := range []int{50, n} {
+			s := &server.spaces[space]
+			s.sent, s.queue = sentItems{}, nil
+			s.clearACK()
+			if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, size)}, size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &server.spaces[handshakeSpace]
+		want := "H"
+		// Sized before an ACK is owed.
+		if server.handshakePacketSize(initialSpace, server.spaces[initialSpace].queue[0], 0)+server.handshakePacketSize(handshakeSpace, s.queue[0], 0) <= 1200 {
+			want = "I+H"
+			shared++
+		}
+		if _, err := s.received.Record(0, now); err != nil {
+			t.Fatal(err)
+		}
+		s.unackedEliciting = 1
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		server.budget = Amplification{credit: 1200}
+		if got := flightTypes(t, drain(t, server, now)); got != want {
+			t.Fatal("Handshake data of", n, "sent", got, "want", want)
+		}
+	}
+	if shared == 0 || shared == 200 {
+		t.Fatal("fixture", shared)
+	}
+}
+
+// Nor may an Initial that only acknowledges take the credit of the probe.
+func TestInitialACKLeavesProbeCredit(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	server.budget = Amplification{credit: 1 << 20}
+	drain(t, server, now)
+	server.spaces[applicationSpace].clearACK()
+	for space := range 2 {
+		s := &server.spaces[space]
+		s.sent, s.queue = sentItems{}, nil
+		s.clearACK()
+	}
+	server.spaces[initialSpace].ackPending = true
+	if err := server.enqueue(handshakeSpace, wire.CryptoFrame{Data: make([]byte, 1110)}, 1110); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+		t.Fatal(err)
+	}
+	server.budget = Amplification{credit: 1250}
+	if got := flightTypes(t, drain(t, server, now)); got != "H" {
+		t.Fatal("sent", got)
 	}
 }

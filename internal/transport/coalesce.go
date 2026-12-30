@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -113,21 +115,33 @@ func (c *Conn) splitQueuedCrypto() error {
 }
 
 // probing reports whether space's next ack-eliciting packet is a PTO probe,
-// which congestion control and pacing must not hold back.
+// which congestion control and pacing must not hold back. The last probe is kept
+// for a space still owed one, unless both spaces' packets share its datagram.
 func (c *Conn) probing(space int) bool {
 	if space == applicationSpace {
 		return c.probeAllowance
 	}
-	if space == initialSpace && c.handshakeOwed {
-		return c.handshakeProbes > 1 // the last is for the Handshake packet
+	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] {
+		_, together := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
+		return together
 	}
 	return c.handshakeProbes > 0
 }
 
-// initialPacketSize is the size to pad an Initial's datagram to: the usual one,
-// or the least allowed if the address has credit only for that.
-func (c *Conn) initialPacketSize() int {
-	if limit := c.basePacketPayloadLimit(); c.budget.CanSend(limit) {
+// endProbing drops what is left of a handshake PTO once space needs no more,
+// unless the other space is still owed a probe.
+func (c *Conn) endProbing(space int) {
+	c.probeOwed[space] = false
+	if !c.probeOwed[handshakeSpace-space] {
+		c.handshakeProbes = 0
+	}
+}
+
+// initialPacketSize is the size to pad an Initial's datagram to, after used
+// bytes of the address's credit: the usual one, or the least allowed if that
+// would leave too little for another.
+func (c *Conn) initialPacketSize(used int) int {
+	if limit := c.basePacketPayloadLimit(); c.budget.CanSend(used + limit + minimumQUICMTU) {
 		return limit
 	}
 	return minimumQUICMTU
@@ -136,7 +150,7 @@ func (c *Conn) initialPacketSize() int {
 // handshakeDataSendable reports whether queued handshake data can leave now,
 // so an ACK owed in its space can go with it rather than by itself.
 func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
-	size := c.initialPacketSize()
+	size := c.initialPacketSize(0)
 	return ackBundleable(s, s.queue[0], s.queue[0].frame) && reclaimSent(s, false) &&
 		c.congestion.CanSend(c.recovery.BytesInFlight, size, true, false) &&
 		c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size) <= 0 && c.budget.CanSend(size)
@@ -144,12 +158,14 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 
 // addHandshakeProbe gives a handshake PTO of space, whose first probe is
 // queued, the second datagram RFC 9002 section 6.2.4 allows. It queues other
-// handshake data not yet acknowledged, oldest first, and all of it again if one
-// datagram holds it: with a single datagram per PTO, a lossy link too often
-// drops every try before the handshake times out. Both are exempt from
-// congestion control, but not from the address's credit.
+// handshake data not yet acknowledged, oldest first, as long as more of it then
+// goes out, and all of it again if one datagram holds it: with a single
+// datagram per PTO, a lossy link too often drops every try before the handshake
+// times out. Both are exempt from congestion control, but not from the
+// address's credit.
 func (c *Conn) addHandshakeProbe(space int) error {
-	c.handshakeProbes, c.handshakeOwed = 2, space == handshakeSpace
+	c.handshakeProbes, c.probeOwed = 2, [2]bool{}
+	c.probeOwed[space] = true
 	// A server may be waiting for a Handshake packet to validate this address
 	// (section 6.2.2.1), which an Initial doesn't do.
 	if hs := &c.spaces[handshakeSpace]; !c.config.Server && space == initialSpace && c.writeKeys(handshakeSpace) != nil {
@@ -158,7 +174,7 @@ func (c *Conn) addHandshakeProbe(space int) error {
 				return err
 			}
 		}
-		c.handshakeOwed = len(hs.queue) > 0
+		c.probeOwed[handshakeSpace] = len(hs.queue) > 0
 	}
 	var queued [2][]*sendItem // by space
 	for level := range queued {
@@ -168,36 +184,35 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			}
 		}
 	}
+	plan := c.planProbes(queued)
 	for level := range queued {
 		s := &c.spaces[level]
-		most := 2
-		if level < space && !c.budget.CanSend(2*c.basePacketPayloadLimit()) {
-			// An Initial that doesn't fit beside the probe couldn't be sent, and
-			// would take the place of a Handshake packet that could.
-			most = 1
+		if c.writeKeys(level) == nil {
+			continue
 		}
-		for c.writeKeys(level) != nil {
-			var oldest *sendItem
-			first := ^uint64(0)
-			for pn, item := range s.sent.all() {
-				if _, ok := item.frame.(wire.CryptoFrame); ok && !item.acked && !item.queued && pn < first {
-					oldest, first = item, pn
-				}
+		outstanding := map[uint64]*sendItem{}
+		for pn, item := range s.sent.all() {
+			if _, ok := item.frame.(wire.CryptoFrame); ok && !item.acked && !item.queued {
+				outstanding[pn] = item
 			}
-			if oldest == nil {
-				break
+		}
+		for _, pn := range slices.Sorted(maps.Keys(outstanding)) {
+			item := outstanding[pn]
+			if item.queued {
+				continue // sent twice
 			}
 			with := queued
-			with[level] = append(with[level], oldest)
-			if c.handshakeDatagrams(with) > most {
-				break
+			with[level] = append(slices.Clip(with[level]), item)
+			// A peer that lost an Initial can't read the rest, so one may take
+			// the place of a Handshake packet.
+			if next := c.planProbes(with); next.packets > plan.packets || next.initials > plan.initials {
+				queued, plan = with, next
+				item.queued = true
+				s.appendQueue(item)
 			}
-			queued = with
-			oldest.queued = true
-			s.appendQueue(oldest)
 		}
 	}
-	if c.handshakeDatagrams(queued) == 1 {
+	if plan.datagrams == 1 {
 		for level, items := range queued {
 			// Several packets may carry one item, and an ACK for any of them
 			// drops it from the queue.
@@ -207,48 +222,101 @@ func (c *Conn) addHandshakeProbe(space int) error {
 	return nil
 }
 
-// handshakeDatagrams is how many datagrams the queued items of the Initial and
-// Handshake spaces take, each holding at most one packet of a space. A client's
-// first Handshake packet is the end of its Initials.
-func (c *Conn) handshakeDatagrams(queued [2][]*sendItem) (n int) {
-	initials, handshakes := queued[initialSpace], queued[handshakeSpace]
-	for ; len(initials)+len(handshakes) > 0; n++ {
-		if len(initials) == 0 {
-			handshakes = handshakes[1:]
-			continue
-		}
-		room := c.initialPacketSize() - c.handshakePacketSize(initialSpace, initials[0])
-		initials = initials[1:]
-		if len(handshakes) > 0 && c.handshakePacketSize(handshakeSpace, handshakes[0]) <= room {
-			handshakes = handshakes[1:]
-			if !c.config.Server {
-				initials = nil
+// probePlan is what a handshake PTO sends: its datagrams, the packets in them,
+// and how many of those are Initials.
+type probePlan struct{ datagrams, packets, initials int }
+
+// planProbes is what the PTO's two datagrams would carry of the items queued in
+// the Initial and Handshake spaces, given the address's credit.
+func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
+	owed := c.probeOwed
+	defer func() { c.probeOwed = owed }()
+	used := 0
+	for ; p.datagrams < 2; p.datagrams++ {
+		next := [2]*sendItem{}
+		for space, items := range queued {
+			if len(items) > 0 {
+				next[space] = items[0]
 			}
 		}
+		order, together := c.probeOrder(next[initialSpace], next[handshakeSpace], used)
+		sent := false
+		for _, space := range order {
+			if next[space] == nil || p.datagrams == 1 && c.probeOwed[handshakeSpace-space] && !together {
+				continue // nothing to send, or not as the last probe
+			}
+			size := c.initialPacketSize(used)
+			if space == handshakeSpace {
+				size = c.handshakePacketSize(space, next[space], minimumQUICMTU)
+			}
+			if !c.budget.CanSend(used + size) {
+				continue
+			}
+			used += size
+			for level := range queued {
+				if level != space && !together {
+					continue
+				}
+				queued[level] = queued[level][1:]
+				c.probeOwed[level] = false
+				p.packets++
+				if level == initialSpace {
+					p.initials++
+				} else if !c.config.Server {
+					queued[initialSpace] = nil // a Handshake packet ends a client's Initials
+				}
+			}
+			sent = true
+			break
+		}
+		if !sent {
+			break
+		}
 	}
-	return n
+	return p
 }
 
-// handshakePacketsFit reports whether the next Initial and Handshake packets
-// share a datagram.
-func (c *Conn) handshakePacketsFit() bool {
-	size := 0
-	for space := range handshakeSpace + 1 {
-		next := &sendItem{frame: wire.PingFrame{}} // or an ACK alone
-		for _, item := range c.spaces[space].queue {
-			if !item.acked {
-				next = item
-				break
-			}
-		}
-		size += c.handshakePacketSize(space, next)
+// probeOrder is the order in which the next Initial and Handshake packets get to
+// lead a datagram, after used bytes of credit, and whether they share it.
+// Initials go first, unless one could take the credit that a Handshake packet is
+// owed.
+func (c *Conn) probeOrder(initial, handshake *sendItem, used int) (order [2]int, together bool) {
+	order = [2]int{initialSpace, handshakeSpace}
+	if initial == nil || handshake == nil {
+		return order, false
 	}
-	return size <= c.initialPacketSize()
+	size := c.initialPacketSize(used)
+	room := size - c.handshakePacketSize(initialSpace, initial, minimumQUICMTU)
+	if c.budget.CanSend(used+size) && c.handshakePacketSize(handshakeSpace, handshake, room) <= room {
+		return order, true
+	}
+	if c.probeOwed[handshakeSpace] && !c.budget.CanSend(used+size+c.handshakePacketSize(handshakeSpace, handshake, minimumQUICMTU)) {
+		order = [2]int{handshakeSpace, initialSpace}
+	}
+	return order, false
+}
+
+// nextHandshakeItem is the next item space would send, nil if none. An Initial
+// ACK owed counts, as its packet takes a whole datagram too.
+func (c *Conn) nextHandshakeItem(space int) *sendItem {
+	s := &c.spaces[space]
+	if c.writeKeys(space) == nil {
+		return nil
+	}
+	for _, item := range s.queue {
+		if !item.acked {
+			return item
+		}
+	}
+	if space == initialSpace && s.ackPending {
+		return &sendItem{frame: wire.PingFrame{}}
+	}
+	return nil
 }
 
 // handshakePacketSize is the size of a packet carrying item before padding, with
-// the ACK its space owes if bundleACK would add it.
-func (c *Conn) handshakePacketSize(space int, item *sendItem) int {
+// the ACK its space owes if that fits in room, as bundleACK decides.
+func (c *Conn) handshakePacketSize(space int, item *sendItem, room int) int {
 	s := &c.spaces[space]
 	size := func(payload []byte, err error) int {
 		if err != nil {
@@ -267,7 +335,7 @@ func (c *Conn) handshakePacketSize(space int, item *sendItem) int {
 			if err == nil {
 				payload, err = item.frame.Append(payload)
 			}
-			if n := size(payload, err); n <= minimumQUICMTU {
+			if n := size(payload, err); n <= room {
 				return n
 			}
 		}

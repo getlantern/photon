@@ -77,7 +77,7 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	c.pacer = recovery.Pacer{}
 	c.pacingAt = time.Time{}
 	c.timer.DiscardKeys()
-	c.probeAllowance, c.handshakeProbes, c.handshakeOwed = false, 0, false
+	c.probeAllowance, c.handshakeProbes, c.probeOwed = false, 0, [2]bool{}
 	c.deferred = nil
 	c.deferredBytes = 0
 	c.armTimer(now)

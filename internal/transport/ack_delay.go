@@ -201,8 +201,9 @@ func (c *Conn) ackDeadline() time.Time {
 // cost a delivery ledger, and happen before the packet is known to be
 // sendable. An ACK that does not fit stays owed. bundled reports whether the
 // ACK was added, and largest is its largest acknowledged packet number; the
-// ACK itself is not returned, as it borrows the receive history's storage.
-func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, f wire.Frame, now time.Time) (payload []byte, largest uint64, bundled bool, err error) {
+// ACK itself is not returned, as it borrows the receive history's storage. room
+// limits a handshake packet's size.
+func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, f wire.Frame, room int, now time.Time) (payload []byte, largest uint64, bundled bool, err error) {
 	payload = c.payloadBuffer()
 	if early || !ackBundleable(s, item, f) {
 		payload, err = f.Append(payload)
@@ -227,7 +228,7 @@ func (c *Conn) bundleACK(s *numberSpace, space int, early bool, item *sendItem, 
 		if err != nil {
 			return nil, 0, false, err
 		}
-		if size := len(header) + len(payload) + 16; size <= minimumQUICMTU && c.budget.CanSend(size) {
+		if size := len(header) + len(payload) + 16; size <= room && c.budget.CanSend(size) {
 			return payload, ack.Ranges[0].Largest, true, nil
 		}
 		payload, err = f.Append(payload[:0])
