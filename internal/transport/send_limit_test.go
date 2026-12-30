@@ -186,14 +186,14 @@ func TestPathChallengeFloodBounded(t *testing.T) {
 }
 
 // A peer that retires every earlier connection ID with each new one queues a
-// RETIRE_CONNECTION_ID per frame; past twice our active_connection_id_limit
+// RETIRE_CONNECTION_ID per frame; past four times our active_connection_id_limit
 // waiting, the connection fails with CONNECTION_ID_LIMIT_ERROR. A repeated
 // frame retires nothing new.
 func TestRetireFloodBounded(t *testing.T) {
 	client, server := testPair(t, wire.Version1, streamParameters())
 	drivePair(t, client, server, false, false)
 	now := time.Unix(200, 0)
-	limit := 2 * int(max(client.config.Parameters.ActiveConnectionIDLimit, 2))
+	limit := 4 * int(max(client.config.Parameters.ActiveConnectionIDLimit, 2))
 	next := func(seq uint64) wire.Frame {
 		return wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: seq, ConnectionID: []byte{0xc0, byte(seq >> 8), byte(seq), 1, 2, 3, 4, 5}, StatelessResetToken: [16]byte{byte(seq)}}
 	}

@@ -79,3 +79,55 @@ func (c *Conn) retireMigrationReservations(id uint64, keep *migrationCandidate) 
 func (a *pathApplication) ownsPreviousProbe(candidate *migrationCandidate) bool {
 	return a.migration != nil && a.migration.previous == candidate
 }
+
+// maxRetireRepeats bounds the packets remembered for repeating RETIREs.
+const maxRetireRepeats = 8
+
+// retireRepeat is a packet that repeated queued or sent RETIREs, outside its
+// path's ledger (sealMigrationProbe).
+type retireRepeat struct {
+	number uint64
+	items  []*sendItem
+}
+
+// unacknowledgedRetires returns the RETIRE_CONNECTION_IDs for path that the
+// peer hasn't acknowledged, at most as many as checkRetirements allows.
+func (c *Conn) unacknowledgedRetires(path uint64) (items []*sendItem) {
+	if c.retiresOutstanding[path] > 0 {
+		c.visitRetirements(path, func(item *sendItem) { items = append(items, item) })
+	}
+	return items
+}
+
+// noteRetireRepeat remembers that packet number carried items, so its ACK
+// settles them: the packets that first carried them may be lost with the
+// address they went to, and those still unacknowledged count against
+// checkRetirements.
+func (a *pathApplication) noteRetireRepeat(number uint64, items []*sendItem) {
+	if len(items) == 0 {
+		return
+	}
+	if len(a.retireRepeats) == maxRetireRepeats {
+		a.retireRepeats = slices.Delete(a.retireRepeats, 0, 1)
+	}
+	a.retireRepeats = append(a.retireRepeats, retireRepeat{number, items})
+}
+
+// ackRetireRepeats completes the RETIREs repeated in packets ack covers.
+func (c *Conn) ackRetireRepeats(a *pathApplication, ack wire.AckFrame) {
+	if len(a.retireRepeats) == 0 {
+		return
+	}
+	a.retireRepeats = slices.DeleteFunc(a.retireRepeats, func(r retireRepeat) bool {
+		if !ack.Acknowledges(r.number) {
+			return false
+		}
+		for _, item := range r.items {
+			if !item.acked {
+				c.uncountRetire(item)
+				c.unqueue(retireSendItem(item))
+			}
+		}
+		return true
+	})
+}

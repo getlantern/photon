@@ -183,7 +183,7 @@ func (c *Conn) sealPreviousProbe(id uint64, now time.Time) ([]byte, pathTuple, e
 	if pn >= wire.MaxVarint {
 		return nil, pathTuple{}, c.exhaustPacketNumbers()
 	}
-	out, err := c.sealProbeDatagram(id, peer.cid, challenge, minimumQUICMTU, false, pn, now)
+	out, err := c.sealProbeDatagram(id, peer.cid, []wire.Frame{challenge}, minimumQUICMTU, pn, now)
 	if err != nil || out == nil {
 		return nil, pathTuple{}, err
 	}

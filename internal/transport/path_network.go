@@ -173,7 +173,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		state.application = newPathApplication(c.multipath.congestionControl)
 	} else if state.application.network == nil || *state.application.network != tuple {
 		if len(state.application.localMigrations) != 0 && !c.config.Server {
-			return c.receiveLocalMigrationCandidate(raw, tuple, now)
+			return c.receiveLocalMigrationCandidate(raw, tuple, now, marking)
 		}
 		if c.config.allowCandidateMigration {
 			return c.receiveMigrationCandidateECN(raw, tuple, now, datagramBytes, marking)

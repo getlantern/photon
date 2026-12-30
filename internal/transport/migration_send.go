@@ -116,14 +116,18 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		if candidate.responsePending != nil {
 			candidate.pacingAt = now.Add(delay)
 		}
-		if !ready {
+		if !ready && !(local && candidate.offerIDs && !c.forwardingBlocked) {
 			return nil, pathTuple{}, nil
 		}
-		if !local && delay > 0 {
+		// An offer of IDs alone answers the peer's RETIRE, so it is paced
+		// like its probes.
+		if (!local || !ready) && delay > 0 {
 			candidate.pacingAt = now.Add(delay)
 			return nil, pathTuple{}, nil
 		}
-		frame = challenge
+		if ready {
+			frame = challenge
+		}
 	} else {
 		frame = *candidate.responsePending
 	}
@@ -184,7 +188,8 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 		return nil, pathTuple{}, nil
 	}
 	size := 1 + len(peer.cid) + 4 + 16 + 9
-	if local && !candidate.preferred && !candidate.explicitSwitch && challengePacket {
+	ping := local && !candidate.preferred && !candidate.explicitSwitch && challengePacket
+	if ping {
 		size++
 	}
 	// While the path sends to the candidate's address provisionally, the
@@ -207,11 +212,100 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if pn >= wire.MaxVarint {
 		return nil, pathTuple{}, c.exhaustPacketNumbers()
 	}
-	out, err := c.sealProbeDatagram(id, peer.cid, frame, size, local && !candidate.preferred && !candidate.explicitSwitch && challengePacket, pn, now)
+	room := size - 1 - len(peer.cid) - 4 - 16
+	var frames []wire.Frame
+	var invalid error
+	add := func(f wire.Frame) bool {
+		b, err := f.Append(nil)
+		if err != nil {
+			invalid = err
+		}
+		if err != nil || len(b) > room {
+			return false
+		}
+		room -= len(b)
+		frames = append(frames, f)
+		return true
+	}
+	if frame != nil {
+		add(frame)
+	}
+	if ping {
+		add(wire.PingFrame{})
+	}
+	// A move spends a connection ID at each end, and each end replaces one
+	// once the other retires it. That can't wait for the path's ordinary
+	// packets: a Migrate holds the client's until its probe is answered, and
+	// the server's may go to an address the client has left, the last one
+	// validated. So the packets that make the move repeat both, or the ends
+	// run out of IDs, the server can answer nowhere, and the connection is
+	// lost.
+	nominated := !local && app.migration != nil && candidate == app.migration.candidate && (!candidate.requiresNomination || app.migration.candidateNominated)
+	// Neither end may send a non-probing frame where the client only probes
+	// (RFC 9000 §9.1), nor the server from its preferred address before it
+	// has validated the client there (§9.6.2).
+	nonProbing := ping || nominated && !candidate.preferred
+	var retires []*sendItem
+	repeats := (local && challengePacket || nominated) && size == minimumQUICMTU
+	if ping && ready && len(candidate.validation.probes) > 0 {
+		if err := c.renewLocalIDs(id); err != nil {
+			return nil, pathTuple{}, err
+		}
+	}
+	withheld := false
+	if repeats {
+		for _, f := range state.local.unusedByPeer(id, nonProbing) {
+			if c.blocksCIDAdvertisement(f) && !state.local.sent[newIDSequence(f)] {
+				withheld = true // no other socket routes it yet
+				continue
+			}
+			add(f)
+		}
+	}
+	if ping {
+		// The ACK owed waits with the rest of the held output, and the
+		// server may need it to retire more. It stays owed.
+		if _, any := app.space.received.Largest(); any && (app.space.ackPending || app.space.unackedEliciting > 0) {
+			ack, err := app.ack(id, now, uint8(c.config.Parameters.AckDelayExponent))
+			if err != nil {
+				return nil, pathTuple{}, c.fail(err)
+			}
+			add(c.pathWireFrame(ack))
+		}
+	}
+	// Last: with a large connection ID limit they alone could fill the packet.
+	if repeats && nonProbing {
+		for _, item := range c.unacknowledgedRetires(id) {
+			if !add(item.frame) {
+				break // the rest go once these are acknowledged
+			}
+			retires = append(retires, item)
+		}
+	}
+	if invalid != nil {
+		return nil, pathTuple{}, c.fail(invalid)
+	}
+	out, err := c.sealProbeDatagram(id, peer.cid, frames, size, pn, now)
 	if err != nil || out == nil {
 		return nil, pathTuple{}, err
 	}
-	if challenge, ok := frame.(wire.PathChallengeFrame); ok {
+	app.noteRetireRepeat(pn, retires)
+	if repeats {
+		candidate.offerIDs = withheld
+	}
+	for _, f := range frames {
+		switch f.(type) {
+		case wire.NewConnectionIDFrame, wire.PathNewConnectionIDFrame:
+			state.local.markSent(newIDSequence(f))
+		case wire.AckFrame, wire.PathAckFrame:
+			c.noteKeyPhaseACK(f)
+		}
+	}
+	if frame == nil {
+		if err := candidate.budget.Sent(len(out)); err != nil {
+			return nil, pathTuple{}, c.fail(err)
+		}
+	} else if challenge, ok := frame.(wire.PathChallengeFrame); ok {
 		if err := candidate.sent(challenge, len(out), now); err != nil {
 			return nil, pathTuple{}, c.fail(err)
 		}
@@ -228,7 +322,7 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	if err := app.detachPacketNumber(pn); err != nil {
 		return nil, pathTuple{}, c.fail(err)
 	}
-	if !challengePacket || !local {
+	if !challengePacket || !local || !ready {
 		app.peerProbes.sent(now, app.sent.RTT.Smoothed)
 	}
 	peer.used = true
@@ -240,10 +334,43 @@ func (c *Conn) sealMigrationProbe(id uint64, candidate *migrationCandidate, now 
 	return out, candidate.tuple, nil
 }
 
-// sealProbeDatagram seals frame, padded to size, as path id's packet pn to
-// cid, with a PING after it when ping is set. Nil means no keys yet; an error
-// has already failed the connection.
-func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frame wire.Frame, size int, ping bool, pn uint64, now time.Time) ([]byte, error) {
+// renewLocalIDs replaces the IDs the server has for path id, when a Migrate's
+// probe has gone unanswered. The server may be out of IDs to answer with: one
+// that spent them on addresses this client has since left can't say so, and
+// its RETIREs went there too. They are queued as well, for the old address
+// should this move fail.
+func (c *Conn) renewLocalIDs(id uint64) error {
+	if c.availableSendBytes() < 64*int(issueTarget(c.multipath.peerLimit)) {
+		return nil
+	}
+	frames, err := c.multipath.renew(id)
+	if err != nil {
+		return c.fail(err)
+	}
+	for _, f := range frames {
+		if err := c.queuePathControl(id, f); err != nil {
+			return c.fail(err)
+		}
+	}
+	// Another socket learns to route them only after this packet is built
+	// (refreshForwardPublication), so they wait until then.
+	if len(frames) > 0 && c.forwardsCIDs {
+		c.forwardingBlocked = true
+	}
+	return nil
+}
+
+// newIDSequence returns the sequence number of the connection ID f issues.
+func newIDSequence(f wire.Frame) uint64 {
+	if f, ok := f.(wire.PathNewConnectionIDFrame); ok {
+		return f.Sequence
+	}
+	return f.(wire.NewConnectionIDFrame).Sequence
+}
+
+// sealProbeDatagram seals frames, padded to size, as path id's packet pn to
+// cid. Nil means no keys yet; an error has already failed the connection.
+func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frames []wire.Frame, size int, pn uint64, now time.Time) ([]byte, error) {
 	if err := c.prepareApplicationKeys(); err != nil {
 		return nil, c.fail(err)
 	}
@@ -264,12 +391,12 @@ func (c *Conn) sealProbeDatagram(id uint64, cid []byte, frame wire.Frame, size i
 	}
 	header := append([]byte{first}, cid...)
 	header = binary.BigEndian.AppendUint32(header, uint32(pn))
-	payload, err := frame.Append(c.payloadBuffer())
-	if err != nil {
-		return nil, c.fail(err)
-	}
-	if ping {
-		payload = append(payload, 1)
+	payload := c.payloadBuffer()
+	for _, frame := range frames {
+		var err error
+		if payload, err = frame.Append(payload); err != nil {
+			return nil, c.fail(err)
+		}
 	}
 	payload = append(payload, make([]byte, size-len(header)-16-len(payload))...)
 	out, err := keys.SealPathInto(c.sealStorage, header, payload, pn, uint32(id))

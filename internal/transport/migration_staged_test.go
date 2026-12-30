@@ -53,7 +53,7 @@ func TestStagedLocalProbePreservesBinding(t *testing.T) {
 							copy := f
 							challenge = &copy
 						default:
-							if f.Type() != 0 {
+							if !wire.ProbingFrame(f) {
 								t.Fatalf("probe nominated migration with frame %x", f.Type())
 							}
 						}

@@ -27,9 +27,11 @@ type localIDs struct {
 	active     map[uint64]peerID
 	sent       map[uint64]bool
 	highest    uint64
-	issued     bool
-	ids        *cidRegistry // shared by every path
-	length     int
+	// retireBefore is the retire_prior_to every new ID carries (renew).
+	retireBefore uint64
+	issued       bool
+	ids          *cidRegistry // shared by every path
+	length       int
 	// matchCID and matchSeq are the last connection ID match found, and
 	// matchValid whether they still hold. A peer keeps using one ID, so
 	// match compares it first: one byte comparison per packet instead of a
@@ -170,7 +172,7 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 	// may advertise more capacity without forcing us to allocate that many IDs.
 	target := issueTarget(peerLimit)
 	var frames []wire.NewConnectionIDFrame
-	for uint64(len(l.active)) < target {
+	for l.current() < target {
 		// Bound lifetime uniqueness history. Issuance is optional; preserve
 		// existing active IDs rather than reusing a retired ID or growing
 		// memory without limit.
@@ -240,10 +242,52 @@ func (l *localIDs) issue(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		}
 		l.issued = true
 		l.active[l.highest] = id
-		frames = append(frames, wire.NewConnectionIDFrame{Sequence: l.highest, ConnectionID: clone(id.cid), StatelessResetToken: id.token})
+		frames = append(frames, wire.NewConnectionIDFrame{Sequence: l.highest, RetirePriorTo: l.retireBefore, ConnectionID: clone(id.cid), StatelessResetToken: id.token})
 	}
 	return frames, nil
 }
+
+// current counts the active IDs the peer hasn't been told to retire.
+func (l *localIDs) current() (n uint64) {
+	for seq := range l.active {
+		if seq >= l.retireBefore {
+			n++
+		}
+	}
+	return n
+}
+
+// renew issues a new set of IDs and has the peer retire all earlier ones
+// (retire_prior_to, RFC 9000 §5.1.2). It does nothing, as that section asks,
+// while the peer still has any to retire from the last time.
+func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) {
+	for seq := range l.active {
+		if seq < l.retireBefore {
+			return nil, nil
+		}
+	}
+	if l.ids.stream == nil && l.remainingLifetime() < 2 {
+		return nil, nil // an application's generator can't take an ID back
+	}
+	before, shared := l.retireBefore, l.ids
+	l.retireBefore, l.ids = l.highest+1, shared.clone()
+	frames, err := l.issue(peerLimit)
+	staged := l.ids
+	l.ids = shared
+	if len(frames) < 2 {
+		// Too few to answer a move with, one being for the address in use:
+		// keep those there are, and the last for an ID the peer retires.
+		for _, f := range frames {
+			delete(l.active, f.Sequence)
+			l.highest--
+		}
+		l.retireBefore = before
+		return nil, err
+	}
+	shared.adopt(staged)
+	return frames, err
+}
+
 func (l *localIDs) retire(sequence uint64, packetDCID []byte) (bool, error) {
 	return l.retireWithType(sequence, packetDCID, 0x19)
 }
@@ -307,6 +351,30 @@ func (l *localIDs) markSent(sequence uint64) {
 	if _, ok := l.active[sequence]; ok {
 		l.sent[sequence] = true
 	}
+}
+
+// unusedByPeer returns the frames that issued path id's IDs the peer hasn't
+// used, for a migration probe or its answer to repeat (sealMigrationProbe).
+// NEW_CONNECTION_ID is a probing frame (RFC 9000 §9.1), PATH_NEW_CONNECTION_ID
+// isn't.
+func (l *localIDs) unusedByPeer(id uint64, nonProbing bool) []wire.Frame {
+	if id != 0 && !nonProbing {
+		return nil
+	}
+	var frames []wire.Frame
+	for _, seq := range slices.Sorted(maps.Keys(l.active)) {
+		cid := l.active[seq]
+		if _, used := l.observed[seq]; used || !cid.hasToken || seq < l.retireBefore {
+			continue
+		}
+		f := wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: l.retireBefore, ConnectionID: cid.cid, StatelessResetToken: cid.token}
+		if id == 0 {
+			frames = append(frames, f)
+		} else {
+			frames = append(frames, wire.PathNewConnectionIDFrame{PathID: id, NewConnectionIDFrame: f})
+		}
+	}
+	return frames
 }
 
 // noteReceived records authenticated use only after established-tuple admission.

@@ -24,12 +24,12 @@ func TestCandidateCIDReplayDoesNotQueueRetirements(t *testing.T) {
 		frame := func(seq, floor uint64, id peerID) wire.Frame {
 			return wire.PathNewConnectionIDFrame{PathID: 1, NewConnectionIDFrame: wire.NewConnectionIDFrame{Sequence: seq, RetirePriorTo: floor, ConnectionID: id.cid, StatelessResetToken: id.token}}
 		}
-		if err := c.receiveMigrationCIDControl(&pathPacket{pathID: 1, number: 100, frames: []wire.Frame{frame(1, 1, next)}}, now); err != nil {
+		if _, err := c.receiveMigrationCIDControl(&pathPacket{pathID: 1, number: 100, frames: []wire.Frame{frame(1, 1, next)}}, now); err != nil {
 			t.Fatal(err)
 		}
 		payload := []byte("withheld control packet data")
 		packet := &pathPacket{pathID: 1, number: 101, receipt: NewPacket, frames: []wire.Frame{frame(0, 0, old), wire.StreamFrame{StreamID: 0, Data: payload, Fin: true}}}
-		if err := c.receiveMigrationCIDControl(packet, now); err != nil {
+		if _, err := c.receiveMigrationCIDControl(packet, now); err != nil {
 			t.Fatal(err)
 		}
 		charge, count := c.queuedBytes, len(a.space.queue)
@@ -39,7 +39,7 @@ func TestCandidateCIDReplayDoesNotQueueRetirements(t *testing.T) {
 			t.Fatal("obsolete CID retirement not exactly once", retiresWaiting(a.space.queue, 1, 0))
 		}
 		for i := 0; i < 20; i++ {
-			if err := c.receiveMigrationCIDControl(packet, now); err != nil {
+			if _, err := c.receiveMigrationCIDControl(packet, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -61,7 +61,7 @@ func TestCandidateCIDReplayDoesNotQueueRetirements(t *testing.T) {
 		for pn := uint64(102); pn < 302; pn += 2 {
 			p := *packet
 			p.number = pn
-			if err := c.receiveMigrationCIDControl(&p, now); err != nil {
+			if _, err := c.receiveMigrationCIDControl(&p, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -69,7 +69,7 @@ func TestCandidateCIDReplayDoesNotQueueRetirements(t *testing.T) {
 			t.Fatal("unbounded CID history")
 		}
 		charge = c.queuedBytes
-		if err := c.receiveMigrationCIDControl(packet, now); err != nil || c.queuedBytes != charge {
+		if _, err := c.receiveMigrationCIDControl(packet, now); err != nil || c.queuedBytes != charge {
 			t.Fatal("forgotten CID packet replayed", err)
 		}
 

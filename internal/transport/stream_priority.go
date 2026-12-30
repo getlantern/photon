@@ -37,9 +37,12 @@ func (c *Conn) streamPriority(id uint64) streamPriority {
 const maxQueuedFrames = 1024
 
 // checkRetirements fails with CONNECTION_ID_LIMIT_ERROR if queueing adding
-// more RETIRE_CONNECTION_IDs for path would leave more than twice our
-// active_connection_id_limit unacknowledged, the bound RFC 9000 Section
-// 5.1.2 allows: a peer retiring every earlier ID with each new one, and not
+// more RETIRE_CONNECTION_IDs for path would leave too many unacknowledged:
+// more than four times our active_connection_id_limit for those the peer asked
+// for, in a frame of frameType, where RFC 9000 Section 5.1.2 has an endpoint
+// allow at least twice. This end's own (frameType 0) stop at twice, so they
+// can't leave a peer that replaces its IDs (localIDs.renew) to exceed the
+// bound. A peer retiring every earlier ID with each new one, and not
 // acknowledging, would otherwise queue one per frame it sends. peerIDs
 // already answers each sequence number once. retiresOutstanding counts each
 // RETIRE once, by the path it retires on, from when it is queued until it is
@@ -47,7 +50,11 @@ const maxQueuedFrames = 1024
 // One dropped unacknowledged leaves the count high, so only an exact count,
 // taken when the count reaches the bound, can fail the connection.
 func (c *Conn) checkRetirements(path uint64, adding int, frameType uint64) error {
-	limit := 2 * int(max(c.config.Parameters.ActiveConnectionIDLimit, 2))
+	// The parameter may be as large as a varint: keep its multiples in an int.
+	limit := 2 * int(min(max(c.config.Parameters.ActiveConnectionIDLimit, 2), 1<<28))
+	if frameType != 0 {
+		limit *= 2
+	}
 	if adding == 0 || c.retiresOutstanding[path]+adding <= limit {
 		return nil
 	}
@@ -75,9 +82,16 @@ func (c *Conn) checkRetirements(path uint64, adding int, frameType uint64) error
 func (c *Conn) countRetirements(path uint64) int {
 	c.retireRecounts++
 	n := 0
+	c.visitRetirements(path, func(*sendItem) { n++ })
+	return n
+}
+
+// visitRetirements calls retire with each unacknowledged RETIRE_CONNECTION_ID
+// for path once.
+func (c *Conn) visitRetirements(path uint64, retire func(*sendItem)) {
 	visit := func(item *sendItem) {
 		if p, ok := retirementPath(item.frame); ok && p == path && !item.acked {
-			n++
+			retire(item)
 		}
 	}
 	spaces := []*numberSpace{&c.spaces[applicationSpace]}
@@ -103,7 +117,6 @@ func (c *Conn) countRetirements(path uint64) int {
 			}
 		}
 	}
-	return n
 }
 
 // retirementPath reports the path a RETIRE_CONNECTION_ID frame retires on.

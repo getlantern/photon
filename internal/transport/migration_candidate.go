@@ -25,9 +25,12 @@ type migrationCandidate struct {
 	// persistent keeps validating past the deadline, backing off, while a
 	// Path.Probe waits on the candidate (migration_path_api.go), as
 	// quic-go's Probe retries until its context ends.
-	persistent       bool
-	committed        bool
-	freshCID         bool
+	persistent bool
+	committed  bool
+	freshCID   bool
+	// offerIDs asks for a probe at once, without a challenge if none is due:
+	// this end issued connection IDs, which the peer may need to answer.
+	offerIDs         bool
 	peerSequence     uint64
 	hasPeerSequence  bool
 	reuseSequence    uint64 // The established peer CID a reused DCID authorized on the tuple.

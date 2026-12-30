@@ -60,7 +60,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			// It can change whether any path can send (a CID), which its
 			// recovery timer is armed from.
 			c.markArmsStale()
-			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
+			if c.multipath.path(decoded.pathID).application.appliedCandidateControls(decoded.number) {
 				continue
 			}
 			retire, err := c.multipath.receiveNew(f)
@@ -85,7 +85,7 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				c.syncPeerCID()
 			}
 		case wire.RetireConnectionIDFrame, wire.PathRetireConnectionIDFrame:
-			if receivedPacketNumber(c.multipath.path(decoded.pathID).application.candidateCIDControls, decoded.number) {
+			if c.multipath.path(decoded.pathID).application.appliedCandidateControls(decoded.number) {
 				continue
 			}
 			changed, err := c.multipath.receiveRetire(f, decoded.destinationCID)
@@ -100,6 +100,13 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 				replacements, err := c.multipath.issue(id)
 				if err != nil {
 					return c.fail(err)
+				}
+				if len(replacements) > 0 {
+					if app := c.multipath.path(id).application; app != nil {
+						if held := app.heldMigration(); held != nil {
+							held.offerIDs = true
+						}
+					}
 				}
 				for _, response := range replacements {
 					if err := c.queuePathControl(decoded.pathID, response); err != nil {
@@ -227,6 +234,13 @@ func (c *Conn) dispatchMultipathPacketFrames(decoded *pathPacket, now time.Time,
 			c.loss.recovered(events)
 			if err != nil {
 				return c.fail(err)
+			}
+			if state != nil && state.application != nil {
+				ack, ok := f.(wire.AckFrame)
+				if !ok {
+					ack = f.(wire.PathAckFrame).AckFrame
+				}
+				c.ackRetireRepeats(state.application, ack)
 			}
 			c.noteKeyPhaseWriteACK(f, now)
 			c.recordLost(applicationSpace, events.Lost, false, acknowledgedPath)

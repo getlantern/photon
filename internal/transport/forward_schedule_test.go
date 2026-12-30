@@ -76,6 +76,9 @@ func TestForwardScheduleAdvertisementGate(t *testing.T) {
 				if space.nextPN != beforePN {
 					t.Fatal("held advertisement consumed packet number")
 				}
+				if !c.forwardsCIDs {
+					t.Fatal("the foreign route isn't noted")
+				}
 				if mode != "multipath" && c.queuedBytes != beforeBytes {
 					t.Fatal("held advertisement consumed queue bytes")
 				}

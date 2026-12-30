@@ -33,6 +33,7 @@ type pathApplication struct {
 
 	candidateChallenges  *Received
 	candidateCIDControls *Received
+	retireRepeats        []retireRepeat
 	controlResponses     pathResponseQueue
 	mtuChallenge         *wire.PathChallengeFrame // one bounded baseline control slot
 	mtuNeedsValidation   bool                     // fallback requires fresh expanded path validation
