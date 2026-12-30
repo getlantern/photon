@@ -266,6 +266,9 @@ func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 			return nil, nil
 		}
 	}
+	if l.remainingLifetime() < 2 {
+		return nil, nil // leave the last for an ID the peer retires
+	}
 	before := l.retireBefore
 	l.retireBefore = l.highest + 1
 	frames, err := l.issue(peerLimit)

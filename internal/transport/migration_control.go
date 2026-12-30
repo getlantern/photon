@@ -47,9 +47,9 @@ func (c *Conn) receiveMigrationCIDControl(packet *pathPacket, now time.Time) (bo
 
 // appliedCandidateControls reports whether packet pn's CID frames are known to
 // have been applied when it arrived on a candidate's tuple. Packets below the
-// history's floor aren't: those frames change nothing the second time, but
-// skipping frames never applied would lose them once the packet is
-// acknowledged.
+// history's floor aren't: a second time those frames change nothing, or at
+// most repeat a RETIRE, but skipping frames never applied would lose them once
+// the packet is acknowledged.
 func (a *pathApplication) appliedCandidateControls(pn uint64) bool {
 	r := a.candidateCIDControls
 	return r != nil && pn >= r.floor && receivedPacketNumber(r, pn)

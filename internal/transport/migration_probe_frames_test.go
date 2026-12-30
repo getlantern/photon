@@ -301,6 +301,9 @@ func TestRenewKeepsIDsWhenFewAreLeft(t *testing.T) {
 			if len(frames) != 0 || l.retireBefore != 0 || l.highest != 3 || len(l.active) != 4 || l.current() != 4 {
 				t.Fatal(left, "left: renewed with", len(frames), "IDs, retiring before", l.retireBefore, "active", len(l.active), "highest", l.highest)
 			}
+			if l.remainingLifetime() != left {
+				t.Fatal(left, "left: spent", left-l.remainingLifetime())
+			}
 		} else if len(frames) != left || l.retireBefore != 4 {
 			t.Fatal(left, "left: issued", len(frames), "retiring before", l.retireBefore)
 		}
