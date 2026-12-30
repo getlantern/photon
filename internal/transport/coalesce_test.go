@@ -1327,3 +1327,24 @@ func TestInitialPTOWaitsForCredit(t *testing.T) {
 		t.Fatal("no ServerHello")
 	}
 }
+
+// Nor does a Handshake probe that takes an Initial's credit leave it behind.
+func TestHandshakePTOQueuesInitialForLater(t *testing.T) {
+	server, now := probingServer(t)
+	hello := &sendItem{frame: wire.CryptoFrame{Data: make([]byte, 1000)}, transmitted: true}
+	server.spaces[initialSpace].sent.set(0, hello)
+	if err := server.enqueue(handshakeSpace, wire.CryptoFrame{Data: make([]byte, 1000)}, 1000); err != nil {
+		t.Fatal(err)
+	}
+	server.budget = Amplification{credit: 1300}
+	if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+		t.Fatal(err)
+	}
+	if got := flightTypes(t, drain(t, server, now)); got != "H" {
+		t.Fatal("sent", got)
+	}
+	server.budget = Amplification{credit: 3600}
+	if got := flightTypes(t, drain(t, server, now)); got != "I" {
+		t.Fatal("then sent", got)
+	}
+}

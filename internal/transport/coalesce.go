@@ -219,9 +219,9 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			with := queued
 			with[level] = append(slices.Clip(with[level]), item)
 			// A peer that lost an Initial can't read the rest, so one may take
-			// the place of a Handshake packet, and one there is no credit for is
-			// ready for when there is: its own PTO waits (armTimer).
-			if next := c.planProbes(with); level == initialSpace && !c.budget.CanSend(minimumQUICMTU) || next.sent[0]+next.sent[1] > plan.sent[0]+plan.sent[1] || next.sent[initialSpace] > plan.sent[initialSpace] {
+			// the place of a Handshake packet. One left without credit is ready
+			// for when there is some: its own PTO waits (armTimer).
+			if next := c.planProbes(with); level == initialSpace && !c.budget.CanSend(plan.used+minimumQUICMTU) || next.sent[0]+next.sent[1] > plan.sent[0]+plan.sent[1] || next.sent[initialSpace] > plan.sent[initialSpace] {
 				queued, plan = with, next
 				item.queued = true
 				s.appendQueue(item)
@@ -250,10 +250,11 @@ func (c *Conn) addHandshakeProbe(space int) error {
 }
 
 // probePlan is what a handshake PTO sends: its datagrams, the packets of each
-// space in them.
+// space in them, and the credit they use.
 type probePlan struct {
 	datagrams int
 	sent      [2]int
+	used      int
 }
 
 // planProbes is what the PTO's two datagrams would carry of the items queued in
@@ -261,7 +262,6 @@ type probePlan struct {
 func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 	owed := c.probeOwed
 	defer func() { c.probeOwed = owed }()
-	used := 0
 	for ; p.datagrams < 2; p.datagrams++ {
 		next := [2]*sendItem{}
 		for space, items := range queued {
@@ -269,20 +269,20 @@ func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 				next[space] = items[0]
 			}
 		}
-		order, together := c.probeOrder(next[initialSpace], next[handshakeSpace], used)
+		order, together := c.probeOrder(next[initialSpace], next[handshakeSpace], p.used)
 		sent := false
 		for _, space := range order {
 			if next[space] == nil || p.datagrams == 1 && c.probeOwed[handshakeSpace-space] && !together {
 				continue // nothing to send, or not as the last probe
 			}
-			size := c.initialPacketSize(next[initialSpace], next[handshakeSpace], used)
+			size := c.initialPacketSize(next[initialSpace], next[handshakeSpace], p.used)
 			if space == handshakeSpace {
 				size = c.handshakePacketSize(space, next[space], minimumQUICMTU)
 			}
-			if !c.budget.CanSend(used + size) {
+			if !c.budget.CanSend(p.used + size) {
 				continue
 			}
-			used += size
+			p.used += size
 			for level := range queued {
 				if level != space && !together {
 					continue
