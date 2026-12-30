@@ -744,3 +744,23 @@ func TestCloseBesideLongToken(t *testing.T) {
 		}
 	}
 }
+
+// Without room to close in an Initial, a client with Handshake keys still
+// closes in a Handshake packet.
+func TestCloseSkipsFullInitial(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	deliver(t, client, drain(t, server, now), now)
+	if client.writeKeys(initialSpace) == nil || client.writeKeys(handshakeSpace) == nil {
+		t.Fatal("fixture")
+	}
+	client.retryToken = make([]byte, 1160)
+	if err := client.CloseTransportError(0xa, 6, "reason", now); err != nil {
+		t.Fatal(err)
+	}
+	got := flightTypes(t, drain(t, client, now))
+	if !strings.Contains(got, "H") || strings.Contains(got, "I") {
+		t.Fatal("closed with", got)
+	}
+}

@@ -13,6 +13,9 @@ import (
 var ErrLocalClosed = errors.New("quic: connection closed locally")
 var ErrHandshakeUnconfirmed = errors.New("quic: handshake not confirmed")
 
+// errCloseTooLarge is a CONNECTION_CLOSE that fits no Initial beside its token.
+var errCloseTooLarge = errors.New("quic: token leaves no room to close the connection")
+
 type closingState struct {
 	pathID              uint64
 	network             *pathTuple
@@ -128,7 +131,7 @@ func (c *Conn) sealClosePacket(frame wire.ConnectionCloseFrame, space int) ([]by
 			}
 		}
 		if len(header)+len(payload)+16 > limit {
-			return nil, c.fail(errors.New("quic: token leaves no room to close the connection"))
+			return nil, errCloseTooLarge
 		}
 		header, payload, err = c.padInitial(payload, pn, minimumQUICMTU)
 	}
@@ -152,6 +155,7 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 	highest := initialSpace
 	var closePath uint64
 	var validatedPackets [][]byte
+	var tooLarge error
 	if c.multipath != nil && c.confirmed {
 		id, packet, err := c.sealMultipathClose(frame)
 		if err != nil {
@@ -167,6 +171,10 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 			continue
 		}
 		packet, err := c.sealClosePacket(frame, space)
+		if err == errCloseTooLarge {
+			tooLarge = err
+			continue // a Handshake packet carries no token
+		}
 		if err != nil {
 			return err
 		}
@@ -174,6 +182,9 @@ func (c *Conn) startClosing(frame wire.ConnectionCloseFrame, now time.Time, caus
 		highest = space
 	}
 	if len(packets) == 0 {
+		if tooLarge != nil {
+			return c.fail(tooLarge)
+		}
 		return ErrHandshakeUnconfirmed
 	}
 	maxDelay := 25 * time.Millisecond
