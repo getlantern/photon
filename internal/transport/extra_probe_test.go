@@ -19,7 +19,8 @@ type extraProbeCase struct {
 	next   func(time.Time) ([]byte, error)
 	ack    func(pn uint64, now time.Time) error
 	now    time.Time
-	first  uint64 // the first frame's packet number
+	third  uint64 // the third frame's packet number
+	sent   *recovery.Sent
 }
 
 var extraProbeFrames = []uint64{wire.MaxDataFrame{}.Type(), wire.MaxStreamsFrame{}.Type(), wire.HandshakeDoneFrame{}.Type()}
@@ -30,20 +31,19 @@ func newExtraProbeCase(t *testing.T, path bool) *extraProbeCase {
 	var queue func(wire.Frame) error
 	var sent *recovery.Sent
 	if path {
-		c, _ := sendingPathPair(t, wire.Version1)
+		c, _ := sendingPathPair(t, wire.Version1) // path 1 isn't validated, so path 0 has none beside it
 		useNewReno(t, c)
-		app := c.multipath.paths[1].application
+		app := c.multipath.paths[0].application
 		app.budget.Validate()
 		app.space.ackPending = false
-		c.multipath.paths[0].application.mtuNeedsValidation = true // no other path to carry the data
 		e.c, e.space, e.timer, e.now, sent = c, app.space, app.timer, time.Unix(101, 0), app.sent
 		e.expire = c.expireMultipathRecovery
-		e.next = func(now time.Time) ([]byte, error) { return c.nextPacketOnPath(1, now) }
+		e.next = func(now time.Time) ([]byte, error) { return c.nextPacketOnPath(0, now) }
 		e.ack = func(pn uint64, now time.Time) error {
-			f := wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}}
-			return c.dispatchMultipathPacket(&pathPacket{pathID: 1, receipt: NewPacket, frames: []wire.Frame{f}}, now)
+			f := wire.PathAckFrame{PathID: 0, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: pn, Largest: pn}}}}
+			return c.dispatchMultipathPacket(&pathPacket{pathID: 0, receipt: NewPacket, frames: []wire.Frame{f}}, now)
 		}
-		queue = func(f wire.Frame) error { return c.queueFrameOnPath(1, f) }
+		queue = func(f wire.Frame) error { return c.queueFrameOnPath(0, f) }
 	} else {
 		_, c, now, _ := settledPair(t)
 		drain(t, c, now)
@@ -58,7 +58,6 @@ func newExtraProbeCase(t *testing.T, path bool) *extraProbeCase {
 		}
 		queue = func(f wire.Frame) error { return c.enqueue(applicationSpace, f, 1) }
 	}
-	e.first = ^uint64(0)
 	for _, f := range []wire.Frame{wire.MaxDataFrame{Maximum: 1 << 40}, wire.MaxStreamsFrame{Maximum: 1 << 20}, wire.HandshakeDoneFrame{}} {
 		if err := queue(f); err != nil {
 			t.Fatal(err)
@@ -66,9 +65,10 @@ func newExtraProbeCase(t *testing.T, path bool) *extraProbeCase {
 		if got := e.send(t); len(got) != 1 || got[0] != f.Type() {
 			t.Fatalf("set up: sent %x, want %x", got, f.Type())
 		}
-		e.first = min(e.first, e.space.nextPN-1)
+		e.third = e.space.nextPN - 1
 	}
 	sent.BytesInFlight = 1 << 30
+	e.sent = sent
 	return e
 }
 
@@ -134,11 +134,12 @@ func TestACKCancelsExtraProbe(t *testing.T) {
 		if !e.space.extraProbe {
 			t.Fatal("set up: no second probe due")
 		}
-		if err := e.ack(e.first+2, e.now); err != nil {
+		if err := e.ack(e.third, e.now); err != nil {
 			t.Fatal(err)
 		}
-		if e.space.extraProbe {
-			t.Fatal("a second probe is still due")
+		e.sent.BytesInFlight = 0
+		if got := e.send(t); len(got) != 0 || e.space.extraProbe {
+			t.Fatalf("sent %x after the ACK", got)
 		}
 	})
 }
@@ -171,11 +172,75 @@ func TestProbeTurnStartsOver(t *testing.T) {
 // While a path checks its packet size again its probes are challenges, which are
 // few: one a PTO.
 func TestNoExtraProbeWhileRevalidating(t *testing.T) {
-	e := newExtraProbeCase(t, true)
-	e.c.multipath.paths[1].application.mtuNeedsValidation = true
+	eachExtraProbeCase(t, func(t *testing.T, e *extraProbeCase) {
+		probing := func() bool { return e.c.probing(applicationSpace) }
+		check := &e.c.baseMTUNeedsValidation
+		if e.c.multipath != nil {
+			app := e.c.multipath.paths[0].application
+			probing, check = app.probing, &app.mtuNeedsValidation
+		}
+		e.pto(t)
+		if b, err := e.next(e.now); err != nil || b == nil || !probing() {
+			t.Fatal("set up: no second probe due", err)
+		}
+		*check = true
+		if probing() {
+			t.Fatal("a second probe may go")
+		}
+	})
+}
+
+// Through an outage the timer stops doubling, and still each PTO sends one.
+func TestHeldPTOSendsOneProbe(t *testing.T) {
+	eachExtraProbeCase(t, func(t *testing.T, e *extraProbeCase) {
+		// A PTO of about 500 ms is held as soon as cutOffPTOs have gone unanswered.
+		e.sent.RTT.Smoothed, e.sent.RTT.Variation, e.sent.RTT.Sampled = 475*time.Millisecond, 0, true
+		if err := e.expire(e.now); err != nil { // arms the path's timer anew
+			t.Fatal(err)
+		}
+		for i := range 12 {
+			e.now = e.timer.Deadline()
+			if err := e.expire(e.now); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if i < cutOffPTOs {
+				want = 2
+			}
+			if got := e.send(t); len(got) != want {
+				t.Fatalf("PTO %d sent %d probes, want %d", i+1, len(got), want)
+			}
+		}
+		if e.timer.Backoff() != cutOffPTOs {
+			t.Fatal("set up: held at", e.timer.Backoff())
+		}
+	})
+}
+
+// The packet number of a lost transmission doesn't earn its item a second turn.
+func TestProbeTurnSkipsLostPackets(t *testing.T) {
+	var s numberSpace
+	again, other := &sendItem{frame: wire.PingFrame{}}, &sendItem{frame: wire.PingFrame{}}
+	s.sent.set(1, again)
+	s.untracked = map[uint64]struct{}{1: {}}
+	s.sent.set(2, again)
+	s.sent.set(3, other)
+	any := func(*sendItem) bool { return true }
+	if first, second := s.nextToProbe(any), s.nextToProbe(any); first != again || second != other {
+		t.Fatal("the resent item was probed twice")
+	}
+}
+
+// Both probes go while CID advertisements are held back, and carry none.
+func TestExtraProbeBesideHeldCID(t *testing.T) {
+	e := newExtraProbeCase(t, false)
+	e.c.forwardingBlocked = true
+	if err := e.c.enqueue(applicationSpace, wire.NewConnectionIDFrame{Sequence: 9, ConnectionID: []byte("heldback")}, 64); err != nil {
+		t.Fatal(err)
+	}
 	e.pto(t)
-	if e.space.extraProbe {
-		t.Fatal("a second probe is due")
+	if got := e.send(t); !slices.Equal(got, extraProbeFrames[:2]) {
+		t.Fatalf("sent %x, want %x", got, extraProbeFrames[:2])
 	}
 }
 
@@ -183,18 +248,17 @@ func TestNoExtraProbeWhileRevalidating(t *testing.T) {
 func TestExtraProbeGoesFirst(t *testing.T) {
 	e := newExtraProbeCase(t, true)
 	c := e.c
-	app := c.multipath.paths[1].application
-	app.validation.state = PathValidated
+	app := c.multipath.paths[0].application
 	search, err := newMTUSearch(1452)
 	if err != nil {
 		t.Fatal(err)
 	}
 	app.mtu, app.mtuNextProbe = &search, e.now
-	if !c.mayBorrow(1) || !c.mayLend(1, 0) || c.urgentOutputFirst(app) {
+	if !c.mayBorrow(0) || !c.mayLend(0, 1) || c.urgentOutputFirst(app) {
 		t.Fatal("set up")
 	}
 	e.space.extraProbe = true
-	if c.mayBorrow(1) || c.mayLend(1, 0) || !c.urgentOutputFirst(app) {
+	if c.mayBorrow(0) || c.mayLend(0, 1) || !c.urgentOutputFirst(app) {
 		t.Fatal("not first")
 	}
 	if b, err := e.next(e.now); err != nil || b == nil || len(b) > 100 || e.space.extraProbe {
@@ -205,14 +269,11 @@ func TestExtraProbeGoesFirst(t *testing.T) {
 // What a path had in flight leaves with its second probe's permission.
 func TestExtraProbeForgotten(t *testing.T) {
 	for name, forget := range map[string]func(*testing.T, *Conn){
-		"moved": func(_ *testing.T, c *Conn) { c.multipath.paths[1].application.resetMigrationRecovery() },
-		"evacuated": func(t *testing.T, c *Conn) {
-			c.multipath.paths[0].application.mtuNeedsValidation = false
-			if err := c.evacuatePath(1); err != nil {
-				t.Fatal(err)
-			}
+		"moved": func(_ *testing.T, c *Conn) { c.multipath.paths[0].application.resetMigrationRecovery() },
+		"evacuated": func(_ *testing.T, c *Conn) {
+			c.evacuatePathTo(0, 1)
 		},
-		"released": func(_ *testing.T, c *Conn) { c.multipath.paths[1].application.space.releaseQueue() },
+		"released": func(_ *testing.T, c *Conn) { c.multipath.paths[0].application.space.releaseQueue() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newExtraProbeCase(t, true)

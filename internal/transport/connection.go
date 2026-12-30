@@ -1694,6 +1694,12 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		if keys == nil {
 			continue
 		}
+		if space == applicationSpace && !c.probeAllowance && c.probing(space) && c.budget.CanSend(c.probeSize(space, wire.PingFrame{})) {
+			// Select a PTO's second probe as it goes: an ACK may have cancelled it.
+			if err := c.queueProbe(space); err != nil {
+				return nil, c.fail(err)
+			}
+		}
 		haveQueued := c.selectPublishedQueue(s)
 		for haveQueued {
 			item := s.queue[0]
@@ -1710,7 +1716,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			s.queue = s.queue[1:]
 			haveQueued = c.selectPublishedQueue(s)
 		}
-		if c.forwardingBlocked && space == applicationSpace && c.probeAllowance && !haveQueued {
+		if c.forwardingBlocked && space == applicationSpace && c.probing(space) && !haveQueued {
 			if err := c.enqueue(space, wire.PingFrame{}, 32); err != nil {
 				return nil, err
 			}
@@ -1965,11 +1971,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			}
 		}
 		s.sentAny = true
-		second := false // a PTO's second probe is due after this packet
 		if probe {
 			if space == applicationSpace {
-				second = c.probeAllowance && s.extraProbe
-				c.probeAllowance, s.extraProbe = false, second
+				c.probeAllowance, s.extraProbe = false, c.probeAllowance && s.extraProbe
 			} else {
 				c.handshakeProbed = true
 				c.probeOwed[space] = false
@@ -2006,11 +2010,6 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			s.clearACK()
 		}
 		s.nextPN++
-		if second {
-			if err := c.queueProbe(space); err != nil {
-				return nil, c.fail(err)
-			}
-		}
 		// A client is done with Initial packets once it sends a Handshake one,
 		// but one sharing an Initial's datagram goes out with it. Discarding
 		// clears the recovery timer, so this comes before arming it.

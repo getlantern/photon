@@ -128,6 +128,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			app.pacingAt = time.Time{}
 		}
 		c.armPathRecovery(id, now)
+		unanswered := app.timer.Backoff()
 		event, due := app.timer.Expire(app.sent, now)
 		if !due {
 			continue
@@ -159,7 +160,7 @@ func (c *Conn) expireMultipathRecovery(now time.Time) error {
 			return c.fail(err)
 		}
 		app.probePending = true
-		app.space.extraProbe = allowExtraProbe(app.timer) && !c.avoided(app) && !app.mtuNeedsValidation
+		app.space.extraProbe = allowExtraProbe(unanswered) && !c.avoided(app)
 		c.multipath.rescueDue = c.multipath.rescueDue || app.silent()
 	}
 	c.noteCutOff(now)

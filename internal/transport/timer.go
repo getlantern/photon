@@ -182,6 +182,7 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	if err := c.expirePathValidation(now); err != nil {
 		return err
 	}
+	unanswered := c.timer.Backoff()
 	event, ok := c.timer.Expire(c.recovery, now)
 	if !ok {
 		return nil
@@ -202,35 +203,37 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	if space != applicationSpace {
 		return c.addHandshakeProbe(space)
 	}
-	c.spaces[space].extraProbe = allowExtraProbe(&c.timer)
+	c.spaces[space].extraProbe = allowExtraProbe(unanswered)
 	return nil
 }
 
-// allowExtraProbe reports whether a PTO may send the second probe RFC 9002
-// section 6.2.4 allows: with one, a lossy link too often drops every try while
+// allowExtraProbe reports whether a PTO after this many unanswered in a row may
+// send the second probe RFC 9002 section 6.2.4 allows: with one, a lossy link too often drops every try while
 // the period doubles. The timer doesn't wait for it, and an ACK cancels it.
-// After cutOffPTOs in a row nothing is answering, and more than one probe a PTO
-// would only add to an outage.
-func allowExtraProbe(timer *recovery.Timer) bool { return timer.Backoff() <= cutOffPTOs }
+// After cutOffPTOs nothing is answering, and more than one probe a PTO would
+// only add to an outage.
+func allowExtraProbe(unanswered uint32) bool { return unanswered < cutOffPTOs }
 
 // queueProbe puts what a PTO probe of space is to carry at the head of its queue.
 func (c *Conn) queueProbe(space int) error {
 	s := &c.spaces[space]
 	// Prefer queued data, then outstanding data, then PING. Only
 	// choose data that fits the current path credit; PTO cannot bypass it.
+	eligible := func(item *sendItem) bool {
+		return !c.blocksCIDAdvertisement(item.frame) && c.budget.CanSend(c.probeSize(space, item.frame))
+	}
 	var chosen *sendItem
 	for _, item := range s.queue {
-		if !item.acked && c.budget.CanSend(c.probeSize(space, item.frame)) {
+		if !item.acked && eligible(item) {
 			chosen = item
 			break
 		}
 	}
 	if chosen == nil {
-		eligible := func(item *sendItem) bool { return c.budget.CanSend(c.probeSize(space, item.frame)) }
 		if space == applicationSpace {
 			chosen = s.nextToProbe(eligible)
 		} else {
-			chosen, _ = s.oldestSent(0, eligible)
+			chosen, _ = s.oldestSent(0, false, eligible)
 		}
 	}
 	if chosen == nil {
@@ -256,10 +259,14 @@ func (c *Conn) queueProbe(space int) error {
 }
 
 // oldestSent returns the oldest eligible item sent in packet from or later and
-// not queued again, and its packet, or nil.
-func (s *numberSpace) oldestSent(from uint64, eligible func(*sendItem) bool) (oldest *sendItem, packet uint64) {
+// not queued again, and its packet, or nil. With tracked, only packets recovery
+// still tracks count.
+func (s *numberSpace) oldestSent(from uint64, tracked bool, eligible func(*sendItem) bool) (oldest *sendItem, packet uint64) {
 	packet = ^uint64(0)
 	for pn, item := range s.sent.all() {
+		if _, gone := s.untracked[pn]; tracked && gone {
+			continue
+		}
 		if pn >= from && pn < packet {
 			visitSendLeaves(item, func(part *sendItem) bool {
 				if !part.queued && eligible(part) {
@@ -275,11 +282,12 @@ func (s *numberSpace) oldestSent(from uint64, eligible func(*sendItem) bool) (ol
 
 // nextToProbe returns the item the next probe is to resend, or nil: the oldest
 // one after the last probe's, then the oldest again. Always the oldest would
-// resend one item PTO after PTO while the rest waited for an ACK.
+// resend one item PTO after PTO while the rest waited for an ACK. A packet
+// already declared lost doesn't count: what it carried has gone out again since.
 func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
-	item, packet := s.oldestSent(s.probeFrom, eligible)
+	item, packet := s.oldestSent(s.probeFrom, true, eligible)
 	if item == nil {
-		item, packet = s.oldestSent(0, eligible)
+		item, packet = s.oldestSent(0, true, eligible)
 	}
 	if item != nil {
 		s.probeFrom = packet + 1
