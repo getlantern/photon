@@ -1108,7 +1108,11 @@ func (c *Conn) discard(space int) {
 	c.timer.DiscardKeys()
 	switch space {
 	case initialSpace:
-		c.probeOwed[space] = false
+		if c.config.Server {
+			c.endProbing(space) // the client has its Handshake keys
+		} else {
+			c.probeOwed[space] = false
+		}
 	case handshakeSpace:
 		c.handshakeProbes, c.probeOwed = 0, [2]bool{}
 	case applicationSpace:
@@ -1816,7 +1820,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		packetLimit := c.basePacketPayloadLimit()
 		if space == initialSpace {
-			packetLimit = c.initialPacketSize(0)
+			packetLimit = c.initialPacketSize(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
 		}
 		if follow != nil && len(header)+len(payload)+16 > follow.room {
 			continue

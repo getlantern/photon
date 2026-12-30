@@ -997,7 +997,7 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 	const small, medium, large = 100, 500, 1050
 	mixes := [][]int{{}, {small}, {medium}, {large}, {small, small}, {large, small}, {medium, medium}, {small, large}, {large, medium}, {large, large, small}}
 	checked := 0
-	for _, limit := range []uint16{1200, 1280} {
+	for _, limit := range []uint16{1200, 1280, 1452} {
 		for pto := range 2 {
 			for _, initials := range mixes {
 				for _, handshakes := range mixes {
@@ -1011,7 +1011,7 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 					drain(t, server, now)
 					server.spaces[applicationSpace].clearACK()
 					for flags := range 16 {
-						for _, credit := range []uint64{700, 1200, 1300, 1500, 1900, 2100, 2350, 2450, 2600, 1 << 20} {
+						for _, credit := range []uint64{100, 700, 1200, 1300, 1500, 1900, 2148, 2350, 2450, 2600, 1 << 20} {
 							mix := [2][]int{initials, handshakes}
 							if len(mix[pto]) == 0 {
 								continue
@@ -1053,8 +1053,15 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 								return server.handshakePacketSize(space, all[space][i], 0)
 							}
 							probeFits := uint64(size(pto, 0)) <= credit
-							together := len(initials) > 0 && len(handshakes) > 0 && credit >= 1200 &&
-								server.handshakePacketSize(initialSpace, all[initialSpace][0], minimumQUICMTU)+server.handshakePacketSize(handshakeSpace, all[handshakeSpace][0], 0) <= 1200
+							together := len(initials) > 0 && len(handshakes) > 0 && credit >= 1200
+							least := uint64(minimumQUICMTU) // for a datagram with both
+							if together {
+								both := server.handshakePacketSize(initialSpace, all[initialSpace][0], minimumQUICMTU) + server.handshakePacketSize(handshakeSpace, all[handshakeSpace][0], 0)
+								if both > minimumQUICMTU {
+									least = uint64(limit)
+								}
+								together = uint64(both) <= least && credit >= least
+							}
 
 							if err := server.addHandshakeProbe(pto); err != nil {
 								t.Fatal(name, err)
@@ -1075,7 +1082,7 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 							got := flightTypes(t, flight)
 							left := server.budget.credit
 							packets := strings.Count(got, "I") + strings.Count(got, "H")
-							if len(flight) > 2 || len(flight) != plan.datagrams || packets != plan.packets || strings.Count(got, "I") != plan.initials {
+							if len(flight) > 2 || len(flight) != plan.datagrams || packets != plan.sent[0]+plan.sent[1] || strings.Count(got, "I") != plan.sent[initialSpace] {
 								t.Fatal(name, "sent", got, "planned", plan)
 							}
 							if probeFits && !strings.Contains(got, []string{"I", "H"}[pto]) {
@@ -1084,8 +1091,19 @@ func TestHandshakePTOEveryMix(t *testing.T) {
 							if together && !strings.Contains(got, "I") {
 								t.Fatal(name, "sent", got, "without the Initial that fits")
 							}
-							if len(flight) == 1 && got[0] == 'I' {
+							if got == "I" {
 								left = credit - minimumQUICMTU // it needn't be larger
+							} else if got == "I+H" && together {
+								left = credit - least
+							}
+							for space := range all {
+								seen := map[*sendItem]bool{}
+								for _, item := range server.spaces[space].queue {
+									if seen[item] {
+										t.Fatal(name, "sent", got, "and left an item queued twice")
+									}
+									seen[item] = true
+								}
 							}
 							if len(flight) < 2 && probeFits { // else one is kept for it
 								for space := range all {
@@ -1174,6 +1192,90 @@ func TestInitialACKLeavesProbeCredit(t *testing.T) {
 	}
 	server.budget = Amplification{credit: 1250}
 	if got := flightTypes(t, drain(t, server, now)); got != "H" {
+		t.Fatal("sent", got)
+	}
+}
+
+// probingServer is a server with both handshake spaces in use, nothing queued
+// or sent in them, and a full congestion window.
+func probingServer(t *testing.T) (*Conn, time.Time) {
+	t.Helper()
+	client, server := testPair(t, wire.Version1)
+	now := time.Unix(100, 0)
+	deliver(t, server, drain(t, client, now), now)
+	server.budget = Amplification{credit: 1 << 20}
+	drain(t, server, now)
+	server.spaces[applicationSpace].clearACK()
+	for space := range 2 {
+		s := &server.spaces[space]
+		s.sent, s.queue = sentItems{}, nil
+		s.clearACK()
+	}
+	server.recovery.BytesInFlight = server.congestion.Window()
+	return server, now
+}
+
+// PTOs that find too little credit must not pile up copies for later.
+func TestHandshakePTOQueueStaysShort(t *testing.T) {
+	server, now := probingServer(t)
+	server.budget = Amplification{credit: 100}
+	for _, n := range []int{10, 1100} {
+		if err := server.enqueue(handshakeSpace, wire.CryptoFrame{Data: make([]byte, n)}, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 5 {
+		if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(server.spaces[handshakeSpace].queue); n != 2 {
+			t.Fatal("queued", n)
+		}
+	}
+	// What can be sent twice is, whatever waits behind it.
+	server.budget = Amplification{credit: 200}
+	if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+		t.Fatal(err)
+	}
+	if got := flightTypes(t, drain(t, server, now)); got != "H | H" {
+		t.Fatal("sent", got)
+	}
+}
+
+// Once the client is known to have its Handshake keys, no Initial is owed and
+// what was left of its PTO's exemption ends, unless a Handshake packet is owed.
+func TestDiscardInitialEndsProbing(t *testing.T) {
+	for space, want := range []bool{false, true} {
+		server, _ := probingServer(t)
+		if err := server.enqueue(space, wire.CryptoFrame{Data: make([]byte, 100)}, 100); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.addHandshakeProbe(space); err != nil {
+			t.Fatal(err)
+		}
+		server.discard(initialSpace)
+		if got := server.probing(handshakeSpace); got != want {
+			t.Fatal("PTO of space", space, "leaves probing", got)
+		}
+	}
+}
+
+// The last probe isn't kept for a space with nothing to send.
+func TestProbeNotKeptForEmptySpace(t *testing.T) {
+	server, now := probingServer(t)
+	for range 2 {
+		if err := server.enqueue(initialSpace, wire.CryptoFrame{Data: make([]byte, 1000)}, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := server.enqueue(handshakeSpace, wire.CryptoFrame{Data: make([]byte, 100)}, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.addHandshakeProbe(handshakeSpace); err != nil {
+		t.Fatal(err)
+	}
+	server.spaces[handshakeSpace].queue[0].acked = true // by a late ACK of a packet declared lost
+	if got := flightTypes(t, drain(t, server, now)); got != "I | I" {
 		t.Fatal("sent", got)
 	}
 }

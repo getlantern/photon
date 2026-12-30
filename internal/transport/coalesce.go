@@ -110,7 +110,9 @@ func (c *Conn) splitQueuedCrypto() error {
 		}
 		pieces = append(pieces, piece)
 	}
-	s.queue = append(pieces, s.queue[1:]...)
+	pieces = append(pieces, s.queue[1:]...)
+	s.queue = nil
+	s.appendQueue(pieces...)
 	return nil
 }
 
@@ -121,7 +123,7 @@ func (c *Conn) probing(space int) bool {
 	if space == applicationSpace {
 		return c.probeAllowance
 	}
-	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] {
+	if c.handshakeProbes == 1 && c.probeOwed[handshakeSpace-space] && c.nextHandshakeItem(handshakeSpace-space) != nil {
 		_, together := c.probeOrder(c.nextHandshakeItem(initialSpace), c.nextHandshakeItem(handshakeSpace), 0)
 		return together
 	}
@@ -139,18 +141,31 @@ func (c *Conn) endProbing(space int) {
 
 // initialPacketSize is the size to pad an Initial's datagram to, after used
 // bytes of the address's credit: the usual one, or the least allowed if that
-// would leave too little for another.
-func (c *Conn) initialPacketSize(used int) int {
-	if limit := c.basePacketPayloadLimit(); c.budget.CanSend(used + limit + minimumQUICMTU) {
+// would leave too little for another, unless only the usual one has room for the
+// next Handshake packet too.
+func (c *Conn) initialPacketSize(initial, handshake *sendItem, used int) int {
+	limit := c.basePacketPayloadLimit()
+	if c.budget.CanSend(used+limit+minimumQUICMTU) ||
+		c.budget.CanSend(used+limit) && c.shareDatagram(initial, handshake, limit) && !c.shareDatagram(initial, handshake, minimumQUICMTU) {
 		return limit
 	}
 	return minimumQUICMTU
 }
 
+// shareDatagram reports whether an Initial and a Handshake packet fit in one
+// datagram of size.
+func (c *Conn) shareDatagram(initial, handshake *sendItem, size int) bool {
+	if initial == nil || handshake == nil {
+		return false
+	}
+	room := size - c.handshakePacketSize(initialSpace, initial, minimumQUICMTU)
+	return c.handshakePacketSize(handshakeSpace, handshake, room) <= room
+}
+
 // handshakeDataSendable reports whether queued handshake data can leave now,
 // so an ACK owed in its space can go with it rather than by itself.
 func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
-	size := c.initialPacketSize(0)
+	size := c.initialPacketSize(nil, nil, 0)
 	return ackBundleable(s, s.queue[0], s.queue[0].frame) && reclaimSent(s, false) &&
 		c.congestion.CanSend(c.recovery.BytesInFlight, size, true, false) &&
 		c.pacer.DelayFor(now, c.congestion, c.recovery.RTT.Smoothed, size) <= 0 && c.budget.CanSend(size)
@@ -159,7 +174,7 @@ func (c *Conn) handshakeDataSendable(s *numberSpace, now time.Time) bool {
 // addHandshakeProbe gives a handshake PTO of space, whose first probe is
 // queued, the second datagram RFC 9002 section 6.2.4 allows. It queues other
 // handshake data not yet acknowledged, oldest first, as long as more of it then
-// goes out, and all of it again if one datagram holds it: with a single
+// goes out, and repeats what goes out if that is one datagram: with a single
 // datagram per PTO, a lossy link too often drops every try before the handshake
 // times out. Both are exempt from congestion control, but not from the
 // address's credit.
@@ -205,7 +220,7 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			with[level] = append(slices.Clip(with[level]), item)
 			// A peer that lost an Initial can't read the rest, so one may take
 			// the place of a Handshake packet.
-			if next := c.planProbes(with); next.packets > plan.packets || next.initials > plan.initials {
+			if next := c.planProbes(with); next.sent[0]+next.sent[1] > plan.sent[0]+plan.sent[1] || next.sent[initialSpace] > plan.sent[initialSpace] {
 				queued, plan = with, next
 				item.queued = true
 				s.appendQueue(item)
@@ -213,18 +228,32 @@ func (c *Conn) addHandshakeProbe(space int) error {
 		}
 	}
 	if plan.datagrams == 1 {
+		// Repeat it ahead of anything that has to wait for credit.
+		var twice [2][]*sendItem
 		for level, items := range queued {
+			n := plan.sent[level]
+			twice[level] = slices.Concat(items[:n], items)
+		}
+		again := c.planProbes(twice)
+		for level, n := range again.sent {
 			// Several packets may carry one item, and an ACK for any of them
 			// drops it from the queue.
-			c.spaces[level].appendQueue(items...)
+			if n > plan.sent[level] {
+				s := &c.spaces[level]
+				s.queue = nil
+				s.appendQueue(slices.Concat(queued[level][:n-plan.sent[level]], queued[level])...)
+			}
 		}
 	}
 	return nil
 }
 
-// probePlan is what a handshake PTO sends: its datagrams, the packets in them,
-// and how many of those are Initials.
-type probePlan struct{ datagrams, packets, initials int }
+// probePlan is what a handshake PTO sends: its datagrams, the packets of each
+// space in them.
+type probePlan struct {
+	datagrams int
+	sent      [2]int
+}
 
 // planProbes is what the PTO's two datagrams would carry of the items queued in
 // the Initial and Handshake spaces, given the address's credit.
@@ -245,7 +274,7 @@ func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 			if next[space] == nil || p.datagrams == 1 && c.probeOwed[handshakeSpace-space] && !together {
 				continue // nothing to send, or not as the last probe
 			}
-			size := c.initialPacketSize(used)
+			size := c.initialPacketSize(next[initialSpace], next[handshakeSpace], used)
 			if space == handshakeSpace {
 				size = c.handshakePacketSize(space, next[space], minimumQUICMTU)
 			}
@@ -259,10 +288,8 @@ func (c *Conn) planProbes(queued [2][]*sendItem) (p probePlan) {
 				}
 				queued[level] = queued[level][1:]
 				c.probeOwed[level] = false
-				p.packets++
-				if level == initialSpace {
-					p.initials++
-				} else if !c.config.Server {
+				p.sent[level]++
+				if level == handshakeSpace && !c.config.Server {
 					queued[initialSpace] = nil // a Handshake packet ends a client's Initials
 				}
 			}
@@ -285,9 +312,8 @@ func (c *Conn) probeOrder(initial, handshake *sendItem, used int) (order [2]int,
 	if initial == nil || handshake == nil {
 		return order, false
 	}
-	size := c.initialPacketSize(used)
-	room := size - c.handshakePacketSize(initialSpace, initial, minimumQUICMTU)
-	if c.budget.CanSend(used+size) && c.handshakePacketSize(handshakeSpace, handshake, room) <= room {
+	size := c.initialPacketSize(initial, handshake, used)
+	if c.budget.CanSend(used+size) && c.shareDatagram(initial, handshake, size) {
 		return order, true
 	}
 	if c.probeOwed[handshakeSpace] && !c.budget.CanSend(used+size+c.handshakePacketSize(handshakeSpace, handshake, minimumQUICMTU)) {
