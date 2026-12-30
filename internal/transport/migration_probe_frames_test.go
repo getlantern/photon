@@ -310,6 +310,48 @@ func TestRenewKeepsIDsWhenFewAreLeft(t *testing.T) {
 	}
 }
 
+// The same for IDs from a stream, whose last values are all usable though
+// the handshake's ID, already passed, counts against them.
+func TestRenewSpendsNoStreamIDsInVain(t *testing.T) {
+	for left := range uint64(4) {
+		stream, err := newCIDStream(2, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.key(); err != nil {
+			t.Fatal(err)
+		}
+		l := newLocalIDs(stream.permute(0))
+		l.ids.stream = stream
+		stream.next = 1
+		if _, err := l.issue(4); err != nil {
+			t.Fatal(err)
+		}
+		stream.next = 1<<16 - left
+		frames, err := l.renew(4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left >= 2 {
+			if uint64(len(frames)) != left || stream.remaining() != 0 {
+				t.Fatal(left, "left: issued", len(frames), "with", stream.remaining(), "over")
+			}
+			continue
+		}
+		if len(frames) != 0 || uint64(stream.remaining()) != left {
+			t.Fatal(left, "left: issued", len(frames), "with", stream.remaining(), "over")
+		}
+		// What is left still replaces an ID the peer retires.
+		l.markSent(1)
+		if _, err := l.retire(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		if frames, err := l.issue(4); err != nil || uint64(len(frames)) != left {
+			t.Fatal(left, "left: replaced", len(frames), err)
+		}
+	}
+}
+
 // When the last network fails, a path's context ends with the connection's
 // own error, not as an abandoned path.
 func TestPathContextLastNetworkFails(t *testing.T) {

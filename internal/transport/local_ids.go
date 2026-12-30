@@ -266,15 +266,14 @@ func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 			return nil, nil
 		}
 	}
-	if l.remainingLifetime() < 2 {
-		return nil, nil // leave the last for an ID the peer retires
-	}
-	before := l.retireBefore
-	l.retireBefore = l.highest + 1
+	before, shared := l.retireBefore, l.ids
+	l.retireBefore, l.ids = l.highest+1, shared.clone()
 	frames, err := l.issue(peerLimit)
+	staged := l.ids
+	l.ids = shared
 	if len(frames) < 2 {
 		// Too few to answer a move with, one being for the address in use:
-		// keep those there are.
+		// keep those there are, and the last for an ID the peer retires.
 		for _, f := range frames {
 			delete(l.active, f.Sequence)
 			l.highest--
@@ -282,6 +281,7 @@ func (l *localIDs) renew(peerLimit uint64) ([]wire.NewConnectionIDFrame, error) 
 		l.retireBefore = before
 		return nil, err
 	}
+	shared.adopt(staged)
 	return frames, err
 }
 
