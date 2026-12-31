@@ -195,7 +195,8 @@ func (s *UDPServer) migrationSocketUse(e *ServerEndpoint, socket netip.AddrPort,
 				return true, time.Time{}
 			}
 			for _, candidate := range app.localMigrations {
-				if e.socketCovers(socket, candidate.tuple.local) {
+				// A failed one only waits to retire its connection ID.
+				if candidate.validation.state != PathValidationFailed && e.socketCovers(socket, candidate.tuple.local) {
 					return true, time.Time{}
 				}
 			}
