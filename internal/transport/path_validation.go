@@ -32,8 +32,8 @@ type pathValidation struct {
 	pending       bool
 	next, expires time.Time
 	interval      time.Duration
-	// since is when the first challenge went out, before any renewal
-	// (renewSizeCheck). A renewed round ends an interval after its last one.
+	// since is when the first challenge went out, or the last round in which
+	// nothing came in ended (renewSizeCheck). A renewed round ends an interval after its last one.
 	since   time.Time
 	renewed bool
 	// again: the path had been validated before, and is only being checked

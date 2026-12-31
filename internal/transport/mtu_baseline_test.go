@@ -152,11 +152,13 @@ func TestMTUBaselineControlSlotAtFullQueue(t *testing.T) {
 
 // With no other path answering, a fallback whose challenges are all lost keeps
 // checking rather than end the connection, until the path carries them again
-// or the idle timeout has passed.
+// or has brought only small packets for sizeCheckLimit. Silence is left to the
+// idle timeout.
 func TestMTUFallbackOutlastsFade(t *testing.T) {
 	for _, silentPath := range []bool{false, true} {
-		for _, returns := range []bool{true, false} {
-			t.Run(fmt.Sprintf("silentPath=%v/returns=%v", silentPath, returns), func(t *testing.T) {
+		for _, link := range []string{"returns", "small packets only", "silent"} {
+			returns := link == "returns"
+			t.Run(fmt.Sprintf("silentPath=%v/%s", silentPath, link), func(t *testing.T) {
 				c, peer := sendingPathPair(t, wire.Version1)
 				start := time.Unix(101, 0)
 				if silentPath {
@@ -173,10 +175,12 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 					}
 				}
 				a.mtuNeedsValidation = true
-				c.config.Parameters.MaxIdleTimeout, c.peerParams.MaxIdleTimeout = 20_000, 0
 				now, last := start, start
 				sent := 0
-				for now.Sub(start) < 25*time.Second && c.multipath.abandonment(1) == nil && c.err == nil {
+				if link == "silent" {
+					c.idle.received(start.Add(-time.Second))
+				}
+				for now.Sub(start) < 60*time.Second && c.multipath.abandonment(1) == nil && c.err == nil {
 					b, err := c.nextPacketOnPath(1, now)
 					if err != nil {
 						t.Fatal(err)
@@ -202,11 +206,14 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 						}
 					}
 					now = now.Add(10 * time.Millisecond)
+					if link != "silent" {
+						c.idle.received(now)
+					}
 					if err := c.expireMultipathPaths(now); err != nil && returns {
 						t.Fatal("gave up", now.Sub(start), err)
 					}
 				}
-				if sent < 5 || sent > 20 {
+				if sent < 5 || sent > 40 {
 					t.Fatal("challenges", sent)
 				}
 				if returns {
@@ -216,7 +223,7 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 					return
 				}
 				gaveUp := c.err != nil || c.multipath.abandonment(1) != nil
-				if after := now.Sub(start); !gaveUp || after < 20*time.Second {
+				if after := now.Sub(start); gaveUp == (link == "silent") || gaveUp && (after < sizeCheckLimit || after > sizeCheckLimit+3*maxSizeCheckInterval) {
 					t.Fatal("gave up", gaveUp, "after", after)
 				}
 			})
@@ -246,7 +253,11 @@ func TestMTUFallbackYieldsToAnsweringPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.timer.Progress(recovery.Events{Acked: make([]recovery.Packet, 1)}, true)
-	if err := c.expireMultipathPaths(a.validation.expires); err != nil {
+	// At once, not when the round ends.
+	if at := c.multipathPathsDeadline(); at.IsZero() || at.After(now) {
+		t.Fatal("no wake for it", at.Sub(now))
+	}
+	if err := c.expireMultipathPaths(now.Add(time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	if c.multipath.abandonment(1) == nil {
@@ -265,7 +276,6 @@ func TestMTUFallbackLimitWithoutChallenges(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.mtuNeedsValidation = true
-	c.config.Parameters.MaxIdleTimeout, c.peerParams.MaxIdleTimeout = 20_000, 0
 	start := time.Unix(101, 0)
 	if b, err := c.nextPacketOnPath(1, start); err != nil || len(b) != 1200 {
 		t.Fatal("no challenge", err)
@@ -275,9 +285,10 @@ func TestMTUFallbackLimitWithoutChallenges(t *testing.T) {
 		if now = a.validation.expires; now.IsZero() {
 			t.Fatal("nothing ends the check")
 		}
+		c.idle.received(now)
 		_ = c.expireMultipathPaths(now)
 	}
-	if after := now.Sub(start); c.err == nil || after < 20*time.Second || after > 20*time.Second+3*maxSizeCheckInterval {
+	if after := now.Sub(start); c.err == nil || after < sizeCheckLimit || after > sizeCheckLimit+3*maxSizeCheckInterval {
 		t.Fatal("gave up", c.err, "after", after, "and", wakes, "wakes")
 	}
 }

@@ -233,8 +233,9 @@ ACK-only evidence, matching responses, failure evacuation, and the encrypted
 black-hole transfer now including successful baseline revalidation.
 
 A path is given up this way only while another path answers. Otherwise the
-challenges go on, up to three seconds apart, until one is answered or the idle
-timeout (30 seconds without one) has passed since the first (`renewSizeCheck`):
+challenges go on, up to three seconds apart, until one is answered, another path
+answers, or the path has brought packets for 30 seconds without carrying one of
+1200 bytes (`renewSizeCheck`). While nothing comes in, the idle timeout decides:
 a fading radio link loses large packets first, which looks like a black hole, and
 can then lose all three challenges of a round. [RFC 9000 §14.2](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.2)
 allows such probes on a path that doesn't carry 1200 bytes, and lets the
@@ -242,7 +243,7 @@ endpoint end the connection without requiring it. Tests:
 `TestMTUFallbackOutlastsFade`, `TestMTUFallbackYieldsToAnsweringPath`,
 `TestMTUFallbackLimitWithoutChallenges`, `TestMTUFallbackAllowsMigration`.
 A move of the path to another address doesn't change this: beside a path that
-answers, the checked one is still given up and its data goes there at once. A
+answers, the checked one is still given up and its data goes there. A
 switch to another IP starts the check, and its limit, again for that network.
 
 Baseline challenges now use one dedicated per-path control slot rather than

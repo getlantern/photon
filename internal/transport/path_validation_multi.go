@@ -98,9 +98,11 @@ const maxSizeCheckInterval = 3 * time.Second
 // and can then lose every challenge of a round. With no other path answering,
 // giving up would close a connection the link could soon carry again. RFC 9000
 // §14.2 has an endpoint send only such probes on a path that doesn't carry 1200
-// bytes, and lets it end the connection, but doesn't ask for that. A path that
-// never does is given up after the idle timeout, which small packets from the
-// peer could otherwise put off for ever.
+// bytes, and lets it end the connection, but doesn't ask for that.
+//
+// While nothing comes in, the idle timeout decides how long that lasts. Small
+// packets from the peer would put it off for ever on a path that never carries
+// large ones, so sizeCheckLimit of those gives the path up.
 func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bool {
 	v := app.validation
 	if !app.mtuNeedsValidation || !app.established(id) {
@@ -109,18 +111,28 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if _, ok := c.answeringPath(); ok {
 		return false
 	}
-	limit := c.idleTimeout()
-	if limit == 0 {
-		limit = defaultSizeCheckLimit
+	since := v.since
+	if c.idle.last.Before(v.probes[0].sentAt) {
+		since = now // nothing came in during this round
 	}
-	if now.Sub(v.since) >= limit {
+	if now.Sub(since) >= sizeCheckLimit {
 		return false
 	}
 	interval := max(v.interval, min(2*v.interval, maxSizeCheckInterval))
 	// The last challenge can still be answered. The round ends even if the
 	// path can't send another, so that the limit holds then too.
-	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: v.since, renewed: true, again: v.again}
+	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewed: true, again: v.again}
 	return true
+}
+
+// sizeCheckOvertaken reports whether another path answers beside a renewed size
+// check, whose data needn't then wait for the round to end.
+func (c *Conn) sizeCheckOvertaken(v *pathValidation) bool {
+	if v.state != PathValidating || !v.renewed {
+		return false
+	}
+	_, ok := c.answeringPath()
+	return ok
 }
 
 // established reports whether path id has been proven to reach the peer, even
@@ -129,8 +141,9 @@ func (a *pathApplication) established(id uint64) bool {
 	return id == 0 || a.validation.state == PathValidated || a.validation.state == PathValidating && a.validation.again
 }
 
-// defaultSizeCheckLimit stands in for the idle timeout of a connection without.
-const defaultSizeCheckLimit = 30 * time.Second
+// sizeCheckLimit is how long a path that brings packets, but doesn't carry 1200
+// bytes, is checked before it is given up.
+const sizeCheckLimit = 30 * time.Second
 
 func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now time.Time) error {
 	if err := c.expireValidationOnPath(id, now); err != nil {
