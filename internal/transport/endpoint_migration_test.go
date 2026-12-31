@@ -75,3 +75,66 @@ func TestLocalMigrationSocketFailure(t *testing.T) {
 		})
 	}
 }
+
+// What becomes of path zero when its Transport closes depends on its move to
+// another socket, and on path one.
+func TestLostTransportPath(t *testing.T) {
+	old := netip.MustParseAddrPort("192.0.2.1:443") // the Transport's
+	next := netip.MustParseAddrPort("192.0.2.1:444")
+	other := netip.MustParseAddrPort("192.0.2.1:445")
+	remote := netip.MustParseAddrPort("192.0.2.2:443")
+	now := time.Unix(101, 0)
+	for _, tc := range []struct {
+		name                  string
+		move, path            PathValidationState // of the move (PathUnchecked: none) and path one
+		moved, retired, holds bool
+	}{
+		{name: "no move", path: PathValidated, retired: true},
+		{name: "move under way", move: PathValidating, path: PathValidated, holds: true},
+		{name: "move proven", move: PathValidated, path: PathValidated, moved: true},
+		{name: "move failed", move: PathValidationFailed, path: PathValidated, retired: true},
+		{name: "path being opened", path: PathValidating, holds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := sendingPathPair(t, wire.Version1)
+			for id, local := range []netip.AddrPort{old, other} {
+				if err := c.bindPreparedPath(uint64(id), local, remote); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e, err := NewClientEndpoint(c, remote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := &networkOwner{conn: c, primary: pathTuple{old, remote}, activationChecked: true, lostWriter: true}
+			e.networks = map[*Conn]*networkOwner{c: owner}
+			e.locals = map[netip.AddrPort]bool{next: true, other: true}
+			c.multipath.paths[1].application.validation.state = tc.path
+			app := c.multipath.paths[0].application
+			if tc.move != PathUnchecked {
+				candidate, err := c.prepareLocalMigration(0, next, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.multipath.paths[0].peer.sentMigrationID(candidate, candidate.peerSequence)
+				candidate.validation.state = tc.move
+			}
+			if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+				t.Fatal(err)
+			}
+			_, tuple, data, _, err := e.nextConnectionPacket(c, now, nil)
+			if err != nil || c.closed || len(data) != 0 && tuple.local == old {
+				t.Fatal("packet for the closed Transport:", tuple, err)
+			}
+			if moved := app.network.local == next; moved != tc.moved {
+				t.Fatal("moved:", moved)
+			}
+			if retired := c.multipath.abandonment(0) != nil; retired != tc.retired {
+				t.Fatal("retired:", retired)
+			}
+			if owner.lostWriter != tc.holds {
+				t.Fatal("held:", owner.lostWriter)
+			}
+		})
+	}
+}

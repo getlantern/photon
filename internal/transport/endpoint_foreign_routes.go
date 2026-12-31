@@ -1,6 +1,9 @@
 package transport
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+)
 
 // bindForeignWriter runs on the connection owner after the source registration
 // has been bound to this connection. Binding does not establish publication
@@ -85,34 +88,49 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 }
 
 // retireLostPaths abandons c's paths whose Transport has closed, as
-// failLocalSocket does those on a socket of the endpoint's own. Left alone, one
-// could be picked for the next packet, which ends the connection, and the peer
-// would go on sending to it. While no other path is usable they stay: one may
-// become so before the connection has anything to send.
-func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
+// failLocalSocket does those on a socket of the endpoint's own, once another
+// path has proven itself. Left alone, one could be picked for the next packet,
+// which ends the connection, and the peer would go on sending to it.
+//
+// It reports whether such a path stays for now but mustn't send: it may yet
+// move to another socket, or a path being opened may take over.
+func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) (held bool) {
 	if !owner.lostWriter || c.multipath == nil || c.Closing() || c.Draining() {
-		return
+		return false
 	}
 	var affected []uint64
-	survivor := false
+	proven, opening := false, false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		if app.network != nil && !e.localSocketAvailable(c, app.network.local) {
-			affected = append(affected, id)
-		} else if state.usable() {
-			survivor = true
+		switch {
+		case app.network != nil && !e.localSocketAvailable(c, app.network.local):
+			if slices.ContainsFunc(app.localMigrations, func(m *migrationCandidate) bool {
+				return m.validation.state != PathValidationFailed && e.localSocketAvailable(c, m.tuple.local)
+			}) {
+				held = true
+			} else {
+				affected = append(affected, id)
+			}
+		case !state.usable():
+		case id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation:
+			proven = true
+		default:
+			opening = true
 		}
 	}
-	if len(affected) != 0 && !survivor {
-		return
+	if len(affected) == 0 {
+		owner.lostWriter = held
+		return held
 	}
-	owner.lostWriter = false
-	if len(affected) != 0 {
-		e.failPaths(c, affected, ErrEndpointClosed)
+	if !proven {
+		return held || opening
 	}
+	owner.lostWriter = held
+	e.failPaths(c, affected, ErrEndpointClosed)
+	return held
 }
 func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
 	writers := e.foreignWriters[c]

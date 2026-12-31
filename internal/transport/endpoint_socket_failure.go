@@ -159,6 +159,19 @@ func (e *ServerEndpoint) failOverWrite(out *Outbound, cause error, now time.Time
 		return true // its paths needn't fail over: Close ends it
 	}
 	closed := errors.Is(cause, net.ErrClosed)
+	_, foreign := e.foreignWriters[c][tuple.local]
+	if owner := e.networks[c]; owner != nil && (errors.Is(cause, ErrEndpointClosed) || foreign && (closed || errors.Is(cause, os.ErrDeadlineExceeded))) {
+		// The Transport it was to leave through is closing, which may end
+		// its last writes with a deadline. The next send pass decides what
+		// becomes of the path (retireLostPaths).
+		if out.pathPacket {
+			c.withdrawUnsent(out.pathID, out.number)
+			c.restoreIdleActivity(out.idleBefore, out.idleRevision)
+		}
+		owner.lostWriter = true
+		e.removeForeignWriter(c, tuple.local)
+		return true
+	}
 	if closed {
 		if socket := registeredSocket(e.locals, e.v6Only, tuple.local); socket.IsValid() {
 			// What the reader is about to report, for every connection on
