@@ -627,6 +627,16 @@ func TestPathCloseTwice(t *testing.T) {
 	}
 	defer client.CloseWithError(0, "")
 	first := client.LocalAddr()
+	path, err := client.AddPath(migrationTransport(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Probe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Switch(); err != nil {
+		t.Fatal(err)
+	}
 	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv6loopback}, net.UDPAddrFromAddrPort(l.PreferredAddresses()[0]))
 	if err != nil {
 		t.Fatal(err)
