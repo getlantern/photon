@@ -50,19 +50,28 @@ func (s *UDPServer) addOpened(ctx context.Context, socket *net.UDPConn, by opene
 		if err != nil {
 			return err
 		}
+		full := len(e.locals) >= maxSockets
+		late := netip.AddrPort{}
+		if full {
+			if late = s.lateSocket(e); !late.IsValid() {
+				return errSocketLimit
+			}
+		}
 		if err := configureUDPSocket(socket); err != nil {
 			return err
 		}
-		if len(e.locals) >= maxSockets {
-			s.closeLateSocket(e)
+		if full {
+			_ = s.removeSocketOnOwner(e, late)
 		}
 		s.socketMu.Lock()
 		defer s.socketMu.Unlock()
-		if err := check(); err != nil {
-			return err
+		err = check() // the endpoint may have been stopped meanwhile
+		if err == nil && len(e.locals) >= maxSockets {
+			err = errSocketLimit
 		}
-		if len(e.locals) >= maxSockets {
-			return errors.New("quic: socket limit reached")
+		if err != nil {
+			disableUDPErrorQueue(socket)
+			return err
 		}
 		configureReceiveECN(socket)
 		configureSocketBuffers(socket)
@@ -85,6 +94,8 @@ const maxSockets = 64
 // was refused are held, so even with half of them retired, the chance of
 // getting none is under one in 2^64.
 const portTries = 64
+
+var errSocketLimit = errors.New("quic: socket limit reached")
 
 var errDuplicateSocket = errors.New("quic: duplicate socket address")
 

@@ -91,10 +91,9 @@ func (s *UDPServer) reviewSockets(e *ServerEndpoint, wait time.Duration) {
 	}
 }
 
-// closeLateSocket makes room for another socket. It closes the one, if any, that
-// is kept only for late packets and has the least time left.
-func (s *UDPServer) closeLateSocket(e *ServerEndpoint) {
-	var oldest netip.AddrPort
+// lateSocket finds the socket to close to make room for another: the one, if
+// any, that is kept only for late packets and has the least time left.
+func (s *UDPServer) lateSocket(e *ServerEndpoint) (oldest netip.AddrPort) {
 	var until time.Time
 	now := time.Now()
 	for address, by := range s.opened {
@@ -105,9 +104,7 @@ func (s *UDPServer) closeLateSocket(e *ServerEndpoint) {
 			oldest, until = address, late
 		}
 	}
-	if oldest.IsValid() {
-		_ = s.removeSocketOnOwner(e, oldest)
-	}
+	return oldest
 }
 
 // openedReview is how long a socket that is done with but still in use waits
