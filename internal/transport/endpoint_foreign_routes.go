@@ -3,6 +3,7 @@ package transport
 import (
 	"net/netip"
 	"slices"
+	"time"
 )
 
 // bindForeignWriter runs on the connection owner after the source registration
@@ -91,15 +92,16 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 // failLocalSocket does those on a socket of the endpoint's own, once another
 // path answers. Left alone, one could be picked for the next packet, which ends
 // the connection, and the peer would go on sending to it. A path held by a
-// Migrate stays, as it doesn't send meanwhile. Without another path that
-// answers they all do, so that a move can still save the connection, unless
+// Migrate stays, and retireLostPaths reports it: it would still answer
+// challenges, which it can't on the closed Transport. Without another path that
+// answers they all stay, so that a move can still save the connection, unless
 // none is under way and a proven one can take over.
-func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
+func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner, now time.Time) (held bool) {
 	if !owner.lostWriter || c.multipath == nil || c.Closing() || c.Draining() {
-		return
+		return false
 	}
 	var affected []uint64
-	moving, staged, answers, proven := false, false, false, false
+	staged, answers, proven := false, false, false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
@@ -111,21 +113,23 @@ func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
 			continue
 		}
 		live := func(m *migrationCandidate) bool {
-			return m.validation.state != PathValidationFailed && e.localSocketAvailable(c, m.tuple.local)
+			return !m.expire(now) && !state.peer.migrationRevoked(m) && e.localSocketAvailable(c, m.tuple.local)
 		}
-		if held := app.heldMigration(); held != nil && live(held) {
-			moving = true
+		if m := app.heldMigration(); m != nil && live(m) {
+			held = true
 			continue
 		}
 		staged = staged || slices.ContainsFunc(app.localMigrations, live)
 		affected = append(affected, id)
 	}
 	retire := len(affected) != 0 && (answers || proven && !staged)
-	owner.lostWriter = moving || len(affected) != 0 && !retire
+	owner.lostWriter = held || len(affected) != 0 && !retire
 	if retire {
 		e.failPaths(c, affected, ErrEndpointClosed)
 	}
+	return held
 }
+
 func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
 	writers := e.foreignWriters[c]
 	// Most connections have none; ranging over an empty map still costs
