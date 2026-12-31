@@ -329,3 +329,46 @@ func TestMTUFallbackAllowsMigration(t *testing.T) {
 		})
 	}
 }
+
+// A round's own challenge doesn't make it one that brought packets, though it
+// restarts the idle timeout.
+func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	a := c.multipath.paths[1].application
+	a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = 20*time.Millisecond, 0, true
+	a.budget.Validate()
+	a.validation.state = PathValidated
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	a.mtuNeedsValidation = true
+	now := time.Unix(101, 0)
+	send := func() {
+		t.Helper()
+		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1200 {
+			t.Fatal("no challenge", err)
+		}
+		c.idle.sent(now, true)
+	}
+	send()
+	now = now.Add(time.Millisecond)
+	c.idle.received(now) // in the first round, after its challenge
+	began := a.validation.expires
+	for round := range 2 {
+		since := a.validation.since
+		now = a.validation.expires
+		if err := c.expireMultipathPaths(now); err != nil {
+			t.Fatal(err)
+		}
+		if counted := a.validation.since.Equal(since); counted != (round == 0) {
+			t.Fatal("round", round, "counted:", counted)
+		}
+		if round == 0 {
+			now = now.Add(time.Millisecond)
+			send()
+			if !c.idle.last.After(began) {
+				t.Fatal("the challenge didn't restart the idle timeout")
+			}
+		}
+	}
+}

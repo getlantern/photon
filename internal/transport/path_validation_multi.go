@@ -115,7 +115,7 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if began.IsZero() {
 		began = v.since
 	}
-	if c.idle.last.Before(began) {
+	if c.idle.heard.Before(began) {
 		since = since.Add(now.Sub(began)) // nothing came in during this round
 	}
 	if now.Sub(since) >= sizeCheckLimit {

@@ -5,7 +5,9 @@ import (
 )
 
 type idleActivity struct {
-	last             time.Time
+	last time.Time
+	// heard is the last receive; a send can move last on.
+	heard            time.Time
 	sentSinceReceive bool
 	// restarted records that an ack-eliciting packet sent since the last
 	// receive has restarted the idle timeout, which only the first may (RFC
@@ -19,6 +21,9 @@ type idleActivity struct {
 func (i *idleActivity) received(now time.Time) {
 	if i.last.IsZero() || now.After(i.last) {
 		i.last = now
+	}
+	if now.After(i.heard) {
+		i.heard = now
 	}
 	i.sentSinceReceive, i.restarted, i.probeLag = false, false, 0
 }
