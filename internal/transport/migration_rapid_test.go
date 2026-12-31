@@ -736,3 +736,60 @@ func TestChallengeAnsweredWithDataWaiting(t *testing.T) {
 		t.Fatal("room still kept")
 	}
 }
+
+// What the server sent to the address a client then left still counts there,
+// for as long as it may take to arrive. A challenge isn't answered: the answer
+// would have to leave from that address.
+func TestLatePacketsAtLeftAddress(t *testing.T) {
+	l := newRapidLink(t, wire.Version1, time.Millisecond)
+	c, s := l.c, l.s
+	next := netip.MustParseAddrPort("192.0.2.10:5000")
+	id, err := s.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := func(pn, offset uint64, frames ...wire.Frame) []byte {
+		return makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Offset: offset, Data: []byte("late")})...)
+	}
+	receive := func(raw []byte, local netip.AddrPort, taken bool) {
+		t.Helper()
+		app := c.multipath.path(0).application
+		before := app.space.received.Expected()
+		if err := c.handleBoundMultipathPacket(raw, local, probeServer, l.now); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.space.received.Expected() != before; got != taken {
+			t.Fatalf("taken: %v", got)
+		}
+	}
+	move := func(to netip.AddrPort) {
+		t.Helper()
+		candidate, err := c.prepareLocalMigration(0, to, l.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, _, err := c.nextLocalMigrationProbe(0, l.now); err != nil || raw == nil {
+			t.Fatal("no probe", err)
+		}
+		candidate.validation.state = PathValidated
+		if err := c.commitLocalMigration(0, candidate, l.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(packet(1000, 0), next, false) // not an address of the client's
+	move(next)
+	app := c.multipath.path(0).application
+	receive(packet(1001, 0, wire.PathChallengeFrame{Data: [8]byte{1}}), probeClient, true)
+	if app.hasPathResponse() {
+		t.Fatal("answered a challenge at the address it left")
+	}
+	if !app.space.ackPending {
+		t.Fatal("not acknowledged")
+	}
+	receive(packet(1002, 4), netip.MustParseAddrPort("192.0.2.11:5000"), false)
+	l.now = app.leftUntil.Add(-time.Nanosecond)
+	receive(packet(1003, 4), probeClient, true)
+	l.now = app.leftUntil
+	receive(packet(1004, 8), probeClient, false)
+	receive(packet(1005, 8), next, true)
+}

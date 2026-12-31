@@ -57,17 +57,30 @@ type pathApplication struct {
 	// responseRoom keeps room in the congestion window for PATH_RESPONSEs, after
 	// this client moved and until the server acknowledges something sent since.
 	responseRoom bool
-	armedBeside  bool // the timer was last armed as avoided
-	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
-	pacingAt     time.Time
-	validation   *pathValidation
-	budget       *Amplification
-	keyNumbers   keyPhaseNumbers
-	space        *numberSpace
-	sent         *recovery.Sent
-	congestion   recovery.Controller
-	timer        *recovery.Timer
-	pacer        *recovery.Pacer
+	// left is the tuple this client last moved from. Until leftUntil it takes
+	// what the server sent there before it followed (takesLate). leftFor is how
+	// long that was, for a next move that comes before the first RTT sample.
+	left        pathTuple
+	leftUntil   time.Time
+	leftFor     time.Duration
+	armedBeside bool // the timer was last armed as avoided
+	evacuated   bool // sent items have surviving owners; the map only serves late ACKs
+	pacingAt    time.Time
+	validation  *pathValidation
+	budget      *Amplification
+	keyNumbers  keyPhaseNumbers
+	space       *numberSpace
+	sent        *recovery.Sent
+	congestion  recovery.Controller
+	timer       *recovery.Timer
+	pacer       *recovery.Pacer
+}
+
+// takesLate reports whether tuple is one this client moved from so recently
+// that packets may still be on their way there. The server sends to it until
+// it learns of the move, a round trip in all.
+func (a *pathApplication) takesLate(tuple pathTuple, now time.Time) bool {
+	return tuple == a.left && now.Before(a.leftUntil)
 }
 
 // responseRoomBytes fits the answers to two challenges, each in a datagram

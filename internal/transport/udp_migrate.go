@@ -158,18 +158,27 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 // A primary socket may also back other connections or paths. Retire it only
 // after checking all current bindings and pending migrations on this owner.
 func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, socket netip.AddrPort) {
+	if needed, late := s.migrationSocketUse(e, socket, time.Now()); !needed && late.IsZero() {
+		_ = s.removeSocketOnOwner(e, socket)
+	}
+}
+
+// migrationSocketUse reports whether a socket has to stay. If not, late is how
+// long packets may still be on their way to it for a path that has just left it
+// (takesLate), or zero.
+func (s *UDPServer) migrationSocketUse(e *ServerEndpoint, socket netip.AddrPort, now time.Time) (needed bool, late time.Time) {
 	if !e.locals[socket] || len(e.locals) <= 1 {
-		return
+		return true, time.Time{}
 	}
 	for c, owner := range e.networks {
 		if c.multipath == nil {
 			if e.socketCovers(socket, owner.primary.local) {
-				return
+				return true, time.Time{}
 			}
 			continue
 		}
 		if c.Closing() && c.closing.network != nil && e.socketCovers(socket, c.closing.network.local) {
-			return
+			return true, time.Time{}
 		}
 		for id, state := range c.multipath.all() {
 			if c.multipath.abandonment(id) != nil || state.application == nil {
@@ -177,12 +186,15 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, socket netip.
 			}
 			app := state.application
 			if app.network != nil && e.socketCovers(socket, app.network.local) {
-				return
+				return true, time.Time{}
 			}
 			for _, candidate := range app.localMigrations {
 				if e.socketCovers(socket, candidate.tuple.local) {
-					return
+					return true, time.Time{}
 				}
+			}
+			if app.leftUntil.After(now) && app.leftUntil.After(late) && e.socketCovers(socket, app.left.local) {
+				late = app.leftUntil
 			}
 		}
 	}
@@ -191,7 +203,7 @@ func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, socket netip.
 	// Only a dedicated dial endpoint, which takes no more clients, can
 	// retire it.
 	if socket == e.local && (len(e.networks) < len(e.conns) || socket.Addr().IsUnspecified() && !e.closeWhenIdle) {
-		return
+		return true, time.Time{}
 	}
-	_ = s.removeSocketOnOwner(e, socket)
+	return false, late
 }

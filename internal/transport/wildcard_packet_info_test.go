@@ -294,13 +294,12 @@ func TestWildcardMigrationClosesUnusedSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			wildcard := canonicalPeer(cs.LocalAddr().(*net.UDPAddr).AddrPort())
-			if err := cr.Do(ctx, func(e *ServerEndpoint) error {
-				if e.locals[wildcard] == dedicated {
-					return fmt.Errorf("wildcard socket %v registered=%t", wildcard, e.locals[wildcard])
-				}
-				return nil
+			// It closes once no packet can be on its way there.
+			if err := cr.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
+				late := time.Now().Before(client.multipath.path(0).application.leftUntil)
+				return !late && e.locals[wildcard] != dedicated, nil
 			}); err != nil {
-				t.Fatal(err)
+				t.Fatalf("wildcard socket %v, dedicated=%t: %v", wildcard, dedicated, err)
 			}
 			_, err = cs.WriteToUDPAddrPort([]byte{0}, ss.LocalAddr().(*net.UDPAddr).AddrPort())
 			if open := err == nil; open == dedicated {

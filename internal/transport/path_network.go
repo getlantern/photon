@@ -172,6 +172,9 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		// failed authentication cannot consume the ID or bind an address.
 		state.application = newPathApplication(c.multipath.congestionControl)
 	} else if state.application.network == nil || *state.application.network != tuple {
+		if app := state.application; app.takesLate(tuple, now) && app.localMigrationOn(tuple.local) == nil && c.multipath.abandonment(id) == nil {
+			return c.receiveOnLeftTuple(raw, &h, id, now, marking)
+		}
 		if len(state.application.localMigrations) != 0 && !c.config.Server {
 			return c.receiveLocalMigrationCandidate(raw, tuple, now, marking)
 		}
@@ -257,6 +260,23 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 			c.verifySkippedArm(id, now)
 		}
 	}
+	return nil
+}
+
+// receiveOnLeftTuple handles a packet the server sent before it followed this
+// client's move. It is ordinary traffic, but for a challenge: an answer has to
+// leave from where it came in (RFC 9000 §8.2.2), an address the client is done
+// with.
+func (c *Conn) receiveOnLeftTuple(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN) error {
+	decoded, err := c.decodeMultipathPacketFrom(raw, h, id, now, marking)
+	if err != nil || decoded == nil {
+		return err
+	}
+	defer decoded.releaseStreams()
+	if err := c.dispatchMultipathPacketFrames(decoded, now, true); err != nil {
+		return err
+	}
+	c.armPathRecovery(id, now)
 	return nil
 }
 

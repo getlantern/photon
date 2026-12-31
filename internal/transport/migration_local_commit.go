@@ -59,6 +59,11 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 	if id == 0 {
 		c.peerCID = clone(state.peer.active[state.peer.current].cid)
 	}
+	if app.sent.RTT.Sampled || app.leftFor == 0 {
+		maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
+		app.leftFor = triple(app.sent.RTT.PTO(true, true, maxDelay, 0))
+	}
+	app.left, app.leftUntil = *app.network, now.Add(app.leftFor)
 	c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	app.responseRoom = true
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
