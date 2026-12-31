@@ -193,8 +193,10 @@ func (s *UDPServer) migrationSocketUse(e *ServerEndpoint, socket netip.AddrPort,
 					return true, time.Time{}
 				}
 			}
-			if app.leftUntil.After(now) && app.leftUntil.After(late) && e.socketCovers(socket, app.left.local) {
-				late = app.leftUntil
+			for _, l := range app.left {
+				if l.until.After(now) && l.until.After(late) && e.socketCovers(socket, l.tuple.local) {
+					late = l.until
+				}
 			}
 		}
 	}

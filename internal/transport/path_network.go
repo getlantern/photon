@@ -173,7 +173,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 		state.application = newPathApplication(c.multipath.congestionControl)
 	} else if state.application.network == nil || *state.application.network != tuple {
 		if app := state.application; app.takesLate(tuple, now) && app.localMigrationOn(tuple.local) == nil && c.multipath.abandonment(id) == nil {
-			return c.receiveOnLeftTuple(raw, &h, id, now, marking)
+			return c.receiveOnLeftTuple(raw, id, now, marking)
 		}
 		if len(state.application.localMigrations) != 0 && !c.config.Server {
 			return c.receiveLocalMigrationCandidate(raw, tuple, now, marking)
@@ -264,22 +264,40 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 }
 
 // receiveOnLeftTuple handles a packet the server sent before it followed this
-// client's move. It is ordinary traffic, but for a challenge: an answer has to
-// leave from where it came in (RFC 9000 §8.2.2), an address the client is done
-// with.
-func (c *Conn) receiveOnLeftTuple(raw []byte, h *wire.Header, id uint64, now time.Time, marking ECN) error {
-	decoded, err := c.decodeMultipathPacketFrom(raw, h, id, now, marking)
+// client's move, for the data in it. Two kinds are dropped whole, as if lost.
+// One with a challenge has to be answered from where it came in (RFC 9000
+// §8.2.2), an address the client is done with. One that acknowledges what was
+// sent since the move took one path out and the other back, so its RTT is
+// neither's. To skip only its ACK could lose that for good: a peer needn't
+// repeat ranges once the packet that carried them is acknowledged.
+func (c *Conn) receiveOnLeftTuple(raw []byte, id uint64, now time.Time, marking ECN) error {
+	authenticated, err := c.authenticateMultipathPacketECN(raw, now, marking)
+	if err != nil || authenticated == nil {
+		return err
+	}
+	app := c.multipath.path(id).application
+	for _, frame := range authenticated.packet.frames {
+		var ack wire.AckFrame
+		var acked uint64
+		switch f := frame.(type) {
+		case wire.PathChallengeFrame:
+			return nil
+		case wire.AckFrame:
+			ack = f
+		case wire.PathAckFrame:
+			ack, acked = f.AckFrame, f.PathID
+		default:
+			continue
+		}
+		if acked == id && len(ack.Ranges) > 0 && ack.Ranges[0].Largest >= app.movedPN {
+			return nil
+		}
+	}
+	decoded, err := c.recordMultipathPacket(authenticated, now)
 	if err != nil || decoded == nil {
 		return err
 	}
-	defer decoded.releaseStreams()
-	// An ACK here means the server hasn't followed yet, so its challenge may
-	// still come.
-	app := c.multipath.path(id).application
-	room := app.responseRoom
-	err = c.dispatchMultipathPacketFrames(decoded, now, true)
-	app.responseRoom = room
-	if err != nil {
+	if err := c.dispatchMultipathPacket(decoded, now); err != nil {
 		return err
 	}
 	c.armPathRecovery(id, now)

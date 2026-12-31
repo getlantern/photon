@@ -65,7 +65,7 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 	}
 	// The server may follow only after it has validated the new address: the
 	// move and its answer cross the new path, with a challenge between them.
-	app.left, app.leftUntil = *app.network, now.Add(app.leftFor+2*candidate.rtt)
+	app.leave(now.Add(app.leftFor+2*candidate.rtt), now)
 	c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	app.responseRoom = true
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {

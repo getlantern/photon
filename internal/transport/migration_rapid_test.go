@@ -737,23 +737,23 @@ func TestChallengeAnsweredWithDataWaiting(t *testing.T) {
 	}
 }
 
-// What the server sent to the address a client then left still counts there,
-// for as long as it may take to arrive. A challenge isn't answered: the answer
-// would have to leave from that address.
+// What the server sent to an address before it learned that the client had left
+// still counts, for as long as it may take to arrive. That goes for each of two
+// quick moves.
 func TestLatePacketsAtLeftAddress(t *testing.T) {
 	l := newRapidLink(t, wire.Version1, time.Millisecond)
 	c, s := l.c, l.s
-	next := netip.MustParseAddrPort("192.0.2.10:5000")
+	second, third := netip.MustParseAddrPort("192.0.2.10:5000"), netip.MustParseAddrPort("192.0.2.11:5000")
 	id, err := s.OpenStream(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	packet := func(pn, offset uint64, frames ...wire.Frame) []byte {
-		return makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Offset: offset, Data: []byte("late")})...)
-	}
-	receive := func(raw []byte, local netip.AddrPort, taken bool) {
+	app := c.multipath.path(0).application
+	pn := uint64(1000)
+	receive := func(local netip.AddrPort, taken bool, frames ...wire.Frame) {
 		t.Helper()
-		app := c.multipath.path(0).application
+		pn++
+		raw := makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Data: []byte("late")})...)
 		before := app.space.received.Expected()
 		if err := c.handleBoundMultipathPacket(raw, local, probeServer, l.now); err != nil {
 			t.Fatal(err)
@@ -776,45 +776,65 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	receive(packet(1000, 0), next, false) // not an address of the client's
-	move(next)
-	app := c.multipath.path(0).application
-	receive(packet(1001, 0, wire.PathChallengeFrame{Data: [8]byte{1}}), probeClient, true)
-	if app.hasPathResponse() {
-		t.Fatal("answered a challenge at the address it left")
-	}
+	receive(second, false) // not an address of the client's
+	move(second)
+	receive(probeClient, true)
 	if !app.space.ackPending {
 		t.Fatal("not acknowledged")
 	}
-	receive(packet(1002, 4), netip.MustParseAddrPort("192.0.2.11:5000"), false)
-	// An ACK there frees the window, but leaves room for the answer to a
-	// challenge at the new address.
-	raw, err := c.nextPacketOnPath(0, l.now)
-	if err != nil || raw == nil {
-		t.Fatal("nothing sent", err)
+	receive(third, false)
+	receive(probeClient, false, wire.PathChallengeFrame{Data: [8]byte{1}})
+	if app.hasPathResponse() {
+		t.Fatal("answered a challenge at the address it left")
 	}
+	// An ACK from before the move is no trouble. A later one would mix the RTTs.
+	ack := func(largest uint64) wire.Frame {
+		return wire.AckFrame{Ranges: []wire.AckRange{{Smallest: largest, Largest: largest}}}
+	}
+	receive(probeClient, true, ack(app.movedPN-1))
 	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
 		t.Fatal(err)
 	}
-	for range 100 {
+	for app.sent.BytesInFlight == 0 {
 		l.now = l.now.Add(time.Millisecond)
-		if raw, err = c.nextPacketOnPath(0, l.now); err != nil || raw != nil {
-			break
+		if _, err := c.nextPacketOnPath(0, l.now); err != nil || !app.takesLate(app.left[0].tuple, l.now) {
+			t.Fatal("no PING sent", err)
 		}
 	}
-	if err != nil || app.sent.BytesInFlight == 0 {
-		t.Fatal("no PING in flight", err)
+	receive(probeClient, false, ack(app.space.nextPN-1))
+	if app.sent.RTT.Sampled || app.sent.BytesInFlight == 0 {
+		t.Fatal("took the ACK")
 	}
-	sent := app.space.nextPN - 1
-	receive(packet(1003, 4, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: sent, Largest: sent}}}), probeClient, true)
-	if app.sent.BytesInFlight != 0 || !app.responseRoom {
-		t.Fatal("in flight", app.sent.BytesInFlight, "room kept", app.responseRoom)
+	receive(second, true, ack(app.space.nextPN-1))
+	move(third)
+	receive(probeClient, true)
+	receive(second, true)
+	first := app.left[0].until
+	l.now = first.Add(-time.Nanosecond)
+	receive(probeClient, true)
+	l.now = first
+	receive(probeClient, false)
+	receive(third, true)
+}
+
+// A client that keeps moving listens on few of the addresses it left, and on
+// none twice.
+func TestLeftAddressesBounded(t *testing.T) {
+	a := newPathApplication(0)
+	now := time.Unix(101, 0)
+	for i := range 3 * maxLeftTuples {
+		a.network = &pathTuple{local: netip.AddrPortFrom(probeClient.Addr(), uint16(5000+i)), remote: probeServer}
+		for range 2 {
+			a.leave(now.Add(time.Second), now)
+		}
 	}
-	l.now = app.leftUntil.Add(-time.Nanosecond)
-	receive(packet(1004, 4), probeClient, true)
-	l.now = app.leftUntil
-	receive(packet(1005, 8), probeClient, false)
-	receive(packet(1006, 8), next, true)
+	if len(a.left) != maxLeftTuples || a.left[maxLeftTuples-1].tuple != *a.network {
+		t.Fatal(a.left)
+	}
+	a.leave(now.Add(3*time.Second), now.Add(2*time.Second))
+	if len(a.left) != 1 {
+		t.Fatal("expired ones kept:", a.left)
+	}
 }
 
 // The server may not follow to a slower path before it has validated it, so
@@ -846,7 +866,7 @@ func TestLeftAddressAllowsForNewPath(t *testing.T) {
 		if err := l.c.commitLocalMigration(0, candidate, l.now); err != nil {
 			t.Fatal(err)
 		}
-		left[i] = l.c.multipath.path(0).application.leftUntil.Sub(l.now)
+		left[i] = l.c.multipath.path(0).application.left[0].until.Sub(l.now)
 	}
 	if left[1]-left[0] != 600*time.Millisecond {
 		t.Fatal("kept for", left)
