@@ -83,8 +83,9 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 	success := false
 	defer func() {
 		if !success {
-			socket.Close()
-			_ = s.removeSocket(context.Background(), address)
+			if s.Do(context.Background(), func(e *ServerEndpoint) error { return s.openingFailed(e, c, id, address) }) != nil {
+				socket.Close()
+			}
 		}
 	}()
 	if err = s.initiatePath(ctx, c, id, address, remote); err != nil {

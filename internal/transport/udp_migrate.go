@@ -136,12 +136,18 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			if app != nil && app.ownsLocalMigration(candidate) {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
-				if cancelErr := c.cancelLocalMigration(id, candidate); cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
-					return cancelErr
+				// For want of room in a queue it stays, failed, for
+				// serviceLocalMigrations. Any other error would last, and is
+				// c's alone: others may use the socket.
+				usable := c.check() == nil
+				if cancelErr := c.cancelLocalMigration(id, candidate); usable && cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
+					c.fail(cancelErr)
+					e.Remove(c)
 				}
 			}
 		}
-		return s.removeSocketOnOwner(e, address)
+		s.releaseOpened(e, address, false)
+		return nil
 	})
 	if committed {
 		return nil
@@ -189,7 +195,8 @@ func (s *UDPServer) migrationSocketUse(e *ServerEndpoint, socket netip.AddrPort,
 				return true, time.Time{}
 			}
 			for _, candidate := range app.localMigrations {
-				if e.socketCovers(socket, candidate.tuple.local) {
+				// A failed one only waits to retire its connection ID.
+				if candidate.validation.state != PathValidationFailed && e.socketCovers(socket, candidate.tuple.local) {
 					return true, time.Time{}
 				}
 			}

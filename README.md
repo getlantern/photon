@@ -59,7 +59,7 @@ congestion window or pacing. Blocked attempts leave queue ownership unchanged.
 Lost stream data is queued again on the fastest path. See
 [scheduling over unequal paths](docs/MULTIPATH.md#scheduling-over-unequal-paths)
 for measurements over emulated links.
-Cancellation closes an attempted socket; IDs used for probes cannot be reused.
+Cancellation closes an attempted socket unless something else has come to use it; IDs used for probes cannot be reused.
 The connection owns these sockets. Closing the last viable path or last registered socket through
 a path handle is rejected; close the connection instead. Servers support client
 NAT address rebinding on negotiated multipath paths within the existing socket
