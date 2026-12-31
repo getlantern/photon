@@ -263,7 +263,7 @@ func (c *Conn) bundlePathACK(app *pathApplication, ackPath uint64, f wire.Frame,
 		return nil, 0, false, err
 	}
 	size := headerLen + len(payload) + 16
-	if size <= bundledSizeLimit(f, app.packetPayloadLimit(), size-ackBytes, true) && app.budget.CanSend(size) && app.congestion.CanSend(app.sent.BytesInFlight, size, inFlight, probe) &&
+	if size <= bundledSizeLimit(f, app.packetPayloadLimit(), size-ackBytes, true) && app.budget.CanSend(size) && app.windowAllows(size, inFlight, probe, f.Type() == 0x1b) &&
 		(!inFlight || probe || app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0) {
 		return payload, ack.Ranges[0].Largest, true, nil
 	}
