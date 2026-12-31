@@ -806,14 +806,35 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 		t.Fatal("took the ACK")
 	}
 	receive(second, true, ack(app.space.nextPN-1))
-	move(third)
-	receive(probeClient, true)
-	receive(second, true)
+	// The next move comes late in that time. The server may still send to the
+	// first address, not having followed at all.
 	first := app.left[0].until
 	l.now = first.Add(-time.Nanosecond)
+	candidate, err := c.prepareLocalMigration(0, third, l.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, err := c.nextLocalMigrationProbe(0, l.now); err != nil || raw == nil {
+		t.Fatal("no probe", err)
+	}
+	// The answer counts though the packet doesn't.
+	receive(probeClient, false, ack(app.space.nextPN-1), wire.PathResponseFrame{Data: candidate.validation.probes[0].token})
+	if candidate.validation.state != PathValidated {
+		t.Fatal("answer ignored")
+	}
+	if err := c.commitLocalMigration(0, candidate, l.now); err != nil {
+		t.Fatal(err)
+	}
+	last := app.left[1].until
+	if !last.After(first) {
+		t.Fatal("no later deadline")
+	}
+	l.now = last.Add(-time.Nanosecond)
 	receive(probeClient, true)
-	l.now = first
+	receive(second, true)
+	l.now = last
 	receive(probeClient, false)
+	receive(second, false)
 	receive(third, true)
 }
 

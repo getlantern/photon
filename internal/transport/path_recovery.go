@@ -87,11 +87,17 @@ type leftTuple struct {
 // maxLeftTuples bounds the tuples a client moving time and again listens on.
 const maxLeftTuples = 4
 
-// leave notes that the path moves from its tuple at now.
+// leave notes that the path moves from its tuple at now. The server may not have
+// followed an earlier move yet, so may send to those tuples as long.
 func (a *pathApplication) leave(until, now time.Time) {
 	a.left = slices.DeleteFunc(a.left, func(l leftTuple) bool { return l.tuple == *a.network || !now.Before(l.until) })
 	if len(a.left) == maxLeftTuples {
 		a.left = slices.Delete(a.left, 0, 1)
+	}
+	for i := range a.left {
+		if a.left[i].until.Before(until) {
+			a.left[i].until = until
+		}
 	}
 	a.left = append(a.left, leftTuple{*a.network, until})
 	a.movedPN = a.space.nextPN

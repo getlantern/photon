@@ -264,7 +264,7 @@ func (c *Conn) handleBoundMultipathData(raw []byte, local, remote netip.AddrPort
 }
 
 // receiveOnLeftTuple handles a packet the server sent before it followed this
-// client's move, for the data in it. Two kinds are dropped whole, as if lost.
+// client's move, for the data in it. Two kinds are dropped, as if lost.
 // One with a challenge has to be answered from where it came in (RFC 9000
 // §8.2.2), an address the client is done with. One that acknowledges what was
 // sent since the move took one path out and the other back, so its RTT is
@@ -275,23 +275,16 @@ func (c *Conn) receiveOnLeftTuple(raw []byte, id uint64, now time.Time, marking 
 	if err != nil || authenticated == nil {
 		return err
 	}
-	app := c.multipath.path(id).application
-	for _, frame := range authenticated.packet.frames {
-		var ack wire.AckFrame
-		var acked uint64
-		switch f := frame.(type) {
-		case wire.PathChallengeFrame:
-			return nil
-		case wire.AckFrame:
-			ack = f
-		case wire.PathAckFrame:
-			ack, acked = f.AckFrame, f.PathID
-		default:
-			continue
+	if !c.multipath.path(id).application.takesFrames(id, authenticated.packet.frames) {
+		// An answer proves the tuple challenged, wherever it comes in (§8.2.3).
+		for _, frame := range authenticated.packet.frames {
+			if response, ok := frame.(wire.PathResponseFrame); ok {
+				if err := c.receiveMigrationResponse(id, response, now); err != nil {
+					return err
+				}
+			}
 		}
-		if acked == id && len(ack.Ranges) > 0 && ack.Ranges[0].Largest >= app.movedPN {
-			return nil
-		}
+		return nil
 	}
 	decoded, err := c.recordMultipathPacket(authenticated, now)
 	if err != nil || decoded == nil {
@@ -302,6 +295,29 @@ func (c *Conn) receiveOnLeftTuple(raw []byte, id uint64, now time.Time, marking 
 	}
 	c.armPathRecovery(id, now)
 	return nil
+}
+
+// takesFrames reports whether a packet on path id with these frames counts at a
+// tuple the path has left (receiveOnLeftTuple).
+func (a *pathApplication) takesFrames(id uint64, frames []wire.Frame) bool {
+	for _, frame := range frames {
+		var ack wire.AckFrame
+		var acked uint64
+		switch f := frame.(type) {
+		case wire.PathChallengeFrame:
+			return false
+		case wire.AckFrame:
+			ack = f
+		case wire.PathAckFrame:
+			ack, acked = f.AckFrame, f.PathID
+		default:
+			continue
+		}
+		if acked == id && len(ack.Ranges) > 0 && ack.Ranges[0].Largest >= a.movedPN {
+			return false
+		}
+	}
+	return true
 }
 
 // nextBoundMultipathPacket commits output together with its immutable address
