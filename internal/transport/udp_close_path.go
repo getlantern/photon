@@ -62,5 +62,12 @@ func (s *UDPServer) closeOpenedPathOnOwner(e *ServerEndpoint, c *Conn, id uint64
 	if err := c.abandonRequestedPath(id); err != nil {
 		return err
 	}
-	return s.removeSocketOnOwner(e, local)
+	by, ok := s.opened[local]
+	if !ok {
+		by = openedSocket{conn: c, path: id}
+	}
+	by.closed = true
+	s.recordOpened(local, by)
+	s.removeUnusedMigrationSocket(e, local)
+	return nil
 }

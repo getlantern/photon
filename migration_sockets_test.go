@@ -2,10 +2,12 @@ package quic
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -492,5 +494,153 @@ func TestPendingMigrateIsNoSpareSocket(t *testing.T) {
 		t.Fatal("stalled move:", err)
 	}
 	awaitClosed(t, target)
+	sendOver(t, ctx, client, server)
+}
+
+// preferredV6 listens on IPv4 with a preferred address on IPv6, where a client
+// moves by itself once it has a socket for it.
+func preferredV6(t *testing.T) (l *Listener, clientTLS *tls.Config) {
+	t.Helper()
+	ct, st := dialTLS(t)
+	ct.ServerName = "127.0.0.1"
+	l, err := ListenAddr("127.0.0.1:0", st, &Config{EnableMultipath: true, PreferredAddresses: []netip.AddrPort{netip.MustParseAddrPort("[::1]:0")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l, ct
+}
+
+func awaitLocal(t *testing.T, ctx context.Context, c *Conn, want net.Addr) {
+	t.Helper()
+	for c.LocalAddr().String() != want.String() {
+		if ctx.Err() != nil {
+			t.Fatal("still at", c.LocalAddr())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A connection that moves to the server's preferred address by itself, on
+// another path's socket, leaves the one Migrate opened, which closes.
+func TestAutomaticMoveClosesOpenedSocket(t *testing.T) {
+	l, ct := preferredV6(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := migrationTransport(t).Dial(ctx, l.Addr(), ct, &Config{EnableMultipath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	opened := client.LocalAddr()
+	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv6loopback}, net.UDPAddrFromAddrPort(l.PreferredAddresses()[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitLocal(t, ctx, client, second.LocalAddr())
+	awaitClosed(t, opened)
+	sendOver(t, ctx, client, server)
+}
+
+// A path that has moved by itself to another path's socket and then switches
+// away leaves that socket to its own path, which can still close.
+func TestSwitchFromAnotherPathsSocket(t *testing.T) {
+	l, ct := preferredV6(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move := func(tr *Transport) {
+		t.Helper()
+		path, err := client.AddPath(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Probe(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Switch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(migrationTransport(t))
+	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv6loopback}, net.UDPAddrFromAddrPort(l.PreferredAddresses()[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitLocal(t, ctx, client, second.LocalAddr())
+	socket, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	six := &Transport{Conn: socket}
+	t.Cleanup(func() { six.Close(); socket.Close() })
+	move(six)
+	if err := second.Close(); err != nil {
+		t.Fatal("closing the other path:", err)
+	}
+	sendOver(t, ctx, client, server)
+}
+
+// Closing a path leaves its socket to another connection that came in on it.
+func TestPathCloseSparesVisitor(t *testing.T) {
+	ct, st := dialTLS(t)
+	cfg := &Config{EnableMultipath: true}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tr := migrationTransport(t)
+	own, err := tr.Listen(st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := tr.Dial(ctx, l.Addr(), ct, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, l.Addr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := second.LocalAddr()
+	visitor, err := DialAddr(ctx, addr.String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.CloseWithError(0, "")
+	host, err := own.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sendOver(t, ctx, visitor, host)
+	sendOver(t, ctx, host, visitor)
+	host.CloseWithError(0, "")
+	awaitClosed(t, addr)
 	sendOver(t, ctx, client, server)
 }

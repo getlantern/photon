@@ -601,6 +601,10 @@ func TestSettlePartialWriteOnSocketLeft(t *testing.T) {
 			if !moved {
 				return
 			}
+			// The part that went may yet be acknowledged.
+			if _, err := c.batchPath().sent.OnACK(recovery.Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: entry.first, Largest: entry.first}}}, now, 0, 0, true); err != nil {
+				t.Fatal("acknowledging what was sent:", err)
+			}
 			if out, err := e.NextDatagram(now); err != nil || out == nil || out.Local != c.batchPath().network.local {
 				t.Fatal("nothing sent from the new address", out, err)
 			}

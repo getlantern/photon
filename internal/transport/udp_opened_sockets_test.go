@@ -66,21 +66,55 @@ func TestOpenedSocketsCloseOnIdleOwner(t *testing.T) {
 	}
 }
 
-// A pending Migrate closes its socket if it fails, so the socket is no spare,
-// even once its connection has gone.
-func TestPendingSocketIsNoSpare(t *testing.T) {
+// A socket about to close, because a pending Migrate may fail or its
+// connection has gone, is no spare for another.
+func TestSpareSocket(t *testing.T) {
 	old, next := netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("192.0.2.1:2")
-	e := &ServerEndpoint{locals: map[netip.AddrPort]bool{old: true, next: true}}
-	for _, path := range []uint64{0, 1} {
-		for _, left := range []bool{false, true} {
-			s := &UDPServer{opened: map[netip.AddrPort]openedSocket{old: {path: 1}, next: {path: path, left: left, pending: true}}}
-			if s.spareSocket(e, old) {
-				t.Fatal("pending socket taken for a spare: path", path, "left", left)
-			}
-			s.opened[next] = openedSocket{path: path, left: left}
-			if spare := s.spareSocket(e, old); spare != (left || path == 0) {
-				t.Fatal("spare", spare, "path", path, "left", left)
-			}
+	c := &Conn{}
+	for _, tc := range []struct {
+		name string
+		by   openedSocket
+		want bool
+	}{
+		{"primary path's", openedSocket{conn: c}, true},
+		{"additional path's", openedSocket{conn: c, path: 1}, false},
+		{"closed path's", openedSocket{conn: c, path: 1, closed: true}, true},
+		{"pending", openedSocket{conn: c, pending: true}, false},
+		{"connection gone", openedSocket{path: 1}, false},
+		{"pending, connection gone", openedSocket{pending: true}, false},
+	} {
+		e := &ServerEndpoint{locals: map[netip.AddrPort]bool{old: true, next: true}}
+		s := &UDPServer{opened: map[netip.AddrPort]openedSocket{old: {conn: c, path: 1}, next: tc.by}}
+		if got := s.spareSocket(e, old); got != tc.want {
+			t.Error(tc.name, got)
 		}
+		delete(s.opened, next)
+		if !s.spareSocket(e, old) {
+			t.Error("a socket nobody opened is no spare")
+		}
+	}
+}
+
+// A stopped owner, which a closed Transport keeps, holds on to no connection.
+func TestStoppedOwnerForgetsOpenedSockets(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ss, cs := listen(), listen()
+	client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
+		t.Fatal(err)
+	}
+	cr.Close()
+	<-cr.Done()
+	if len(cr.opened) != 0 {
+		t.Fatal("still recorded:", cr.opened)
 	}
 }

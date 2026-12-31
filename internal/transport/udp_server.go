@@ -110,7 +110,6 @@ type UDPServer struct {
 	foreignWrites      <-chan *foreignWrite
 	sockets            map[netip.AddrPort]net.PacketConn
 	opened             map[netip.AddrPort]openedSocket // owner only: udp_opened_sockets.go
-	openedOrphans      bool                            // owner only: a connection has gone since closeOpened ran
 	readers            atomic.Int32
 	watches            map[*Conn]connectionWatch
 	socket             *net.UDPConn
@@ -671,7 +670,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		for drains.runDrains(func(*Conn) {}) {
 		}
 	}()
-	defer s.endpoint.Close()
+	defer func() {
+		s.endpoint.Close()
+		s.opened = nil // it names connections
+	}()
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Blocked WaitConn operations stay on this goroutine as parked commands
@@ -791,7 +793,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
 		s.forgetFlow(c)
-		s.openedOrphans = len(s.opened) != 0
+		s.endpoint.socketsLeft = true
 		if parked.has(c) {
 			dirty[c] = struct{}{}
 		}
@@ -878,10 +880,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				more = true
 			}
 		}
-		// After all in this turn that can remove a connection: the loop may
-		// now wait for good.
-		if s.openedOrphans {
-			s.openedOrphans = false
+		// After all in this turn that can remove or move a connection: the
+		// loop may now wait for good.
+		if s.endpoint.socketsLeft {
+			s.endpoint.socketsLeft = false
 			s.closeOpened(s.endpoint)
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {

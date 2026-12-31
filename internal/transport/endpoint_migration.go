@@ -42,7 +42,9 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn, now time.Time) error {
 					candidate.responseTail = pathResponseQueue{}
 					err = c.cancelLocalMigration(id, candidate)
 				} else if !candidate.explicitSwitch {
-					err = c.commitLocalMigration(id, candidate, now)
+					if err = c.commitLocalMigration(id, candidate, now); err == nil {
+						e.socketsLeft = true
+					}
 				}
 			}
 			if err != nil && !errors.Is(err, ErrSendBuffer) && !errors.Is(err, errOperationWouldBlock) {

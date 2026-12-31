@@ -4,11 +4,11 @@ import "net/netip"
 
 // openedSocket names the connection and path that a socket was opened for.
 type openedSocket struct {
-	conn *Conn
+	conn *Conn // nil once it is gone
 	path uint64
-	left bool // the path has moved to another socket
 	// pending: a Migrate opened it and hasn't finished, so may yet close it.
 	pending bool
+	closed  bool // Path.Close is done with it
 }
 
 // recordOpened records what a socket was opened for. Owner only.
@@ -30,52 +30,64 @@ func (s *UDPServer) migrated(e *ServerEndpoint, old, address netip.AddrPort, c *
 	s.leaveSocket(e, old, c, path)
 }
 
-// leaveSocket notes that c's path has moved from local, and closes the sockets
-// that nothing needs now. A Transport's own socket stays, and so does the
-// first of an endpoint that can take more clients, unless it can close at
-// once. Owner only.
+// leaveSocket closes the sockets that nothing needs now that c's path has
+// moved from local. A Transport's own socket stays, and so does the first of
+// an endpoint that can take more clients, unless it can close at once. Owner
+// only.
 func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn, path uint64) {
 	// A wildcard socket carries local when packet info names it.
 	if socket := registeredSocket(e.locals, e.v6Only, local); socket.IsValid() {
 		if _, ok := s.opened[socket]; !ok && e.closeWhenIdle {
 			s.recordOpened(socket, openedSocket{conn: c, path: path})
-		}
-		if by, ok := s.opened[socket]; ok {
-			by.left = true
-			s.opened[socket] = by
-		} else {
+		} else if !ok {
 			s.removeUnusedMigrationSocket(e, socket)
 		}
 	}
 	s.closeOpened(e)
 }
 
-// closeOpened closes the opened sockets whose path has left them, or whose
-// connection is gone, and that nothing else uses. A peer can reach any socket
-// of an endpoint that listens, so another connection may: then the socket
-// waits for a later call, as when that one goes. Owner only.
+// closeOpened closes the opened sockets that the path they were opened for no
+// longer uses, and nothing else does. A peer can reach any socket of an
+// endpoint that listens, so another connection may: then the socket waits for
+// a later call, as when that one goes. Owner only.
 func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 	for address, by := range s.opened {
-		if _, ok := e.router.entries[by.conn]; !ok {
-			by.conn, by.left = nil, true // don't hold on to the connection
+		if _, ok := e.router.entries[by.conn]; !ok && by.conn != nil {
+			by.conn = nil // don't hold on to it
 			s.opened[address] = by
 		}
-		switch {
-		case !by.left:
-		case !e.locals[address]:
+		if !e.locals[address] {
 			delete(s.opened, address) // its reader failed
-		case s.spareSocket(e, address):
+		} else if s.socketLeft(e, address, by) && s.spareSocket(e, address) {
 			s.removeUnusedMigrationSocket(e, address)
 		}
 	}
 }
 
+// socketLeft reports whether the path that a socket was opened for is done
+// with it. An abandoned path keeps it until Path.Close, as AbandonPath says.
+func (s *UDPServer) socketLeft(e *ServerEndpoint, address netip.AddrPort, by openedSocket) bool {
+	if by.conn == nil || by.closed {
+		return true
+	}
+	if by.pending || by.conn.multipath == nil || by.conn.multipath.abandonment(by.path) != nil {
+		return false
+	}
+	state := by.conn.multipath.path(by.path)
+	return state != nil && state.application != nil && state.application.network != nil && !e.socketCovers(address, state.application.network.local)
+}
+
 // spareSocket reports whether an endpoint without the socket at address would
-// have one besides those that additional paths use. The last socket can't be removed
-// alone, so without a spare such a path couldn't close.
+// have one besides those that additional paths use. The last socket can't be
+// removed alone, so without a spare such a path couldn't close. A socket about
+// to close, as its Migrate may fail or its connection has gone, is none.
 func (s *UDPServer) spareSocket(e *ServerEndpoint, address netip.AddrPort) bool {
 	for local := range e.locals {
-		if by := s.opened[local]; local != address && !by.pending && (by.left || by.path == 0) {
+		if local == address {
+			continue
+		}
+		by, opened := s.opened[local]
+		if !opened || !by.pending && by.conn != nil && (by.path == 0 || s.socketLeft(e, local, by)) {
 			return true
 		}
 	}

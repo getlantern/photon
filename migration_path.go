@@ -85,7 +85,7 @@ func (p *Path) Probe(ctx context.Context) error {
 // It waits for an outstanding write to finish before committing the new binding,
 // and returns an error while a Conn.Migrate on the path is still pending. A
 // socket that Conn.Migrate opened and the path leaves here is closed, unless
-// something else uses it or it is the connection's only one.
+// something else uses it or only additional paths' sockets would remain.
 func (p *Path) Switch() error {
 	if p.migration == nil {
 		return errors.New("quic: Switch requires an AddPath migration handle")
