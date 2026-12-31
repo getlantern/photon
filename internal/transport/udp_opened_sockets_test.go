@@ -150,25 +150,27 @@ func TestOpenedSocketClosesAfterProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := extra.LocalAddr().(*net.UDPAddr).AddrPort()
-	// A use that lasts is looked at less and less often.
 	probe := &migrationCandidate{tuple: pathTuple{local: address}}
-	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
-		app := client.multipath.path(0).application
-		app.localMigrations = append(app.localMigrations, probe)
-		cr.closeOpened(e)
-		cr.reviewOpened = time.Now() // due
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
-		client.multipath.path(0).application.removeLocalMigration(probe)
-		if cr.reviewWait != 2*openedReview {
-			return fmt.Errorf("waits %v", cr.reviewWait)
+	// A use that lasts is looked at less and less often, to a limit.
+	for _, wait := range []time.Duration{openedReview, 40 * time.Second} {
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			app := client.multipath.path(0).application
+			app.localMigrations = append(app.localMigrations, probe)
+			cr.reviewSockets(e, wait)
+			cr.reviewOpened = time.Now() // due
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			client.multipath.path(0).application.removeLocalMigration(probe)
+			if want := min(2*wait, time.Minute); cr.reviewWait != want {
+				return fmt.Errorf("waits %v after %v", cr.reviewWait, wait)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
 		app := client.multipath.path(0).application

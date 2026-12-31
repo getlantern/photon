@@ -82,9 +82,13 @@ func (s *UDPServer) reviewSockets(e *ServerEndpoint, wait time.Duration) {
 
 // openedReview is how long a socket that is done with but still in use waits
 // before the owner checks it again: that costs a wakeup and a pass over the
-// endpoint's connections. Each further wait is twice the last, since a probe
-// ends soon, but a path may stay as long as its connection.
-const openedReview = time.Second
+// endpoint's connections. Each further wait is twice the last, up to
+// maxOpenedReview, since a probe ends soon, but a path may stay as long as its
+// connection.
+const (
+	openedReview    = time.Second
+	maxOpenedReview = time.Minute
+)
 
 // socketLeft reports whether the path that a socket was opened for is done
 // with it. An abandoned path stays where it was, so it keeps the socket until

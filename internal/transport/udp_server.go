@@ -888,7 +888,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			s.endpoint.socketsLeft = false
 			s.closeOpened(s.endpoint)
 		} else if !s.reviewOpened.IsZero() && !time.Now().Before(s.reviewOpened) {
-			s.reviewSockets(s.endpoint, 2*s.reviewWait)
+			s.reviewSockets(s.endpoint, min(2*s.reviewWait, maxOpenedReview))
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
