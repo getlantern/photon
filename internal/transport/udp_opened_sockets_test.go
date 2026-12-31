@@ -176,3 +176,22 @@ func TestOpenedSocketClosesAfterProbe(t *testing.T) {
 		}
 	}
 }
+
+// The application's own socket can't be closed here, so an owner that a path
+// has left it for doesn't keep waking to try.
+func TestBorrowedSocketIsNotReviewed(t *testing.T) {
+	old, next := netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("192.0.2.1:2")
+	for _, borrowed := range []bool{false, true} {
+		c := &Conn{}
+		c.publishPathAddress(0, pathTuple{local: next})
+		e := &ServerEndpoint{router: &Router{entries: map[*Conn]connectionRoute{c: {}}}, closeWhenIdle: true, locals: map[netip.AddrPort]bool{old: true, next: true}}
+		s := &UDPServer{primaryAddress: old}
+		if borrowed {
+			s.borrowedSocket = &net.UDPConn{}
+		}
+		s.leaveSocket(e, old, c, 0)
+		if s.reviewOpened.IsZero() != borrowed {
+			t.Errorf("borrowed=%t: next look at %v", borrowed, s.reviewOpened)
+		}
+	}
+}

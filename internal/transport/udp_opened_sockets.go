@@ -15,8 +15,13 @@ type openedSocket struct {
 	closed  bool // Path.Close is done with it
 }
 
-// recordOpened records what a socket was opened for. Owner only.
+// recordOpened records what a socket was opened for, unless the application
+// owns it: that one is never closed here, so looking at it again is no use.
+// Owner only.
 func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
+	if s.borrowedSocket != nil && address == s.primaryAddress {
+		return
+	}
 	if s.opened == nil {
 		s.opened = make(map[netip.AddrPort]openedSocket)
 	}
