@@ -6,53 +6,64 @@ import "net/netip"
 type openedSocket struct {
 	conn *Conn
 	path uint64
+	left bool // the path has moved to another socket
 }
 
 // recordOpened records what a socket was opened for. Owner only.
-func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
+func (s *UDPServer) recordOpened(address netip.AddrPort, c *Conn, path uint64) {
 	if s.opened == nil {
 		s.opened = make(map[netip.AddrPort]openedSocket)
 	}
-	s.opened[address] = by
+	s.opened[address] = openedSocket{conn: c, path: path}
 }
 
-// closeSpares closes a socket that leaveOpened kept for c's path id, which now
-// has the one bound to address. Owner only.
-func (s *UDPServer) closeSpares(e *ServerEndpoint, address netip.AddrPort, c *Conn, id uint64) {
-	for other, by := range s.opened {
-		if by == (openedSocket{c, id}) && other != address {
-			s.removeUnusedMigrationSocket(e, other)
+// leaveSocket notes that c's path has moved from local, and closes the sockets
+// that nothing needs now. A Transport's own socket stays, and so does the
+// first of an endpoint that can take more clients, unless it can close at
+// once. Owner only.
+func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn, path uint64) {
+	if socket := registeredSocket(e.locals, e.v6Only, local); socket.IsValid() {
+		if _, ok := s.opened[socket]; !ok && e.closeWhenIdle {
+			s.recordOpened(socket, c, path)
+		}
+		if by, ok := s.opened[socket]; ok {
+			by.left = true
+			s.opened[socket] = by
+		} else {
+			s.removeUnusedMigrationSocket(e, socket)
 		}
 	}
+	s.closeOpened(e)
 }
 
-// leaveOpened closes a socket opened here that a path has left for another
-// owner's. If the first socket is gone it may be the only one besides those of
-// other paths, which couldn't close without it, so it stays until the path's
-// next Migrate opens another. Owner only.
-func (s *UDPServer) leaveOpened(e *ServerEndpoint, local netip.AddrPort) {
-	if _, ok := s.opened[local]; ok && e.locals[e.local] {
-		s.removeUnusedMigrationSocket(e, local)
-	}
-}
-
-// closeOrphans closes the sockets opened for connections that are gone. One
-// that another connection uses, as a peer can reach any socket of an endpoint
-// that listens, waits for the next connection to go. Owner only.
-func (s *UDPServer) closeOrphans(e *ServerEndpoint) {
-	if !s.openedOrphans {
-		return
-	}
-	s.openedOrphans = false
+// closeOpened closes the opened sockets whose path has left them, or whose
+// connection is gone, and that nothing else uses. A peer can reach any socket
+// of an endpoint that listens, so another connection may: then the socket
+// waits for a later call, as when that one goes. Owner only.
+func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 	for address, by := range s.opened {
-		if _, ok := e.router.entries[by.conn]; ok {
-			continue
+		if _, ok := e.router.entries[by.conn]; !ok {
+			by.conn, by.left = nil, true // don't hold on to the connection
+			s.opened[address] = by
 		}
-		if !e.locals[address] {
+		switch {
+		case !by.left:
+		case !e.locals[address]:
 			delete(s.opened, address) // its reader failed
-			continue
+		case s.spareSocket(e, address):
+			s.removeUnusedMigrationSocket(e, address)
 		}
-		s.opened[address] = openedSocket{} // don't hold on to the connection
-		s.removeUnusedMigrationSocket(e, address)
 	}
+}
+
+// spareSocket reports whether an endpoint without the socket at address would
+// have one besides those of additional paths. The last socket can't be removed
+// alone, so without a spare such a path couldn't close.
+func (s *UDPServer) spareSocket(e *ServerEndpoint, address netip.AddrPort) bool {
+	for local := range e.locals {
+		if local != address && s.opened[local].path == 0 {
+			return true
+		}
+	}
+	return false
 }

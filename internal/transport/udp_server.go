@@ -110,7 +110,7 @@ type UDPServer struct {
 	foreignWrites      <-chan *foreignWrite
 	sockets            map[netip.AddrPort]net.PacketConn
 	opened             map[netip.AddrPort]openedSocket // owner only: udp_opened_sockets.go
-	openedOrphans      bool                            // owner only: a connection has gone since closeOrphans
+	openedOrphans      bool                            // owner only: a connection has gone since closeOpened ran
 	readers            atomic.Int32
 	watches            map[*Conn]connectionWatch
 	socket             *net.UDPConn
@@ -821,7 +821,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 			return
 		}
-		s.closeOrphans(s.endpoint)
+		if s.openedOrphans {
+			s.openedOrphans = false
+			s.closeOpened(s.endpoint)
+		}
 		s.takeNudged(&drains)
 		s.settleWrites(touch)
 		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {

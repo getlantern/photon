@@ -87,6 +87,10 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 			_ = s.removeSocket(context.Background(), address)
 		}
 	}()
+	// Before the path exists, which a Migrate can follow at once.
+	if err = s.Do(ctx, func(*ServerEndpoint) error { s.recordOpened(address, c, id); return nil }); err != nil {
+		return netip.AddrPort{}, err
+	}
 	if err = s.initiatePath(ctx, c, id, address, remote); err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -105,11 +109,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if state == nil || state.application == nil {
 			return true, errPathInitiation
 		}
-		if state.application.validation.state != PathValidated {
-			return false, nil
-		}
-		s.recordOpened(address, openedSocket{c, id})
-		return true, nil
+		return state.application.validation.state == PathValidated, nil
 	})
 	if err != nil {
 		return netip.AddrPort{}, err

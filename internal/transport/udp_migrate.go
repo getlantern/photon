@@ -99,7 +99,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			// predecessor in the same transaction that reserves this candidate.
 			old = c.multipath.path(id).application.network.local
 			// Before the commit, which a Switch can follow at once.
-			s.recordOpened(address, openedSocket{c, id})
+			s.recordOpened(address, c, id)
 		}
 		if errors.Is(prepareErr, errPathCIDCapacity) {
 			return false, nil
@@ -130,8 +130,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		committed = candidate != nil && candidate.committed
 		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
-			s.removeUnusedMigrationSocket(e, old)
-			s.closeSpares(e, address, c, id)
+			s.leaveSocket(e, old, c, id)
 			return nil
 		}
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {

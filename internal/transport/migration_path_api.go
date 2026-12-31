@@ -372,7 +372,7 @@ func (p *MigrationPath) Switch() error {
 			return false, nil
 		}
 		if err == nil {
-			p.owner.leaveOpened(e, old)
+			p.owner.leaveSocket(e, old, p.conn, 0)
 		}
 		return true, err
 	})

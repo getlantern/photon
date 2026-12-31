@@ -2,6 +2,7 @@ package quic
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -249,47 +250,126 @@ func TestSwitchClosesOpenedSocket(t *testing.T) {
 	})
 }
 
-// A Switch that comes as soon as Migrate has committed still closes the
-// socket Migrate opened.
-func TestSwitchRightAfterMigrate(t *testing.T) {
+// The socket a connection has left closes once the last connection using it
+// goes, though the first lives on.
+func TestSocketLeftClosesAfterVisitor(t *testing.T) {
 	ct, st := dialTLS(t)
 	l, err := ListenAddr("127.0.0.1:0", st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for range 20 {
-		client, err := migrationTransport(t).Dial(ctx, l.Addr(), ct, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path, err := client.AddPath(migrationTransport(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := path.Probe(ctx); err != nil {
-			t.Fatal(err)
-		}
-		first := client.LocalAddr().String()
-		free, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		target := free.LocalAddr().(*net.UDPAddr)
-		free.Close()
-		migrated := make(chan error, 1)
-		go func() { migrated <- client.Migrate(ctx, target) }()
-		for client.LocalAddr().String() == first && ctx.Err() == nil {
-		}
-		if err := path.Switch(); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-migrated; err != nil {
-			t.Fatal(err)
-		}
-		awaitClosed(t, target)
-		client.CloseWithError(0, "")
+	tr := migrationTransport(t)
+	own, err := tr.Listen(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := tr.Dial(ctx, l.Addr(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer moved.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moved.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	addr := moved.LocalAddr()
+	visitor, err := DialAddr(ctx, addr.String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.CloseWithError(0, "")
+	host, err := own.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := moved.AddPath(migrationTransport(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Probe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Switch(); err != nil {
+		t.Fatal(err)
+	}
+	if !isOpen(addr) {
+		t.Fatal("closed a socket in use")
+	}
+	sendOver(t, ctx, visitor, host)
+	host.CloseWithError(0, "")
+	awaitClosed(t, addr)
+	sendOver(t, ctx, moved, server)
+}
+
+// A Switch that comes as soon as Migrate has committed still closes the
+// socket Migrate opened. On a dialed connection, where Migrate then closes the
+// first socket too, one must stay for another path to close.
+func TestSwitchRightAfterMigrate(t *testing.T) {
+	ct, st := dialTLS(t)
+	cfg := &Config{EnableMultipath: true}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	for _, dialed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dialed=%t", dialed), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			for range 20 {
+				var client *Conn
+				var err error
+				if dialed {
+					client, err = DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: bind})
+				} else {
+					client, err = migrationTransport(t).Dial(ctx, l.Addr(), ct, cfg)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				second, err := client.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr))
+				if err != nil {
+					t.Fatal(err)
+				}
+				path, err := client.AddPath(migrationTransport(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := path.Probe(ctx); err != nil {
+					t.Fatal(err)
+				}
+				first := client.LocalAddr().String()
+				free, err := net.ListenUDP("udp4", bind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target := free.LocalAddr().(*net.UDPAddr)
+				free.Close()
+				migrated := make(chan error, 1)
+				go func() { migrated <- client.Migrate(ctx, target) }()
+				for client.LocalAddr().String() == first && ctx.Err() == nil {
+				}
+				if err := path.Switch(); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-migrated; err != nil {
+					t.Fatal(err)
+				}
+				if !dialed {
+					awaitClosed(t, target)
+				}
+				if err := second.Close(); err != nil {
+					t.Fatal("closing the other path:", err)
+				}
+				client.CloseWithError(0, "")
+			}
+		})
 	}
 }
