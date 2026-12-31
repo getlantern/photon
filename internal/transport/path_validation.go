@@ -32,10 +32,12 @@ type pathValidation struct {
 	pending       bool
 	next, expires time.Time
 	interval      time.Duration
-	// since is when the first challenge went out, or the last round in which
-	// nothing came in ended (renewSizeCheck). A renewed round ends an interval after its last one.
-	since   time.Time
-	renewed bool
+	// since is when the first challenge went out, moved on by the length of
+	// each round in which nothing came in (renewSizeCheck).
+	since time.Time
+	// renewedAt is when a renewed round began. One ends an interval after its
+	// last challenge.
+	renewedAt time.Time
 	// again: the path had been validated before, and is only being checked
 	// again, as after an MTU fallback.
 	again bool
@@ -99,7 +101,7 @@ func (v *pathValidation) recordSentTo(f wire.PathChallengeFrame, size int, now t
 	if v.since.IsZero() {
 		v.since = now
 	}
-	if v.renewed {
+	if !v.renewedAt.IsZero() {
 		v.expires = now.Add(time.Duration(4-len(v.probes)) * v.interval)
 	} else if v.expires.IsZero() {
 		v.expires = now.Add(triple(v.interval))

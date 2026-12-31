@@ -102,7 +102,7 @@ const maxSizeCheckInterval = 3 * time.Second
 //
 // While nothing comes in, the idle timeout decides how long that lasts. Small
 // packets from the peer would put it off for ever on a path that never carries
-// large ones, so sizeCheckLimit of those gives the path up.
+// large ones, so sizeCheckLimit of rounds that brought some gives the path up.
 func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bool {
 	v := app.validation
 	if !app.mtuNeedsValidation || !app.established(id) {
@@ -111,9 +111,12 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if _, ok := c.answeringPath(); ok {
 		return false
 	}
-	since := v.since
-	if c.idle.last.Before(v.probes[0].sentAt) {
-		since = now // nothing came in during this round
+	since, began := v.since, v.renewedAt
+	if began.IsZero() {
+		began = v.since
+	}
+	if c.idle.last.Before(began) {
+		since = since.Add(now.Sub(began)) // nothing came in during this round
 	}
 	if now.Sub(since) >= sizeCheckLimit {
 		return false
@@ -121,14 +124,14 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	interval := max(v.interval, min(2*v.interval, maxSizeCheckInterval))
 	// The last challenge can still be answered. The round ends even if the
 	// path can't send another, so that the limit holds then too.
-	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewed: true, again: v.again}
+	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
 	return true
 }
 
 // sizeCheckOvertaken reports whether another path answers beside a renewed size
 // check, whose data needn't then wait for the round to end.
 func (c *Conn) sizeCheckOvertaken(v *pathValidation) bool {
-	if v.state != PathValidating || !v.renewed {
+	if v.state != PathValidating || v.renewedAt.IsZero() {
 		return false
 	}
 	_, ok := c.answeringPath()

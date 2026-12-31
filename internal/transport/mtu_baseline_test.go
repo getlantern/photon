@@ -156,7 +156,7 @@ func TestMTUBaselineControlSlotAtFullQueue(t *testing.T) {
 // idle timeout.
 func TestMTUFallbackOutlastsFade(t *testing.T) {
 	for _, silentPath := range []bool{false, true} {
-		for _, link := range []string{"returns", "small packets only", "silent"} {
+		for _, link := range []string{"returns", "small packets only", "a small packet now and then", "silent"} {
 			returns := link == "returns"
 			t.Run(fmt.Sprintf("silentPath=%v/%s", silentPath, link), func(t *testing.T) {
 				c, peer := sendingPathPair(t, wire.Version1)
@@ -180,7 +180,7 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 				if link == "silent" {
 					c.idle.received(start.Add(-time.Second))
 				}
-				for now.Sub(start) < 60*time.Second && c.multipath.abandonment(1) == nil && c.err == nil {
+				for now.Sub(start) < 3*time.Minute && c.multipath.abandonment(1) == nil && c.err == nil {
 					b, err := c.nextPacketOnPath(1, now)
 					if err != nil {
 						t.Fatal(err)
@@ -206,14 +206,14 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 						}
 					}
 					now = now.Add(10 * time.Millisecond)
-					if link != "silent" {
+					if link == "returns" || link == "small packets only" || link == "a small packet now and then" && now.Sub(start)%(15*time.Second) == 0 {
 						c.idle.received(now)
 					}
 					if err := c.expireMultipathPaths(now); err != nil && returns {
 						t.Fatal("gave up", now.Sub(start), err)
 					}
 				}
-				if sent < 5 || sent > 40 {
+				if sent < 5 || sent > 80 {
 					t.Fatal("challenges", sent)
 				}
 				if returns {
@@ -223,7 +223,11 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 					return
 				}
 				gaveUp := c.err != nil || c.multipath.abandonment(1) != nil
-				if after := now.Sub(start); gaveUp == (link == "silent") || gaveUp && (after < sizeCheckLimit || after > sizeCheckLimit+3*maxSizeCheckInterval) {
+				most := sizeCheckLimit + 3*maxSizeCheckInterval
+				if link == "a small packet now and then" {
+					most = 2 * time.Minute // one packet a round at most, and none in many
+				}
+				if after := now.Sub(start); gaveUp == (link == "silent") || gaveUp && (after < sizeCheckLimit || after > most) {
 					t.Fatal("gave up", gaveUp, "after", after)
 				}
 			})

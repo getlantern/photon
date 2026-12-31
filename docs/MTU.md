@@ -235,7 +235,8 @@ black-hole transfer now including successful baseline revalidation.
 A path is given up this way only while another path answers. Otherwise the
 challenges go on, up to three seconds apart, until one is answered, another path
 answers, or the path has brought packets for 30 seconds without carrying one of
-1200 bytes (`renewSizeCheck`). While nothing comes in, the idle timeout decides:
+1200 bytes, not counting rounds of challenges in which nothing came in
+(`renewSizeCheck`). While nothing comes in, the idle timeout decides:
 a fading radio link loses large packets first, which looks like a black hole, and
 can then lose all three challenges of a round. [RFC 9000 §14.2](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.2)
 allows such probes on a path that doesn't carry 1200 bytes, and lets the
