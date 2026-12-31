@@ -18,6 +18,8 @@ type Pacer struct {
 	initialized bool
 	// waiting is whether the last packet asked about had to wait.
 	waiting bool
+	// waited is the largest packet that has had to wait since the last one sent.
+	waited float64
 }
 
 // maxPacerLateness is how much time beyond a packet's wait earns credit, up to
@@ -61,7 +63,9 @@ func (p *Pacer) delay(now time.Time, rate, burst float64, size int) time.Duratio
 	// earned stays, or a late burst would lose the rest after its first
 	// packet, but only what the rate now would earn: BBR's rate before its
 	// first RTT sample is far above the one after.
-	most := max(burst, min(float64(size), burst)+min(rate*float64(maxPacerLateness), 2*burst))
+	// It's what the largest packet that waited needs: a check for a smaller one
+	// can come between its wait and its send.
+	most := max(burst, min(max(float64(size), p.waited), burst)+min(rate*float64(maxPacerLateness), 2*burst))
 	p.tokens = min(p.tokens, most)
 	if now.After(p.last) {
 		if !p.waiting && now.Sub(p.last) > maxPacerLateness {
@@ -81,6 +85,7 @@ func (p *Pacer) delay(now time.Time, rate, burst float64, size int) time.Duratio
 	if !p.waiting {
 		return 0
 	}
+	p.waited = max(p.waited, float64(size))
 	if rate <= 0 {
 		return maxDuration
 	}
@@ -94,4 +99,7 @@ func (p *Pacer) delay(now time.Time, rate, burst float64, size int) time.Duratio
 	}
 	return delay
 }
-func (p *Pacer) Sent(size int) { p.tokens -= float64(size) }
+func (p *Pacer) Sent(size int) {
+	p.tokens -= float64(size)
+	p.waited = 0
+}

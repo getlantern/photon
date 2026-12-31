@@ -289,3 +289,33 @@ func TestPacerZeroWindowDropsCredit(t *testing.T) {
 		}
 	}
 }
+
+// A check for a smaller packet, before the one that waited is sent, doesn't
+// take away what that one's wait earned.
+func TestPacerSmallerCheckKeepsCredit(t *testing.T) {
+	const late = maxPacerLateness
+	reno, _ := NewCongestion(1200)
+	c := rateController{NewReno: reno, rate: 6e6 / 8}
+	delay := func(p *Pacer, now time.Time, size int) time.Duration {
+		return p.DelayFor(now, c, 50*time.Millisecond, size)
+	}
+	var p Pacer
+	now := time.Unix(100, 0)
+	delay(&p, now, 1452)
+	p.Sent(2400) // the whole bucket
+	wait := delay(&p, now, 1452)
+	if wait == 0 {
+		t.Fatal("no wait")
+	}
+	now = now.Add(wait + late)
+	for n := range 2 {
+		if delay(&p, now, 1400) != 0 || delay(&p, now, 1452) != 0 {
+			t.Fatal("packet", n, "has to wait")
+		}
+		p.Sent(1452)
+	}
+	// That was for the packet that waited, not for later ones.
+	if p.waited != 0 {
+		t.Fatal("still counts", p.waited)
+	}
+}
