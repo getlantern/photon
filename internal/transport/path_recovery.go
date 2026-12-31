@@ -15,6 +15,7 @@ import (
 // reliable frames to (path ID, packet number), including cross-path retransmits.
 type pathApplication struct {
 	rescued      bool              // avoided as of the last rescueSilentPaths
+	heard        time.Time         // when the last packet came in on it
 	dataAt       time.Time         // when data last came in, until notePathData sends a PING for it
 	returnedAt   time.Time         // when notePathData last probed it for data coming in while silent
 	ackScratch   []recovery.Packet // backs each ACK's Acked (Sent.OnACKInto)

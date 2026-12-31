@@ -6,7 +6,6 @@ import (
 	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 	"net/netip"
-	"slices"
 	"testing"
 	"time"
 )
@@ -179,7 +178,7 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 				now, last := start, start
 				sent := 0
 				if link == "silent" {
-					c.idle.received(start.Add(-time.Second))
+					a.heard = start.Add(-time.Second)
 				}
 				for now.Sub(start) < 3*time.Minute && c.multipath.abandonment(1) == nil && c.err == nil {
 					b, err := c.nextPacketOnPath(1, now)
@@ -208,7 +207,7 @@ func TestMTUFallbackOutlastsFade(t *testing.T) {
 					}
 					now = now.Add(10 * time.Millisecond)
 					if link == "returns" || link == "small packets only" || link == "a small packet now and then" && now.Sub(start)%(15*time.Second) == 0 {
-						c.idle.received(now)
+						a.heard = now
 					}
 					if err := c.expireMultipathPaths(now); err != nil && returns {
 						t.Fatal("gave up", now.Sub(start), err)
@@ -290,7 +289,7 @@ func TestMTUFallbackLimitWithoutChallenges(t *testing.T) {
 		if now = a.validation.expires; now.IsZero() {
 			t.Fatal("nothing ends the check")
 		}
-		c.idle.received(now)
+		a.heard = now
 		_ = c.expireMultipathPaths(now)
 	}
 	if after := now.Sub(start); c.err == nil || after < sizeCheckLimit || after > sizeCheckLimit+3*maxSizeCheckInterval {
@@ -331,8 +330,8 @@ func TestMTUFallbackAllowsMigration(t *testing.T) {
 	}
 }
 
-// A round's own challenge doesn't make it one that brought packets, though it
-// restarts the idle timeout.
+// A round counts only if a packet came in during it, not as the one before
+// ended.
 func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
 	c, _ := sendingPathPair(t, wire.Version1)
 	a := c.multipath.paths[1].application
@@ -349,12 +348,10 @@ func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
 		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1200 {
 			t.Fatal("no challenge", err)
 		}
-		c.idle.sent(now, true)
 	}
 	send()
 	now = now.Add(time.Millisecond)
-	began := a.validation.expires
-	c.idle.received(began) // in the first round, as it ends
+	a.heard = a.validation.expires // in the first round, as it ends
 	for round := range 2 {
 		since := a.validation.since
 		now = a.validation.expires
@@ -367,9 +364,6 @@ func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
 		if round == 0 {
 			now = now.Add(time.Millisecond)
 			send()
-			if !c.idle.last.After(began) {
-				t.Fatal("the challenge didn't restart the idle timeout")
-			}
 		}
 	}
 }
@@ -401,44 +395,82 @@ func TestMTUFallbackSlowFirstRound(t *testing.T) {
 }
 
 // Over a round trip longer than maxSizeCheckInterval's rounds, a renewed check
-// still knows its challenge when the answer comes.
+// still knows its challenge when the answer comes, also if the round trip only
+// grew during the check.
 func TestMTUFallbackLongRoundTrip(t *testing.T) {
 	const rtt = 10 * time.Second
+	for _, before := range []time.Duration{rtt, 50 * time.Millisecond} {
+		t.Run(before.String(), func(t *testing.T) {
+			c, _ := sendingPathPair(t, wire.Version1)
+			a := c.multipath.paths[1].application
+			a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = before, 0, true
+			a.budget.Validate()
+			a.validation.state = PathValidated
+			if err := c.abandonFailedPath(0); err != nil {
+				t.Fatal(err)
+			}
+			a.mtuNeedsValidation = true
+			type answer struct {
+				token [8]byte
+				due   time.Time
+			}
+			var answers []answer
+			start := time.Unix(101, 0)
+			for now := start; now.Sub(start) < 2*sizeCheckLimit; now = now.Add(50 * time.Millisecond) {
+				if err := c.expireMultipathPaths(now); err != nil {
+					t.Fatal("gave up after", now.Sub(start), err)
+				}
+				if now.Sub(start) >= sizeCheckLimit/2 {
+					a.sent.RTT.Smoothed = rtt
+				}
+				// Each later challenge is answered, a round trip later.
+				if b, err := c.nextPacketOnPath(1, now); err != nil {
+					t.Fatal(err)
+				} else if v := a.validation; len(b) == 1200 && !v.renewedAt.IsZero() && a.sent.RTT.Smoothed == rtt {
+					answers = append(answers, answer{v.probes[len(v.probes)-1].token, now.Add(rtt)})
+				}
+				if len(answers) == 0 || now.Before(answers[0].due) {
+					continue
+				}
+				a.heard = now
+				if err := c.handlePathResponseOnPath(1, wire.PathResponseFrame{Data: answers[0].token}, now); err != nil {
+					t.Fatal(err)
+				}
+				answers = answers[1:]
+				if a.validation.state == PathValidated && !a.mtuNeedsValidation {
+					return
+				}
+			}
+			t.Fatal("no answer ended the check")
+		})
+	}
+}
+
+// Packets on another path that is checked too don't use up a silent one's
+// limit.
+func TestMTUFallbackLimitPerPath(t *testing.T) {
 	c, _ := sendingPathPair(t, wire.Version1)
-	a := c.multipath.paths[1].application
-	a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = rtt, 0, true
-	a.budget.Validate()
-	a.validation.state = PathValidated
-	if err := c.abandonFailedPath(0); err != nil {
+	now := time.Unix(101, 0)
+	for id := range uint64(2) {
+		a := c.multipath.paths[id].application
+		a.budget.Validate()
+		a.validation.state = PathValidated
+		a.mtuNeedsValidation = true
+		if err := c.validateMultipathPath(id); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := c.nextPacketOnPath(id, now); err != nil || len(b) != 1200 {
+			t.Fatal("no challenge", err)
+		}
+	}
+	one, other := c.multipath.paths[0].application, c.multipath.paths[1].application
+	since := other.validation.since
+	now = other.validation.expires
+	one.heard = now.Add(-time.Millisecond)
+	if err := c.expireValidationOnPath(1, now); err != nil {
 		t.Fatal(err)
 	}
-	a.mtuNeedsValidation = true
-	// Every challenge is answered a round trip later, but the first round's
-	// are lost.
-	type answer struct {
-		token [8]byte
-		due   time.Time
+	if v := other.validation; v.renewedAt.IsZero() || v.since.Equal(since) {
+		t.Fatal("the other path's packet counted")
 	}
-	var answers []answer
-	start := time.Unix(101, 0)
-	for now := start; now.Sub(start) < 2*sizeCheckLimit; now = now.Add(100 * time.Millisecond) {
-		if err := c.expireMultipathPaths(now); err != nil {
-			t.Fatal("gave up after", now.Sub(start), err)
-		}
-		if b, err := c.nextPacketOnPath(1, now); err != nil {
-			t.Fatal(err)
-		} else if v := a.validation; len(b) == 1200 && !v.renewedAt.IsZero() {
-			answers = append(answers, answer{v.probes[len(v.probes)-1].token, now.Add(rtt)})
-		}
-		if len(answers) == 0 || now.Before(answers[0].due) {
-			continue
-		}
-		c.idle.received(now)
-		token := answers[0].token
-		answers = answers[1:]
-		if slices.ContainsFunc(a.validation.probes, func(p pathProbe) bool { return p.token == token }) {
-			return
-		}
-	}
-	t.Fatal("every challenge was forgotten before its answer came")
 }

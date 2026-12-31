@@ -182,6 +182,7 @@ func (c *Conn) authenticateParsedPathPacketInto(raw []byte, h *wire.Header, id u
 	app.space.authenticatedExpected = max(app.space.authenticatedExpected, pn+1)
 	c.authenticatedPackets++
 	c.receivedIdleActivity(now)
+	app.heard = now
 	frames, split, eliciting, err := appendPacketFramesSplit(frames, streams, plain, wire.FrameContext{PacketType: wire.OneRTT, SenderIsServer: !c.config.Server, ResetStreamAtEnabled: c.config.Parameters.ResetStreamAt, MaxDatagramFrameSize: c.config.Parameters.MaxDatagramFrameSize, MultipathNegotiated: !c.multipath.baseOnly})
 	if err != nil {
 		return false, c.fail(err)

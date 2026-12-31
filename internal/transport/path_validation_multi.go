@@ -115,16 +115,16 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if began.IsZero() {
 		began = v.since
 	}
-	if !c.idle.heard.After(began) {
+	if !app.heard.After(began) {
 		since = since.Add(now.Sub(began)) // nothing came in during this round
 	}
 	if now.Sub(since) >= sizeCheckLimit {
 		return false
 	}
 	interval := min(2*min(v.interval, maxSizeCheckInterval), maxSizeCheckInterval)
-	// A round trip longer than that needs its own, or the challenge would be
-	// forgotten before its answer came.
-	interval = max(interval, min(v.interval, patientPTO(app.sent.RTT, true, true, 0)))
+	// A round trip longer than that, maybe only by now, needs its own, or the
+	// challenge would be forgotten before its answer came.
+	interval = max(interval, patientPTO(app.sent.RTT, true, true, 0))
 	// The last challenge can still be answered. The round ends even if the
 	// path can't send another, so that the limit holds then too.
 	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
