@@ -91,6 +91,25 @@ func (s *UDPServer) reviewSockets(e *ServerEndpoint, wait time.Duration) {
 	}
 }
 
+// closeLateSocket makes room for another socket. It closes the one, if any, that
+// is kept only for late packets and has the least time left.
+func (s *UDPServer) closeLateSocket(e *ServerEndpoint) {
+	var oldest netip.AddrPort
+	var until time.Time
+	now := time.Now()
+	for address, by := range s.opened {
+		if !e.locals[address] || !s.socketLeft(e, address, by) || !s.spareSocket(e, address) {
+			continue
+		}
+		if needed, late := s.migrationSocketUse(e, address, now); !needed && (!oldest.IsValid() || late.Before(until)) {
+			oldest, until = address, late
+		}
+	}
+	if oldest.IsValid() {
+		_ = s.removeSocketOnOwner(e, oldest)
+	}
+}
+
 // openedReview is how long a socket that is done with but still in use waits
 // before the owner checks it again: that costs a wakeup and a pass over the
 // endpoint's connections. Each further wait is twice the last, up to

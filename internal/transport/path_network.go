@@ -273,7 +273,13 @@ func (c *Conn) receiveOnLeftTuple(raw []byte, h *wire.Header, id uint64, now tim
 		return err
 	}
 	defer decoded.releaseStreams()
-	if err := c.dispatchMultipathPacketFrames(decoded, now, true); err != nil {
+	// An ACK here means the server hasn't followed yet, so its challenge may
+	// still come.
+	app := c.multipath.path(id).application
+	room := app.responseRoom
+	err = c.dispatchMultipathPacketFrames(decoded, now, true)
+	app.responseRoom = room
+	if err != nil {
 		return err
 	}
 	c.armPathRecovery(id, now)

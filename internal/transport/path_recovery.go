@@ -58,8 +58,8 @@ type pathApplication struct {
 	// this client moved and until the server acknowledges something sent since.
 	responseRoom bool
 	// left is the tuple this client last moved from. Until leftUntil it takes
-	// what the server sent there before it followed (takesLate). leftFor is how
-	// long that was, for a next move that comes before the first RTT sample.
+	// what the server sent there before it followed (takesLate). leftFor is the
+	// old path's share of that, for a next move before the first RTT sample.
 	left        pathTuple
 	leftUntil   time.Time
 	leftFor     time.Duration
@@ -77,8 +77,8 @@ type pathApplication struct {
 }
 
 // takesLate reports whether tuple is one this client moved from so recently
-// that packets may still be on their way there. The server sends to it until
-// it learns of the move, a round trip in all.
+// that packets may still be on their way there: the server sends to it until it
+// follows.
 func (a *pathApplication) takesLate(tuple pathTuple, now time.Time) bool {
 	return tuple == a.left && now.Before(a.leftUntil)
 }

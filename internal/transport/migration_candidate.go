@@ -42,6 +42,7 @@ type migrationCandidate struct {
 	tuple            pathTuple
 	budget           Amplification
 	validation       pathValidation
+	rtt              time.Duration // how long the answer to its last proven challenge took
 	pending          wire.PathChallengeFrame
 	responsePending  *wire.PathResponseFrame
 	responseTail     pathResponseQueue
@@ -180,10 +181,12 @@ func (c *migrationCandidate) responseProof(frame wire.PathResponseFrame, now tim
 	if c.expire(now) {
 		return false
 	}
-	matched, expanded := c.validation.matchResponse(frame, now)
+	probe, matched := c.validation.matchProbe(frame, now)
 	if !matched {
 		return false
 	}
+	c.rtt = now.Sub(probe.sentAt)
+	expanded := probe.expanded
 	c.budget.Validate()
 	if expanded {
 		c.validation.state = PathValidated

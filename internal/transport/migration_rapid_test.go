@@ -787,9 +787,68 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 		t.Fatal("not acknowledged")
 	}
 	receive(packet(1002, 4), netip.MustParseAddrPort("192.0.2.11:5000"), false)
+	// An ACK there frees the window, but leaves room for the answer to a
+	// challenge at the new address.
+	raw, err := c.nextPacketOnPath(0, l.now)
+	if err != nil || raw == nil {
+		t.Fatal("nothing sent", err)
+	}
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		l.now = l.now.Add(time.Millisecond)
+		if raw, err = c.nextPacketOnPath(0, l.now); err != nil || raw != nil {
+			break
+		}
+	}
+	if err != nil || app.sent.BytesInFlight == 0 {
+		t.Fatal("no PING in flight", err)
+	}
+	sent := app.space.nextPN - 1
+	receive(packet(1003, 4, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: sent, Largest: sent}}}), probeClient, true)
+	if app.sent.BytesInFlight != 0 || !app.responseRoom {
+		t.Fatal("in flight", app.sent.BytesInFlight, "room kept", app.responseRoom)
+	}
 	l.now = app.leftUntil.Add(-time.Nanosecond)
-	receive(packet(1003, 4), probeClient, true)
+	receive(packet(1004, 4), probeClient, true)
 	l.now = app.leftUntil
-	receive(packet(1004, 8), probeClient, false)
-	receive(packet(1005, 8), next, true)
+	receive(packet(1005, 8), probeClient, false)
+	receive(packet(1006, 8), next, true)
+}
+
+// The server may not follow to a slower path before it has validated it, so
+// that path's round trips count too.
+func TestLeftAddressAllowsForNewPath(t *testing.T) {
+	var left [2]time.Duration
+	for i, rtt := range []time.Duration{0, 300 * time.Millisecond} {
+		l := newRapidLink(t, wire.Version1, time.Millisecond)
+		next := netip.MustParseAddrPort("192.0.2.10:5000")
+		candidate, err := l.c.prepareLocalMigration(0, next, l.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, _, err := l.c.nextLocalMigrationProbe(0, l.now)
+		if err != nil || probe == nil {
+			t.Fatal("no probe", err)
+		}
+		if err := l.s.handleBoundMultipathPacket(probe, probeServer, next, l.now); err != nil {
+			t.Fatal(err)
+		}
+		answer, _, err := l.s.nextMigrationProbe(0, l.now)
+		if err != nil || answer == nil {
+			t.Fatal("no answer", err)
+		}
+		l.now = l.now.Add(rtt)
+		if err := l.c.handleBoundMultipathPacket(answer, next, probeServer, l.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.c.commitLocalMigration(0, candidate, l.now); err != nil {
+			t.Fatal(err)
+		}
+		left[i] = l.c.multipath.path(0).application.leftUntil.Sub(l.now)
+	}
+	if left[1]-left[0] != 600*time.Millisecond {
+		t.Fatal("kept for", left)
+	}
 }

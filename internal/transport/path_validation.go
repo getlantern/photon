@@ -23,7 +23,8 @@ type pathProbe struct {
 	expanded bool
 	// tuple is where a multipath path sent the challenge; zero on the base
 	// path, which has one address at a time.
-	tuple pathTuple
+	tuple  pathTuple
+	sentAt time.Time
 }
 type pathValidation struct {
 	state         PathValidationState
@@ -86,7 +87,7 @@ func (v *pathValidation) recordSentTo(f wire.PathChallengeFrame, size int, now t
 	if v.state != PathValidating || len(v.probes) >= 3 {
 		return
 	}
-	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200, tuple: tuple})
+	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200, tuple: tuple, sentAt: now})
 	v.pending = false
 	if v.expires.IsZero() {
 		v.expires = now.Add(triple(v.interval))

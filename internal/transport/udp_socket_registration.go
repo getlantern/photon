@@ -29,6 +29,9 @@ func (s *UDPServer) addOpened(ctx context.Context, socket *net.UDPConn, by opene
 		if e.networks == nil {
 			return errors.New("quic: socket registration requires address-aware owner")
 		}
+		if len(e.locals) >= maxSockets {
+			s.closeLateSocket(e)
+		}
 		s.socketMu.Lock()
 		defer s.socketMu.Unlock()
 		select {

@@ -63,7 +63,9 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 		maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 		app.leftFor = triple(app.sent.RTT.PTO(true, true, maxDelay, 0))
 	}
-	app.left, app.leftUntil = *app.network, now.Add(app.leftFor)
+	// The server may follow only after it has validated the new address: the
+	// move and its answer cross the new path, with a challenge between them.
+	app.left, app.leftUntil = *app.network, now.Add(app.leftFor+2*candidate.rtt)
 	c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	app.responseRoom = true
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
