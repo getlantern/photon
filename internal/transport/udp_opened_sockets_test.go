@@ -149,16 +149,6 @@ func TestOpenedSocketClosesAfterProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := extra.LocalAddr().(*net.UDPAddr).AddrPort()
-	open := func() (open bool) {
-		t.Helper()
-		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
-			open = e.locals[address]
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return open
-	}
 	probe := &migrationCandidate{tuple: pathTuple{local: address}}
 	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
 		app := client.multipath.path(0).application
@@ -169,13 +159,20 @@ func TestOpenedSocketClosesAfterProbe(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Asking the owner would wake it: it has to look again by itself.
+	open := func() bool {
+		socket, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(address))
+		if err == nil {
+			socket.Close()
+		}
+		return err != nil
+	}
 	if !open() {
 		t.Fatal("closed at once: the probe didn't hold it")
 	}
-	for open() {
-		if ctx.Err() != nil {
+	for start := time.Now(); open(); time.Sleep(20 * time.Millisecond) {
+		if time.Since(start) > 5*openedReview {
 			t.Fatal("still open")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }

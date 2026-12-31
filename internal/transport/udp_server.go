@@ -901,6 +901,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			shrink = shrinkTimer.C
 		}
 		deadline := s.endpoint.Deadline()
+		if at := s.reviewOpened; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+			deadline = at
+		}
 		if more {
 			deadline = time.Now()
 		}

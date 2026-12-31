@@ -73,7 +73,7 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 }
 
 // openedReview is how long a socket that is done with but still in use waits
-// before the owner's next turn checks it again: that costs a pass over the
+// before the owner checks it again: that costs a wakeup and a pass over the
 // endpoint's connections.
 const openedReview = time.Second
 
