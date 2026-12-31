@@ -26,7 +26,7 @@ func (c *Conn) validateMultipathPath(id uint64) error {
 	}
 	delay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	old := *app.validation
-	*app.validation = pathValidation{state: PathValidating, interval: patientPTO(app.sent.RTT, true, true, delay)}
+	*app.validation = pathValidation{state: PathValidating, interval: patientPTO(app.sent.RTT, true, true, delay), again: old.state == PathValidated}
 	if err := c.queueChallengeOnPath(id); err != nil {
 		*app.validation = old
 		return err
@@ -73,7 +73,7 @@ func (c *Conn) expireValidationOnPath(id uint64, now time.Time) error {
 	}
 	if !v.expires.IsZero() && !now.Before(v.expires) {
 		c.retireChallengesOnPath(id)
-		if c.renewSizeCheck(state.application, now) {
+		if c.renewSizeCheck(id, state.application, now) {
 			return c.queueChallengeOnPath(id)
 		}
 		*v = pathValidation{state: PathValidationFailed}
@@ -101,9 +101,9 @@ const maxSizeCheckInterval = 3 * time.Second
 // bytes, and lets it end the connection, but doesn't ask for that. A path that
 // never does is given up after the idle timeout, which small packets from the
 // peer could otherwise put off for ever.
-func (c *Conn) renewSizeCheck(app *pathApplication, now time.Time) bool {
+func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bool {
 	v := app.validation
-	if !app.mtuNeedsValidation {
+	if !app.mtuNeedsValidation || !app.established(id) {
 		return false
 	}
 	if _, ok := c.answeringPath(); ok {
@@ -117,9 +117,16 @@ func (c *Conn) renewSizeCheck(app *pathApplication, now time.Time) bool {
 		return false
 	}
 	interval := max(v.interval, min(2*v.interval, maxSizeCheckInterval))
-	// The last challenge can still be answered.
-	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, since: v.since, renewed: true}
+	// The last challenge can still be answered. The round ends even if the
+	// path can't send another, so that the limit holds then too.
+	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: v.since, renewed: true, again: v.again}
 	return true
+}
+
+// established reports whether path id has been proven to reach the peer, even
+// if it is being checked again.
+func (a *pathApplication) established(id uint64) bool {
+	return id == 0 || a.validation.state == PathValidated || a.validation.state == PathValidating && a.validation.again
 }
 
 // defaultSizeCheckLimit stands in for the idle timeout of a connection without.
@@ -152,8 +159,7 @@ func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now
 		}
 		return nil
 	}
-	interval := app.validation.interval
-	*app.validation = pathValidation{state: PathValidating, interval: interval}
+	*app.validation = pathValidation{state: PathValidating, interval: app.validation.interval, again: app.validation.again}
 	return c.queueChallengeOnPath(id) // Validate the minimum packet size as well.
 }
 

@@ -36,6 +36,9 @@ type pathValidation struct {
 	// (renewSizeCheck). A renewed round ends an interval after its last one.
 	since   time.Time
 	renewed bool
+	// again: the path had been validated before, and is only being checked
+	// again, as after an MTU fallback.
+	again bool
 }
 
 func (c *Conn) PathValidationState() PathValidationState { return c.validation.state }

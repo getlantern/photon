@@ -1,9 +1,11 @@
 package transport
 
 import (
+	"errors"
 	"fmt"
 	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -249,5 +251,66 @@ func TestMTUFallbackYieldsToAnsweringPath(t *testing.T) {
 	}
 	if c.multipath.abandonment(1) == nil {
 		t.Fatal("kept beside a path that answers")
+	}
+}
+
+// The limit holds for a path that can no longer send its challenges.
+func TestMTUFallbackLimitWithoutChallenges(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	a := c.multipath.paths[1].application
+	a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = 20*time.Millisecond, 0, true
+	a.budget.Validate()
+	a.validation.state = PathValidated
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	a.mtuNeedsValidation = true
+	c.config.Parameters.MaxIdleTimeout, c.peerParams.MaxIdleTimeout = 20_000, 0
+	start := time.Unix(101, 0)
+	if b, err := c.nextPacketOnPath(1, start); err != nil || len(b) != 1200 {
+		t.Fatal("no challenge", err)
+	}
+	now, wakes := start, 0
+	for ; c.err == nil && wakes < 100; wakes++ {
+		if now = a.validation.expires; now.IsZero() {
+			t.Fatal("nothing ends the check")
+		}
+		_ = c.expireMultipathPaths(now)
+	}
+	if after := now.Sub(start); c.err == nil || after < 20*time.Second || after > 20*time.Second+3*maxSizeCheckInterval {
+		t.Fatal("gave up", c.err, "after", after, "and", wakes, "wakes")
+	}
+}
+
+// A path other than zero can still move while its size is checked again, but
+// not before it was ever proven.
+func TestMTUFallbackAllowsMigration(t *testing.T) {
+	for _, proven := range []bool{true, false} {
+		t.Run(fmt.Sprintf("proven=%v", proven), func(t *testing.T) {
+			f := newProvisionalFixture(t)
+			if err := f.client.bindPreparedPath(1, f.old, f.local); err != nil {
+				t.Fatal(err)
+			}
+			client := f.client.multipath.paths[1].application
+			f.send(f.old, wire.PingFrame{})
+			for c, app := range map[*Conn]*pathApplication{f.client: client, f.server: f.a} {
+				*app.validation = pathValidation{state: PathUnchecked}
+				if proven {
+					app.validation.state = PathValidated
+				}
+				app.mtuNeedsValidation = true
+				if err := c.validateMultipathPath(1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.send(f.newer, wire.PingFrame{})
+			if moved := f.a.network.remote == f.newer; moved != proven {
+				t.Fatal("server followed the client's new port:", moved)
+			}
+			_, err := f.client.prepareClientMigration(1, netip.MustParseAddrPort("192.0.2.7:444"), netip.AddrPort{}, false, true, f.now)
+			if refused := errors.Is(err, errPathInitiation); refused == proven {
+				t.Fatal("client's move:", err)
+			}
+		})
 	}
 }

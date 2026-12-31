@@ -170,7 +170,7 @@ func (c *Conn) prepareClientMigration(id uint64, local, remote netip.AddrPort, p
 		return nil, errPathInitiation
 	}
 	app := state.application
-	if app.network == nil || (app.migration != nil && app.migration.candidate != nil) || (id != 0 && app.validation.state != PathValidated) {
+	if app.network == nil || (app.migration != nil && app.migration.candidate != nil) || !app.established(id) {
 		return nil, errPathInitiation
 	}
 	if len(app.localMigrations) >= maxLocalMigrations {
