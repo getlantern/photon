@@ -109,6 +109,8 @@ type UDPServer struct {
 	foreignWriter      *packetWriter
 	foreignWrites      <-chan *foreignWrite
 	sockets            map[netip.AddrPort]net.PacketConn
+	opened             map[netip.AddrPort]openedSocket // owner only: udp_opened_sockets.go
+	openedOrphans      bool                            // owner only: a connection has gone since closeOrphans
 	readers            atomic.Int32
 	watches            map[*Conn]connectionWatch
 	socket             *net.UDPConn
@@ -789,6 +791,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
 		s.forgetFlow(c)
+		s.openedOrphans = len(s.opened) != 0
 		if parked.has(c) {
 			dirty[c] = struct{}{}
 		}
@@ -818,6 +821,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 			return
 		}
+		s.closeOrphans(s.endpoint)
 		s.takeNudged(&drains)
 		s.settleWrites(touch)
 		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {

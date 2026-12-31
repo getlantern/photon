@@ -26,7 +26,8 @@ import (
 // path to have no candidates, since its sockets can't reach the new address.
 // Cancellation cancels an uncommitted attempt and closes its socket. If commit
 // wins the race, Migrate returns success. An unused previous socket is closed;
-// sockets still backing other paths remain open.
+// sockets still backing other paths remain open. The new socket closes once the
+// path has left it, or the connection has ended, and nothing else uses it.
 func (c *Conn) Migrate(ctx context.Context, local *net.UDPAddr) error {
 	if local == nil || local.Port < 0 || local.Port > 65535 {
 		return errors.New("quic: explicit migration address required")

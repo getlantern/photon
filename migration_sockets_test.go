@@ -1,0 +1,250 @@
+package quic
+
+import (
+	"context"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+// awaitClosed waits until the socket bound to addr is closed, so that the
+// address can be bound again.
+func awaitClosed(t *testing.T, addr net.Addr) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		socket, err := net.ListenUDP("udp4", addr.(*net.UDPAddr))
+		if err == nil {
+			socket.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("socket still open:", err)
+		}
+	}
+}
+
+func isOpen(addr net.Addr) bool {
+	socket, err := net.ListenUDP("udp4", addr.(*net.UDPAddr))
+	if err == nil {
+		socket.Close()
+	}
+	return err != nil
+}
+
+func sendOver(t *testing.T, ctx context.Context, from, to *Conn) {
+	t.Helper()
+	stream, err := from.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("still here")); err != nil {
+		t.Fatal(err)
+	}
+	stream.Close()
+	received, err := to.AcceptUniStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if data, err := io.ReadAll(received); err != nil || string(data) != "still here" {
+		t.Fatal("payload", string(data), err)
+	}
+}
+
+// A Transport outlives its connections, so the sockets opened for one must
+// close with it: only so many can be open at once.
+func TestOpenedSocketsCloseWithConnection(t *testing.T) {
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	for _, tc := range []struct {
+		name string
+		open func(context.Context, *Conn, net.Addr) (net.Addr, error)
+	}{
+		{"Migrate", func(ctx context.Context, c *Conn, _ net.Addr) (net.Addr, error) {
+			err := c.Migrate(ctx, bind)
+			return c.LocalAddr(), err
+		}},
+		{"OpenPath", func(ctx context.Context, c *Conn, peer net.Addr) (net.Addr, error) {
+			path, err := c.OpenPath(ctx, 1, bind, peer.(*net.UDPAddr))
+			if err != nil {
+				return nil, err
+			}
+			return path.LocalAddr(), nil
+		}},
+		{"AbandonPath", func(ctx context.Context, c *Conn, peer net.Addr) (net.Addr, error) {
+			path, err := c.OpenPath(ctx, 1, bind, peer.(*net.UDPAddr))
+			if err != nil {
+				return nil, err
+			}
+			return path.LocalAddr(), c.AbandonPath(ctx, 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ct, st := dialTLS(t)
+			cfg := &Config{EnableMultipath: tc.name != "Migrate"}
+			l, err := ListenAddr("127.0.0.1:0", st, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			tr := migrationTransport(t)
+			dial := func() (client, server *Conn) {
+				client, err := tr.Dial(ctx, l.Addr(), ct, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if server, err = l.Accept(ctx); err != nil {
+					t.Fatal(err)
+				}
+				return client, server
+			}
+			other, otherServer := dial()
+			defer other.CloseWithError(0, "")
+			moved, _ := dial()
+			addr, err := tc.open(ctx, moved, l.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherAddr, err := tc.open(ctx, other, l.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved.CloseWithError(0, "")
+			awaitClosed(t, addr)
+			if !isOpen(otherAddr) {
+				t.Fatal("closed another connection's socket")
+			}
+			sendOver(t, ctx, other, otherServer)
+		})
+	}
+}
+
+// The socket a connection moved to stays while another connection, which came
+// in on it, needs it.
+func TestOpenedSocketStaysForOthers(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tr := migrationTransport(t)
+	own, err := tr.Listen(st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := tr.Dial(ctx, l.Addr(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moved.Migrate(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	addr := moved.LocalAddr()
+	visitor, err := DialAddr(ctx, addr.String(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.CloseWithError(0, "")
+	host, err := own.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved.CloseWithError(0, "")
+	// Another connection coming and going shows that the first is gone.
+	for range 3 {
+		passing, err := tr.Dial(ctx, l.Addr(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		passing.CloseWithError(0, "")
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !isOpen(addr) {
+		t.Fatal("closed a socket in use")
+	}
+	sendOver(t, ctx, visitor, host)
+	sendOver(t, ctx, host, visitor)
+	host.CloseWithError(0, "")
+	awaitClosed(t, addr)
+}
+
+// Switching to another Transport closes the socket Migrate opened.
+func TestSwitchClosesOpenedSocket(t *testing.T) {
+	ct, st := dialTLS(t)
+	cfg := &Config{EnableMultipath: true}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	move := func(c *Conn) (opened net.Addr, path *Path) {
+		t.Helper()
+		if err := c.Migrate(ctx, bind); err != nil {
+			t.Fatal(err)
+		}
+		opened = c.LocalAddr()
+		path, err := c.AddPath(migrationTransport(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Probe(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Switch(); err != nil {
+			t.Fatal(err)
+		}
+		return opened, path
+	}
+	t.Run("shared", func(t *testing.T) {
+		client, err := migrationTransport(t).Dial(ctx, l.Addr(), ct, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseWithError(0, "")
+		server, err := l.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, _ := move(client)
+		awaitClosed(t, opened)
+		sendOver(t, ctx, client, server)
+	})
+	// A dialed connection's own first socket is gone after Migrate. The last
+	// one opened must stay for another path to close, until the next Migrate.
+	t.Run("dialed", func(t *testing.T) {
+		client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: bind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseWithError(0, "")
+		server, err := l.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := client.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, left := move(client)
+		if err := second.Close(); err != nil {
+			t.Fatal("closing the other path:", err)
+		}
+		awaitClosed(t, second.LocalAddr())
+		sendOver(t, ctx, client, server)
+		if err := client.Migrate(ctx, bind); err != nil {
+			t.Fatal(err)
+		}
+		left.Close()
+		awaitClosed(t, opened)
+		sendOver(t, ctx, client, server)
+	})
+}

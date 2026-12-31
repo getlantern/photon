@@ -237,11 +237,13 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 	if c.closed {
 		return false
 	}
+	// The path has left e's address, or hasn't validated it.
+	unproven := done.err != nil && e.pathEntry && e.network != nil && c.multipath != nil && s.endpoint.unproven(c, e.tuple())
 	if done.final && !done.partial {
 		// Packets the lost network kept, unless cancelled below, count as
 		// sent here too: the idle timeout is what the connection has left to
 		// find another.
-		lost := done.err != nil && c.outlasts(done.err) && !(e.pathEntry && e.network != nil && s.endpoint.unproven(c, e.tuple()))
+		lost := done.err != nil && c.outlasts(done.err) && !unproven
 		c.settleIdle(e, done.err != nil && !lost)
 	}
 	if !done.ecnRejected && done.err == nil {
@@ -257,7 +259,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		tooLarge := errors.Is(done.err, syscall.EMSGSIZE) && e.segment > minimumQUICMTU
 		return done.err != nil && !tooLarge && c.closeToValidated(e.tuple(), e.closing)
 	}
-	if done.partial && !c.outlasts(done.err) {
+	if done.partial && !c.outlasts(done.err) && !unproven {
 		s.endpoint.Remove(c) // part of it is on the wire: it can't be cancelled whole
 		return true
 	}
@@ -278,7 +280,7 @@ func (s *UDPServer) settleWrite(done writeCompletion, now time.Time) bool {
 		}
 		return true
 	}
-	if e.pathEntry && e.network != nil && (!errors.Is(done.err, syscall.EMSGSIZE) || e.segment <= minimumQUICMTU) && s.endpoint.unproven(c, pathTuple{e.network.local, e.peer}) {
+	if unproven && (done.partial || !errors.Is(done.err, syscall.EMSGSIZE) || e.segment <= minimumQUICMTU) {
 		// If part of it is on the wire it can't be cancelled: the peer may
 		// acknowledge that part. All of it then counts as sent, and lost.
 		if !done.partial && len(e.packets) != 0 && e.sent.CancelSentRange(e.first, len(e.packets)) {

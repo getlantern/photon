@@ -129,6 +129,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
 			s.removeUnusedMigrationSocket(e, old)
+			s.keepOpened(e, address, openedSocket{c, id})
 			return nil
 		}
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {

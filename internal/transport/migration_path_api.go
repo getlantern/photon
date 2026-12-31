@@ -366,9 +366,13 @@ func (p *MigrationPath) Switch() error {
 			}
 			return true, ErrPathClosed
 		}
+		old := p.conn.multipath.path(0).application.network.local
 		err := p.conn.commitLocalMigration(0, candidate, time.Now())
 		if errors.Is(err, errOperationWouldBlock) {
 			return false, nil
+		}
+		if err == nil {
+			p.owner.leaveOpened(e, old)
 		}
 		return true, err
 	})

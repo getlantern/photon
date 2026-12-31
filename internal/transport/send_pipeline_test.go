@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -563,6 +564,47 @@ func TestSettlePartialWriteRemovesConnection(t *testing.T) {
 	entry := queuedBatch(t, c, e, now)
 	if !pipelineTestServer(e).settleWrite(writeCompletion{entry: entry, err: syscall.EMSGSIZE, partial: true, final: true}, now) || !c.closed {
 		t.Fatal("a partial write didn't remove the connection")
+	}
+}
+
+// A batch cut short on a socket its path has left, which closes once it has,
+// says nothing about where the path went: the connection carries on there.
+func TestSettlePartialWriteOnSocketLeft(t *testing.T) {
+	for _, tc := range []struct {
+		moved bool
+		cause error
+	}{{false, net.ErrClosed}, {true, net.ErrClosed}, {true, syscall.EMSGSIZE}} {
+		moved := tc.moved
+		t.Run(fmt.Sprintf("moved=%t/%v", moved, tc.cause), func(t *testing.T) {
+			c, _, e := batchTestPair(t, wire.Version1, true)
+			openWindow(c)
+			id, err := c.OpenStream(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeQueued(t, c, id, bytes.Repeat([]byte{7}, 20*1400), false)
+			now := time.Unix(101, 0)
+			entry := queuedBatch(t, c, e, now)
+			if moved {
+				app := c.batchPath()
+				next := pathTuple{netip.MustParseAddrPort("192.0.2.77:7777"), app.network.remote}
+				delete(e.locals, app.network.local)
+				e.locals[next.local] = true
+				app.resetMigrationRecovery()
+				app.network = &next
+			}
+			pipelineTestServer(e).settleWrite(writeCompletion{entry: entry, err: tc.cause, partial: true, final: true}, now)
+			c.queuedWrites--
+			if c.closed == moved {
+				t.Fatal("closed:", c.closed)
+			}
+			if !moved {
+				return
+			}
+			if out, err := e.NextDatagram(now); err != nil || out == nil || out.Local != c.batchPath().network.local {
+				t.Fatal("nothing sent from the new address", out, err)
+			}
+		})
 	}
 }
 

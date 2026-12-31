@@ -105,7 +105,11 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if state == nil || state.application == nil {
 			return true, errPathInitiation
 		}
-		return state.application.validation.state == PathValidated, nil
+		if state.application.validation.state != PathValidated {
+			return false, nil
+		}
+		s.keepOpened(e, address, openedSocket{c, id})
+		return true, nil
 	})
 	if err != nil {
 		return netip.AddrPort{}, err

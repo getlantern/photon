@@ -140,6 +140,7 @@ func (s *UDPServer) removeSocketOnOwner(e *ServerEndpoint, address netip.AddrPor
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
 	}
+	delete(s.opened, address)
 	e.failLocalSocket(address, errSocketRemoved)
 	return nil
 }
