@@ -6,6 +6,7 @@ import (
 	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -323,7 +324,7 @@ func TestMTUFallbackAllowsMigration(t *testing.T) {
 				t.Fatal("server followed the client's new port:", moved)
 			}
 			_, err := f.client.prepareClientMigration(1, netip.MustParseAddrPort("192.0.2.7:444"), netip.AddrPort{}, false, true, f.now)
-			if refused := errors.Is(err, errPathInitiation); refused == proven {
+			if proven && err != nil || !proven && !errors.Is(err, errPathInitiation) {
 				t.Fatal("client's move:", err)
 			}
 		})
@@ -352,8 +353,8 @@ func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
 	}
 	send()
 	now = now.Add(time.Millisecond)
-	c.idle.received(now) // in the first round, after its challenge
 	began := a.validation.expires
+	c.idle.received(began) // in the first round, as it ends
 	for round := range 2 {
 		since := a.validation.since
 		now = a.validation.expires
@@ -397,4 +398,47 @@ func TestMTUFallbackSlowFirstRound(t *testing.T) {
 	if v := a.validation; v.renewedAt.IsZero() || v.interval != maxSizeCheckInterval {
 		t.Fatal("renewed with interval", v.interval)
 	}
+}
+
+// Over a round trip longer than maxSizeCheckInterval's rounds, a renewed check
+// still knows its challenge when the answer comes.
+func TestMTUFallbackLongRoundTrip(t *testing.T) {
+	const rtt = 10 * time.Second
+	c, _ := sendingPathPair(t, wire.Version1)
+	a := c.multipath.paths[1].application
+	a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = rtt, 0, true
+	a.budget.Validate()
+	a.validation.state = PathValidated
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	a.mtuNeedsValidation = true
+	// Every challenge is answered a round trip later, but the first round's
+	// are lost.
+	type answer struct {
+		token [8]byte
+		due   time.Time
+	}
+	var answers []answer
+	start := time.Unix(101, 0)
+	for now := start; now.Sub(start) < 2*sizeCheckLimit; now = now.Add(100 * time.Millisecond) {
+		if err := c.expireMultipathPaths(now); err != nil {
+			t.Fatal("gave up after", now.Sub(start), err)
+		}
+		if b, err := c.nextPacketOnPath(1, now); err != nil {
+			t.Fatal(err)
+		} else if v := a.validation; len(b) == 1200 && !v.renewedAt.IsZero() {
+			answers = append(answers, answer{v.probes[len(v.probes)-1].token, now.Add(rtt)})
+		}
+		if len(answers) == 0 || now.Before(answers[0].due) {
+			continue
+		}
+		c.idle.received(now)
+		token := answers[0].token
+		answers = answers[1:]
+		if slices.ContainsFunc(a.validation.probes, func(p pathProbe) bool { return p.token == token }) {
+			return
+		}
+	}
+	t.Fatal("every challenge was forgotten before its answer came")
 }
