@@ -161,7 +161,7 @@ func TestIdleRollbackDetectsEqualClockActivity(t *testing.T) {
 	before := c.idle
 	c.sentIdleActivity(now, true)
 	after, revision := c.idle, c.idleRevision
-	c.receivedIdleActivity(now)
+	c.receivedIdleActivity(old) // no later than the first, so heard is the same
 	c.sentIdleActivity(now, true)
 	if c.idle != after {
 		t.Fatal("fixture does not recreate same idle values")
