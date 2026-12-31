@@ -76,7 +76,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	socket, address, err := s.openSocket(ctx, local, openedSocket{conn: c, path: id})
+	socket, address, err := s.openSocket(ctx, local, openedSocket{conn: c, path: id, pending: true})
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -105,7 +105,14 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if state == nil || state.application == nil {
 			return true, errPathInitiation
 		}
-		return state.application.validation.state == PathValidated, nil
+		if state.application.validation.state != PathValidated {
+			return false, nil
+		}
+		if by, ok := s.opened[address]; ok {
+			by.pending = false
+			s.opened[address] = by
+		}
+		return true, nil
 	})
 	if err != nil {
 		return netip.AddrPort{}, err

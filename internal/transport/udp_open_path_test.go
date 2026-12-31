@@ -109,4 +109,39 @@ func TestOpenPathRejectsMixedAddressFamilies(t *testing.T) {
 	if _, err := cr.OpenPath(ctx, client, 1, bind, remote); err != nil {
 		t.Fatal("path ID unusable after rejection", err)
 	}
+	// OpenPath may yet close its socket until the path validates, which one to a
+	// silent address doesn't.
+	for _, side := range []struct {
+		r *UDPServer
+		c *Conn
+	}{{cr, client}, {sr, server}} {
+		if err := side.r.Do(ctx, func(*ServerEndpoint) error { return side.c.advertisePathCIDs(2) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempt, stop := context.WithCancel(ctx)
+	defer stop()
+	silent := openSocket().LocalAddr().(*net.UDPAddr).AddrPort()
+	done := make(chan error, 1)
+	go func() {
+		_, err := cr.OpenPath(attempt, client, 2, bind, silent)
+		done <- err
+	}()
+	for found := false; !found; time.Sleep(time.Millisecond) {
+		if err := cr.Do(ctx, func(*ServerEndpoint) error {
+			for _, by := range cr.opened {
+				if by.pending != (by.path == 2) {
+					return errors.New("wrong socket taken for pending")
+				}
+				found = found || by.path == 2
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
 }

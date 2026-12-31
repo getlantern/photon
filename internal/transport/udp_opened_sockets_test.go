@@ -66,8 +66,8 @@ func TestOpenedSocketsCloseOnIdleOwner(t *testing.T) {
 	}
 }
 
-// A socket about to close, because a pending Migrate may fail or its
-// connection has gone, is no spare for another.
+// A socket that an unfinished Migrate or OpenPath may close is no spare for
+// another.
 func TestSpareSocket(t *testing.T) {
 	old, next := netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("192.0.2.1:2")
 	c := &Conn{}
@@ -80,7 +80,7 @@ func TestSpareSocket(t *testing.T) {
 		{"additional path's", openedSocket{conn: c, path: 1}, false},
 		{"closed path's", openedSocket{conn: c, path: 1, closed: true}, true},
 		{"pending", openedSocket{conn: c, pending: true}, false},
-		{"connection gone", openedSocket{path: 1}, false},
+		{"connection gone", openedSocket{path: 1}, true},
 		{"pending, connection gone", openedSocket{pending: true}, false},
 	} {
 		e := &ServerEndpoint{locals: map[netip.AddrPort]bool{old: true, next: true}}
@@ -127,5 +127,55 @@ func TestStoppedOwnerForgetsOpenedSockets(t *testing.T) {
 	<-cr.Done()
 	if len(cr.opened) != 0 {
 		t.Fatal("still recorded:", cr.opened)
+	}
+}
+
+// A socket that is done with closes once its last use ends, even if that is a
+// probe that failed, which nothing reports.
+func TestOpenedSocketClosesAfterProbe(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ss, cs, extra := listen(), listen(), listen()
+	client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err := cr.addOpened(ctx, extra, openedSocket{conn: client, path: 1, closed: true}); err != nil {
+		t.Fatal(err)
+	}
+	address := extra.LocalAddr().(*net.UDPAddr).AddrPort()
+	open := func() (open bool) {
+		t.Helper()
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			open = e.locals[address]
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return open
+	}
+	probe := &migrationCandidate{tuple: pathTuple{local: address}}
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		app := client.multipath.path(0).application
+		app.localMigrations = append(app.localMigrations, probe)
+		cr.closeOpened(e)
+		app.removeLocalMigration(probe) // before an output pass serves it
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !open() {
+		t.Fatal("closed at once: the probe didn't hold it")
+	}
+	for open() {
+		if ctx.Err() != nil {
+			t.Fatal("still open")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
