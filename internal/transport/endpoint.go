@@ -468,6 +468,10 @@ func (e *ServerEndpoint) nextConnectionPacket(c *Conn, now time.Time, storage []
 			return 0, pathTuple{}, nil, nil, err
 		}
 		e.pruneForeignWriters(c)
+		e.retireLostPaths(c, owner)
+		if c.closed {
+			return 0, pathTuple{}, nil, nil, nil
+		}
 		if err := e.serviceLocalMigrations(c, now); err != nil {
 			return 0, pathTuple{}, nil, nil, err
 		}

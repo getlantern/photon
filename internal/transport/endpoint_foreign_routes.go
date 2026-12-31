@@ -78,7 +78,41 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 	if len(routes) == 0 {
 		delete(e.foreignWriters, c)
 	}
+	if owner := e.networks[c]; owner != nil {
+		owner.lostWriter = true
+	}
 	binding.route.target.unsubscribe(binding.route)
+}
+
+// retireLostPaths abandons c's paths whose Transport has closed, as
+// failLocalSocket does those on a socket of the endpoint's own. Left alone, one
+// could be picked for the next packet, which ends the connection, and the peer
+// would go on sending to it. While no other path is usable they stay: one may
+// become so before the connection has anything to send.
+func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
+	if !owner.lostWriter || c.multipath == nil || c.Closing() || c.Draining() {
+		return
+	}
+	var affected []uint64
+	survivor := false
+	for id, state := range c.multipath.all() {
+		app := state.application
+		if app == nil || c.multipath.abandonment(id) != nil {
+			continue
+		}
+		if app.network != nil && !e.localSocketAvailable(c, app.network.local) {
+			affected = append(affected, id)
+		} else if state.usable() {
+			survivor = true
+		}
+	}
+	if len(affected) != 0 && !survivor {
+		return
+	}
+	owner.lostWriter = false
+	if len(affected) != 0 {
+		e.failPaths(c, affected, ErrEndpointClosed)
+	}
 }
 func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
 	writers := e.foreignWriters[c]
