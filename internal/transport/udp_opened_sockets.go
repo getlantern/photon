@@ -34,7 +34,14 @@ func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
 func (s *UDPServer) openingFailed(e *ServerEndpoint, c *Conn, path uint64, address netip.AddrPort) error {
 	if _, ok := e.router.entries[c]; ok && c.multipath != nil && !c.Closing() && !c.Draining() && c.multipath.abandonment(path) == nil {
 		if state := c.multipath.path(path); state != nil && state.application != nil && state.application.network != nil && state.application.network.local == address {
-			e.failPaths(c, []uint64{path}, errSocketRemoved)
+			// Those whose own socket has gone can't carry on for it.
+			affected := []uint64{path}
+			for id, state := range c.multipath.all() {
+				if app := state.application; id != path && c.multipath.abandonment(id) == nil && app != nil && app.network != nil && !e.localSocketAvailable(c, app.network.local) {
+					affected = append(affected, id)
+				}
+			}
+			e.failPaths(c, affected, errSocketRemoved)
 		}
 	}
 	s.releaseOpened(e, address, true)

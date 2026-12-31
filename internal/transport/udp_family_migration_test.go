@@ -143,7 +143,8 @@ func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
 }
 
 // A failed Migrate that can't even undo its attempt, for want of room to note
-// the connection ID it used, still leaves another connection's socket open.
+// the connection ID it used, ends its own connection only: another's socket
+// stays open for as long as that uses it.
 func TestFailedMigrationSparesOtherConnection(t *testing.T) {
 	listen := func() *net.UDPConn {
 		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -187,13 +188,20 @@ func TestFailedMigrationSparesOtherConnection(t *testing.T) {
 		if !e.locals[opened] {
 			t.Error("closed another connection's socket")
 		}
+		if _, ok := e.router.entries[client]; ok {
+			t.Error("the connection goes on, trying again for ever")
+		}
+		if s, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(opened)); err == nil {
+			s.Close()
+			t.Error("closed, though still registered")
+		}
 		delete(e.networks, other)
+		cr.closeOpened(e)
+		if e.locals[opened] {
+			t.Error("still open after its last use")
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if s, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(opened)); err == nil {
-		s.Close()
-		t.Error("closed, though still registered")
 	}
 }
