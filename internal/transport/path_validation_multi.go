@@ -116,7 +116,7 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if began.IsZero() {
 		began = v.since
 	}
-	if !c.heardForSizeCheck(app, began) {
+	if !app.heard.After(began) && !c.multipath.heardUnchecked.After(began) {
 		since = since.Add(now.Sub(began)) // nothing came in during this round
 	}
 	if now.Sub(since) >= sizeCheckLimit {
@@ -132,23 +132,14 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	return true
 }
 
-// heardForSizeCheck reports whether a packet since began counts towards the
-// limit of app's size check. One on another path whose own check is running
-// counts towards that one's only. Any other does, as it puts off the idle
-// timeout.
-func (c *Conn) heardForSizeCheck(app *pathApplication, began time.Time) bool {
-	for id, state := range c.multipath.all() {
-		other := state.application
-		if other == nil || !other.heard.After(began) {
-			continue
-		}
-		v := other.validation
-		running := other.mtuNeedsValidation && v.state == PathValidating && !v.expires.IsZero()
-		if other == app || !running || c.multipath.abandonment(id) != nil {
-			return true
-		}
+// heardOnPath notes a packet coming in on path id, for size checks' limits. While
+// the path's own check runs, it counts towards that one's only. Otherwise it
+// counts towards any path's, as it puts off the idle timeout.
+func (c *Conn) heardOnPath(id uint64, app *pathApplication, now time.Time) {
+	app.heard = now
+	if v := app.validation; !app.mtuNeedsValidation || v.state != PathValidating || v.expires.IsZero() || c.multipath.abandonment(id) != nil {
+		c.multipath.heardUnchecked = now
 	}
-	return false
 }
 
 // sizeCheckOvertaken reports whether another path answers beside a renewed size

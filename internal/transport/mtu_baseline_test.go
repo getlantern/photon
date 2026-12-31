@@ -471,6 +471,10 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 				if b, err := c.nextPacketOnPath(0, now); err != nil || len(b) != 1200 {
 					t.Fatal("no challenge on path zero", err)
 				}
+			} else if tc.checked {
+				if err := c.validateMultipathPath(0); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.abandoned {
 				if err := c.abandonFailedPath(0); err != nil {
@@ -481,7 +485,7 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 			large, small := other.validation.probes[0], pathProbe{token: [8]byte{1}, sentAt: now}
 			other.validation.probes = append(other.validation.probes, small)
 			now = other.validation.expires
-			one.heard = now.Add(-time.Millisecond)
+			c.heardOnPath(0, one, now.Add(-time.Millisecond))
 			if err := c.expireValidationOnPath(1, now); err != nil {
 				t.Fatal(err)
 			}
@@ -502,5 +506,33 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 				t.Fatal("counted:", counted)
 			}
 		})
+	}
+}
+
+// That holds too when both checks end at once, and the other path is given up
+// first.
+func TestMTUFallbackLimitPerPathTogether(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	for id, state := range c.multipath.all() {
+		a := state.application
+		a.budget.Validate()
+		a.validation.state = PathValidated
+		a.mtuNeedsValidation = true
+		if b, err := c.nextPacketOnPath(id, now); err != nil || len(b) != 1200 {
+			t.Fatal("no challenge", err)
+		}
+	}
+	one, other := c.multipath.paths[0].application, c.multipath.paths[1].application
+	end := now.Add(sizeCheckLimit)
+	for _, a := range []*pathApplication{one, other} {
+		a.validation.renewedAt, a.validation.expires = end.Add(-time.Second), end
+	}
+	c.heardOnPath(0, one, end.Add(-time.Millisecond))
+	if err := c.expireMultipathPaths(end); err != nil {
+		t.Fatal(err)
+	}
+	if c.multipath.abandonment(0) == nil || c.multipath.abandonment(1) != nil {
+		t.Fatal("gave up path zero:", c.multipath.abandonment(0) != nil, "and the silent one:", c.multipath.abandonment(1) != nil)
 	}
 }

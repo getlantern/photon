@@ -8,6 +8,7 @@ import (
 	"errors"
 	"iter"
 	"slices"
+	"time"
 
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -40,6 +41,9 @@ type pathEntry struct {
 // All CID mutations must go through this table once it owns the connection.
 // Capacity errors are local resource failures, not peer protocol violations.
 type pathCIDs struct {
+	// heardUnchecked is when the last packet came in on a path without a
+	// running size check (heardOnPath).
+	heardUnchecked time.Time
 	// mtuPairs remembers confirmed packet sizes by address pair (mtu_pairs.go).
 	mtuPairs []mtuPairSize
 	// reinjectEpoch counts losses that left reinjected data with a single
