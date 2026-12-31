@@ -239,7 +239,11 @@ a fading radio link loses large packets first, which looks like a black hole, an
 can then lose all three challenges of a round. [RFC 9000 §14.2](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.2)
 allows such probes on a path that doesn't carry 1200 bytes, and lets the
 endpoint end the connection without requiring it. Tests:
-`TestMTUFallbackOutlastsFade`, `TestMTUFallbackYieldsToAnsweringPath`.
+`TestMTUFallbackOutlastsFade`, `TestMTUFallbackYieldsToAnsweringPath`,
+`TestMTUFallbackLimitWithoutChallenges`, `TestMTUFallbackAllowsMigration`.
+A move of the path to another address doesn't change this: beside a path that
+answers, the checked one is still given up and its data goes there at once. A
+switch to another IP starts the check, and its limit, again for that network.
 
 Baseline challenges now use one dedicated per-path control slot rather than
 application queue capacity. Initial requests, PTO requests and validation retries
