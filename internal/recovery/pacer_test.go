@@ -154,11 +154,15 @@ func TestPacerZeroWindowNeverSends(t *testing.T) {
 // waited still earns credit, so the pacer holds its rate; with credit for the
 // bucket alone it held 12 Mbit/s of 20 and 20 of 30.
 func TestPacerHoldsRateWithLateTimers(t *testing.T) {
-	const size, d = 1200, 2 * time.Second
+	const d = 2 * time.Second
 	start := time.Unix(100, 0)
-	for _, late := range []time.Duration{0, 100 * time.Microsecond, time.Millisecond, 1500 * time.Microsecond} {
-		for _, mbit := range []uint64{5, 20, 30, 50, 100, 500} {
-			reno, _ := NewCongestion(size)
+	for _, late := range []time.Duration{0, 100 * time.Microsecond, time.Millisecond, 1500 * time.Microsecond, maxPacerLateness} {
+		for n, mbit := range []uint64{1, 5, 8, 10, 12, 20, 30, 50, 100, 500, 1, 5, 8, 10, 12, 20, 30, 50, 100, 500} {
+			size := 1200
+			if n >= 10 {
+				size = 1452
+			}
+			reno, _ := NewCongestion(uint64(size))
 			c := rateController{NewReno: reno, rate: mbit * 1e6 / 8}
 			var p Pacer
 			sent := 0
@@ -172,14 +176,14 @@ func TestPacerHoldsRateWithLateTimers(t *testing.T) {
 				now = now.Add(time.Microsecond) // sending takes time too
 			}
 			if got := float64(sent*8) / d.Seconds() / 1e6; got < 0.97*float64(mbit) || got > 1.03*float64(mbit) {
-				t.Errorf("%d Mbit/s, timers %v late: sent %.1f", mbit, late, got)
+				t.Errorf("%d Mbit/s, %d-byte packets, timers %v late: sent %.1f", mbit, size, late, got)
 			}
 		}
 	}
 }
 
 // A packet that waited, and then wasn't sent for long, as when the window
-// closed, leaves credit for maxPacerLateness at most, and an idle time without
+// closed, leaves credit for it and maxPacerLateness at most, and an idle time without
 // a wait for the bucket alone.
 func TestPacerBoundsCreditAfterWait(t *testing.T) {
 	reno, _ := NewCongestion(1200)
@@ -196,7 +200,7 @@ func TestPacerBoundsCreditAfterWait(t *testing.T) {
 	if n := burst(&p, now); n != 10 {
 		t.Fatal("first burst", n, "packets, want the bucket's 10")
 	}
-	if n, want := burst(&p, now.Add(time.Hour)), int(10*maxPacerLateness/time.Millisecond); n != want {
+	if n, want := burst(&p, now.Add(time.Hour)), 1+int(10*maxPacerLateness/time.Millisecond); n != want {
 		t.Fatal("after a wait", n, "packets, want", want)
 	}
 	p = Pacer{}
@@ -266,8 +270,8 @@ func TestPacerBoundsLateBurst(t *testing.T) {
 			p.Sent(1200)
 			sent += 1200
 		}
-		if sent <= tc.bucket || sent > 2*tc.bucket {
-			t.Errorf("%s: %d bytes at once, want over %d and at most %d", name, sent, tc.bucket, 2*tc.bucket)
+		if most := 2*tc.bucket + 1200; sent <= tc.bucket || sent > most {
+			t.Errorf("%s: %d bytes at once, want over %d and at most %d", name, sent, tc.bucket, most)
 		}
 	}
 }
@@ -283,5 +287,35 @@ func TestPacerZeroWindowDropsCredit(t *testing.T) {
 		if d := p.Delay(now.Add(later), 0, 50*time.Millisecond, 1200); d != maxDuration {
 			t.Errorf("window closed %v later: delay %v, want never", later, d)
 		}
+	}
+}
+
+// A check for a smaller packet, before the one that waited is sent, doesn't
+// take away what that one's wait earned.
+func TestPacerSmallerCheckKeepsCredit(t *testing.T) {
+	const late = maxPacerLateness
+	reno, _ := NewCongestion(1200)
+	c := rateController{NewReno: reno, rate: 6e6 / 8}
+	delay := func(p *Pacer, now time.Time, size int) time.Duration {
+		return p.DelayFor(now, c, 50*time.Millisecond, size)
+	}
+	var p Pacer
+	now := time.Unix(100, 0)
+	delay(&p, now, 1452)
+	p.Sent(2400) // the whole bucket
+	wait := delay(&p, now, 1452)
+	if wait == 0 {
+		t.Fatal("no wait")
+	}
+	now = now.Add(wait + late)
+	for n := range 2 {
+		if delay(&p, now, 1400) != 0 || delay(&p, now, 1452) != 0 {
+			t.Fatal("packet", n, "has to wait")
+		}
+		p.Sent(1452)
+	}
+	// That was for the packet that waited, not for later ones.
+	if p.waited != 0 {
+		t.Fatal("still counts", p.waited)
 	}
 }
