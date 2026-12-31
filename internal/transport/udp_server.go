@@ -884,6 +884,12 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		}
 		// After all in this turn that can remove or move a connection: the
 		// loop may now wait for good.
+		if moved := s.endpoint.movedFrom; len(moved) > 0 {
+			s.endpoint.movedFrom = nil
+			for _, m := range moved {
+				s.leaveSocket(s.endpoint, m.from, m.conn, m.path)
+			}
+		}
 		if s.endpoint.socketsLeft {
 			s.endpoint.socketsLeft = false
 			s.closeOpened(s.endpoint)

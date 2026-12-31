@@ -18,9 +18,10 @@ import (
 // the connection as it found it: same addresses, no new socket, and the
 // automatic attempt free to run when a socket in that family appears. A call
 // that overlaps another cross-family call is refused before it touches
-// either the attempt or the reservation the other holds.
+// either the attempt or the reservation the other holds. If something else has
+// come to use the socket meanwhile, that stays until it's done.
 func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
-	for _, failure := range []string{"bind", "cancel", "overlap"} {
+	for _, failure := range []string{"bind", "cancel", "used", "overlap"} {
 		t.Run(failure, func(t *testing.T) {
 			open := func(network string, ip net.IP) *net.UDPConn {
 				t.Helper()
@@ -94,17 +95,38 @@ func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
 				callCtx, stop = context.WithTimeout(ctx, 300*time.Millisecond)
 				defer stop()
 			}
+			var opened netip.AddrPort
+			if failure == "used" {
+				// Once the call waits for an answer, packets for another path
+				// may still be on their way to its socket.
+				go runtime.Wait(callCtx, func(*ServerEndpoint) (bool, error) {
+					app := client.multipath.path(0).application
+					if len(app.localMigrations) == 0 {
+						return false, nil
+					}
+					opened = app.localMigrations[0].tuple.local
+					app.left = append(app.left, leftTuple{pathTuple{local: opened}, time.Now().Add(time.Hour)})
+					return true, nil
+				})
+			}
 			err = runtime.MigratePath(callCtx, client, 0, target)
 			if err == nil {
 				t.Fatal("migration to an unanswering or unbindable address succeeded")
 			}
-			if failure == "cancel" && !errors.Is(err, context.DeadlineExceeded) {
+			if failure != "bind" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("canceled migration", err)
 			}
 			if err := runtime.Do(ctx, func(e *ServerEndpoint) error {
 				app := client.multipath.path(0).application
 				if *app.network != before || len(app.localMigrations) != 0 {
 					t.Error("failed migration changed the path", *app.network, before, len(app.localMigrations))
+				}
+				if failure == "used" {
+					if !e.locals[opened] {
+						t.Error("failed migration closed a socket in use")
+					}
+					app.left = nil
+					runtime.closeOpened(e)
 				}
 				if !maps.Equal(e.locals, locals) {
 					t.Error("failed migration left a socket registered", e.locals, locals)

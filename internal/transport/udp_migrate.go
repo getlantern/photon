@@ -141,7 +141,8 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 				}
 			}
 		}
-		return s.removeSocketOnOwner(e, address)
+		s.releaseOpened(e, address, false)
+		return nil
 	})
 	if committed {
 		return nil

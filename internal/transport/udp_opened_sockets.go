@@ -12,7 +12,7 @@ type openedSocket struct {
 	// pending: the Migrate or OpenPath that opened it hasn't finished, so may
 	// yet close it.
 	pending bool
-	closed  bool // Path.Close is done with it
+	closed  bool // Path.Close, or an OpenPath that failed, is done with it
 }
 
 // recordOpened records what a socket was opened for, unless the application
@@ -26,6 +26,31 @@ func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
 		s.opened = make(map[netip.AddrPort]openedSocket)
 	}
 	s.opened[address] = by
+}
+
+// openingFailed undoes an OpenPath that failed: it gives up c's path, if there
+// is one yet, and the socket at address, unless something else has come to use
+// that. Owner only.
+func (s *UDPServer) openingFailed(e *ServerEndpoint, c *Conn, path uint64, address netip.AddrPort) error {
+	if _, ok := e.router.entries[c]; ok && c.multipath != nil && !c.Closing() && !c.Draining() && c.multipath.abandonment(path) == nil {
+		if state := c.multipath.path(path); state != nil && state.application != nil && state.application.network != nil && state.application.network.local == address {
+			e.failPaths(c, []uint64{path}, errSocketRemoved)
+		}
+	}
+	s.releaseOpened(e, address, true)
+	return nil
+}
+
+// releaseOpened closes the socket at address, whose opening call failed, now or
+// once nothing uses it. Since it was registered, another path or connection may
+// have moved to it. closed: its own path won't use it again. Owner only.
+func (s *UDPServer) releaseOpened(e *ServerEndpoint, address netip.AddrPort, closed bool) {
+	if by, ok := s.opened[address]; ok {
+		by.pending, by.closed = false, closed
+		s.opened[address] = by
+	}
+	s.removeUnusedMigrationSocket(e, address)
+	s.closeOpened(e) // looks again later if something uses it
 }
 
 // migrated notes that c's path has moved from old to the socket at address,

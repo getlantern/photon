@@ -2,8 +2,16 @@ package transport
 
 import (
 	"errors"
+	"net/netip"
 	"time"
 )
+
+// movedPath is a path that has moved by itself, and from where.
+type movedPath struct {
+	conn *Conn
+	path uint64
+	from netip.AddrPort
+}
 
 // serviceLocalMigrations runs before output on the serialized socket owner.
 // A dead candidate socket cancels the attempt; a validated live socket can
@@ -42,8 +50,9 @@ func (e *ServerEndpoint) serviceLocalMigrations(c *Conn, now time.Time) error {
 					candidate.responseTail = pathResponseQueue{}
 					err = c.cancelLocalMigration(id, candidate)
 				} else if !candidate.explicitSwitch {
+					from := state.application.network.local
 					if err = c.commitLocalMigration(id, candidate, now); err == nil {
-						e.socketsLeft = true
+						e.movedFrom = append(e.movedFrom, movedPath{c, id, from})
 					}
 				}
 			}

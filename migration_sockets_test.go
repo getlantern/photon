@@ -580,6 +580,34 @@ func TestAutomaticMoveClosesOpenedSocket(t *testing.T) {
 	sendOver(t, ctx, client, server)
 }
 
+// The same goes for the socket the connection was dialed on, once another is
+// there to take its place.
+func TestAutomaticMoveClosesFirstSocket(t *testing.T) {
+	l, ct := preferredV6(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := client.LocalAddr()
+	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv6loopback}, net.UDPAddrFromAddrPort(l.PreferredAddresses()[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitLocal(t, ctx, client, second.LocalAddr())
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, first)
+	sendOver(t, ctx, client, server)
+}
+
 // A path that has moved by itself to another path's socket and then switches
 // away leaves that socket to its own path, which can still close.
 func TestSwitchFromAnotherPathsSocket(t *testing.T) {
@@ -708,4 +736,52 @@ func TestPathCloseSparesVisitor(t *testing.T) {
 	host.CloseWithError(0, "")
 	awaitClosed(t, addr)
 	sendOver(t, ctx, client, server)
+}
+
+// An OpenPath that fails leaves its socket open if the connection has moved to
+// the server's preferred address on it meanwhile.
+func TestFailedOpenPathKeepsUsedSocket(t *testing.T) {
+	l, ct := preferredV6(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	first := client.LocalAddr()
+	opening, stop := context.WithCancel(ctx)
+	defer stop()
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.OpenPath(opening, 1, &net.UDPAddr{IP: net.IPv6loopback}, silent.LocalAddr().(*net.UDPAddr))
+		result <- err
+	}()
+	for client.LocalAddr().String() == first.String() {
+		select {
+		case err := <-result:
+			t.Fatal("OpenPath returned", err)
+		case <-ctx.Done():
+			t.Fatal("no move")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	stop()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if path, ok := client.PathContext(1); !ok || path.Err() == nil {
+		t.Fatal("the failed path goes on")
+	}
+	sendOver(t, ctx, client, server)
+	awaitClosed(t, first)
 }
