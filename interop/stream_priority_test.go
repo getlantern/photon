@@ -61,7 +61,7 @@ func (c *heldPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	return n, addr, err
 }
 
-type streamArrival struct{ id, end uint64 }
+type streamArrival struct{ id, start, end uint64 }
 
 type streamArrivalTrace struct {
 	mu      sync.Mutex
@@ -84,7 +84,7 @@ func (t *streamArrivalTrace) RecordEvent(event qlogwriter.Event) {
 	}
 	for _, frame := range p.Frames {
 		if f, ok := frame.Frame.(*qlog.StreamFrame); ok {
-			t.frames = append(t.frames, streamArrival{uint64(f.StreamID), uint64(f.Offset + f.Length)})
+			t.frames = append(t.frames, streamArrival{uint64(f.StreamID), uint64(f.Offset), uint64(f.Offset + f.Length)})
 		}
 	}
 }
@@ -172,21 +172,19 @@ func arrivalOrderViolations(frames []streamArrival, ids []uint64, priorities []s
 	return violations
 }
 
-// lostPackets reports whether packets were lost on the way. Packet numbers are
-// missing then, and a number is also skipped now and then on purpose (RFC 9000
-// section 21.4), never two in a row. So one missing number alone counts only if
-// data arrived out of order.
+// lostPackets reports whether packets were lost on the way: a stream's data then
+// doesn't go on from where it was, or packet numbers in a row are missing. One
+// missing alone may have been skipped on purpose (RFC 9000 section 21.4).
 func lostPackets(numbers []uint64, frames []streamArrival) bool {
-	seen := map[uint64]bool{}
-	for _, n := range numbers {
-		seen[n] = true
-	}
-	if len(seen) != 0 && slices.Max(numbers)-slices.Min(numbers)+1 > uint64(len(seen))+1 {
-		return true
+	numbers = slices.Sorted(slices.Values(numbers))
+	for i := 1; i < len(numbers); i++ {
+		if numbers[i]-numbers[i-1] > 2 {
+			return true
+		}
 	}
 	high := map[uint64]uint64{}
 	for _, f := range frames {
-		if f.end <= high[f.id] {
+		if f.start != high[f.id] {
 			return true
 		}
 		high[f.id] = f.end
@@ -338,8 +336,9 @@ func TestStreamPriorityArrivalOrderControls(t *testing.T) {
 				active = false
 				for _, i := range step.streams {
 					if high[i] < step.bytes {
-						high[i] = min(high[i]+packet, step.bytes)
-						frames = append(frames, streamArrival{ids[i], high[i]})
+						start := high[i]
+						high[i] = min(start+packet, step.bytes)
+						frames = append(frames, streamArrival{ids[i], start, high[i]})
 						active = true
 					}
 				}
@@ -352,20 +351,20 @@ func TestStreamPriorityArrivalOrderControls(t *testing.T) {
 }
 
 func TestLostPacketsControls(t *testing.T) {
-	inOrder := []streamArrival{{2, 10}, {6, 10}, {2, 20}, {6, 20}}
+	inOrder := []streamArrival{{2, 0, 10}, {6, 0, 10}, {2, 10, 20}, {2, 20, 20}, {6, 10, 20}, {6, 20, 20}}
 	for _, tc := range []struct {
 		name    string
 		numbers []uint64
 		frames  []streamArrival
 		want    bool
 	}{
-		{"none", []uint64{3, 4, 5, 6}, inOrder, false},
-		{"reordered", []uint64{3, 5, 4, 6}, inOrder, false},
-		{"skipped number", []uint64{3, 4, 6, 7}, inOrder, false},
-		{"lost tail", []uint64{3, 4, 7, 8}, inOrder, true},
-		{"one lost beside a skipped number", []uint64{3, 5, 7, 8}, inOrder, true},
-		{"one lost", []uint64{3, 5, 6}, []streamArrival{{2, 10}, {2, 30}, {2, 20}}, true},
-		{"sent twice", []uint64{3, 4, 5}, []streamArrival{{2, 10}, {6, 10}, {2, 10}}, true},
+		{"none, with bare FINs", []uint64{3, 4, 5, 6}, inOrder, false},
+		{"packets reordered", []uint64{3, 5, 4, 6}, inOrder, false},
+		{"two skipped numbers", []uint64{3, 5, 6, 8}, inOrder, false},
+		{"tail lost", []uint64{3, 4, 7, 8}, inOrder, true},
+		{"last data packet lost", []uint64{3, 5, 6}, []streamArrival{{2, 0, 10}, {2, 20, 20}, {2, 10, 20}}, true},
+		{"one lost", []uint64{3, 5, 6}, []streamArrival{{2, 0, 10}, {2, 20, 30}, {2, 10, 20}}, true},
+		{"sent twice", []uint64{3, 4, 5}, []streamArrival{{2, 0, 10}, {6, 0, 10}, {2, 0, 10}}, true},
 	} {
 		if got := lostPackets(tc.numbers, tc.frames); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
