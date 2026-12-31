@@ -88,7 +88,8 @@ func (p *Path) Probe(ctx context.Context) error {
 // something else uses it or only additional paths' sockets would remain.
 //
 // Switch before closing the Transport in use: if an additional path works, the
-// primary path ends with its Transport, and no handle can move it any more.
+// primary path ends with its Transport, unless a Conn.Migrate is moving it, and
+// no handle can move it any more.
 func (p *Path) Switch() error {
 	if p.migration == nil {
 		return errors.New("quic: Switch requires an AddPath migration handle")

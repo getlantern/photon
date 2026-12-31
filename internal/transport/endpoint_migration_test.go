@@ -83,19 +83,24 @@ func TestLostTransportPath(t *testing.T) {
 	next := netip.MustParseAddrPort("192.0.2.1:444")
 	other := netip.MustParseAddrPort("192.0.2.1:445")
 	remote := netip.MustParseAddrPort("192.0.2.2:443")
-	now := time.Unix(101, 0)
 	for _, tc := range []struct {
 		name           string
 		move, path     PathValidationState // of the move (PathUnchecked: none) and path one
+		staged         bool                // the move waits for Switch
+		silent         bool                // path one
 		moved, retired bool
 	}{
 		{name: "no move", path: PathValidated, retired: true},
-		{name: "move under way", move: PathValidating, path: PathValidated, retired: true},
-		{name: "move proven", move: PathValidated, path: PathValidated, moved: true},
-		{name: "move failed", move: PathValidationFailed, path: PathValidated, retired: true},
+		{name: "no move, silent path", path: PathValidated, silent: true, retired: true},
+		{name: "Migrate under way", move: PathValidating, path: PathValidated},
+		{name: "Migrate proven", move: PathValidated, path: PathValidated, moved: true},
+		{name: "Migrate failed", move: PathValidationFailed, path: PathValidated, retired: true},
+		{name: "staged", move: PathValidated, staged: true, path: PathValidated, retired: true},
+		{name: "staged, silent path", move: PathValidated, staged: true, path: PathValidated, silent: true},
 		{name: "path being opened", path: PathValidating},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(101, 0)
 			c, _ := sendingPathPair(t, wire.Version1)
 			for id, local := range []netip.AddrPort{old, other} {
 				if err := c.bindPreparedPath(uint64(id), local, remote); err != nil {
@@ -109,7 +114,16 @@ func TestLostTransportPath(t *testing.T) {
 			owner := &networkOwner{conn: c, primary: pathTuple{old, remote}, activationChecked: true, lostWriter: true}
 			e.networks = map[*Conn]*networkOwner{c: owner}
 			e.locals = map[netip.AddrPort]bool{next: true, other: true}
-			c.multipath.paths[1].application.validation.state = tc.path
+			one := c.multipath.paths[1].application
+			one.validation.state = tc.path
+			if tc.silent {
+				one.budget.Validate()
+				if err := c.queueFrameOnPath(1, wire.PingFrame{}); err != nil {
+					t.Fatal(err)
+				}
+				sendQueued(t, c, 1, now)
+				now = silencePath(t, c, 1, silentPTOs, now)
+			}
 			app := c.multipath.paths[0].application
 			if tc.move != PathUnchecked {
 				candidate, err := c.prepareLocalMigration(0, next, now)
@@ -118,13 +132,10 @@ func TestLostTransportPath(t *testing.T) {
 				}
 				c.multipath.paths[0].peer.sentMigrationID(candidate, candidate.peerSequence)
 				candidate.validation.state = tc.move
+				candidate.explicitSwitch = tc.staged
 			}
-			if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
-				t.Fatal(err)
-			}
-			_, tuple, data, _, err := e.nextConnectionPacket(c, now, nil)
-			if err != nil || c.closed || tc.path == PathValidated && len(data) != 0 && tuple.local == old {
-				t.Fatal("packet for the closed Transport:", tuple, err)
+			if _, _, _, _, err := e.nextConnectionPacket(c, now, nil); err != nil || c.closed {
+				t.Fatal("connection ended", err)
 			}
 			if moved := app.network.local == next; moved != tc.moved {
 				t.Fatal("moved:", moved)

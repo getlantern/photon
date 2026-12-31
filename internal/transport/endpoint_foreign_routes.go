@@ -1,6 +1,9 @@
 package transport
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+)
 
 // bindForeignWriter runs on the connection owner after the source registration
 // has been bound to this connection. Binding does not establish publication
@@ -86,31 +89,40 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 
 // retireLostPaths abandons c's paths whose Transport has closed, as
 // failLocalSocket does those on a socket of the endpoint's own, once another
-// path has proven itself. Left alone, one could be picked for the next packet,
-// which ends the connection, and the peer would go on sending to it. Without
-// another path they stay, so that a move can still save the connection.
+// path answers. Left alone, one could be picked for the next packet, which ends
+// the connection, and the peer would go on sending to it. A path that Migrate
+// is moving stays, as it doesn't send meanwhile. Without another path that
+// answers they all do, so that a move can still save the connection, unless
+// none is under way and a proven one can take over.
 func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
 	if !owner.lostWriter || c.multipath == nil || c.Closing() || c.Draining() {
 		return
 	}
 	var affected []uint64
-	proven := false
+	moving, staged, answers, proven := false, false, false, false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
 			continue
 		}
-		if app.network != nil && !e.localSocketAvailable(c, app.network.local) {
-			affected = append(affected, id)
-		} else if state.usable() && (id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation) {
-			proven = true
+		if app.network == nil || e.localSocketAvailable(c, app.network.local) {
+			answers = answers || c.answers(id, state)
+			proven = proven || state.usable() && (id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation)
+			continue
 		}
+		live := func(m *migrationCandidate) bool {
+			return m.validation.state != PathValidationFailed && e.localSocketAvailable(c, m.tuple.local)
+		}
+		if held := app.heldMigration(); held != nil && live(held) {
+			moving = true
+			continue
+		}
+		staged = staged || slices.ContainsFunc(app.localMigrations, live)
+		affected = append(affected, id)
 	}
-	if len(affected) != 0 && !proven {
-		return
-	}
-	owner.lostWriter = false
-	if len(affected) != 0 {
+	retire := len(affected) != 0 && (answers || proven && !staged)
+	owner.lostWriter = moving || len(affected) != 0 && !retire
+	if retire {
 		e.failPaths(c, affected, ErrEndpointClosed)
 	}
 }
