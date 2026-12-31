@@ -126,14 +126,16 @@ func TestPreferredSelectionExpiryAndBound(t *testing.T) {
 	}
 }
 
-// A client that moves to the preferred address and then switches to another
-// socket takes the slot along with its first newer non-probing packet from
-// there, if it had probed from it and was answered. Nothing else does.
+// A client that moves again before the server has validated its last move, to
+// or at the preferred address, takes the slot along with its first newer
+// non-probing packet from there, if it had probed from it and was answered.
+// Nothing else does.
 func TestPreferredSelectionFollowsProbedSwitch(t *testing.T) {
 	now := time.Unix(100, 0)
 	server, preferred := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.1:444")
 	old := pathTuple{preferred, netip.MustParseAddrPort("192.0.2.2:500")}
 	moved := pathTuple{preferred, netip.MustParseAddrPort("192.0.2.3:600")}
+	ordinary := pathTuple{server, netip.MustParseAddrPort("192.0.2.2:501")}
 	for _, tc := range []struct {
 		name          string
 		first         pathTuple
@@ -148,7 +150,10 @@ func TestPreferredSelectionFollowsProbedSwitch(t *testing.T) {
 		{"probe", old, true, true, 12, false, false},
 		{"never probed", old, false, false, 12, true, false},
 		{"its CID retired by the peer", old, true, false, 12, true, false},
-		{"ordinary move under way", pathTuple{server, netip.MustParseAddrPort("192.0.2.2:501")}, true, true, 12, true, false},
+		{"after an ordinary move", ordinary, true, true, 12, true, true},
+		{"older than an ordinary move", ordinary, true, true, 9, true, false},
+		{"probe after an ordinary move", ordinary, true, true, 12, false, false},
+		{"after an ordinary move, never probed", ordinary, false, false, 12, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := newMigrationSelection(pathTuple{server, old.remote})

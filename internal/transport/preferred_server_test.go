@@ -94,3 +94,61 @@ func TestPreferredServerAdmissionAndCommit(t *testing.T) {
 		})
 	}
 }
+
+// A client can move to the preferred address before the server has validated
+// its last, ordinary move, and answers no challenge at an address it has left.
+// The server follows it at once, rather than when that validation expires.
+func TestPreferredMoveDuringOrdinaryMove(t *testing.T) {
+	client, server, address := preferredAddressPair(t, wire.Version1)
+	original := netip.MustParseAddrPort("127.0.0.1:443")
+	preferred := netip.AddrPortFrom(netip.AddrFrom4(address.IPv4), address.IPv4Port)
+	first, second, third := netip.MustParseAddrPort("127.0.0.1:4000"), netip.MustParseAddrPort("127.0.0.1:4001"), netip.MustParseAddrPort("127.0.0.1:4002")
+	if err := client.activateBasePath(first, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.activateBasePath(original, first); err != nil {
+		t.Fatal(err)
+	}
+	server.config.allowCandidateMigration, server.config.allowFreshCIDMigration = true, true
+	now, pn := time.Unix(101, 0), uint64(1000)
+	receive := func(local, remote netip.AddrPort, frame wire.Frame) {
+		t.Helper()
+		now, pn = now.Add(time.Millisecond), pn+1
+		if err := server.handleBoundMultipathPacket(makePeerPacket(t, client, applicationSpace, pn, frame), local, remote, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := server.multipath.paths[0].application
+	receive(original, second, wire.PingFrame{})
+	if m := app.migration; m == nil || m.candidate == nil || m.candidate.tuple != (pathTuple{original, second}) {
+		t.Fatal("ordinary move not under way")
+	}
+	receive(preferred, third, wire.PathChallengeFrame{Data: [8]byte{1}})
+	moved := pathTuple{preferred, third}
+	send := func(done func() bool) {
+		t.Helper()
+		for range 50 {
+			if done() {
+				return
+			}
+			now = now.Add(5 * time.Millisecond)
+			if _, _, err := server.nextMigrationProbe(0, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Fatal("not sent")
+	}
+	send(func() bool { return app.migration.respondsWithCID(moved, server.multipath.path(0).peer) })
+	receive(preferred, third, wire.PingFrame{})
+	candidate := app.migration.candidate
+	if candidate == nil || candidate.tuple != moved {
+		t.Fatal("still validating the address the client left")
+	}
+	for range 2 { // a small challenge, for want of credit, then a full-size one
+		send(func() bool { return len(candidate.validation.probes) != 0 })
+		receive(preferred, third, wire.PathResponseFrame{Data: candidate.validation.probes[0].token})
+	}
+	if *app.network != moved || app.migration != nil && app.migration.candidate != nil {
+		t.Fatal("not moved:", *app.network)
+	}
+}
