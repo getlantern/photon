@@ -373,3 +373,51 @@ func TestSwitchRightAfterMigrate(t *testing.T) {
 		})
 	}
 }
+
+// Once a dialed connection's first socket has failed, a second path that keeps
+// moving leaves at most one socket behind, not one for each move.
+func TestMovesWithoutFirstSocket(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, &Config{EnableMultipath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: bind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := client.LocalAddr().(*net.UDPAddr).AddrPort()
+	if err := client.server.ClosePathSocket(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	var left []net.Addr
+	for n := range 6 {
+		left = append(left, second.LocalAddr())
+		if err := second.Migrate(ctx, bind); err != nil {
+			t.Fatal("move", n, err)
+		}
+		sendOver(t, ctx, client, server)
+	}
+	open := 0
+	for _, addr := range left {
+		if isOpen(addr) {
+			open++
+		}
+	}
+	if open > 1 {
+		t.Fatal("sockets left open:", open)
+	}
+}

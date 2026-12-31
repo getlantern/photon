@@ -58,11 +58,11 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 }
 
 // spareSocket reports whether an endpoint without the socket at address would
-// have one besides those of additional paths. The last socket can't be removed
+// have one besides those that additional paths use. The last socket can't be removed
 // alone, so without a spare such a path couldn't close.
 func (s *UDPServer) spareSocket(e *ServerEndpoint, address netip.AddrPort) bool {
 	for local := range e.locals {
-		if local != address && s.opened[local].path == 0 {
+		if by := s.opened[local]; local != address && (by.path == 0 || by.left) {
 			return true
 		}
 	}
