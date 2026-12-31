@@ -141,3 +141,59 @@ func TestCrossFamilyMigrationFailureReleasesPreferredAttempt(t *testing.T) {
 		})
 	}
 }
+
+// A failed Migrate that can't even undo its attempt, for want of room to note
+// the connection ID it used, still leaves another connection's socket open.
+func TestFailedMigrationSparesOtherConnection(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ss, cs := listen(), listen()
+	client, _, cr, sr := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+	sr.Close() // never answers
+	migrating, stop := context.WithCancel(ctx)
+	defer stop()
+	result := make(chan error, 1)
+	go func() { result <- cr.Migrate(migrating, client, netip.MustParseAddrPort("127.0.0.1:0")) }()
+	var opened netip.AddrPort
+	other := &Conn{}
+	if err := cr.Wait(ctx, func(e *ServerEndpoint) (bool, error) {
+		state := client.multipath.path(0)
+		if len(state.application.localMigrations) == 0 || len(state.application.localMigrations[0].validation.probes) == 0 {
+			return false, nil
+		}
+		opened = state.application.localMigrations[0].tuple.local
+		state.peer.retired = make(map[uint64]struct{})
+		for n := range uint64(maxPeerCIDHistory) {
+			state.peer.retired[1<<40+n] = struct{}{}
+		}
+		e.networks[other] = &networkOwner{primary: pathTuple{local: opened}}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		if !e.locals[opened] {
+			t.Error("closed another connection's socket")
+		}
+		delete(e.networks, other)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(opened)); err == nil {
+		s.Close()
+		t.Error("closed, though still registered")
+	}
+}

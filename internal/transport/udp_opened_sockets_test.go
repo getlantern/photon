@@ -298,3 +298,41 @@ func TestLeftSocketStaysBriefly(t *testing.T) {
 		})
 	}
 }
+
+// A connection's move by itself closes the socket it leaves only on an endpoint
+// for that connection alone: others keep it for the connections still to come.
+func TestAutomaticMoveKeepsListeningSocket(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	for _, dedicated := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		ss, cs, given := listen(), listen(), listen()
+		client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+		if err := cr.addSocket(ctx, given); err != nil {
+			t.Fatal(err)
+		}
+		address := given.LocalAddr().(*net.UDPAddr).AddrPort()
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			e.closeWhenIdle = dedicated
+			e.movedFrom = append(e.movedFrom, movedPath{client, 0, address})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			if e.locals[address] == dedicated {
+				t.Errorf("dedicated=%t: open %t", dedicated, e.locals[address])
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

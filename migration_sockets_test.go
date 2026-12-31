@@ -766,7 +766,10 @@ func TestFailedOpenPathKeepsUsedSocket(t *testing.T) {
 		_, err := client.OpenPath(opening, 1, &net.UDPAddr{IP: net.IPv6loopback}, silent.LocalAddr().(*net.UDPAddr))
 		result <- err
 	}()
-	for client.LocalAddr().String() == first.String() {
+	for {
+		if _, _, begun := client.PathAddresses(1); begun && client.LocalAddr().String() != first.String() {
+			break
+		}
 		select {
 		case err := <-result:
 			t.Fatal("OpenPath returned", err)

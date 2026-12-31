@@ -887,8 +887,13 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if moved := s.endpoint.movedFrom; len(moved) > 0 {
 			s.endpoint.movedFrom = nil
 			for _, m := range moved {
-				s.leaveSocket(s.endpoint, m.from, m.conn, m.path)
+				// An endpoint that takes more connections keeps the sockets it
+				// was given, which are where they come in.
+				if s.endpoint.closeWhenIdle {
+					s.leaveSocket(s.endpoint, m.from, m.conn, m.path)
+				}
 			}
+			s.endpoint.socketsLeft = true
 		}
 		if s.endpoint.socketsLeft {
 			s.endpoint.socketsLeft = false

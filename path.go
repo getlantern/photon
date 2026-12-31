@@ -135,7 +135,8 @@ func (p *Path) Close() error {
 // Both addresses require concrete IPs; local port zero selects a free port.
 // The peer must permit active migration to its handshake address.
 // The context bounds CID exchange and validation. Cancellation closes the new
-// socket; an ID whose probe was queued remains consumed. The peer can use its
+// socket, unless the connection has moved to it by itself or another uses it:
+// then it closes once nothing does. An ID whose probe was queued remains consumed. The peer can use its
 // existing listener address. Servers can validate client NAT address rebinding;
 // local socket migration is available through Conn.Migrate and Path.Migrate.
 // Conn.Migrate can move the primary path to the other family through the

@@ -136,9 +136,9 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			if app != nil && app.ownsLocalMigration(candidate) {
 				candidate.validation.state = PathValidationFailed
 				candidate.responsePending = nil
-				if cancelErr := c.cancelLocalMigration(id, candidate); cancelErr != nil && !errors.Is(cancelErr, ErrSendBuffer) {
-					return cancelErr
-				}
+				// If that fails it stays, failed, for serviceLocalMigrations.
+				// That is c's concern: others may use the socket.
+				_ = c.cancelLocalMigration(id, candidate)
 			}
 		}
 		s.releaseOpened(e, address, false)

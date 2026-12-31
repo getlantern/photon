@@ -24,7 +24,8 @@ import (
 // the automatic preferred-address migration, and Switch on one of them returns
 // an error until that commits or fails. A cross-family Migrate requires the
 // path to have no candidates, since its sockets can't reach the new address.
-// Cancellation cancels an uncommitted attempt and closes its socket. If commit
+// Cancellation cancels an uncommitted attempt and closes its socket, once
+// nothing else that has come to use it meanwhile does. If commit
 // wins the race, Migrate returns success. An unused previous socket is closed;
 // sockets still backing other paths remain open. The new socket closes once the
 // path has left it, or the connection has ended, and nothing else uses it.
