@@ -248,3 +248,48 @@ func TestSwitchClosesOpenedSocket(t *testing.T) {
 		sendOver(t, ctx, client, server)
 	})
 }
+
+// A Switch that comes as soon as Migrate has committed still closes the
+// socket Migrate opened.
+func TestSwitchRightAfterMigrate(t *testing.T) {
+	ct, st := dialTLS(t)
+	l, err := ListenAddr("127.0.0.1:0", st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for range 20 {
+		client, err := migrationTransport(t).Dial(ctx, l.Addr(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := client.AddPath(migrationTransport(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Probe(ctx); err != nil {
+			t.Fatal(err)
+		}
+		first := client.LocalAddr().String()
+		free, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := free.LocalAddr().(*net.UDPAddr)
+		free.Close()
+		migrated := make(chan error, 1)
+		go func() { migrated <- client.Migrate(ctx, target) }()
+		for client.LocalAddr().String() == first && ctx.Err() == nil {
+		}
+		if err := path.Switch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-migrated; err != nil {
+			t.Fatal(err)
+		}
+		awaitClosed(t, target)
+		client.CloseWithError(0, "")
+	}
+}

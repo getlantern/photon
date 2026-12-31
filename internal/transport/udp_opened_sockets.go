@@ -8,20 +8,21 @@ type openedSocket struct {
 	path uint64
 }
 
-// keepOpened records that a socket opened for a path is now in use there, and
-// closes one that Switch left the same path with (leaveOpened). Owner only.
-func (s *UDPServer) keepOpened(e *ServerEndpoint, address netip.AddrPort, by openedSocket) {
-	for other, owner := range s.opened {
-		if owner == by && other != address {
-			s.removeUnusedMigrationSocket(e, other)
-		}
-	}
+// recordOpened records what a socket was opened for. Owner only.
+func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
 	if s.opened == nil {
 		s.opened = make(map[netip.AddrPort]openedSocket)
 	}
 	s.opened[address] = by
-	if _, ok := e.router.entries[by.conn]; !ok {
-		s.openedOrphans = true
+}
+
+// closeSpares closes a socket that leaveOpened kept for c's path id, which now
+// has the one bound to address. Owner only.
+func (s *UDPServer) closeSpares(e *ServerEndpoint, address netip.AddrPort, c *Conn, id uint64) {
+	for other, by := range s.opened {
+		if by == (openedSocket{c, id}) && other != address {
+			s.removeUnusedMigrationSocket(e, other)
+		}
 	}
 }
 

@@ -108,7 +108,7 @@ func (s *UDPServer) OpenPath(ctx context.Context, c *Conn, id uint64, local, rem
 		if state.application.validation.state != PathValidated {
 			return false, nil
 		}
-		s.keepOpened(e, address, openedSocket{c, id})
+		s.recordOpened(address, openedSocket{c, id})
 		return true, nil
 	})
 	if err != nil {
