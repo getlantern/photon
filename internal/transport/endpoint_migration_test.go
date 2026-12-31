@@ -85,15 +85,15 @@ func TestLostTransportPath(t *testing.T) {
 	remote := netip.MustParseAddrPort("192.0.2.2:443")
 	now := time.Unix(101, 0)
 	for _, tc := range []struct {
-		name                  string
-		move, path            PathValidationState // of the move (PathUnchecked: none) and path one
-		moved, retired, holds bool
+		name           string
+		move, path     PathValidationState // of the move (PathUnchecked: none) and path one
+		moved, retired bool
 	}{
 		{name: "no move", path: PathValidated, retired: true},
-		{name: "move under way", move: PathValidating, path: PathValidated, holds: true},
+		{name: "move under way", move: PathValidating, path: PathValidated, retired: true},
 		{name: "move proven", move: PathValidated, path: PathValidated, moved: true},
 		{name: "move failed", move: PathValidationFailed, path: PathValidated, retired: true},
-		{name: "path being opened", path: PathValidating, holds: true},
+		{name: "path being opened", path: PathValidating},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := sendingPathPair(t, wire.Version1)
@@ -123,7 +123,7 @@ func TestLostTransportPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, tuple, data, _, err := e.nextConnectionPacket(c, now, nil)
-			if err != nil || c.closed || len(data) != 0 && tuple.local == old {
+			if err != nil || c.closed || tc.path == PathValidated && len(data) != 0 && tuple.local == old {
 				t.Fatal("packet for the closed Transport:", tuple, err)
 			}
 			if moved := app.network.local == next; moved != tc.moved {
@@ -132,8 +132,8 @@ func TestLostTransportPath(t *testing.T) {
 			if retired := c.multipath.abandonment(0) != nil; retired != tc.retired {
 				t.Fatal("retired:", retired)
 			}
-			if owner.lostWriter != tc.holds {
-				t.Fatal("held:", owner.lostWriter)
+			if done := tc.moved || tc.retired; owner.lostWriter == done {
+				t.Fatal("looks again:", owner.lostWriter)
 			}
 		})
 	}

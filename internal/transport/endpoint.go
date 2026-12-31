@@ -472,11 +472,11 @@ func (e *ServerEndpoint) nextConnectionPacket(c *Conn, now time.Time, storage []
 			return 0, pathTuple{}, nil, nil, err
 		}
 		// After the moves, so one already proven takes its path along.
-		held := e.retireLostPaths(c, owner)
+		e.retireLostPaths(c, owner)
 		if c.closed {
 			return 0, pathTuple{}, nil, nil, nil
 		}
-		if held || len(e.foreignWriters[c]) > 0 {
+		if len(e.foreignWriters[c]) > 0 {
 			if err := c.startRuntimeMTUSearches(); err != nil {
 				return 0, pathTuple{}, nil, nil, err
 			}
