@@ -615,6 +615,35 @@ func TestSwitchFromAnotherPathsSocket(t *testing.T) {
 	}
 }
 
+// Closing a path twice is no error when the connection's primary path has
+// moved to its socket, which is then the last one.
+func TestPathCloseTwice(t *testing.T) {
+	l, ct := preferredV6(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	first := client.LocalAddr()
+	second, err := client.OpenPath(ctx, 1, &net.UDPAddr{IP: net.IPv6loopback}, net.UDPAddrFromAddrPort(l.PreferredAddresses()[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitLocal(t, ctx, client, second.LocalAddr())
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, first)
+	if err := second.Close(); err != nil {
+		t.Fatal("again:", err)
+	}
+	if err := context.Cause(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Closing a path leaves its socket to another connection that came in on it.
 func TestPathCloseSparesVisitor(t *testing.T) {
 	ct, st := dialTLS(t)
