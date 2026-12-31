@@ -109,6 +109,9 @@ type UDPServer struct {
 	foreignWriter      *packetWriter
 	foreignWrites      <-chan *foreignWrite
 	sockets            map[netip.AddrPort]net.PacketConn
+	opened             map[netip.AddrPort]openedSocket // owner only: udp_opened_sockets.go
+	reviewOpened       time.Time                       // owner only: when to run closeOpened again, if set
+	reviewWait         time.Duration                   // owner only: the wait reviewOpened ends
 	readers            atomic.Int32
 	watches            map[*Conn]connectionWatch
 	socket             *net.UDPConn
@@ -669,7 +672,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		for drains.runDrains(func(*Conn) {}) {
 		}
 	}()
-	defer s.endpoint.Close()
+	defer func() {
+		s.endpoint.Close()
+		s.opened = nil // it names connections
+	}()
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Blocked WaitConn operations stay on this goroutine as parked commands
@@ -789,6 +795,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
 		s.forgetFlow(c)
+		s.endpoint.socketsLeft = true
 		if parked.has(c) {
 			dirty[c] = struct{}{}
 		}
@@ -875,6 +882,14 @@ func (s *UDPServer) run(packets *receiveQueue) {
 				more = true
 			}
 		}
+		// After all in this turn that can remove or move a connection: the
+		// loop may now wait for good.
+		if s.endpoint.socketsLeft {
+			s.endpoint.socketsLeft = false
+			s.closeOpened(s.endpoint)
+		} else if !s.reviewOpened.IsZero() && !time.Now().Before(s.reviewOpened) {
+			s.reviewSockets(s.endpoint, min(2*s.reviewWait, maxOpenedReview))
+		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return
 		}
@@ -889,6 +904,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			shrink = shrinkTimer.C
 		}
 		deadline := s.endpoint.Deadline()
+		if at := s.reviewOpened; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+			deadline = at
+		}
 		if more {
 			deadline = time.Now()
 		}

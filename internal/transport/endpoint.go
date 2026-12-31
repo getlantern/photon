@@ -87,6 +87,9 @@ type ServerEndpoint struct {
 	// Configure before starting the socket owner; retained across restarts.
 	VerifySourceAddress func(netip.AddrPort) bool
 	locals              map[netip.AddrPort]bool
+	// socketsLeft: a connection has gone, or moved by itself, so its owner may
+	// have sockets to close (closeOpened).
+	socketsLeft bool
 	// socketsVersion changes whenever locals or v6Only does (coveredLocal).
 	socketsVersion uint64
 	coveredMemo    coveredLocalMemo

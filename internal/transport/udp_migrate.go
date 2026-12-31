@@ -75,7 +75,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			c.preferredAttempted = false
 		}
 	}
-	socket, address, err := s.openSocket(ctx, local)
+	socket, address, err := s.openSocket(ctx, local, openedSocket{conn: c, path: id, pending: true})
 	if err != nil {
 		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
@@ -128,7 +128,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		committed = candidate != nil && candidate.committed
 		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
-			s.removeUnusedMigrationSocket(e, old)
+			s.migrated(e, old, address, c, id)
 			return nil
 		}
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
@@ -157,11 +157,8 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 
 // A primary socket may also back other connections or paths. Retire it only
 // after checking all current bindings and pending migrations on this owner.
-func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.AddrPort) {
-	// local is the address the path used. A wildcard socket carried it when
-	// packet info named it, and that socket may carry other bindings too.
-	socket := registeredSocket(e.locals, e.v6Only, local)
-	if !socket.IsValid() || len(e.locals) <= 1 {
+func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, socket netip.AddrPort) {
+	if !e.locals[socket] || len(e.locals) <= 1 {
 		return
 	}
 	for c, owner := range e.networks {

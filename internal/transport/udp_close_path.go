@@ -52,8 +52,9 @@ func (s *UDPServer) closeOpenedPathOnOwner(e *ServerEndpoint, c *Conn, id uint64
 	if socket == nil {
 		return errPathBinding
 	}
-	if !e.locals[local] {
-		return nil
+	by, ok := s.opened[local]
+	if !e.locals[local] || by.closed && by.path == id {
+		return nil // closed already, though something else may use the socket
 	}
 	if len(e.locals) <= 1 {
 		return errors.New("quic: use Close to remove the last socket")
@@ -62,5 +63,12 @@ func (s *UDPServer) closeOpenedPathOnOwner(e *ServerEndpoint, c *Conn, id uint64
 	if err := c.abandonRequestedPath(id); err != nil {
 		return err
 	}
-	return s.removeSocketOnOwner(e, local)
+	if !ok {
+		by = openedSocket{conn: c, path: id}
+	}
+	by.closed = true
+	s.recordOpened(local, by)
+	s.removeUnusedMigrationSocket(e, local)
+	s.closeOpened(e) // looks again later if something uses it
+	return nil
 }

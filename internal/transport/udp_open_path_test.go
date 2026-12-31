@@ -46,7 +46,7 @@ func TestOpenPathRejectsMixedAddressFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cr.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	server, _, err := sr.Accept(ctx)
 	if err != nil {
@@ -106,7 +106,70 @@ func TestOpenPathRejectsMixedAddressFamilies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cr.OpenPath(ctx, client, 1, bind, remote); err != nil {
+	opened, err := cr.OpenPath(ctx, client, 1, bind, remote)
+	if err != nil {
 		t.Fatal("path ID unusable after rejection", err)
+	}
+	// Another path's probe holds the socket of a path being closed. The socket
+	// closes once the probe ends, which nothing reports.
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		app := client.multipath.path(0).application
+		probe := &migrationCandidate{tuple: pathTuple{local: opened}}
+		app.localMigrations = append(app.localMigrations, probe)
+		err := cr.closeOpenedPathOnOwner(e, client, 1, opened)
+		app.removeLocalMigration(probe) // before an output pass serves it
+		if err == nil && !e.locals[opened] {
+			err = errors.New("closed a socket that a probe uses")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Once forgotten, the path still counts as gone from where it no longer is.
+	for done := false; !done; time.Sleep(5 * time.Millisecond) {
+		if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+			done = !e.locals[opened] && client.multipath.path(1) == nil
+			if by := (openedSocket{conn: client, path: 1}); done && (cr.socketLeft(e, opened, by) || !cr.socketLeft(e, remote, by)) {
+				return errors.New("wrong sockets taken for left by a forgotten path")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// OpenPath may yet close its socket until the path validates, which one to a
+	// silent address doesn't.
+	for _, side := range []struct {
+		r *UDPServer
+		c *Conn
+	}{{cr, client}, {sr, server}} {
+		if err := side.r.Do(ctx, func(*ServerEndpoint) error { return side.c.advertisePathCIDs(2) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempt, stop := context.WithCancel(ctx)
+	defer stop()
+	silent := openSocket().LocalAddr().(*net.UDPAddr).AddrPort()
+	done := make(chan error, 1)
+	go func() {
+		_, err := cr.OpenPath(attempt, client, 2, bind, silent)
+		done <- err
+	}()
+	for found := false; !found; time.Sleep(time.Millisecond) {
+		if err := cr.Do(ctx, func(*ServerEndpoint) error {
+			for _, by := range cr.opened {
+				if by.pending != (by.path == 2) {
+					return errors.New("wrong socket taken for pending")
+				}
+				found = found || by.path == 2
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

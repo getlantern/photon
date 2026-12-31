@@ -211,7 +211,8 @@ func (w *socketWriter) write(e *writeEntry) {
 	}
 	// Some datagrams on the wire and some not: the entry can't be settled
 	// as wholly unsent, so the owner removes the connection, as a
-	// synchronous write failing partway does.
+	// synchronous write failing partway does, unless its path has left the
+	// address or its network is gone.
 	partial := err != nil && written > 0
 	left := w.pending.Add(-1)
 	if left == 0 {

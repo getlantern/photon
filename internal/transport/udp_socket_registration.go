@@ -13,6 +13,11 @@ import (
 // may close an accepted socket before this call returns. Retired addresses are
 // not reused (openSocket), and at most 64 sockets are registered at a time.
 func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
+	return s.addOpened(ctx, socket, openedSocket{})
+}
+
+// addOpened is addSocket for a socket opened for by's path, if by names one.
+func (s *UDPServer) addOpened(ctx context.Context, socket *net.UDPConn, by openedSocket) error {
 	if socket == nil {
 		return errors.New("quic: nil socket")
 	}
@@ -48,6 +53,9 @@ func (s *UDPServer) addSocket(ctx context.Context, socket *net.UDPConn) error {
 		s.dropRetiredWriters(e)
 		s.sockets[address] = socket
 		e.locals[address] = true
+		if by.conn != nil {
+			s.recordOpened(address, by)
+		}
 		e.socketsVersion++
 		s.readers.Add(1)
 		go s.readSocket(socket, address, s.packets)
@@ -67,11 +75,11 @@ var errDuplicateSocket = errors.New("quic: duplicate socket address")
 // listenUDP is net.ListenUDP, except in tests.
 var listenUDP = net.ListenUDP
 
-// openSocket binds a socket to local and registers it. With port zero the
+// openSocket binds a socket to local and registers it as opened for by's path. With port zero the
 // system can choose one that a retired socket had, which stays taken: a late
 // error or close meant for the old socket would hit the new one. So it chooses
 // again, holding the ports refused so that none comes back.
-func (s *UDPServer) openSocket(ctx context.Context, local netip.AddrPort) (*net.UDPConn, netip.AddrPort, error) {
+func (s *UDPServer) openSocket(ctx context.Context, local netip.AddrPort, by openedSocket) (*net.UDPConn, netip.AddrPort, error) {
 	network := "udp6"
 	if local.Addr().Unmap().Is4() {
 		network = "udp4"
@@ -81,7 +89,7 @@ func (s *UDPServer) openSocket(ctx context.Context, local netip.AddrPort) (*net.
 		if err != nil {
 			return nil, netip.AddrPort{}, err
 		}
-		err = s.addSocket(ctx, socket)
+		err = s.addOpened(ctx, socket, by)
 		if err == nil {
 			return socket, canonicalPeer(socket.LocalAddr().(*net.UDPAddr).AddrPort()), nil
 		}
@@ -140,6 +148,7 @@ func (s *UDPServer) removeSocketOnOwner(e *ServerEndpoint, address netip.AddrPor
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
 	}
+	delete(s.opened, address)
 	e.failLocalSocket(address, errSocketRemoved)
 	return nil
 }
