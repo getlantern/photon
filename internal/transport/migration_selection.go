@@ -135,8 +135,8 @@ func (m *migrationSelection) canCommit(candidate *migrationCandidate) bool {
 // The caller must authenticate, authorize that local socket, and check the CID.
 // Probes can start validation but cannot authorize application traffic there.
 // Keep a packet watermark across expiry so replay cannot renew the candidate.
-// With peers, the path's peer CIDs, a client that switches sockets there takes
-// the candidate along (followPreferred).
+// With peers, the path's peer CIDs, a client that has moved on there takes the
+// candidate along (followPreferred).
 func (m *migrationSelection) observePreferredAuthenticated(tuple pathTuple, pn uint64, nonProbing bool, bytes int, now time.Time, pto time.Duration, peers *peerIDs) (*migrationCandidate, error) {
 	if nonProbing && peers != nil {
 		if candidate, err := m.followPreferred(tuple, pn, bytes, now, pto, peers); candidate != nil || err != nil {
@@ -146,9 +146,10 @@ func (m *migrationSelection) observePreferredAuthenticated(tuple pathTuple, pn u
 	return m.observeProbingAuthenticated(tuple, pn, nonProbing, bytes, now, pto, true)
 }
 
-// followPreferred moves the slot from one tuple at the preferred address to
-// another, for a client that moved there and at once switched to a socket it
-// had probed from. It returns nil, having changed nothing, if that isn't so.
+// followPreferred moves the slot to a tuple at the preferred address, for a
+// client that has moved on to it from the slot's: another socket there, or an
+// ordinary move the server hasn't validated yet. It returns nil, having
+// changed nothing, unless the client had probed from that tuple.
 //
 // The peer is where its newest non-probing packet came from (RFC 9000 §9.3),
 // whatever probes came later from the first tuple. Held to that one, the slot
@@ -161,7 +162,7 @@ func (m *migrationSelection) followPreferred(tuple pathTuple, pn uint64, bytes i
 		return nil, err
 	}
 	m.expire(now)
-	if m.candidate == nil || !m.candidate.preferred || m.candidate.tuple == tuple || tuple == m.validated || (m.haveNonProbing && pn <= m.highestNonProbing) || !m.respondsWithCID(tuple, peers) {
+	if m.candidate == nil || m.candidate.tuple == tuple || tuple == m.validated || (m.haveNonProbing && pn <= m.highestNonProbing) || !m.respondsWithCID(tuple, peers) {
 		return nil, nil
 	}
 	candidate, err := newMigrationCandidate(tuple, bytes, now, pto)
