@@ -454,9 +454,9 @@ func TestMTUFallbackLongRoundTrip(t *testing.T) {
 // would end the check.
 func TestMTUFallbackLimitPerPath(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		checked, abandoned bool
-	}{{"checked", true, false}, {"unchecked", false, false}, {"abandoned", true, true}} {
+		name                        string
+		checked, running, abandoned bool
+	}{{"running", true, true, false}, {"not begun", true, false, false}, {"unchecked", false, false, false}, {"abandoned", true, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := sendingPathPair(t, wire.Version1)
 			one, other := c.multipath.paths[0].application, c.multipath.paths[1].application
@@ -469,12 +469,20 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 				t.Fatal("no challenge", err)
 			}
 			one.mtuNeedsValidation = tc.checked
+			if tc.running {
+				if b, err := c.nextPacketOnPath(0, now); err != nil || len(b) != 1200 {
+					t.Fatal("no challenge on path zero", err)
+				}
+			}
 			if tc.abandoned {
 				if err := c.abandonFailedPath(0); err != nil {
 					t.Fatal(err)
 				}
 			}
 			since := other.validation.since
+			other.validation.probes[0].expanded = false
+			token := other.validation.probes[0].token
+			other.validation.probes = append(other.validation.probes, pathProbe{expanded: true, sentAt: now})
 			now = other.validation.expires
 			one.heard = now.Add(-time.Millisecond)
 			if err := c.expireValidationOnPath(1, now); err != nil {
@@ -484,7 +492,10 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 			if v.renewedAt.IsZero() {
 				t.Fatal("not renewed")
 			}
-			if counted := v.since.Equal(since); counted == (tc.checked && !tc.abandoned) {
+			if _, ok := v.matchProbe(wire.PathResponseFrame{Data: token}, now); ok {
+				t.Fatal("a former round's small challenge could restart the check")
+			}
+			if counted := v.since.Equal(since); counted == (tc.running && !tc.abandoned) {
 				t.Fatal("counted:", counted)
 			}
 		})

@@ -123,10 +123,10 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 		return false
 	}
 	interval := min(2*min(v.interval, maxSizeCheckInterval), maxSizeCheckInterval)
-	// Those sent before can still be answered: a round trip may be longer than
-	// a round.
+	// The large ones sent before can still be answered: a round trip may be
+	// longer than a round.
 	last := len(v.probes) - 1
-	earlier := slices.DeleteFunc(append(v.earlier, v.probes[:last]...), func(p pathProbe) bool { return now.Sub(p.sentAt) >= sizeCheckLimit })
+	earlier := slices.DeleteFunc(append(v.earlier, v.probes[:last]...), func(p pathProbe) bool { return !p.expanded || now.Sub(p.sentAt) >= sizeCheckLimit })
 	// The round ends even if the path can't send another challenge, so that
 	// the limit holds then too.
 	*v = pathValidation{state: PathValidating, probes: v.probes[last:], earlier: earlier, interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
@@ -134,15 +134,18 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 }
 
 // heardForSizeCheck reports whether a packet since began counts towards the
-// limit of app's size check. One on another path that is checked too counts
-// towards that one's only. Any other does, as it puts off the idle timeout.
+// limit of app's size check. One on another path whose own check is running
+// counts towards that one's only. Any other does, as it puts off the idle
+// timeout.
 func (c *Conn) heardForSizeCheck(app *pathApplication, began time.Time) bool {
 	for id, state := range c.multipath.all() {
 		other := state.application
 		if other == nil || !other.heard.After(began) {
 			continue
 		}
-		if other == app || !other.mtuNeedsValidation || c.multipath.abandonment(id) != nil {
+		v := other.validation
+		running := other.mtuNeedsValidation && v.state == PathValidating && !v.expires.IsZero()
+		if other == app || !running || c.multipath.abandonment(id) != nil {
 			return true
 		}
 	}
