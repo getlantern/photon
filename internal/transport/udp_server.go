@@ -111,6 +111,7 @@ type UDPServer struct {
 	sockets            map[netip.AddrPort]net.PacketConn
 	opened             map[netip.AddrPort]openedSocket // owner only: udp_opened_sockets.go
 	reviewOpened       time.Time                       // owner only: when to run closeOpened again, if set
+	reviewWait         time.Duration                   // owner only: the wait reviewOpened ends
 	readers            atomic.Int32
 	watches            map[*Conn]connectionWatch
 	socket             *net.UDPConn
@@ -883,9 +884,11 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		}
 		// After all in this turn that can remove or move a connection: the
 		// loop may now wait for good.
-		if s.endpoint.socketsLeft || !s.reviewOpened.IsZero() && !time.Now().Before(s.reviewOpened) {
+		if s.endpoint.socketsLeft {
 			s.endpoint.socketsLeft = false
 			s.closeOpened(s.endpoint)
+		} else if !s.reviewOpened.IsZero() && !time.Now().Before(s.reviewOpened) {
+			s.reviewSockets(s.endpoint, 2*s.reviewWait)
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return

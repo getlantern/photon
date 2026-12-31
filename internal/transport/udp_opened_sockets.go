@@ -59,8 +59,11 @@ func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn
 // longer uses, and nothing else does. A peer can reach any socket of an
 // endpoint that listens, so another connection may, or another path's probe:
 // then the owner looks again from time to time. Owner only.
-func (s *UDPServer) closeOpened(e *ServerEndpoint) {
-	s.reviewOpened = time.Time{}
+func (s *UDPServer) closeOpened(e *ServerEndpoint) { s.reviewSockets(e, openedReview) }
+
+// reviewSockets is closeOpened, looking again after wait if need be.
+func (s *UDPServer) reviewSockets(e *ServerEndpoint, wait time.Duration) {
+	s.reviewOpened, s.reviewWait = time.Time{}, wait
 	for address, by := range s.opened {
 		if _, ok := e.router.entries[by.conn]; !ok && by.conn != nil {
 			by.conn = nil // don't hold on to it
@@ -71,7 +74,7 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 		} else if s.socketLeft(e, address, by) && s.spareSocket(e, address) {
 			s.removeUnusedMigrationSocket(e, address)
 			if e.locals[address] {
-				s.reviewOpened = time.Now().Add(openedReview)
+				s.reviewOpened = time.Now().Add(wait)
 			}
 		}
 	}
@@ -79,7 +82,8 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 
 // openedReview is how long a socket that is done with but still in use waits
 // before the owner checks it again: that costs a wakeup and a pass over the
-// endpoint's connections.
+// endpoint's connections. Each further wait is twice the last, since a probe
+// ends soon, but a path may stay as long as its connection.
 const openedReview = time.Second
 
 // socketLeft reports whether the path that a socket was opened for is done
