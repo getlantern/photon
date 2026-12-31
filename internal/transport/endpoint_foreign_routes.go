@@ -90,8 +90,8 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 // retireLostPaths abandons c's paths whose Transport has closed, as
 // failLocalSocket does those on a socket of the endpoint's own, once another
 // path answers. Left alone, one could be picked for the next packet, which ends
-// the connection, and the peer would go on sending to it. A path that Migrate
-// is moving stays, as it doesn't send meanwhile. Without another path that
+// the connection, and the peer would go on sending to it. A path held by a
+// Migrate stays, as it doesn't send meanwhile. Without another path that
 // answers they all do, so that a move can still save the connection, unless
 // none is under way and a proven one can take over.
 func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner) {
