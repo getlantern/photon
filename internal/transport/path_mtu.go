@@ -122,7 +122,7 @@ func (c *Conn) ackCannotRide(app *pathApplication, cidLen int, now time.Time) bo
 	}
 	size := app.packetPayloadLimit()
 	return app.budget.CanSend(size) && app.sent.CanRecord(recovery.Application, true) && app.sent.Outstanding(recovery.Application) < maxSentPackets &&
-		app.congestion.CanSend(app.sent.BytesInFlight, size, true, false) &&
+		app.windowAllows(size, true, false, false) &&
 		app.pacer.DelayFor(now, app.congestion, app.sent.RTT.Smoothed, size) <= 0
 }
 

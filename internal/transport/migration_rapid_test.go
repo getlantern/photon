@@ -636,3 +636,103 @@ func TestProbedSocketAcknowledgesOnlyWholePackets(t *testing.T) {
 		})
 	}
 }
+
+// Data can fill the window a client starts with after a move before the
+// server's challenge comes in. The answer still goes out: the server's ACKs,
+// which would free the window, may go to the old address until it does.
+func TestChallengeAnsweredWithDataWaiting(t *testing.T) {
+	l := newRapidLink(t, wire.Version1, time.Millisecond)
+	c, s, now := l.c, l.s, l.now
+	next := netip.MustParseAddrPort("192.0.2.10:5000")
+	candidate, err := c.prepareLocalMigration(0, next, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, _, err := c.nextLocalMigrationProbe(0, now)
+	if err != nil || probe == nil {
+		t.Fatal("no probe", err)
+	}
+	if err := s.handleBoundMultipathPacket(probe, probeServer, next, now); err != nil {
+		t.Fatal(err)
+	}
+	answer, _, err := s.nextMigrationProbe(0, now)
+	if err != nil || answer == nil {
+		t.Fatal("no answer", err)
+	}
+	if err := c.handleBoundMultipathPacket(answer, next, probeServer, now); err != nil {
+		t.Fatal(err)
+	}
+	app := c.multipath.path(0).application
+	if app.responseRoom {
+		t.Fatal("room kept before the move")
+	}
+	if err := c.commitLocalMigration(0, candidate, now); err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range []wire.Frame{wire.MaxDataFrame{Maximum: 100_000}, wire.MaxStreamDataFrame{StreamID: id, Maximum: 100_000}} {
+		if err := c.handleBoundMultipathPacket(makePeerPacket(t, s, applicationSpace, uint64(900+i), f), next, probeServer, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 50 {
+		if n, err := c.WriteStream(id, make([]byte, 1000), false); err != nil || n != 1000 {
+			t.Fatal("wrote", n, err)
+		}
+	}
+	send := func() []byte {
+		t.Helper()
+		for range 200 { // past any pacing
+			now = now.Add(time.Millisecond)
+			raw, err := c.nextPacketOnPath(0, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil {
+				return raw
+			}
+		}
+		return nil
+	}
+	var last []byte
+	for raw := send(); raw != nil; raw = send() {
+		last = raw
+	}
+	if last == nil || app.sent.BytesInFlight+responseRoomBytes+1200 <= app.congestion.Window() {
+		t.Fatal("window not filled:", app.sent.BytesInFlight, "of", app.congestion.Window())
+	}
+	for i := range 2 {
+		challenge := makePeerPacket(t, s, applicationSpace, uint64(1000+i), wire.PathChallengeFrame{Data: [8]byte{byte(i + 1)}})
+		if err := c.handleBoundMultipathPacket(challenge, next, probeServer, now); err != nil {
+			t.Fatal(err)
+		}
+		raw := send()
+		if raw == nil {
+			t.Fatal("challenge", i, "not answered")
+		}
+		packet, err := s.authenticateMultipathPacket(raw, now)
+		if err != nil || packet == nil {
+			t.Fatal(err)
+		}
+		if f, ok := packet.packet.frames[0].(wire.PathResponseFrame); !ok || f.Data[0] != byte(i+1) {
+			t.Fatalf("sent %+v", packet.packet.frames[0])
+		}
+	}
+	if app.sent.BytesInFlight > app.congestion.Window() {
+		t.Fatal("more in flight than the window:", app.sent.BytesInFlight)
+	}
+	// An ACK for something sent since the move ends it.
+	if !app.responseRoom {
+		t.Fatal("room given up early")
+	}
+	ack := makePeerPacket(t, s, applicationSpace, 1010, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: app.space.nextPN - 1, Largest: app.space.nextPN - 1}}})
+	if err := c.handleBoundMultipathPacket(ack, next, probeServer, now); err != nil {
+		t.Fatal(err)
+	}
+	if app.responseRoom {
+		t.Fatal("room still kept")
+	}
+}

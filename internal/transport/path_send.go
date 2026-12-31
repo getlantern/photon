@@ -287,7 +287,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		return c.declineForBatch()
 	}
 	// Only probes may use recovery's headroom beyond maxSentPackets.
-	if !app.budget.CanSend(size) || !app.congestion.CanSend(app.sent.BytesInFlight, size, inFlight, probe) || !app.sent.CanRecord(recovery.Application, inFlight) || inFlight && !probe && app.sent.Outstanding(recovery.Application) >= maxSentPackets {
+	if !app.budget.CanSend(size) || !app.windowAllows(size, inFlight, probe, pathResponse) || !app.sent.CanRecord(recovery.Application, inFlight) || inFlight && !probe && app.sent.Outstanding(recovery.Application) >= maxSentPackets {
 		return fallbackACK()
 	}
 	if inFlight && !probe {

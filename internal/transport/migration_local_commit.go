@@ -60,6 +60,7 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 		c.peerCID = clone(state.peer.active[state.peer.current].cid)
 	}
 	c.noteReinjectSurvivor(app.resetMigrationRecovery())
+	app.responseRoom = true
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {
 		switch frame.(type) {
 		case wire.PathChallengeFrame, wire.PathResponseFrame:

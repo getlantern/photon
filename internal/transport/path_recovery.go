@@ -54,6 +54,9 @@ type pathApplication struct {
 	// peerProbes limits what the peer's migration probes make the path send.
 	peerProbes   probePace
 	probePending bool
+	// responseRoom keeps room in the congestion window for PATH_RESPONSEs, after
+	// this client moved and until the server acknowledges something sent since.
+	responseRoom bool
 	armedBeside  bool // the timer was last armed as avoided
 	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
 	pacingAt     time.Time
@@ -65,6 +68,23 @@ type pathApplication struct {
 	congestion   recovery.Controller
 	timer        *recovery.Timer
 	pacer        *recovery.Pacer
+}
+
+// responseRoomBytes fits the answers to two challenges, each in a datagram
+// padded to 1200 bytes: one for the probe before a move, one for the move.
+const responseRoomBytes = 2 * 1200
+
+// windowAllows reports whether the congestion window has room for a packet,
+// which holds a PATH_RESPONSE if response is set. A server may send its ACKs to
+// the address the client left until it has validated the new one. If data
+// filled the new window first, the answer to the server's challenge would wait
+// for those ACKs, and they for it, until a PTO.
+func (a *pathApplication) windowAllows(size int, inFlight, probe, response bool) bool {
+	flight := a.sent.BytesInFlight
+	if a.responseRoom && !response {
+		flight += responseRoomBytes
+	}
+	return a.congestion.CanSend(flight, size, inFlight, probe)
 }
 
 // probing reports whether a's next packet may be a PTO's probe. A PTO's second
@@ -153,6 +173,9 @@ func (p *pathCIDs) receiveACK(frame wire.Frame, now time.Time, exponent uint8, m
 	a.ackScratch = events.Acked // consumed by this ACK's handling, before the path's next
 	if err != nil {
 		return recovery.Events{}, pathCIDViolation(frame.Type(), err.Error())
+	}
+	if len(events.Acked) > 0 {
+		a.responseRoom = false // a move forgets what was sent before it
 	}
 	if a.migration != nil {
 		a.migration.acknowledged(ack)
