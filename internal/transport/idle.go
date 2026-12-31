@@ -60,6 +60,15 @@ func (c *Conn) IdleDeadline() time.Time {
 	if c.err != nil || c.closed || c.idle.last.IsZero() {
 		return time.Time{}
 	}
+	duration := c.idleTimeout()
+	if duration == 0 {
+		return time.Time{}
+	}
+	return c.idle.last.Add(c.idle.probeLag).Add(duration)
+}
+
+// idleTimeout is how long the connection may be idle, or 0 for no limit.
+func (c *Conn) idleTimeout() time.Duration {
 	limit := c.config.Parameters.MaxIdleTimeout
 	maxDelay := 25 * time.Millisecond
 	if c.peerParams != nil {
@@ -70,10 +79,9 @@ func (c *Conn) IdleDeadline() time.Time {
 		maxDelay = time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
 	}
 	if limit == 0 {
-		return time.Time{}
+		return 0
 	}
-	duration := max(milliseconds(limit), triple(c.retentionPTO(true, maxDelay)))
-	return c.idle.last.Add(c.idle.probeLag).Add(duration)
+	return max(milliseconds(limit), triple(c.retentionPTO(true, maxDelay)))
 }
 
 // Connection-level event revisions distinguish activity even when clocks match.

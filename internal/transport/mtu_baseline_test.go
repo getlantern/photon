@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"fmt"
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 	"testing"
 	"time"
@@ -143,5 +145,109 @@ func TestMTUBaselineControlSlotAtFullQueue(t *testing.T) {
 	}
 	if a.mtuNeedsValidation || a.mtuChallenge != nil || c.queuedBytes != maxSendBytes {
 		t.Fatal("full-queue baseline completion failed")
+	}
+}
+
+// With no other path answering, a fallback whose challenges are all lost keeps
+// checking rather than end the connection, until the path carries them again
+// or the idle timeout has passed.
+func TestMTUFallbackOutlastsFade(t *testing.T) {
+	for _, silentPath := range []bool{false, true} {
+		for _, returns := range []bool{true, false} {
+			t.Run(fmt.Sprintf("silentPath=%v/returns=%v", silentPath, returns), func(t *testing.T) {
+				c, peer := sendingPathPair(t, wire.Version1)
+				start := time.Unix(101, 0)
+				if silentPath {
+					_, _, start = silenced(t, c, silentPTOs)
+				}
+				a := c.multipath.paths[1].application
+				a.sent.RTT.Smoothed, a.sent.RTT.Variation, a.sent.RTT.Sampled = 20*time.Millisecond, 0, true
+				a.budget.Validate()
+				peer.multipath.paths[1].application.budget.Validate()
+				a.validation.state = PathValidated
+				if !silentPath {
+					if err := c.abandonFailedPath(0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.mtuNeedsValidation = true
+				c.config.Parameters.MaxIdleTimeout, c.peerParams.MaxIdleTimeout = 20_000, 0
+				now, last := start, start
+				sent := 0
+				for now.Sub(start) < 25*time.Second && c.multipath.abandonment(1) == nil && c.err == nil {
+					b, err := c.nextPacketOnPath(1, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(b) == 1200 {
+						if gap := now.Sub(last); gap > maxSizeCheckInterval+10*time.Millisecond {
+							t.Fatal("next challenge only after", gap)
+						}
+						last = now
+						sent++
+						if returns && now.Sub(start) > 10*time.Second {
+							if err := peer.handleMultipathPacket(b, now); err != nil {
+								t.Fatal(err)
+							}
+							response, err := peer.nextPacketOnPath(1, now)
+							if err != nil || response == nil {
+								t.Fatal("no response", err)
+							}
+							if err := c.handleMultipathPacket(response, now); err != nil {
+								t.Fatal(err)
+							}
+							break
+						}
+					}
+					now = now.Add(10 * time.Millisecond)
+					if err := c.expireMultipathPaths(now); err != nil && returns {
+						t.Fatal("gave up", now.Sub(start), err)
+					}
+				}
+				if sent < 5 || sent > 20 {
+					t.Fatal("challenges", sent)
+				}
+				if returns {
+					if a.mtuNeedsValidation || a.validation.state != PathValidated {
+						t.Fatal("the answer didn't restore the path")
+					}
+					return
+				}
+				gaveUp := c.err != nil || c.multipath.abandonment(1) != nil
+				if after := now.Sub(start); !gaveUp || after < 20*time.Second {
+					t.Fatal("gave up", gaveUp, "after", after)
+				}
+			})
+		}
+	}
+}
+
+// A path answering beside it takes over from a fallback already renewed.
+func TestMTUFallbackYieldsToAnsweringPath(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	a, other := c.multipath.paths[1].application, c.multipath.paths[0].application
+	a.budget.Validate()
+	a.validation.state = PathValidated
+	a.mtuNeedsValidation = true
+	_, _, now := silenced(t, c, silentPTOs)
+	if _, err := c.nextPacketOnPath(1, now); err != nil {
+		t.Fatal(err)
+	}
+	now = a.validation.expires
+	if err := c.expireMultipathPaths(now); err != nil {
+		t.Fatal(err)
+	}
+	if c.multipath.abandonment(1) != nil || len(a.validation.probes) != 1 {
+		t.Fatal("not renewed")
+	}
+	if _, err := c.nextPacketOnPath(1, now); err != nil {
+		t.Fatal(err)
+	}
+	other.timer.Progress(recovery.Events{Acked: make([]recovery.Packet, 1)}, true)
+	if err := c.expireMultipathPaths(a.validation.expires); err != nil {
+		t.Fatal(err)
+	}
+	if c.multipath.abandonment(1) == nil {
+		t.Fatal("kept beside a path that answers")
 	}
 }

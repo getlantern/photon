@@ -232,6 +232,15 @@ clear obsolete revalidation requests. Tests cover path zero and secondary paths,
 ACK-only evidence, matching responses, failure evacuation, and the encrypted
 black-hole transfer now including successful baseline revalidation.
 
+A path is given up this way only while another path answers. Otherwise the
+challenges go on, up to three seconds apart, until one is answered or the idle
+timeout (30 seconds without one) has passed since the first (`renewSizeCheck`):
+a fading radio link loses large packets first, which looks like a black hole, and
+can then lose all three challenges of a round. [RFC 9000 §14.2](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.2)
+allows such probes on a path that doesn't carry 1200 bytes, and lets the
+endpoint end the connection without requiring it. Tests:
+`TestMTUFallbackOutlastsFade`, `TestMTUFallbackYieldsToAnsweringPath`.
+
 Baseline challenges now use one dedicated per-path control slot rather than
 application queue capacity. Initial requests, PTO requests and validation retries
 share it. Blocked sends retain the token without recording a sent probe or

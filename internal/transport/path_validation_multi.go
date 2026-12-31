@@ -73,6 +73,9 @@ func (c *Conn) expireValidationOnPath(id uint64, now time.Time) error {
 	}
 	if !v.expires.IsZero() && !now.Before(v.expires) {
 		c.retireChallengesOnPath(id)
+		if c.renewSizeCheck(state.application, now) {
+			return c.queueChallengeOnPath(id)
+		}
 		*v = pathValidation{state: PathValidationFailed}
 		return nil // Owner must abandon a newly initiated path after failure.
 	}
@@ -81,6 +84,46 @@ func (c *Conn) expireValidationOnPath(id uint64, now time.Time) error {
 	}
 	return nil
 }
+
+// maxSizeCheckInterval bounds the time between the challenges of a renewed size
+// check, and so how long a path that works again waits to be noticed. It is
+// what recovery holds the PTO to when nothing answers.
+const maxSizeCheckInterval = 3 * time.Second
+
+// renewSizeCheck starts another round of challenges, further apart, for an
+// established path whose packet size fell back to the minimum and whose last
+// round went unanswered. It reports false if the path should be given up.
+//
+// A fading radio link loses large packets first, which looks like a black hole,
+// and can then lose every challenge of a round. With no other path answering,
+// giving up would close a connection the link could soon carry again. RFC 9000
+// §14.2 has an endpoint send only such probes on a path that doesn't carry 1200
+// bytes, and lets it end the connection, but doesn't ask for that. A path that
+// never does is given up after the idle timeout, which small packets from the
+// peer could otherwise put off for ever.
+func (c *Conn) renewSizeCheck(app *pathApplication, now time.Time) bool {
+	v := app.validation
+	if !app.mtuNeedsValidation {
+		return false
+	}
+	if _, ok := c.answeringPath(); ok {
+		return false
+	}
+	limit := c.idleTimeout()
+	if limit == 0 {
+		limit = defaultSizeCheckLimit
+	}
+	if now.Sub(v.since) >= limit {
+		return false
+	}
+	interval := max(v.interval, min(2*v.interval, maxSizeCheckInterval))
+	// The last challenge can still be answered.
+	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, since: v.since, renewed: true}
+	return true
+}
+
+// defaultSizeCheckLimit stands in for the idle timeout of a connection without.
+const defaultSizeCheckLimit = 30 * time.Second
 
 func (c *Conn) handlePathResponseOnPath(id uint64, f wire.PathResponseFrame, now time.Time) error {
 	if err := c.expireValidationOnPath(id, now); err != nil {

@@ -32,6 +32,10 @@ type pathValidation struct {
 	pending       bool
 	next, expires time.Time
 	interval      time.Duration
+	// since is when the first challenge went out, before any renewal
+	// (renewSizeCheck). A renewed round ends an interval after its last one.
+	since   time.Time
+	renewed bool
 }
 
 func (c *Conn) PathValidationState() PathValidationState { return c.validation.state }
@@ -89,7 +93,12 @@ func (v *pathValidation) recordSentTo(f wire.PathChallengeFrame, size int, now t
 	}
 	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200, tuple: tuple, sentAt: now})
 	v.pending = false
-	if v.expires.IsZero() {
+	if v.since.IsZero() {
+		v.since = now
+	}
+	if v.renewed {
+		v.expires = now.Add(time.Duration(4-len(v.probes)) * v.interval)
+	} else if v.expires.IsZero() {
 		v.expires = now.Add(triple(v.interval))
 	}
 	if len(v.probes) < 3 {
