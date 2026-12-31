@@ -69,5 +69,6 @@ func (s *UDPServer) closeOpenedPathOnOwner(e *ServerEndpoint, c *Conn, id uint64
 	by.closed = true
 	s.recordOpened(local, by)
 	s.removeUnusedMigrationSocket(e, local)
+	s.closeOpened(e) // looks again later if something uses it
 	return nil
 }

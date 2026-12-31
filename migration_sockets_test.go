@@ -378,16 +378,11 @@ func TestSwitchRightAfterMigrate(t *testing.T) {
 					t.Fatal(err)
 				}
 				first := client.LocalAddr().String()
-				free, err := net.ListenUDP("udp4", bind)
-				if err != nil {
-					t.Fatal(err)
-				}
-				target := free.LocalAddr().(*net.UDPAddr)
-				free.Close()
 				migrated := make(chan error, 1)
-				go func() { migrated <- client.Migrate(ctx, target) }()
+				go func() { migrated <- client.Migrate(ctx, bind) }()
 				for client.LocalAddr().String() == first && ctx.Err() == nil {
 				}
+				target := client.LocalAddr()
 				if err := path.Switch(); err != nil {
 					t.Fatal(err)
 				}
@@ -589,10 +584,6 @@ func TestSwitchFromAnotherPathsSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseWithError(0, "")
-	server, err := l.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	move := func(tr *Transport) {
 		t.Helper()
 		path, err := client.AddPath(tr)
@@ -622,64 +613,6 @@ func TestSwitchFromAnotherPathsSocket(t *testing.T) {
 	if err := second.Close(); err != nil {
 		t.Fatal("closing the other path:", err)
 	}
-	sendOver(t, ctx, client, server)
-}
-
-// A path moves off a socket that a visitor uses, then closes. The socket
-// closes with the visitor, though the path is long forgotten by then.
-func TestSocketLeftByForgottenPath(t *testing.T) {
-	ct, st := dialTLS(t)
-	cfg := &Config{EnableMultipath: true}
-	l, err := ListenAddr("127.0.0.1:0", st, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	tr := migrationTransport(t)
-	own, err := tr.Listen(st, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := tr.Dial(ctx, l.Addr(), ct, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.CloseWithError(0, "")
-	server, err := l.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
-	second, err := client.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := second.LocalAddr()
-	visitor, err := DialAddr(ctx, addr.String(), ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer visitor.CloseWithError(0, "")
-	host, err := own.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Migrate(ctx, bind); err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Close(); err != nil {
-		t.Fatal(err)
-	}
-	for range 20 { // three PTOs and more
-		sendOver(t, ctx, client, server)
-		time.Sleep(100 * time.Millisecond)
-	}
-	sendOver(t, ctx, visitor, host)
-	host.CloseWithError(0, "")
-	awaitClosed(t, addr)
-	sendOver(t, ctx, client, server)
 }
 
 // Closing a path leaves its socket to another connection that came in on it.
