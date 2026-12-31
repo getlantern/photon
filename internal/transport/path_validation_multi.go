@@ -123,13 +123,12 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 		return false
 	}
 	interval := min(2*min(v.interval, maxSizeCheckInterval), maxSizeCheckInterval)
-	// The large ones sent before can still be answered: a round trip may be
-	// longer than a round.
-	last := len(v.probes) - 1
-	earlier := slices.DeleteFunc(append(v.earlier, v.probes[:last]...), func(p pathProbe) bool { return !p.expanded || now.Sub(p.sentAt) >= sizeCheckLimit })
+	// The large challenges sent before can still be answered: a round trip may
+	// be longer than a round. An answer to a small one starts the check over.
+	earlier := slices.DeleteFunc(append(v.earlier, v.probes...), func(p pathProbe) bool { return !p.expanded || p.outdated(now) })
 	// The round ends even if the path can't send another challenge, so that
 	// the limit holds then too.
-	*v = pathValidation{state: PathValidating, probes: v.probes[last:], earlier: earlier, interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
+	*v = pathValidation{state: PathValidating, earlier: earlier, interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
 	return true
 }
 

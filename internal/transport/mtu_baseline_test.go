@@ -250,12 +250,10 @@ func TestMTUFallbackYieldsToAnsweringPath(t *testing.T) {
 	if err := c.expireMultipathPaths(now); err != nil {
 		t.Fatal(err)
 	}
-	if c.multipath.abandonment(1) != nil || len(a.validation.probes) != 1 {
+	if c.multipath.abandonment(1) != nil || a.validation.renewedAt.IsZero() {
 		t.Fatal("not renewed")
 	}
-	if _, err := c.nextPacketOnPath(1, now); err != nil {
-		t.Fatal(err)
-	}
+	// Even before the round's first challenge goes out.
 	other.timer.Progress(recovery.Events{Acked: make([]recovery.Packet, 1)}, true)
 	// At once, not when the round ends.
 	if at := c.multipathPathsDeadline(); at.IsZero() || at.After(now) {
@@ -480,9 +478,8 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 				}
 			}
 			since := other.validation.since
-			other.validation.probes[0].expanded = false
-			token := other.validation.probes[0].token
-			other.validation.probes = append(other.validation.probes, pathProbe{expanded: true, sentAt: now})
+			large, small := other.validation.probes[0], pathProbe{token: [8]byte{1}, sentAt: now}
+			other.validation.probes = append(other.validation.probes, small)
 			now = other.validation.expires
 			one.heard = now.Add(-time.Millisecond)
 			if err := c.expireValidationOnPath(1, now); err != nil {
@@ -492,8 +489,14 @@ func TestMTUFallbackLimitPerPath(t *testing.T) {
 			if v.renewedAt.IsZero() {
 				t.Fatal("not renewed")
 			}
-			if _, ok := v.matchProbe(wire.PathResponseFrame{Data: token}, now); ok {
+			if _, ok := v.matchProbe(wire.PathResponseFrame{Data: small.token}, now); ok {
 				t.Fatal("a former round's small challenge could restart the check")
+			}
+			v.expires = time.Time{} // no other challenge goes out
+			limit := large.sentAt.Add(sizeCheckLimit)
+			_, before := v.matchProbe(wire.PathResponseFrame{Data: large.token}, limit.Add(-1))
+			if _, after := v.matchProbe(wire.PathResponseFrame{Data: large.token}, limit); !before || after {
+				t.Fatal("former round's challenge answered before and at its limit:", before, after)
 			}
 			if counted := v.since.Equal(since); counted == (tc.running && !tc.abandoned) {
 				t.Fatal("counted:", counted)

@@ -26,6 +26,11 @@ type pathProbe struct {
 	tuple  pathTuple
 	sentAt time.Time
 }
+
+// outdated reports whether p, of a former round, is too old for an answer to
+// say what the path carries now.
+func (p *pathProbe) outdated(now time.Time) bool { return now.Sub(p.sentAt) >= sizeCheckLimit }
+
 type pathValidation struct {
 	state         PathValidationState
 	probes        []pathProbe
@@ -175,11 +180,14 @@ func (v *pathValidation) matchProbe(f wire.PathResponseFrame, now time.Time) (pa
 	if v.state != PathValidating || (!v.expires.IsZero() && !now.Before(v.expires)) {
 		return pathProbe{}, false
 	}
-	for _, probes := range [...][]pathProbe{v.probes, v.earlier} {
-		for _, p := range probes {
-			if p.token == f.Data {
-				return p, true
-			}
+	for _, p := range v.probes {
+		if p.token == f.Data {
+			return p, true
+		}
+	}
+	for _, p := range v.earlier {
+		if p.token == f.Data && !p.outdated(now) {
+			return p, true
 		}
 	}
 	return pathProbe{}, false

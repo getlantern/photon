@@ -241,7 +241,7 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 		v := state.application.validation
 		if v.state == PathValidating {
 			if c.sizeCheckOvertaken(v) {
-				add(v.probes[0].sentAt) // due now
+				add(v.renewedAt) // due now
 			}
 			add(v.expires)
 			if !v.pending && !state.application.routeBlocked {
