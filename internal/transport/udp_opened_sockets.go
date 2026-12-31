@@ -7,14 +7,27 @@ type openedSocket struct {
 	conn *Conn
 	path uint64
 	left bool // the path has moved to another socket
+	// pending: a Migrate opened it and hasn't finished, so may yet close it.
+	pending bool
 }
 
 // recordOpened records what a socket was opened for. Owner only.
-func (s *UDPServer) recordOpened(address netip.AddrPort, c *Conn, path uint64) {
+func (s *UDPServer) recordOpened(address netip.AddrPort, by openedSocket) {
 	if s.opened == nil {
 		s.opened = make(map[netip.AddrPort]openedSocket)
 	}
-	s.opened[address] = openedSocket{conn: c, path: path}
+	s.opened[address] = by
+}
+
+// migrated notes that c's path has moved from old to the socket at address,
+// which a Migrate opened. The path may have left that one too by now, by a
+// Switch. Owner only.
+func (s *UDPServer) migrated(e *ServerEndpoint, old, address netip.AddrPort, c *Conn, path uint64) {
+	if by, ok := s.opened[address]; ok {
+		by.pending = false
+		s.opened[address] = by
+	}
+	s.leaveSocket(e, old, c, path)
 }
 
 // leaveSocket notes that c's path has moved from local, and closes the sockets
@@ -25,7 +38,7 @@ func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn
 	// A wildcard socket carries local when packet info names it.
 	if socket := registeredSocket(e.locals, e.v6Only, local); socket.IsValid() {
 		if _, ok := s.opened[socket]; !ok && e.closeWhenIdle {
-			s.recordOpened(socket, c, path)
+			s.recordOpened(socket, openedSocket{conn: c, path: path})
 		}
 		if by, ok := s.opened[socket]; ok {
 			by.left = true
@@ -62,7 +75,7 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 // alone, so without a spare such a path couldn't close.
 func (s *UDPServer) spareSocket(e *ServerEndpoint, address netip.AddrPort) bool {
 	for local := range e.locals {
-		if by := s.opened[local]; local != address && (by.path == 0 || by.left) {
+		if by := s.opened[local]; local != address && (by.left || by.path == 0 && !by.pending) {
 			return true
 		}
 	}

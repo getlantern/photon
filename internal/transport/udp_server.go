@@ -821,10 +821,6 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if s.endpoint.closed || (s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0) {
 			return
 		}
-		if s.openedOrphans {
-			s.openedOrphans = false
-			s.closeOpened(s.endpoint)
-		}
 		s.takeNudged(&drains)
 		s.settleWrites(touch)
 		if abandoned := s.takeAbandoned(); len(abandoned) != 0 {
@@ -881,6 +877,12 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			if unkeyedDone {
 				more = true
 			}
+		}
+		// After all in this turn that can remove a connection: the loop may
+		// now wait for good.
+		if s.openedOrphans {
+			s.openedOrphans = false
+			s.closeOpened(s.endpoint)
 		}
 		if s.endpoint.closeWhenIdle && len(s.endpoint.conns) == 0 {
 			return

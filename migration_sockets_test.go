@@ -2,6 +2,7 @@ package quic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -420,4 +421,72 @@ func TestMovesWithoutFirstSocket(t *testing.T) {
 	if open > 1 {
 		t.Fatal("sockets left open:", open)
 	}
+}
+
+// A Migrate that hasn't succeeded may yet close its socket, so it doesn't let
+// another path's move close the last one a dialed connection can rely on.
+func TestPendingMigrateIsNoSpareSocket(t *testing.T) {
+	ct, st := dialTLS(t)
+	cfg := &Config{EnableMultipath: true}
+	l, err := ListenAddr("127.0.0.1:0", st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	relay := newSilencingRelay(t, l.Addr().String())
+	peer := relay.conn.LocalAddr().(*net.UDPAddr)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bind := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	client, err := DialAddr(ctx, peer.String(), ct, &Config{EnableMultipath: true, LocalAddr: bind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := l.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.OpenPath(ctx, 1, bind, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := client.AddPath(migrationTransport(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Probe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := path.Switch(); err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.ListenUDP("udp4", bind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := free.LocalAddr().(*net.UDPAddr)
+	free.Close()
+	relay.mu.Lock()
+	relay.dead = target.AddrPort()
+	relay.mu.Unlock()
+	stalled, stop := context.WithCancel(ctx)
+	defer stop()
+	pending := make(chan error, 1)
+	go func() { pending <- client.Migrate(stalled, target) }()
+	for !isOpen(target) && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if err := second.Migrate(ctx, bind); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := <-pending; !errors.Is(err, context.Canceled) {
+		t.Fatal("stalled move:", err)
+	}
+	awaitClosed(t, target)
+	sendOver(t, ctx, client, server)
 }

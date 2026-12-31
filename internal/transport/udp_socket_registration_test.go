@@ -26,7 +26,7 @@ func TestOpenSocketSkipsRetiredPorts(t *testing.T) {
 	defer cancel()
 	server := addressAwareServer(t, ctx)
 	any := netip.MustParseAddrPort("127.0.0.1:0")
-	_, retired, err := server.openSocket(ctx, any)
+	_, retired, err := server.openSocket(ctx, any, openedSocket{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,14 +45,14 @@ func TestOpenSocketSkipsRetiredPorts(t *testing.T) {
 		}
 		return net.ListenUDP(network, local)
 	}
-	_, address, err := server.openSocket(ctx, any)
+	_, address, err := server.openSocket(ctx, any, openedSocket{})
 	if err != nil || address == retired || calls != 2 {
 		t.Fatal(address, calls, err)
 	}
 	if _, err := first.WriteToUDPAddrPort([]byte{0}, address); !errors.Is(err, net.ErrClosed) {
 		t.Fatal("refused socket left open:", err)
 	}
-	if _, _, err := server.openSocket(ctx, retired); !errors.Is(err, errDuplicateSocket) || calls != 3 {
+	if _, _, err := server.openSocket(ctx, retired, openedSocket{}); !errors.Is(err, errDuplicateSocket) || calls != 3 {
 		t.Fatal("reused an address asked for:", calls, err)
 	}
 }
@@ -65,7 +65,7 @@ func TestSocketLimitCountsOpenSockets(t *testing.T) {
 	server := addressAwareServer(t, ctx)
 	any := netip.MustParseAddrPort("127.0.0.1:0")
 	for n := range 2 * maxSockets {
-		_, address, err := server.openSocket(ctx, any)
+		_, address, err := server.openSocket(ctx, any, openedSocket{})
 		if err != nil {
 			t.Fatal("socket", n, err)
 		}
@@ -74,11 +74,11 @@ func TestSocketLimitCountsOpenSockets(t *testing.T) {
 		}
 	}
 	for range maxSockets - 1 { // the first is the server's own
-		if _, _, err := server.openSocket(ctx, any); err != nil {
+		if _, _, err := server.openSocket(ctx, any, openedSocket{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := server.openSocket(ctx, any); err == nil {
+	if _, _, err := server.openSocket(ctx, any, openedSocket{}); err == nil {
 		t.Fatal("more open sockets than the limit")
 	}
 }
@@ -89,7 +89,7 @@ func TestFailedReaderClosesSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	server := addressAwareServer(t, ctx)
-	socket, address, err := server.openSocket(ctx, netip.MustParseAddrPort("127.0.0.1:0"))
+	socket, address, err := server.openSocket(ctx, netip.MustParseAddrPort("127.0.0.1:0"), openedSocket{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestRetiredWritersAreDropped(t *testing.T) {
 	any := netip.MustParseAddrPort("127.0.0.1:0")
 	open := func() (*net.UDPConn, netip.AddrPort) {
 		t.Helper()
-		socket, address, err := server.openSocket(ctx, any)
+		socket, address, err := server.openSocket(ctx, any, openedSocket{})
 		if err != nil {
 			t.Fatal(err)
 		}

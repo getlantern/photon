@@ -75,7 +75,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			c.preferredAttempted = false
 		}
 	}
-	socket, address, err := s.openSocket(ctx, local)
+	socket, address, err := s.openSocket(ctx, local, openedSocket{conn: c, path: id, pending: true})
 	if err != nil {
 		s.Do(context.Background(), func(e *ServerEndpoint) error { finish(e, false); return nil })
 		return err
@@ -98,8 +98,6 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 			// Socket opening may overlap a completed migration. Capture the
 			// predecessor in the same transaction that reserves this candidate.
 			old = c.multipath.path(id).application.network.local
-			// Before the commit, which a Switch can follow at once.
-			s.recordOpened(address, c, id)
 		}
 		if errors.Is(prepareErr, errPathCIDCapacity) {
 			return false, nil
@@ -130,7 +128,7 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 		committed = candidate != nil && candidate.committed
 		finish(e, committed) // in the transaction that removes the socket it would use
 		if committed {
-			s.leaveSocket(e, old, c, id)
+			s.migrated(e, old, address, c, id)
 			return nil
 		}
 		if _, ok := e.router.entries[c]; ok && candidate != nil && c.multipath != nil && c.multipath.path(id) != nil {
