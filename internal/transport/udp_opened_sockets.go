@@ -22,6 +22,7 @@ func (s *UDPServer) recordOpened(address netip.AddrPort, c *Conn, path uint64) {
 // first of an endpoint that can take more clients, unless it can close at
 // once. Owner only.
 func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn, path uint64) {
+	// A wildcard socket carries local when packet info names it.
 	if socket := registeredSocket(e.locals, e.v6Only, local); socket.IsValid() {
 		if _, ok := s.opened[socket]; !ok && e.closeWhenIdle {
 			s.recordOpened(socket, c, path)

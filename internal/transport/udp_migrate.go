@@ -159,11 +159,8 @@ func (s *UDPServer) MigratePath(ctx context.Context, c *Conn, id uint64, local n
 
 // A primary socket may also back other connections or paths. Retire it only
 // after checking all current bindings and pending migrations on this owner.
-func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, local netip.AddrPort) {
-	// local is the address the path used. A wildcard socket carried it when
-	// packet info named it, and that socket may carry other bindings too.
-	socket := registeredSocket(e.locals, e.v6Only, local)
-	if !socket.IsValid() || len(e.locals) <= 1 {
+func (s *UDPServer) removeUnusedMigrationSocket(e *ServerEndpoint, socket netip.AddrPort) {
+	if !e.locals[socket] || len(e.locals) <= 1 {
 		return
 	}
 	for c, owner := range e.networks {
