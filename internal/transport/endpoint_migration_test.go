@@ -90,6 +90,7 @@ func TestLostTransportPath(t *testing.T) {
 		silent         bool                // path one
 		late           bool                // the move has timed out
 		moved, retired bool
+		sends          bool // which ends the connection
 	}{
 		{name: "no move", path: PathValidated, retired: true},
 		{name: "no move, silent path", path: PathValidated, silent: true, retired: true},
@@ -100,6 +101,7 @@ func TestLostTransportPath(t *testing.T) {
 		{name: "staged", move: PathValidated, staged: true, path: PathValidated, retired: true},
 		{name: "staged, silent path", move: PathValidated, staged: true, path: PathValidated, silent: true},
 		{name: "path being opened", path: PathValidating},
+		{name: "no other path", path: PathValidationFailed, sends: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Unix(101, 0)
@@ -138,12 +140,13 @@ func TestLostTransportPath(t *testing.T) {
 				if tc.late {
 					candidate.validation.expires = now
 				}
-				// Even a held path answers this, but not on a closed socket.
-				app.budget.Validate()
-				if err := c.queuePathResponse(0, wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
-					t.Fatal(err)
-				}
 			}
+			// Even a held path answers this, but not on a closed socket.
+			app.budget.Validate()
+			if err := c.queuePathResponse(0, wire.PathResponseFrame{Data: [8]byte{1}}); err != nil {
+				t.Fatal(err)
+			}
+			sent := false
 			for range 5 {
 				_, tuple, data, _, err := e.nextConnectionPacket(c, now, nil)
 				if err != nil || c.closed {
@@ -152,9 +155,10 @@ func TestLostTransportPath(t *testing.T) {
 				if tc.retired && c.multipath.abandonment(0) == nil {
 					t.Fatal("not retired at once; nothing may wake the owner again")
 				}
-				if (tc.retired || tc.move == PathValidating) && len(data) != 0 && tuple.local == old {
-					t.Fatal("packet for the closed Transport")
-				}
+				sent = sent || len(data) != 0 && tuple.local == old
+			}
+			if sent != tc.sends {
+				t.Fatal("packet for the closed Transport:", sent)
 			}
 			if moved := app.network.local == next; moved != tc.moved {
 				t.Fatal("moved:", moved)

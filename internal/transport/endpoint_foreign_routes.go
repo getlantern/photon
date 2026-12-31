@@ -91,17 +91,18 @@ func (e *ServerEndpoint) removeForeignWriter(c *Conn, local netip.AddrPort) {
 // retireLostPaths abandons c's paths whose Transport has closed, as
 // failLocalSocket does those on a socket of the endpoint's own, once another
 // path answers. Left alone, one could be picked for the next packet, which ends
-// the connection, and the peer would go on sending to it. A path held by a
-// Migrate stays, and retireLostPaths reports it: it would still answer
-// challenges, which it can't on the closed Transport. Without another path that
-// answers they all stay, so that a move can still save the connection, unless
-// none is under way and a proven one can take over.
+// the connection, and the peer would go on sending to it. If none answers, a
+// proven one takes over, unless a staged move still can.
+//
+// It reports whether a path stays that mustn't send, for a Migrate that is
+// moving it, a staged move, or a path being opened. With none of those either,
+// the next packet ends the connection.
 func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner, now time.Time) (held bool) {
 	if !owner.lostWriter || c.multipath == nil || c.Closing() || c.Draining() {
 		return false
 	}
 	var affected []uint64
-	staged, answers, proven := false, false, false
+	staged, answers, proven, opening := false, false, false, false
 	for id, state := range c.multipath.all() {
 		app := state.application
 		if app == nil || c.multipath.abandonment(id) != nil {
@@ -109,7 +110,11 @@ func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner, now time.
 		}
 		if app.network == nil || e.localSocketAvailable(c, app.network.local) {
 			answers = answers || c.answers(id, state)
-			proven = proven || state.usable() && (id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation)
+			if id == 0 || app.validation.state == PathValidated || app.mtuNeedsValidation {
+				proven = proven || state.usable()
+			} else if app.validation.state != PathValidationFailed {
+				opening = true
+			}
 			continue
 		}
 		live := func(m *migrationCandidate) bool {
@@ -126,8 +131,9 @@ func (e *ServerEndpoint) retireLostPaths(c *Conn, owner *networkOwner, now time.
 	owner.lostWriter = held || len(affected) != 0 && !retire
 	if retire {
 		e.failPaths(c, affected, ErrEndpointClosed)
+		return held
 	}
-	return held
+	return held || len(affected) != 0 && (staged || opening)
 }
 
 func (e *ServerEndpoint) pruneForeignWriters(c *Conn) {
