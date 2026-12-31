@@ -65,3 +65,22 @@ func TestOpenedSocketsCloseOnIdleOwner(t *testing.T) {
 		}
 	}
 }
+
+// A pending Migrate closes its socket if it fails, so the socket is no spare,
+// even once its connection has gone.
+func TestPendingSocketIsNoSpare(t *testing.T) {
+	old, next := netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("192.0.2.1:2")
+	e := &ServerEndpoint{locals: map[netip.AddrPort]bool{old: true, next: true}}
+	for _, path := range []uint64{0, 1} {
+		for _, left := range []bool{false, true} {
+			s := &UDPServer{opened: map[netip.AddrPort]openedSocket{old: {path: 1}, next: {path: path, left: left, pending: true}}}
+			if s.spareSocket(e, old) {
+				t.Fatal("pending socket taken for a spare: path", path, "left", left)
+			}
+			s.opened[next] = openedSocket{path: path, left: left}
+			if spare := s.spareSocket(e, old); spare != (left || path == 0) {
+				t.Fatal("spare", spare, "path", path, "left", left)
+			}
+		}
+	}
+}

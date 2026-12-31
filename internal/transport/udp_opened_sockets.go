@@ -75,7 +75,7 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 // alone, so without a spare such a path couldn't close.
 func (s *UDPServer) spareSocket(e *ServerEndpoint, address netip.AddrPort) bool {
 	for local := range e.locals {
-		if by := s.opened[local]; local != address && (by.left || by.path == 0 && !by.pending) {
+		if by := s.opened[local]; local != address && !by.pending && (by.left || by.path == 0) {
 			return true
 		}
 	}

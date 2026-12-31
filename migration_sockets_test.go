@@ -467,15 +467,19 @@ func TestPendingMigrateIsNoSpareSocket(t *testing.T) {
 	}
 	target := free.LocalAddr().(*net.UDPAddr)
 	free.Close()
-	relay.mu.Lock()
-	relay.dead = target.AddrPort()
-	relay.mu.Unlock()
+	relay.silence(target.AddrPort())
 	stalled, stop := context.WithCancel(ctx)
 	defer stop()
 	pending := make(chan error, 1)
 	go func() { pending <- client.Migrate(stalled, target) }()
-	for !isOpen(target) && ctx.Err() == nil {
-		time.Sleep(time.Millisecond)
+	// The move's first probe shows that it has its socket.
+	for probed := false; !probed; time.Sleep(time.Millisecond) {
+		if ctx.Err() != nil {
+			t.Fatal("no probe from the new address")
+		}
+		relay.mu.Lock()
+		probed = relay.missed
+		relay.mu.Unlock()
 	}
 	if err := second.Migrate(ctx, bind); err != nil {
 		t.Fatal(err)
