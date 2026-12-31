@@ -129,6 +129,9 @@ func TestMaxPathIDAdvertisesNewPaths(t *testing.T) {
 func TestOpenPathBlockedFrames(t *testing.T) {
 	clientMax, serverMax := uint64(3), uint64(1)
 	client, template := negotiatedPathPair(t, wire.Version1, &clientMax, &serverMax)
+	// Capacity two keeps the server's maximum at 1: with four, its first
+	// timer would raise it to 3 (path_limits.go).
+	template.config.multipathCapacity = 2
 	codec, _ := token.NewRetryTokens([32]byte{17}, nil, time.Minute)
 	endpoint, err := NewServerEndpoint(template.config, codec, 4)
 	if err != nil {
@@ -168,15 +171,7 @@ func TestOpenPathBlockedFrames(t *testing.T) {
 	if err := cr.Wait(ctx, func(*ServerEndpoint) (bool, error) { return client.confirmed && client.multipath != nil, nil }); err != nil {
 		t.Fatal(err)
 	}
-	// Capacity two keeps the server's maximum at 1: with four, its first
-	// timer would raise it to 3 (path_limits.go) during the waits below.
-	if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) {
-		if server.multipath == nil {
-			return false, nil
-		}
-		server.multipath.capacity = 2
-		return true, nil
-	}); err != nil {
+	if err := sr.Wait(ctx, func(*ServerEndpoint) (bool, error) { return server.multipath != nil, nil }); err != nil {
 		t.Fatal(err)
 	}
 	bind := netip.MustParseAddrPort("127.0.0.1:0")

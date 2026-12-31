@@ -1,6 +1,7 @@
 package interop
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -105,7 +106,10 @@ func TestServerRejectsExternalEarlyTicket(t *testing.T) {
 			}
 			gate := &earlyPacketGate{PacketConn: udp, seen: make(chan struct{}), done: make(chan struct{})}
 			defer gate.Close()
-			tr := &upstream.Transport{Conn: gate}
+			// quic-go sends 0-RTT packets of its own before the stream's, so the
+			// server's flight waits until the early write is done.
+			release := make(chan struct{})
+			tr := &upstream.Transport{Conn: &heldServerFlight{earlyPacketGate: gate, release: release}}
 			defer func() { gate.Close(); tr.Close() }()
 			// Ensure an unsuccessful early dial can unblock its read goroutine.
 			stop := context.AfterFunc(ctx, func() { gate.Close() })
@@ -120,10 +124,11 @@ func TestServerRejectsExternalEarlyTicket(t *testing.T) {
 				t.Fatal(err)
 			}
 			early.SetWriteDeadline(time.Now().Add(time.Second))
-			if _, err := early.Write([]byte("must not arrive")); err != nil && !errors.Is(err, upstream.Err0RTTRejected) {
+			// Too much for quic-go to buffer: Write returns once most is sent.
+			if _, err := early.Write(bytes.Repeat([]byte("must not arrive"), 600)); err != nil {
 				t.Fatal(err)
 			}
-			if err := early.Close(); err != nil && !errors.Is(err, upstream.Err0RTTRejected) {
+			if err := early.Close(); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -131,6 +136,7 @@ func TestServerRejectsExternalEarlyTicket(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("no 0-RTT packet sent", ctx.Err())
 			}
+			close(release)
 			peer, err := listener.Accept(ctx)
 			if err != nil {
 				t.Fatal(err)
