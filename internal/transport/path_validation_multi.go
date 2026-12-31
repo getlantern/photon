@@ -121,7 +121,7 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if now.Sub(since) >= sizeCheckLimit {
 		return false
 	}
-	interval := max(v.interval, min(2*v.interval, maxSizeCheckInterval))
+	interval := min(2*v.interval, maxSizeCheckInterval)
 	// The last challenge can still be answered. The round ends even if the
 	// path can't send another, so that the limit holds then too.
 	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}

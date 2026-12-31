@@ -372,3 +372,29 @@ func TestMTUFallbackQuietRoundNotCounted(t *testing.T) {
 		}
 	}
 }
+
+// A renewed round keeps to maxSizeCheckInterval even if the first, which waits
+// for the peer's max_ack_delay, was slower.
+func TestMTUFallbackSlowFirstRound(t *testing.T) {
+	c, _ := sendingPathPair(t, wire.Version1)
+	a := c.multipath.paths[1].application
+	a.budget.Validate()
+	a.validation.state = PathValidated
+	if err := c.abandonFailedPath(0); err != nil {
+		t.Fatal(err)
+	}
+	c.peerParams.MaxAckDelay = 4000
+	a.mtuNeedsValidation = true
+	if b, err := c.nextPacketOnPath(1, time.Unix(101, 0)); err != nil || len(b) != 1200 {
+		t.Fatal("no challenge", err)
+	}
+	if a.validation.interval <= maxSizeCheckInterval {
+		t.Fatal("first round isn't slow", a.validation.interval)
+	}
+	if err := c.expireMultipathPaths(a.validation.expires); err != nil {
+		t.Fatal(err)
+	}
+	if v := a.validation; v.renewedAt.IsZero() || v.interval != maxSizeCheckInterval {
+		t.Fatal("renewed with interval", v.interval)
+	}
+}
