@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -749,11 +750,12 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := c.multipath.path(0).application
-	pn := uint64(1000)
+	pn, offset := uint64(1000), uint64(0)
 	receive := func(local netip.AddrPort, taken bool, frames ...wire.Frame) {
 		t.Helper()
 		pn++
-		raw := makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Data: []byte("late")})...)
+		data := []byte(fmt.Sprint(pn)) // four digits
+		raw := makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Offset: offset, Data: data})...)
 		before := app.space.received.Expected()
 		if err := c.handleBoundMultipathPacket(raw, local, probeServer, l.now); err != nil {
 			t.Fatal(err)
@@ -761,6 +763,14 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 		if got := app.space.received.Expected() != before; got != taken {
 			t.Fatalf("taken: %v", got)
 		}
+		if !taken {
+			return
+		}
+		got := make([]byte, 2*len(data))
+		if n, err := c.ReadStream(id, got); err != nil || string(got[:n]) != string(data) {
+			t.Fatalf("read %q, %v", got[:n], err)
+		}
+		offset += uint64(len(data))
 	}
 	move := func(to netip.AddrPort) {
 		t.Helper()
@@ -817,11 +827,20 @@ func TestLatePacketsAtLeftAddress(t *testing.T) {
 	if raw, _, err := c.nextLocalMigrationProbe(0, l.now); err != nil || raw == nil {
 		t.Fatal("no probe", err)
 	}
-	// The answer counts though the packet doesn't.
+	// An answer counts though the packet doesn't, also to a check of the path.
 	receive(probeClient, false, ack(app.space.nextPN-1), wire.PathResponseFrame{Data: candidate.validation.probes[0].token})
 	if candidate.validation.state != PathValidated {
 		t.Fatal("answer ignored")
 	}
+	check := wire.PathChallengeFrame{Data: [8]byte{7}}
+	validated := *app.validation
+	*app.validation = pathValidation{state: PathValidating, interval: time.Second}
+	app.validation.recordSentTo(check, 1200, l.now, *app.network)
+	receive(probeClient, false, ack(app.space.nextPN-1), wire.PathResponseFrame{Data: check.Data})
+	if app.validation.state != PathValidated {
+		t.Fatal("answer to the path's own challenge ignored")
+	}
+	*app.validation = validated
 	if err := c.commitLocalMigration(0, candidate, l.now); err != nil {
 		t.Fatal(err)
 	}
@@ -851,6 +870,11 @@ func TestLeftAddressesBounded(t *testing.T) {
 	}
 	if len(a.left) != maxLeftTuples || a.left[maxLeftTuples-1].tuple != *a.network {
 		t.Fatal(a.left)
+	}
+	// Left once more, for less time: the earlier departure still counts.
+	a.leave(now.Add(time.Millisecond), now)
+	if got := a.left[maxLeftTuples-1].until; !got.Equal(now.Add(time.Second)) {
+		t.Fatal("shortened to", got.Sub(now))
 	}
 	a.leave(now.Add(3*time.Second), now.Add(2*time.Second))
 	if len(a.left) != 1 {
@@ -891,5 +915,31 @@ func TestLeftAddressAllowsForNewPath(t *testing.T) {
 	}
 	if left[1]-left[0] != 600*time.Millisecond {
 		t.Fatal("kept for", left)
+	}
+}
+
+// A path left before its first RTT sample is waited for by what its probe took,
+// and no less than the path before it, which the server may still be using.
+func TestLeftWaitWithoutSample(t *testing.T) {
+	c := newRapidLink(t, wire.Version1, time.Millisecond).c
+	app := c.multipath.path(0).application
+	wait := func(sampled, probed time.Duration) time.Duration {
+		app.sent.RTT = recovery.NewRTT()
+		if sampled > 0 {
+			app.sent.RTT.Update(sampled, 0, 0, true)
+		}
+		app.probedRTT = probed
+		return c.leftWait(app)
+	}
+	fast := wait(10*time.Millisecond, 0)
+	slow := wait(0, 400*time.Millisecond)
+	if fast > 400*time.Millisecond || slow < 1200*time.Millisecond {
+		t.Fatal("waits", fast, slow)
+	}
+	if got := wait(0, 10*time.Millisecond); got != slow {
+		t.Fatal("waits", got, "not", slow)
+	}
+	if got := wait(10*time.Millisecond, 0); got != fast {
+		t.Fatal("waits", got, "not", fast)
 	}
 }

@@ -29,27 +29,40 @@ func (s *UDPServer) addOpened(ctx context.Context, socket *net.UDPConn, by opene
 		if e.networks == nil {
 			return errors.New("quic: socket registration requires address-aware owner")
 		}
+		check := func() error {
+			select {
+			case <-s.stop:
+				return ErrEndpointClosed
+			default:
+			}
+			if s.readers.Load() == 0 {
+				return ErrEndpointClosed
+			}
+			if s.sockets[address] != nil {
+				return errDuplicateSocket
+			}
+			return nil
+		}
+		// Refuse what can be refused before closing a socket to make room.
+		s.socketMu.Lock()
+		err := check()
+		s.socketMu.Unlock()
+		if err != nil {
+			return err
+		}
+		if err := configureUDPSocket(socket); err != nil {
+			return err
+		}
 		if len(e.locals) >= maxSockets {
 			s.closeLateSocket(e)
 		}
 		s.socketMu.Lock()
 		defer s.socketMu.Unlock()
-		select {
-		case <-s.stop:
-			return ErrEndpointClosed
-		default:
-		}
-		if s.readers.Load() == 0 {
-			return ErrEndpointClosed
-		}
-		if s.sockets[address] != nil {
-			return errDuplicateSocket
+		if err := check(); err != nil {
+			return err
 		}
 		if len(e.locals) >= maxSockets {
 			return errors.New("quic: socket limit reached")
-		}
-		if err := configureUDPSocket(socket); err != nil {
-			return err
 		}
 		configureReceiveECN(socket)
 		configureSocketBuffers(socket)

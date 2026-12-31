@@ -282,6 +282,9 @@ func (c *Conn) receiveOnLeftTuple(raw []byte, id uint64, now time.Time, marking 
 				if err := c.receiveMigrationResponse(id, response, now); err != nil {
 					return err
 				}
+				if err := c.handlePathResponseOnPath(id, response, now); err != nil {
+					return c.fail(err)
+				}
 			}
 		}
 		return nil

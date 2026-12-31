@@ -255,10 +255,12 @@ func TestLeftSocketStaysBriefly(t *testing.T) {
 				}
 				return open
 			}
+			var other *net.UDPConn
 			if full {
 				// Other sockets take up all but two of the places.
 				for range maxSockets - 2 {
-					if err := cr.addSocket(ctx, listen()); err != nil {
+					other = listen()
+					if err := cr.addSocket(ctx, other); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -271,6 +273,9 @@ func TestLeftSocketStaysBriefly(t *testing.T) {
 				t.Fatal("closed at once")
 			}
 			if full {
+				if err := cr.addSocket(ctx, other); !errors.Is(err, errDuplicateSocket) || !open() {
+					t.Fatal("made room for a duplicate:", err)
+				}
 				if err := cr.addSocket(ctx, listen()); err != nil {
 					t.Fatal("no room made:", err)
 				}
