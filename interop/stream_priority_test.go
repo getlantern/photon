@@ -170,84 +170,105 @@ func arrivalOrderViolations(frames []streamArrival, ids []uint64, priorities []s
 func TestStreamPriorityIndependent(t *testing.T) {
 	for _, version := range []quic.Version{quic.Version1, quic.Version2} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			ct, st := tlsConfigs(t)
-			socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer socket.Close()
-			gate := &heldPacketConn{PacketConn: socket}
-			defer gate.release()
-			trace := &streamArrivalTrace{}
-			listener, err := upstream.Listen(gate, st, &upstream.Config{Versions: []upstream.Version{upstream.Version(version)}, Tracer: func(context.Context, bool, upstream.ConnectionID) qlogwriter.Trace { return trace }})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			client, err := quic.DialAddr(ctx, listener.Addr().String(), ct, &quic.Config{Versions: []quic.Version{version}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.CloseWithError(0, "")
-			server, err := listener.Accept(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// In ascending stream ID order: an incremental pair at the lowest
-			// urgency, a non-incremental pair above it, and one urgent stream.
-			// Lower priorities are queued first, so the default order would
-			// serve them first.
-			priorities := []streamPrioritySpec{{7, true}, {7, true}, {4, false}, {4, false}, {1, true}}
-			const size = prioritySize
-			streams := make([]*quic.SendStream, len(priorities))
-			payloads := map[uint64][]byte{}
-			gate.hold()
-			for i, priority := range priorities {
-				streams[i], err = client.OpenUniStreamSync(ctx)
-				if err != nil {
-					t.Fatal(err)
+			// A busy peer's socket buffer overflows and loses a run of packets.
+			// The first packet past the hole puts its stream far ahead, whatever
+			// order they were sent in, so an attempt with losses shows no fault.
+			// Nor would it show one in the order of data sent after a loss, which
+			// TestStreamPriorityLostPacket in internal/transport covers.
+			const attempts = 5
+			for attempt := 1; ; attempt++ {
+				violations, lost := streamPriorityAttempt(t, version)
+				if len(violations) != 0 && lost && attempt < attempts {
+					t.Log("attempt", attempt, "lost packets:", violations)
+					continue
 				}
-				streams[i].SetPriority(priority.urgency, priority.incremental)
-				payload := bytes.Repeat([]byte{byte('a' + i)}, size)
-				payloads[uint64(streams[i].StreamID())] = payload
-				if err := streams[i].TryWriteAll(payload); err != nil {
-					t.Fatal(i, err)
+				for _, violation := range violations {
+					t.Error(violation)
 				}
-			}
-			gate.release()
-			for i, s := range streams {
-				s.SetWriteDeadline(time.Now().Add(3 * time.Second))
-				if err := s.Close(); err != nil {
-					t.Fatal(i, err)
-				}
-			}
-			for range streams {
-				received, err := server.AcceptUniStream(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				received.SetReadDeadline(time.Now().Add(3 * time.Second))
-				got, err := io.ReadAll(received)
-				if err != nil || !bytes.Equal(got, payloads[uint64(received.StreamID())]) {
-					t.Fatal(received.StreamID(), len(got), err)
-				}
-			}
-			trace.mu.Lock()
-			frames := append([]streamArrival(nil), trace.frames...)
-			trace.mu.Unlock()
-			ids := make([]uint64, len(streams))
-			for i, s := range streams {
-				ids[i] = uint64(s.StreamID())
-			}
-			// Retransmissions legitimately precede fresh data of any priority,
-			// so allow a few packets rather than requiring exactly zero.
-			for _, violation := range arrivalOrderViolations(frames, ids, priorities, size, prioritySlack) {
-				t.Error(violation)
+				return
 			}
 		})
 	}
+}
+
+// streamPriorityAttempt sends streams of several priorities to an independent
+// peer. It returns how their arrival broke the priorities, and whether we took
+// any packets for lost, as we do before sending their data again.
+func streamPriorityAttempt(t *testing.T, version quic.Version) (violations []string, lost bool) {
+	ct, st := tlsConfigs(t)
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	gate := &heldPacketConn{PacketConn: socket}
+	defer gate.release()
+	trace := &streamArrivalTrace{}
+	listener, err := upstream.Listen(gate, st, &upstream.Config{Versions: []upstream.Version{upstream.Version(version)}, Tracer: func(context.Context, bool, upstream.ConnectionID) qlogwriter.Trace { return trace }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := quic.DialAddr(ctx, listener.Addr().String(), ct, &quic.Config{Versions: []quic.Version{version}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseWithError(0, "")
+	server, err := listener.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In ascending stream ID order: an incremental pair at the lowest
+	// urgency, a non-incremental pair above it, and one urgent stream.
+	// Lower priorities are queued first, so the default order would
+	// serve them first.
+	priorities := []streamPrioritySpec{{7, true}, {7, true}, {4, false}, {4, false}, {1, true}}
+	const size = prioritySize
+	streams := make([]*quic.SendStream, len(priorities))
+	payloads := map[uint64][]byte{}
+	gate.hold()
+	for i, priority := range priorities {
+		streams[i], err = client.OpenUniStreamSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams[i].SetPriority(priority.urgency, priority.incremental)
+		payload := bytes.Repeat([]byte{byte('a' + i)}, size)
+		payloads[uint64(streams[i].StreamID())] = payload
+		if err := streams[i].TryWriteAll(payload); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	gate.release()
+	for i, s := range streams {
+		s.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		if err := s.Close(); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	for range streams {
+		received, err := server.AcceptUniStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		received.SetReadDeadline(time.Now().Add(3 * time.Second))
+		got, err := io.ReadAll(received)
+		if err != nil || !bytes.Equal(got, payloads[uint64(received.StreamID())]) {
+			t.Fatal(received.StreamID(), len(got), err)
+		}
+	}
+	trace.mu.Lock()
+	frames := append([]streamArrival(nil), trace.frames...)
+	trace.mu.Unlock()
+	ids := make([]uint64, len(streams))
+	for i, s := range streams {
+		ids[i] = uint64(s.StreamID())
+	}
+	// Retransmissions legitimately precede fresh data of any priority,
+	// so allow a few packets rather than requiring exactly zero.
+	return arrivalOrderViolations(frames, ids, priorities, size, prioritySlack), client.ConnectionStats().PacketsLost > 0
 }
 
 // The order assertion must reject each way the scheduler could ignore part of
