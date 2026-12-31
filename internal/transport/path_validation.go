@@ -29,6 +29,7 @@ type pathProbe struct {
 type pathValidation struct {
 	state         PathValidationState
 	probes        []pathProbe
+	earlier       []pathProbe // of former rounds, which can still be answered
 	pending       bool
 	next, expires time.Time
 	interval      time.Duration
@@ -174,9 +175,11 @@ func (v *pathValidation) matchProbe(f wire.PathResponseFrame, now time.Time) (pa
 	if v.state != PathValidating || (!v.expires.IsZero() && !now.Before(v.expires)) {
 		return pathProbe{}, false
 	}
-	for _, p := range v.probes {
-		if p.token == f.Data {
-			return p, true
+	for _, probes := range [...][]pathProbe{v.probes, v.earlier} {
+		for _, p := range probes {
+			if p.token == f.Data {
+				return p, true
+			}
 		}
 	}
 	return pathProbe{}, false

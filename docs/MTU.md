@@ -233,7 +233,7 @@ ACK-only evidence, matching responses, failure evacuation, and the encrypted
 black-hole transfer now including successful baseline revalidation.
 
 A path is given up this way only while another path answers. Otherwise the
-challenges go on, up to three seconds (or a longer PTO) apart, until one is answered, another path
+challenges go on, up to three seconds apart, until one is answered, another path
 answers, or the path has brought packets for 30 seconds without carrying one of
 1200 bytes, not counting rounds of challenges in which nothing came in
 (`renewSizeCheck`). While nothing comes in, the idle timeout decides:

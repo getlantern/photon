@@ -2,6 +2,7 @@ package transport
 
 import (
 	"crypto/rand"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -115,20 +116,37 @@ func (c *Conn) renewSizeCheck(id uint64, app *pathApplication, now time.Time) bo
 	if began.IsZero() {
 		began = v.since
 	}
-	if !app.heard.After(began) {
+	if !c.heardForSizeCheck(app, began) {
 		since = since.Add(now.Sub(began)) // nothing came in during this round
 	}
 	if now.Sub(since) >= sizeCheckLimit {
 		return false
 	}
 	interval := min(2*min(v.interval, maxSizeCheckInterval), maxSizeCheckInterval)
-	// A round trip longer than that, maybe only by now, needs its own, or the
-	// challenge would be forgotten before its answer came.
-	interval = max(interval, patientPTO(app.sent.RTT, true, true, 0))
-	// The last challenge can still be answered. The round ends even if the
-	// path can't send another, so that the limit holds then too.
-	*v = pathValidation{state: PathValidating, probes: v.probes[len(v.probes)-1:], interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
+	// Those sent before can still be answered: a round trip may be longer than
+	// a round.
+	last := len(v.probes) - 1
+	earlier := slices.DeleteFunc(append(v.earlier, v.probes[:last]...), func(p pathProbe) bool { return now.Sub(p.sentAt) >= sizeCheckLimit })
+	// The round ends even if the path can't send another challenge, so that
+	// the limit holds then too.
+	*v = pathValidation{state: PathValidating, probes: v.probes[last:], earlier: earlier, interval: interval, expires: now.Add(triple(interval)), since: since, renewedAt: now, again: v.again}
 	return true
+}
+
+// heardForSizeCheck reports whether a packet since began counts towards the
+// limit of app's size check. One on another path that is checked too counts
+// towards that one's only. Any other does, as it puts off the idle timeout.
+func (c *Conn) heardForSizeCheck(app *pathApplication, began time.Time) bool {
+	for id, state := range c.multipath.all() {
+		other := state.application
+		if other == nil || !other.heard.After(began) {
+			continue
+		}
+		if other == app || !other.mtuNeedsValidation || c.multipath.abandonment(id) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // sizeCheckOvertaken reports whether another path answers beside a renewed size

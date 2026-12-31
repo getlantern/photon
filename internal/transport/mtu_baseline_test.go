@@ -429,6 +429,9 @@ func TestMTUFallbackLongRoundTrip(t *testing.T) {
 				} else if v := a.validation; len(b) == 1200 && !v.renewedAt.IsZero() && a.sent.RTT.Smoothed == rtt {
 					answers = append(answers, answer{v.probes[len(v.probes)-1].token, now.Add(rtt)})
 				}
+				if v := a.validation; !v.renewedAt.IsZero() && v.interval > maxSizeCheckInterval {
+					t.Fatal("challenges", v.interval, "apart")
+				}
 				if len(answers) == 0 || now.Before(answers[0].due) {
 					continue
 				}
@@ -447,30 +450,43 @@ func TestMTUFallbackLongRoundTrip(t *testing.T) {
 }
 
 // Packets on another path that is checked too don't use up a silent one's
-// limit.
+// limit, but any others do: they put off the idle timeout, so nothing else
+// would end the check.
 func TestMTUFallbackLimitPerPath(t *testing.T) {
-	c, _ := sendingPathPair(t, wire.Version1)
-	now := time.Unix(101, 0)
-	for id := range uint64(2) {
-		a := c.multipath.paths[id].application
-		a.budget.Validate()
-		a.validation.state = PathValidated
-		a.mtuNeedsValidation = true
-		if err := c.validateMultipathPath(id); err != nil {
-			t.Fatal(err)
-		}
-		if b, err := c.nextPacketOnPath(id, now); err != nil || len(b) != 1200 {
-			t.Fatal("no challenge", err)
-		}
-	}
-	one, other := c.multipath.paths[0].application, c.multipath.paths[1].application
-	since := other.validation.since
-	now = other.validation.expires
-	one.heard = now.Add(-time.Millisecond)
-	if err := c.expireValidationOnPath(1, now); err != nil {
-		t.Fatal(err)
-	}
-	if v := other.validation; v.renewedAt.IsZero() || v.since.Equal(since) {
-		t.Fatal("the other path's packet counted")
+	for _, tc := range []struct {
+		name               string
+		checked, abandoned bool
+	}{{"checked", true, false}, {"unchecked", false, false}, {"abandoned", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := sendingPathPair(t, wire.Version1)
+			one, other := c.multipath.paths[0].application, c.multipath.paths[1].application
+			other.budget.Validate()
+			other.validation.state = PathValidated
+			other.mtuNeedsValidation = true
+			_, _, now := silenced(t, c, silentPTOs) // or path zero would take over
+			other.sent.RTT.Smoothed = 20 * time.Millisecond
+			if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) != 1200 {
+				t.Fatal("no challenge", err)
+			}
+			one.mtuNeedsValidation = tc.checked
+			if tc.abandoned {
+				if err := c.abandonFailedPath(0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			since := other.validation.since
+			now = other.validation.expires
+			one.heard = now.Add(-time.Millisecond)
+			if err := c.expireValidationOnPath(1, now); err != nil {
+				t.Fatal(err)
+			}
+			v := other.validation
+			if v.renewedAt.IsZero() {
+				t.Fatal("not renewed")
+			}
+			if counted := v.since.Equal(since); counted == (tc.checked && !tc.abandoned) {
+				t.Fatal("counted:", counted)
+			}
+		})
 	}
 }
