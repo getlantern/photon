@@ -65,12 +65,13 @@ func (s *UDPServer) closeOpened(e *ServerEndpoint) {
 }
 
 // socketLeft reports whether the path that a socket was opened for is done
-// with it. An abandoned path keeps it until Path.Close, as AbandonPath says.
+// with it. An abandoned path stays where it was, so it keeps the socket until
+// Path.Close, as AbandonPath says.
 func (s *UDPServer) socketLeft(e *ServerEndpoint, address netip.AddrPort, by openedSocket) bool {
 	if by.conn == nil || by.closed {
 		return true
 	}
-	if by.pending || by.conn.multipath == nil || by.conn.multipath.abandonment(by.path) != nil {
+	if by.pending || by.conn.multipath == nil {
 		return false
 	}
 	state := by.conn.multipath.path(by.path)

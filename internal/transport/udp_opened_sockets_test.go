@@ -112,6 +112,17 @@ func TestStoppedOwnerForgetsOpenedSockets(t *testing.T) {
 	if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
 		t.Fatal(err)
 	}
+	// While it runs: a socket the path isn't on is left, unless a Migrate has
+	// yet to move the path there.
+	if err := cr.Do(ctx, func(e *ServerEndpoint) error {
+		here, elsewhere := client.multipath.path(0).application.network.local, netip.MustParseAddrPort("127.0.0.1:1")
+		if s := cr; s.socketLeft(e, here, openedSocket{conn: client}) || !s.socketLeft(e, elsewhere, openedSocket{conn: client}) || s.socketLeft(e, elsewhere, openedSocket{conn: client, pending: true}) {
+			return errors.New("wrong sockets taken for left")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cr.Close()
 	<-cr.Done()
 	if len(cr.opened) != 0 {

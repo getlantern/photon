@@ -222,6 +222,35 @@ func TestSwitchClosesOpenedSocket(t *testing.T) {
 		awaitClosed(t, opened)
 		sendOver(t, ctx, client, server)
 	})
+	t.Run("dialed, from the first", func(t *testing.T) {
+		client, err := DialAddr(ctx, l.Addr().String(), ct, &Config{EnableMultipath: true, LocalAddr: bind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseWithError(0, "")
+		server, err := l.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := client.OpenPath(ctx, 1, bind, l.Addr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := client.AddPath(migrationTransport(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Probe(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := path.Switch(); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal("closing the other path:", err)
+		}
+		sendOver(t, ctx, client, server)
+	})
 	// A dialed connection's own first socket is gone after Migrate. The last
 	// one opened must stay for another path to close, until the next Migrate.
 	t.Run("dialed", func(t *testing.T) {
