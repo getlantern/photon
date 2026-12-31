@@ -13,6 +13,24 @@ var spentMigrationID = new(migrationCandidate)
 
 var errSwitchDuringMigrate = errors.New("quic: a migration is in progress on this path; Switch after it completes")
 
+// leftWait is how long a packet may be on its way to the address app moves from:
+// three PTOs. Without an RTT sample since the last move, that comes from the
+// probe before it, and is no less than the wait then, since the server may not
+// have followed that move.
+func (c *Conn) leftWait(app *pathApplication) time.Duration {
+	maxDelay := time.Duration(c.peerParams.MaxAckDelay) * time.Millisecond
+	rtt, least := app.sent.RTT, time.Duration(0)
+	if !rtt.Sampled && app.leftFor > 0 {
+		least = app.leftFor
+		if app.probedRTT == 0 {
+			return least
+		}
+		rtt.Update(app.probedRTT, 0, maxDelay, true)
+	}
+	app.leftFor = max(least, triple(rtt.PTO(true, true, maxDelay, 0)))
+	return app.leftFor
+}
+
 // commitLocalMigration runs on the socket owner after reachability validation.
 // The owner must retain the registered candidate socket through this transition.
 // The bounded candidate response queue transfers without application queue space.
@@ -59,6 +77,10 @@ func (c *Conn) commitLocalMigration(id uint64, candidate *migrationCandidate, no
 	if id == 0 {
 		c.peerCID = clone(state.peer.active[state.peer.current].cid)
 	}
+	// The server may follow only after it has validated the new address: the
+	// move and its answer cross the new path, with a challenge between them.
+	app.leave(now.Add(c.leftWait(app)+2*candidate.rtt), now)
+	app.probedRTT = candidate.rtt
 	c.noteReinjectSurvivor(app.resetMigrationRecovery())
 	app.responseRoom = true
 	c.retirePathFrames(app.space, func(frame wire.Frame) bool {

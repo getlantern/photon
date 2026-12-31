@@ -29,23 +29,48 @@ func (s *UDPServer) addOpened(ctx context.Context, socket *net.UDPConn, by opene
 		if e.networks == nil {
 			return errors.New("quic: socket registration requires address-aware owner")
 		}
+		check := func() error {
+			select {
+			case <-s.stop:
+				return ErrEndpointClosed
+			default:
+			}
+			if s.readers.Load() == 0 {
+				return ErrEndpointClosed
+			}
+			if s.sockets[address] != nil {
+				return errDuplicateSocket
+			}
+			return nil
+		}
+		// Refuse what can be refused before closing a socket to make room.
 		s.socketMu.Lock()
-		defer s.socketMu.Unlock()
-		select {
-		case <-s.stop:
-			return ErrEndpointClosed
-		default:
+		err := check()
+		s.socketMu.Unlock()
+		if err != nil {
+			return err
 		}
-		if s.readers.Load() == 0 {
-			return ErrEndpointClosed
-		}
-		if s.sockets[address] != nil {
-			return errDuplicateSocket
-		}
-		if len(e.locals) >= maxSockets {
-			return errors.New("quic: socket limit reached")
+		full := len(e.locals) >= maxSockets
+		late := netip.AddrPort{}
+		if full {
+			if late = s.lateSocket(e); !late.IsValid() {
+				return errSocketLimit
+			}
 		}
 		if err := configureUDPSocket(socket); err != nil {
+			return err
+		}
+		if full {
+			_ = s.removeSocketOnOwner(e, late)
+		}
+		s.socketMu.Lock()
+		defer s.socketMu.Unlock()
+		err = check() // the endpoint may have been stopped meanwhile
+		if err == nil && len(e.locals) >= maxSockets {
+			err = errSocketLimit
+		}
+		if err != nil {
+			disableUDPErrorQueue(socket)
 			return err
 		}
 		configureReceiveECN(socket)
@@ -69,6 +94,8 @@ const maxSockets = 64
 // was refused are held, so even with half of them retired, the chance of
 // getting none is under one in 2^64.
 const portTries = 64
+
+var errSocketLimit = errors.New("quic: socket limit reached")
 
 var errDuplicateSocket = errors.New("quic: duplicate socket address")
 

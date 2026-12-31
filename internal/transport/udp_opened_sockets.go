@@ -40,13 +40,14 @@ func (s *UDPServer) migrated(e *ServerEndpoint, old, address netip.AddrPort, c *
 }
 
 // leaveSocket closes the sockets that nothing needs now that c's path has
-// moved from local. A Transport's own socket stays, and so does the first of
-// an endpoint that can take more clients, unless it can close at once. Owner
-// only.
+// moved from local. That one stays open briefly for packets on their way to it.
+// A Transport's own socket stays, and so does the first of an endpoint that can
+// take more clients, if it is still in use. Owner only.
 func (s *UDPServer) leaveSocket(e *ServerEndpoint, local netip.AddrPort, c *Conn, path uint64) {
 	// A wildcard socket carries local when packet info names it.
 	if socket := registeredSocket(e.locals, e.v6Only, local); socket.IsValid() {
-		if _, ok := s.opened[socket]; !ok && e.closeWhenIdle {
+		needed, late := s.migrationSocketUse(e, socket, time.Now())
+		if _, ok := s.opened[socket]; !ok && (e.closeWhenIdle || !needed && !late.IsZero()) {
 			s.recordOpened(socket, openedSocket{conn: c, path: path})
 		} else if !ok {
 			s.removeUnusedMigrationSocket(e, socket)
@@ -72,12 +73,38 @@ func (s *UDPServer) reviewSockets(e *ServerEndpoint, wait time.Duration) {
 		if !e.locals[address] {
 			delete(s.opened, address) // its reader failed
 		} else if s.socketLeft(e, address, by) && s.spareSocket(e, address) {
-			s.removeUnusedMigrationSocket(e, address)
-			if e.locals[address] {
-				s.reviewOpened = time.Now().Add(wait)
+			now := time.Now()
+			needed, next := s.migrationSocketUse(e, address, now)
+			if !needed && next.IsZero() {
+				_ = s.removeSocketOnOwner(e, address)
+			}
+			if !e.locals[address] {
+				continue
+			}
+			if next.IsZero() {
+				next = now.Add(wait)
+			}
+			if s.reviewOpened.IsZero() || next.Before(s.reviewOpened) {
+				s.reviewOpened = next
 			}
 		}
 	}
+}
+
+// lateSocket finds the socket to close to make room for another: the one, if
+// any, that is kept only for late packets and has the least time left.
+func (s *UDPServer) lateSocket(e *ServerEndpoint) (oldest netip.AddrPort) {
+	var until time.Time
+	now := time.Now()
+	for address, by := range s.opened {
+		if !e.locals[address] || !s.socketLeft(e, address, by) || !s.spareSocket(e, address) {
+			continue
+		}
+		if needed, late := s.migrationSocketUse(e, address, now); !needed && (!oldest.IsValid() || late.Before(until)) {
+			oldest, until = address, late
+		}
+	}
+	return oldest
 }
 
 // openedReview is how long a socket that is done with but still in use waits

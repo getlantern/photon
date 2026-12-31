@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/recovery"
 	"github.com/getlantern/photon/internal/wire"
 )
 
@@ -734,5 +735,211 @@ func TestChallengeAnsweredWithDataWaiting(t *testing.T) {
 	}
 	if app.responseRoom {
 		t.Fatal("room still kept")
+	}
+}
+
+// What the server sent to an address before it learned that the client had left
+// still counts, for as long as it may take to arrive. That goes for each of two
+// quick moves.
+func TestLatePacketsAtLeftAddress(t *testing.T) {
+	l := newRapidLink(t, wire.Version1, time.Millisecond)
+	c, s := l.c, l.s
+	second, third := netip.MustParseAddrPort("192.0.2.10:5000"), netip.MustParseAddrPort("192.0.2.11:5000")
+	id, err := s.OpenStream(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := c.multipath.path(0).application
+	pn, offset := uint64(1000), uint64(0)
+	receive := func(local netip.AddrPort, taken bool, frames ...wire.Frame) {
+		t.Helper()
+		pn++
+		data := []byte(fmt.Sprint(pn)) // four digits
+		raw := makePeerPacket(t, s, applicationSpace, pn, append(frames, wire.StreamFrame{StreamID: id, Offset: offset, Data: data})...)
+		before := app.space.received.Expected()
+		if err := c.handleBoundMultipathPacket(raw, local, probeServer, l.now); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.space.received.Expected() != before; got != taken {
+			t.Fatalf("taken: %v", got)
+		}
+		if !taken {
+			return
+		}
+		got := make([]byte, 2*len(data))
+		if n, err := c.ReadStream(id, got); err != nil || string(got[:n]) != string(data) {
+			t.Fatalf("read %q, %v", got[:n], err)
+		}
+		offset += uint64(len(data))
+	}
+	move := func(to netip.AddrPort) {
+		t.Helper()
+		candidate, err := c.prepareLocalMigration(0, to, l.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, _, err := c.nextLocalMigrationProbe(0, l.now); err != nil || raw == nil {
+			t.Fatal("no probe", err)
+		}
+		candidate.validation.state = PathValidated
+		if err := c.commitLocalMigration(0, candidate, l.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(second, false) // not an address of the client's
+	move(second)
+	receive(probeClient, true)
+	if !app.space.ackPending {
+		t.Fatal("not acknowledged")
+	}
+	receive(third, false)
+	receive(probeClient, false, wire.PathChallengeFrame{Data: [8]byte{1}})
+	if app.hasPathResponse() {
+		t.Fatal("answered a challenge at the address it left")
+	}
+	// An ACK from before the move is no trouble. A later one would mix the RTTs.
+	ack := func(largest uint64) wire.Frame {
+		return wire.AckFrame{Ranges: []wire.AckRange{{Smallest: largest, Largest: largest}}}
+	}
+	receive(probeClient, true, ack(app.movedPN-1))
+	if err := c.queueFrameOnPath(0, wire.PingFrame{}); err != nil {
+		t.Fatal(err)
+	}
+	for app.sent.BytesInFlight == 0 {
+		l.now = l.now.Add(time.Millisecond)
+		if _, err := c.nextPacketOnPath(0, l.now); err != nil || !app.takesLate(app.left[0].tuple, l.now) {
+			t.Fatal("no PING sent", err)
+		}
+	}
+	receive(probeClient, false, ack(app.space.nextPN-1))
+	if app.sent.RTT.Sampled || app.sent.BytesInFlight == 0 {
+		t.Fatal("took the ACK")
+	}
+	receive(second, true, ack(app.space.nextPN-1))
+	// The next move comes late in that time. The server may still send to the
+	// first address, not having followed at all.
+	first := app.left[0].until
+	l.now = first.Add(-time.Nanosecond)
+	candidate, err := c.prepareLocalMigration(0, third, l.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _, err := c.nextLocalMigrationProbe(0, l.now); err != nil || raw == nil {
+		t.Fatal("no probe", err)
+	}
+	// An answer counts though the packet doesn't, also to a check of the path.
+	receive(probeClient, false, ack(app.space.nextPN-1), wire.PathResponseFrame{Data: candidate.validation.probes[0].token})
+	if candidate.validation.state != PathValidated {
+		t.Fatal("answer ignored")
+	}
+	check := wire.PathChallengeFrame{Data: [8]byte{7}}
+	validated := *app.validation
+	*app.validation = pathValidation{state: PathValidating, interval: time.Second}
+	app.validation.recordSentTo(check, 1200, l.now, *app.network)
+	receive(probeClient, false, ack(app.space.nextPN-1), wire.PathResponseFrame{Data: check.Data})
+	if app.validation.state != PathValidated {
+		t.Fatal("answer to the path's own challenge ignored")
+	}
+	*app.validation = validated
+	if err := c.commitLocalMigration(0, candidate, l.now); err != nil {
+		t.Fatal(err)
+	}
+	last := app.left[1].until
+	if !last.After(first) {
+		t.Fatal("no later deadline")
+	}
+	l.now = last.Add(-time.Nanosecond)
+	receive(probeClient, true)
+	receive(second, true)
+	l.now = last
+	receive(probeClient, false)
+	receive(second, false)
+	receive(third, true)
+}
+
+// A client that keeps moving listens on few of the addresses it left, and on
+// none twice.
+func TestLeftAddressesBounded(t *testing.T) {
+	a := newPathApplication(0)
+	now := time.Unix(101, 0)
+	for i := range 3 * maxLeftTuples {
+		a.network = &pathTuple{local: netip.AddrPortFrom(probeClient.Addr(), uint16(5000+i)), remote: probeServer}
+		for range 2 {
+			a.leave(now.Add(time.Second), now)
+		}
+	}
+	if len(a.left) != maxLeftTuples || a.left[maxLeftTuples-1].tuple != *a.network {
+		t.Fatal(a.left)
+	}
+	// Left once more, for less time: the earlier departure still counts.
+	a.leave(now.Add(time.Millisecond), now)
+	if got := a.left[maxLeftTuples-1].until; !got.Equal(now.Add(time.Second)) {
+		t.Fatal("shortened to", got.Sub(now))
+	}
+	a.leave(now.Add(3*time.Second), now.Add(2*time.Second))
+	if len(a.left) != 1 {
+		t.Fatal("expired ones kept:", a.left)
+	}
+}
+
+// The server may not follow to a slower path before it has validated it, so
+// that path's round trips count too.
+func TestLeftAddressAllowsForNewPath(t *testing.T) {
+	var left [2]time.Duration
+	for i, rtt := range []time.Duration{0, 300 * time.Millisecond} {
+		l := newRapidLink(t, wire.Version1, time.Millisecond)
+		next := netip.MustParseAddrPort("192.0.2.10:5000")
+		candidate, err := l.c.prepareLocalMigration(0, next, l.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, _, err := l.c.nextLocalMigrationProbe(0, l.now)
+		if err != nil || probe == nil {
+			t.Fatal("no probe", err)
+		}
+		if err := l.s.handleBoundMultipathPacket(probe, probeServer, next, l.now); err != nil {
+			t.Fatal(err)
+		}
+		answer, _, err := l.s.nextMigrationProbe(0, l.now)
+		if err != nil || answer == nil {
+			t.Fatal("no answer", err)
+		}
+		l.now = l.now.Add(rtt)
+		if err := l.c.handleBoundMultipathPacket(answer, next, probeServer, l.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.c.commitLocalMigration(0, candidate, l.now); err != nil {
+			t.Fatal(err)
+		}
+		left[i] = l.c.multipath.path(0).application.left[0].until.Sub(l.now)
+	}
+	if left[1]-left[0] != 600*time.Millisecond {
+		t.Fatal("kept for", left)
+	}
+}
+
+// A path left before its first RTT sample is waited for by what its probe took,
+// and no less than the path before it, which the server may still be using.
+func TestLeftWaitWithoutSample(t *testing.T) {
+	c := newRapidLink(t, wire.Version1, time.Millisecond).c
+	app := c.multipath.path(0).application
+	wait := func(sampled, probed time.Duration) time.Duration {
+		app.sent.RTT = recovery.NewRTT()
+		if sampled > 0 {
+			app.sent.RTT.Update(sampled, 0, 0, true)
+		}
+		app.probedRTT = probed
+		return c.leftWait(app)
+	}
+	fast := wait(10*time.Millisecond, 0)
+	slow := wait(0, 400*time.Millisecond)
+	if fast > 400*time.Millisecond || slow < 1200*time.Millisecond {
+		t.Fatal("waits", fast, slow)
+	}
+	if got := wait(0, 10*time.Millisecond); got != slow {
+		t.Fatal("waits", got, "not", slow)
+	}
+	if got := wait(10*time.Millisecond, 0); got != fast {
+		t.Fatal("waits", got, "not", fast)
 	}
 }

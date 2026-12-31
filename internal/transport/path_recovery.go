@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/getlantern/photon/internal/recovery"
@@ -57,17 +58,69 @@ type pathApplication struct {
 	// responseRoom keeps room in the congestion window for PATH_RESPONSEs, after
 	// this client moved and until the server acknowledges something sent since.
 	responseRoom bool
-	armedBeside  bool // the timer was last armed as avoided
-	evacuated    bool // sent items have surviving owners; the map only serves late ACKs
-	pacingAt     time.Time
-	validation   *pathValidation
-	budget       *Amplification
-	keyNumbers   keyPhaseNumbers
-	space        *numberSpace
-	sent         *recovery.Sent
-	congestion   recovery.Controller
-	timer        *recovery.Timer
-	pacer        *recovery.Pacer
+	// left holds the tuples this client moved from most recently, for packets
+	// the server sent there before it followed (takesLate). leftFor is the old
+	// path's share of that wait, and probedRTT what this path's probe took, for a
+	// next move before the first RTT sample (leftWait).
+	// movedPN is the first packet number sent since the last move.
+	left        []leftTuple
+	leftFor     time.Duration
+	probedRTT   time.Duration
+	movedPN     uint64
+	armedBeside bool // the timer was last armed as avoided
+	evacuated   bool // sent items have surviving owners; the map only serves late ACKs
+	pacingAt    time.Time
+	validation  *pathValidation
+	budget      *Amplification
+	keyNumbers  keyPhaseNumbers
+	space       *numberSpace
+	sent        *recovery.Sent
+	congestion  recovery.Controller
+	timer       *recovery.Timer
+	pacer       *recovery.Pacer
+}
+
+// leftTuple is one a client moved from, and until when it takes packets there.
+type leftTuple struct {
+	tuple pathTuple
+	until time.Time
+}
+
+// maxLeftTuples bounds the tuples a client moving time and again listens on.
+const maxLeftTuples = 4
+
+// leave notes that the path moves from its tuple at now. The server may not have
+// followed an earlier move yet, so may send to those tuples as long.
+func (a *pathApplication) leave(until, now time.Time) {
+	last := until
+	for _, l := range a.left {
+		if l.tuple == *a.network && l.until.After(last) {
+			last = l.until // left before, for longer
+		}
+	}
+	a.left = slices.DeleteFunc(a.left, func(l leftTuple) bool { return l.tuple == *a.network || !now.Before(l.until) })
+	if len(a.left) == maxLeftTuples {
+		a.left = slices.Delete(a.left, 0, 1)
+	}
+	for i := range a.left {
+		if a.left[i].until.Before(until) {
+			a.left[i].until = until
+		}
+	}
+	a.left = append(a.left, leftTuple{*a.network, last})
+	a.movedPN = a.space.nextPN
+}
+
+// takesLate reports whether tuple is one this client moved from so recently
+// that packets may still be on their way there: the server sends to it until it
+// follows.
+func (a *pathApplication) takesLate(tuple pathTuple, now time.Time) bool {
+	for _, l := range a.left {
+		if l.tuple == tuple {
+			return now.Before(l.until)
+		}
+	}
+	return false
 }
 
 // responseRoomBytes fits the answers to two challenges, each in a datagram

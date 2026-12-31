@@ -578,6 +578,45 @@ func TestUDPErrorQueuePriorFirstWins(t *testing.T) {
 	}
 }
 
+// A socket refused because the endpoint has no room is handed back as it was.
+func TestRefusedSocketUntouched(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ss, cs := listen(), listen()
+	_, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+	for range maxSockets - 1 {
+		if err := cr.addSocket(ctx, listen()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := listen()
+	if err := cr.addSocket(ctx, refused); !errors.Is(err, errSocketLimit) {
+		t.Fatal("not refused:", err)
+	}
+	if _, ok := udpErrorQueuePrior.Load(refused); ok {
+		t.Fatal("kept the refused socket's entry")
+	}
+	raw, err := refused.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Control(func(fd uintptr) {
+		if v, err := unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVERR); err != nil || v != 0 {
+			t.Errorf("IP_RECVERR is %d, %v", v, err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The reader checks every receive's error, so a receive that succeeded
 // costs no allocation there.
 func TestICMPReadErrorFreeOnSuccess(t *testing.T) {

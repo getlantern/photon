@@ -438,14 +438,21 @@ func TestMovesWithoutFirstSocket(t *testing.T) {
 		}
 		sendOver(t, ctx, client, server)
 	}
-	open := 0
-	for _, addr := range left {
-		if isOpen(addr) {
-			open++
+	// Each stays open briefly for packets on their way to it.
+	for {
+		open := 0
+		for _, addr := range left {
+			if isOpen(addr) {
+				open++
+			}
 		}
-	}
-	if open > 1 {
-		t.Fatal("sockets left open:", open)
+		if open <= 1 {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatal("sockets left open:", open)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

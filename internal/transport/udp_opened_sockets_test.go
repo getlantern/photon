@@ -217,3 +217,84 @@ func TestBorrowedSocketIsNotReviewed(t *testing.T) {
 		}
 	}
 }
+
+// The socket a client leaves stays open for late packets, closes unprompted
+// after that, and earlier if the endpoint needs another.
+func TestLeftSocketStaysBriefly(t *testing.T) {
+	listen := func() *net.UDPConn {
+		s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ss, cs := listen(), listen()
+			client, _, cr, _ := wildcardRuntimes(t, ctx, wire.Version1, []*net.UDPConn{ss}, cs, ss.LocalAddr().(*net.UDPAddr).AddrPort())
+			first := cs.LocalAddr().(*net.UDPAddr).AddrPort()
+			stay := 400 * time.Millisecond
+			if full {
+				stay = time.Hour
+			}
+			// Long enough to look before it closes.
+			if err := cr.Do(ctx, func(*ServerEndpoint) error {
+				app := client.multipath.path(0).application
+				app.leftFor, app.sent.RTT.Sampled = stay, false
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			open := func() (open bool) {
+				t.Helper()
+				if err := cr.Do(ctx, func(e *ServerEndpoint) error { open = e.locals[first]; return nil }); err != nil {
+					t.Fatal(err)
+				}
+				return open
+			}
+			var other *net.UDPConn
+			if full {
+				// Other sockets take up all but two of the places.
+				for range maxSockets - 2 {
+					other = listen()
+					if err := cr.addSocket(ctx, other); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			start := time.Now()
+			if err := cr.Migrate(ctx, client, netip.MustParseAddrPort("127.0.0.1:0")); err != nil {
+				t.Fatal(err)
+			}
+			if !open() && time.Since(start) < stay {
+				t.Fatal("closed at once")
+			}
+			if full {
+				if err := cr.addSocket(ctx, other); !errors.Is(err, errDuplicateSocket) || !open() {
+					t.Fatal("made room for a duplicate:", err)
+				}
+				if err := cr.addSocket(ctx, listen()); err != nil {
+					t.Fatal("no room made:", err)
+				}
+				if open() {
+					t.Fatal("still open")
+				}
+				return
+			}
+			// Look at the socket itself: asking the owner would wake it.
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				s, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(first))
+				if err == nil {
+					s.Close()
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("socket still open:", err)
+				}
+			}
+		})
+	}
+}
