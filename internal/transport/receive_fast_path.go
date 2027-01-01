@@ -156,7 +156,7 @@ func (e *ServerEndpoint) syncNeeded(c *Conn) bool {
 	}
 	// syncAt's address-token issuance, pending until issued (it retries on
 	// ErrSendBuffer).
-	return c.config.Server && c.confirmed && !c.addressTokenIssued && c.config.AddressTokens != nil
+	return c.config.Server && !c.addressTokenIssued && c.config.AddressTokens != nil && c.addressTokenReady()
 }
 
 // verifySyncSkip makes every sync receiveFlow skips run anyway and check it

@@ -107,7 +107,7 @@ So the fast path shares the generic chain's handling below routing, rather than 
 - **Removal and `onTerminal`:** `c.err`, `closed`, `Closing()` and `Draining()`, read after the packet.
 - **The accept-queue announcement:** `announced[c]` already set, or `confirmed` unchanged.
 - **The reset index:** the connection's current `resetKeyOf` equals `c.resetSynced`. That is the test `resetTokenIndex.sync` itself makes. It is computed now, not recorded: a NEW_CONNECTION_ID frame changes the peer's generation, and with it the key, without changing `resetSynced` or the local routing IDs. A connection whose key isn't cacheable takes the full sync.
-- **The address token:** no issuance is pending. That holds for a client, without `AddressTokens`, or with `addressTokenIssued` set. A confirmed server still waiting to issue one runs `syncAt` on every datagram as now: issuance can fail with `ErrSendBuffer` and is retried on later events, and an ACK that frees queue space changes nothing else the fast path watches.
+- **The address token:** no issuance is pending. That holds for a client, without `AddressTokens`, or with `addressTokenIssued` set. A server still waiting to issue one to a validated client runs `syncAt` on every datagram as now: issuance can fail with `ErrSendBuffer` and is retried on later events, and an ACK that frees queue space changes nothing else the fast path watches.
 
 If any of these changed, the full `syncAt` runs as now.
 
