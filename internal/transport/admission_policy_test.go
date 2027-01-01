@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/getlantern/photon/internal/packet"
 	"github.com/getlantern/photon/internal/token"
 	"github.com/getlantern/photon/internal/wire"
 )
@@ -87,5 +89,59 @@ func TestAdmissionWithoutRetry(t *testing.T) {
 				t.Fatal("Handshake did not validate source")
 			}
 		})
+	}
+}
+
+// The keys admission derives to check a client's first packet are the
+// connection's own, and go when it discards them: its config keeps no copy.
+func TestAdmissionHandsOverInitialKeys(t *testing.T) {
+	for _, version := range []wire.Version{wire.Version1, wire.Version2} {
+		client, unused := testPair(t, version)
+		unused.Close()
+		template := Config{Version: version, TLS: unused.config.TLS, Parameters: wire.DefaultTransportParameters(), VerifySourceAddress: func(netip.AddrPort) bool { return false }}
+		codec, err := token.NewRetryTokens([32]byte{9}, nil, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Unix(100, 0)
+		c, _, err := AdmitInitial(context.Background(), template, codec, drain(t, client, now)[0], netip.MustParseAddrPort("192.0.2.1:1234"), now)
+		if err != nil || c == nil {
+			t.Fatal("not admitted", err)
+		}
+		defer c.Close()
+		if c.config.initialKeys != (initialKeys{}) {
+			t.Fatal("the config kept the Initial keys")
+		}
+		read, write, err := packet.InitialKeys(version, c.config.OriginalDCID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(c.initialRead, read) || !reflect.DeepEqual(c.initialWrite, write) {
+			t.Fatal("not the keys of the client's first packet")
+		}
+	}
+}
+
+// NewConn uses the Initial keys it is given rather than derive them again, and
+// its config keeps no copy.
+func TestNewConnReusesInitialKeys(t *testing.T) {
+	_, server := testPair(t, wire.Version1)
+	config := server.config
+	config.LocalCID = []byte("server01")
+	read, write, err := packet.InitialKeys(config.Version, config.OriginalDCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.initialKeys = initialKeys{client: read, server: write}
+	c, err := NewConn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.initialRead != read || c.initialWrite != write {
+		t.Fatal("derived the Initial keys again")
+	}
+	if c.config.initialKeys != (initialKeys{}) {
+		t.Fatal("the config kept the Initial keys")
 	}
 }

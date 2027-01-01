@@ -3,6 +3,7 @@ package handshake
 import (
 	"bytes"
 	"errors"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/getlantern/photon/internal/wire"
@@ -22,7 +23,7 @@ func TestReassembly(t *testing.T) {
 	if err := r.push(4, []byte("!BAD")); !errors.Is(err, ErrCryptoConflict) {
 		t.Fatal(err)
 	}
-	if r.present[4] {
+	if r.present[4] != 0 {
 		t.Fatal("failed insertion changed state")
 	}
 	if err := r.push(0, []byte("hello")); err != nil {
@@ -86,11 +87,14 @@ func TestReassemblerSizesRingToData(t *testing.T) {
 	for i := range hello {
 		hello[i] = byte(i)
 	}
-	if err := r.push(0, hello); err != nil {
+	if err := r.push(1, hello[1:]); err != nil { // in order, it would need none
 		t.Fatal(err)
 	}
 	if len(r.data) != 2048 || len(r.present) != 2048 {
 		t.Fatalf("1800 bytes allocated a %d-byte ring, want 2048", len(r.data))
+	}
+	if err := r.push(0, hello[:1]); err != nil {
+		t.Fatal(err)
 	}
 	if got := r.pop(); !bytes.Equal(got, hello) {
 		t.Fatal("bytes changed")
@@ -162,5 +166,91 @@ func TestReassemblerGrowthAfterDelivery(t *testing.T) {
 	}
 	if got := r.pop(); !bytes.Equal(got, want[700:]) {
 		t.Fatal("bytes buffered before growth moved")
+	}
+}
+
+// Data that arrives in order needs no ring, across repeats and overlaps.
+func TestReassemblerInOrderSkipsRing(t *testing.T) {
+	r := newReassembler(CryptoWindow)
+	want := make([]byte, 5000)
+	for i := range want {
+		want[i] = byte(i*7 + 3)
+	}
+	var got []byte
+	for _, piece := range [][2]int{{0, 1200}, {0, 1200}, {1000, 2000}, {2000, 2500}, {2500, 5000}} {
+		b := bytes.Clone(want[piece[0]:piece[1]])
+		if err := r.push(uint64(piece[0]), b); err != nil {
+			t.Fatal(err)
+		}
+		clear(b) // the packet's buffer is reused
+		if piece[1] != 2000 {
+			got = append(got, r.pop()...)
+		}
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("bytes changed")
+	}
+	if r.data != nil {
+		t.Fatal("allocated a ring for data in order")
+	}
+}
+
+// The reassembler agrees with a byte-by-byte model whatever the order, overlap
+// and wrapping of what arrives, and keeps its count of buffered bytes.
+func TestReassemblerMatchesModel(t *testing.T) {
+	const limit = 3000 // not a power of two: the ring's last growth stops there
+	stream := make([]byte, 40000)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range stream {
+		stream[i] = byte(rng.Uint32())
+	}
+	for range 200 {
+		r := newReassembler(limit)
+		have, next := make(map[int]byte), 0
+		for range 400 {
+			start := max(0, next+rng.IntN(limit+400)-300)
+			if rng.IntN(3) == 0 {
+				start = next
+			}
+			b := bytes.Clone(stream[start:min(len(stream), start+1+rng.IntN(600))])
+			if rng.IntN(20) == 0 {
+				b[rng.IntN(len(b))] ^= 0x55
+			}
+			var want error
+			if start+len(b) > next+limit {
+				want = ErrCryptoBuffer
+			} else {
+				for i, v := range b {
+					if old, ok := have[start+i]; ok && old != v {
+						want = ErrCryptoConflict
+					}
+				}
+			}
+			if err := r.push(uint64(start), b); err != want {
+				t.Fatal("push", err, "want", want)
+			}
+			if want == nil {
+				for i, v := range b {
+					if start+i >= next {
+						have[start+i] = v
+					}
+				}
+			}
+			var out []byte
+			for v, ok := have[next]; ok; v, ok = have[next] {
+				out = append(out, v)
+				delete(have, next)
+				next++
+			}
+			if got := r.pop(); !bytes.Equal(got, out) {
+				t.Fatal("delivered", len(got), "bytes, want", len(out))
+			}
+			if r.buffered != len(have) || r.next != uint64(next) {
+				t.Fatal("buffered", r.buffered, "want", len(have))
+			}
+			if next > len(stream)-limit-1000 {
+				break
+			}
+		}
 	}
 }

@@ -189,6 +189,31 @@ func (p *TransportParameters) ValidateConnectionIDs(c ConnectionIDContext) error
 
 func copyParameter(b []byte) []byte { out := make([]byte, len(b)); copy(out, b); return out }
 
+// parameterSet is the parameter IDs seen so far. The standard ones are small
+// and need no allocation.
+type parameterSet struct {
+	small uint64
+	large map[uint64]struct{}
+}
+
+// add reports whether id is new to the set.
+func (s *parameterSet) add(id uint64) bool {
+	if id < 64 {
+		bit := uint64(1) << id
+		added := s.small&bit == 0
+		s.small |= bit
+		return added
+	}
+	if _, ok := s.large[id]; ok {
+		return false
+	}
+	if s.large == nil {
+		s.large = make(map[uint64]struct{})
+	}
+	s.large[id] = struct{}{}
+	return true
+}
+
 // ParseTransportParameters returns an owning copy. Unknown parameters are
 // ignored, but duplicate IDs (including unknown IDs and alternate varint
 // encodings of an ID) are rejected. The TLS extension is at most 65535 bytes.
@@ -200,17 +225,16 @@ func ParseTransportParameters(b []byte, senderIsServer bool) (TransportParameter
 	if len(b) > 65535 {
 		return fail(0, "TLS extension exceeds 65535 bytes")
 	}
-	seen := make(map[uint64]struct{})
+	var seen parameterSet
 	for len(b) > 0 {
 		id, n, err := ConsumeVarint(b)
 		if err != nil {
 			return fail(0, "truncated parameter ID")
 		}
 		b = b[n:]
-		if _, ok := seen[id]; ok {
+		if !seen.add(id) {
 			return fail(id, "duplicate parameter")
 		}
-		seen[id] = struct{}{}
 		length, n, err := ConsumeVarint(b)
 		if err != nil {
 			return fail(id, "truncated parameter length")
