@@ -1109,6 +1109,7 @@ func (c *Conn) syncTLS() error {
 			if err := c.enqueue(applicationSpace, wire.HandshakeDoneFrame{}, 1); err != nil {
 				return err
 			}
+			c.sendHandshakeFollowUpsFirst()
 		}
 		c.notifyHandshakeProgress()
 	}

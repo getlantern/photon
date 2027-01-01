@@ -755,7 +755,7 @@ func (e *ServerEndpoint) syncAt(c *Conn, now time.Time) error {
 	if err := e.sync(c); err != nil {
 		return err
 	}
-	if c.err != nil || c.closed || !c.config.Server || !c.confirmed || c.addressTokenIssued || c.config.AddressTokens == nil {
+	if c.err != nil || c.closed || !c.config.Server || c.addressTokenIssued || !c.addressTokenReady() || c.config.AddressTokens == nil {
 		return nil
 	}
 	route, ok := e.router.entries[c]
