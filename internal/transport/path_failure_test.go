@@ -292,3 +292,56 @@ func TestLateLossOnAbandonedPathDoesNotRequeueEvacuatedItem(t *testing.T) {
 		t.Fatal("old-path loss requeued an outstanding evacuated copy")
 	}
 }
+
+// A PATH_RESPONSE handled once its check has run out fails the check before
+// the timer does. The path must still be given up at once.
+func TestLateResponseKeepsFailureDue(t *testing.T) {
+	c, server := sendingPathPair(t, wire.Version1)
+	now := time.Unix(101, 0)
+	one := c.multipath.paths[1].application
+	one.budget.Validate()
+	if err := c.validateMultipathPath(1); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) == 0 {
+		t.Fatal("no challenge", err)
+	}
+	for range 2 {
+		now = one.validation.next
+		if err := c.expireValidationOnPath(1, now); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := c.nextPacketOnPath(1, now); err != nil || len(b) == 0 {
+			t.Fatal("no challenge", err)
+		}
+	}
+	token := one.validation.probes[2].token
+	now = one.validation.expires
+	// Nothing else may be left to wake the owner: the packet acknowledges the
+	// challenges, so no PTO is, and as the second one it is acknowledged at
+	// once, so no ACK delay is either.
+	peer := server.multipath.paths[1].peer
+	ping, _ := wire.PingFrame{}.Append(nil)
+	late, _ := (wire.PathResponseFrame{Data: token}).Append(nil)
+	late, _ = (wire.PathAckFrame{PathID: 1, AckFrame: wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 0, Largest: 2}}}}).Append(late)
+	for i, payload := range [][]byte{append(ping, make([]byte, 20)...), late} {
+		if err := c.handleMultipathPacket(sealPathPayload(t, server.writeKeys(applicationSpace), peer.active[peer.current].cid, 1, uint64(i), payload), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.multipath.abandonment(1) != nil || one.validation.state != PathValidationFailed {
+		t.Fatal("not failed on receipt:", one.validation.state)
+	}
+	if b, err := c.nextPacketOnPathACK(0, 1, now); err != nil || len(b) == 0 {
+		t.Fatal("no ACK", err)
+	}
+	if at := c.RecoveryDeadline(); at.IsZero() || at.After(now) {
+		t.Fatal("not due; next wake-up in", at.Sub(now))
+	}
+	if err := c.HandleTimeout(now); err != nil {
+		t.Fatal(err)
+	}
+	if c.multipath.abandonment(1) == nil {
+		t.Fatal("not given up")
+	}
+}

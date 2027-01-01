@@ -77,8 +77,10 @@ func (c *Conn) expireValidationOnPath(id uint64, now time.Time) error {
 		if c.renewSizeCheck(id, state.application, now) {
 			return c.queueChallengeOnPath(id)
 		}
-		*v = pathValidation{state: PathValidationFailed}
-		return nil // Owner must abandon a newly initiated path after failure.
+		// The timeout handler gives the path up. It is still due then, even if
+		// a late response got here first.
+		*v = pathValidation{state: PathValidationFailed, expires: v.expires}
+		return nil
 	}
 	if !v.pending && !v.next.IsZero() && !now.Before(v.next) {
 		return c.queueChallengeOnPath(id)

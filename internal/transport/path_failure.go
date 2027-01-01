@@ -247,6 +247,8 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 			if !v.pending && !state.application.routeBlocked {
 				add(v.next)
 			}
+		} else if v.state == PathValidationFailed {
+			add(v.expires) // not given up yet
 		}
 	}
 	return at
