@@ -23,12 +23,19 @@ import (
 	"github.com/getlantern/photon/qlogwriter"
 )
 
+// initialKeys are a connection's Initial protection keys, by who writes with them.
+type initialKeys struct{ client, server *packet.Keys }
+
 // Config describes an established routing context on a single fixed path.
 // For a server, PeerCID is the client's first Initial SCID and OriginalDCID is
 // that Initial's DCID. A client starts with PeerCID == OriginalDCID and learns
 // the server's SCID from an authenticated Initial. Clients process Retry; server
 // token generation and validation belong to the future listener/router.
 type Config struct {
+	// initialKeys, when admission has derived them to check the client's first
+	// packet, are the Initial keys of this version and connection ID. NewConn
+	// takes them out, as a connection discards its own early on.
+	initialKeys initialKeys
 	// AdapterData is immutable per-connection metadata owned by the public adapter.
 	AdapterData any
 	// ConnContext selects incoming connection lifetime metadata before TLS starts.
@@ -678,10 +685,13 @@ func NewConn(config Config) (*Conn, error) {
 	if config.RetrySourceCID != nil {
 		initialDCID = config.RetrySourceCID
 	}
-	clientKeys, serverKeys, err := packet.InitialKeys(config.Version, initialDCID)
-	if err != nil {
-		h.Close()
-		return nil, err
+	clientKeys, serverKeys := config.initialKeys.client, config.initialKeys.server
+	config.initialKeys = initialKeys{}
+	if clientKeys == nil {
+		if clientKeys, serverKeys, err = packet.InitialKeys(config.Version, initialDCID); err != nil {
+			h.Close()
+			return nil, err
+		}
 	}
 	c = &Conn{originalVersion: config.Version, config: config, tls: h, peerCID: clone(config.PeerCID), peerCIDKnown: config.Server, initialRead: serverKeys, initialWrite: clientKeys}
 	c.retryToken = config.InitialToken

@@ -56,7 +56,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 	}
 	// Authenticate the Initial packet before responding or allocating TLS state.
 	// Initial keys are public; this is structural validation, not peer identity.
-	read, _, err := packet.InitialKeys(h.Version, h.DCID)
+	read, write, err := packet.InitialKeys(h.Version, h.DCID)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -190,6 +190,7 @@ func AdmitInitialECN(ctx context.Context, template Config, tokens *token.RetryTo
 		}
 		template.Trace = tracer(ctx, template.OriginalDCID)
 	}
+	template.initialKeys = initialKeys{client: read, server: write}
 	c, err := NewConn(template)
 	if err != nil {
 		if cancelLifetimeContext != nil {

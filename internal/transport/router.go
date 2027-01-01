@@ -3,6 +3,7 @@ package transport
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -196,16 +197,17 @@ func (r *Router) Sync(c *Conn) (result error) {
 			return nil
 		}
 	}
-	desired := make(map[string]struct{})
+	// A CID listed twice is registered and dropped twice, which does no harm.
+	desired := make([]string, 0, 16)
 	if c.multipath != nil {
 		for _, state := range c.multipath.all() {
 			for _, id := range state.local.active {
-				desired[string(id.cid)] = struct{}{}
+				desired = append(desired, string(id.cid))
 			}
 		}
 	} else if c.localIDs != nil {
 		for _, id := range c.localIDs.active {
-			desired[string(id.cid)] = struct{}{}
+			desired = append(desired, string(id.cid))
 		}
 	}
 	if c.config.Server {
@@ -213,9 +215,9 @@ func (r *Router) Sync(c *Conn) (result error) {
 		if c.config.RetrySourceCID != nil {
 			initial = c.config.RetrySourceCID
 		}
-		desired[string(initial)] = struct{}{}
+		desired = append(desired, string(initial))
 	}
-	_, zero := desired[""]
+	zero := slices.Contains(desired, "")
 	if zero && len(r.foreignIDs) > 0 {
 		return ErrRouteCollision
 	}
@@ -224,7 +226,7 @@ func (r *Router) Sync(c *Conn) (result error) {
 			return ErrRouteCollision
 		}
 	}
-	for id := range desired {
+	for _, id := range desired {
 		if id != "" {
 			for foreign := range r.foreignIDs {
 				if cidPrefixesOverlap(id, foreign) {
@@ -244,10 +246,10 @@ func (r *Router) Sync(c *Conn) (result error) {
 		r.idsVersion++
 	}
 	route.revision++
-	route.ids = nil
+	route.ids = make([]string, 0, len(desired))
 	route.zero = zero
 	route.local, route.highest, route.activeCount, route.synced = c.localIDs, highest, count, true
-	for id := range desired {
+	for _, id := range desired {
 		if id != "" {
 			r.ids[id] = c
 			r.idsVersion++
