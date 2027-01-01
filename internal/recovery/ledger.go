@@ -41,7 +41,7 @@ type ledgerSlot struct {
 // empty ledger keeps, so a connection that once had a large flight in
 // flight doesn't hold its ring while idle.
 const (
-	minLedgerSlots  = 16
+	minLedgerSlots  = 4
 	idleLedgerSlots = 256
 )
 
@@ -104,7 +104,7 @@ func (l *packetLedger) add(p *Packet, limit int) *ledgerSlot {
 	}
 	need := int(p.Number-l.base) + 1
 	if need > len(l.slots) {
-		l.grow(need)
+		l.resize(need)
 	}
 	for l.span < need-1 {
 		*l.slot(l.base + uint64(l.span)) = ledgerSlot{}
@@ -117,9 +117,19 @@ func (l *packetLedger) add(p *Packet, limit int) *ledgerSlot {
 	return s
 }
 
-// grow makes room for need slots from base, keeping their order.
-func (l *packetLedger) grow(need int) {
-	size := max(len(l.slots), minLedgerSlots)
+// fit shrinks the ring to what it spans, and drops an empty one.
+func (l *packetLedger) fit() {
+	if l.ringCount() == 0 {
+		l.slots = nil
+	} else if len(l.slots) > minLedgerSlots && 2*l.span <= len(l.slots) {
+		l.resize(l.span)
+	}
+}
+
+// resize gives the ring the least room for need slots from base, at least
+// its span, keeping their order.
+func (l *packetLedger) resize(need int) {
+	size := minLedgerSlots
 	for size < need {
 		size *= 2
 	}

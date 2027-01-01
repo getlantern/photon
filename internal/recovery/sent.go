@@ -583,6 +583,8 @@ func (r *Sent) Discard(space Space) {
 		r.remove(s, &s.ledger.get(pn).packet)
 		pn, ok = next, more
 	}
+	// An Initial or Handshake space never sends again: don't keep its ring.
+	s.ledger = packetLedger{}
 	s.lossTime = time.Time{}
 	for i := r.ecnPath.count - 1; i >= 0; i-- {
 		probe := r.ecnPath.probes[i]
@@ -592,6 +594,17 @@ func (r *Sent) Discard(space Space) {
 	}
 	s.ecnFeedback = ECNFeedback{}
 	s.ecnSent = [2]uint64{}
+}
+
+// ReleaseSpare lets go of storage kept only for reuse, and shrinks the rings
+// to what they hold, for a connection that has gone quiet. No packet, sample
+// or timer changes.
+func (r *Sent) ReleaseSpare() {
+	for i := range r.spaces {
+		r.spaces[i].ledger.fit()
+		r.history.index[i].fit()
+	}
+	r.history.free = nil
 }
 
 // ResetForRetry forgets recovery evidence and timers but preserves packet-number

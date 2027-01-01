@@ -69,6 +69,12 @@ func FuzzSentItems(f *testing.F) {
 					t.Fatalf("op %d: iterating while removing visited %v, want %v", i/2, visited, want)
 				}
 			}
+			if arg%5 == 0 {
+				ring.fit()
+				if n := len(ring.slots); n > max(minSentSlots, 2*ring.span) || (ring.ringCount() == 0) != (n == 0) {
+					t.Fatalf("op %d: fitted %d slots to a span of %d", i/2, n, ring.span)
+				}
+			}
 			if i%128 == 126 { // rarely, so long runs reach compaction; checked below like any other step
 				ring.clear()
 				clear(model)

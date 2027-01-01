@@ -709,8 +709,10 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	replied := false
 	// unkeyedDone records the same of an unkeyed command (see the send pass).
 	unkeyedDone := false
+	var quiet quietWatch
 	touchKeyed := func(c *Conn) {
 		if c != nil {
+			quiet.active(c)
 			if parked.has(c) {
 				dirty[c] = struct{}{}
 			}
@@ -918,6 +920,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if at := s.reviewOpened; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
 			deadline = at
 		}
+		if at := quiet.deadline(); !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+			deadline = at
+		}
 		if more {
 			deadline = time.Now()
 		}
@@ -1067,6 +1072,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
+			quiet.look(now)
 			signal()
 		}
 	}
