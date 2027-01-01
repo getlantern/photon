@@ -428,3 +428,88 @@ func TestNoPackInBatch(t *testing.T) {
 		t.Fatal("packed", len(lastParts(s)), "frames into a batch")
 	}
 }
+
+// fragmentReceived owes an ACK with n ranges that takes about 3n bytes.
+func fragmentReceived(t *testing.T, s *numberSpace, n int, now time.Time) {
+	t.Helper()
+	first := s.received.Expected() + 100
+	for i := range n {
+		if _, err := s.received.Record(first+uint64(i)*100, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.ackPending = true
+}
+
+// A due ACK leaves at once even when the frames it was to ride with can't, or
+// turn out to leave it no room.
+func TestDueACKGoesAloneWhenItCannotRide(t *testing.T) {
+	sentAlone := func(t *testing.T, c *Conn, s *numberSpace, now time.Time) {
+		t.Helper()
+		queued := len(s.queue)
+		if sendPack(t, c, now) == nil || s.ackPending {
+			t.Fatal("the ACK was held back")
+		}
+		if len(lastParts(s)) != 0 || len(s.queue) != queued {
+			t.Fatal("the ACK didn't go alone")
+		}
+	}
+	bothEngines(t, func(t *testing.T, paths bool) {
+		t.Run("no room", func(t *testing.T) {
+			c, _, s, now := packingPair(t, paths)
+			fragmentReceived(t, s, 32, now)
+			queueControls(t, c, wire.CryptoFrame{Data: make([]byte, 1096)})
+			sentAlone(t, c, s, now)
+			if sendPack(t, c, now) == nil || len(lastParts(s)) != 1 {
+				t.Fatal("the frame didn't follow")
+			}
+		})
+		t.Run("recovery full", func(t *testing.T) {
+			c, _, s, now := packingPair(t, paths)
+			sent := c.recovery
+			if paths {
+				sent = c.multipath.path(0).application.sent
+			}
+			for range maxSentPackets {
+				if err := sent.OnSent(recovery.Application, recovery.Packet{Number: s.nextPN, SentAt: now, Bytes: 1, AckEliciting: true, InFlight: true}); err != nil {
+					t.Fatal(err)
+				}
+				s.nextPN++
+			}
+			fragmentReceived(t, s, 1, now)
+			queueControls(t, c, threeControls[0])
+			sentAlone(t, c, s, now)
+		})
+	})
+	t.Run("size probe", func(t *testing.T) {
+		c, _, s, now := packingPair(t, true)
+		if err := c.startPathMTUSearch(0, 1500); err != nil {
+			t.Fatal(err)
+		}
+		app := c.multipath.path(0).application
+		app.mtuNextProbe = now
+		app.sent.BytesInFlight = app.congestion.Window() - minimumQUICMTU
+		fragmentReceived(t, s, 1, now)
+		queueControls(t, c, threeControls[0])
+		sentAlone(t, c, s, now)
+	})
+}
+
+// A control packet that an ACK brings close to the path's size isn't padded to
+// it: the window may not have room, and the path may refuse the larger packet.
+func TestControlPacketNotPaddedPastMinimumMTU(t *testing.T) {
+	c, _, s, now := packingPair(t, true)
+	if err := c.startPathMTUSearch(0, 1500); err != nil {
+		t.Fatal(err)
+	}
+	app := c.multipath.path(0).application
+	app.mtu.confirmed, app.mtuNextProbe = minimumQUICMTU+20, now.Add(time.Hour)
+	app.sent.BytesInFlight = app.congestion.Window() - minimumQUICMTU
+	c.padFullPackets = true
+	fragmentReceived(t, s, 12, now)
+	queueControls(t, c, wire.CryptoFrame{Data: make([]byte, 1096)})
+	b := sendPack(t, c, now)
+	if b == nil || len(b) > minimumQUICMTU || s.ackPending || len(lastParts(s)) != 1 {
+		t.Fatal("packet of", len(b), "bytes, ACK still owed:", s.ackPending)
+	}
+}

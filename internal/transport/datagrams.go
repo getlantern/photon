@@ -63,7 +63,7 @@ func (c *Conn) SendDatagram(data []byte) error {
 	if peerLimit == 0 {
 		return ErrDatagramUnsupported
 	}
-	// One type byte; omit the length because each packet contains one frame.
+	// One type byte; omit the length because a DATAGRAM frame ends its packet.
 	limit := min(uint64(maxPayload), peerLimit-1)
 	if uint64(len(data)) > limit {
 		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(limit)}

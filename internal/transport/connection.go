@@ -337,6 +337,9 @@ type Conn struct {
 	// batch constrains the base-path packet builder while the owner holds a
 	// GSO batch open for this connection (batch_send.go).
 	batch batchConstraint
+	// ackFirst has the base engine send a due ACK ahead of queued frames that
+	// it could not leave with.
+	ackFirst bool
 	// padFullPackets pads full-size 1-RTT packets to the packet limit, so
 	// they can share a GSO batch's segment size (batch_send.go).
 	padFullPackets bool
@@ -1683,6 +1686,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 // on, with any that can share its datagram after it. follow is nil unless the
 // packet itself is to share the datagram of an earlier one.
 func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]byte, error) {
+	ackRides := false
 	for space := first; space < len(c.spaces); space++ {
 		if c.batch.open && space != applicationSpace {
 			continue // a batch holds only application packets
@@ -1733,8 +1737,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			continue
 		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
-		if s.ackPending && !early && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now) ||
-			space == applicationSpace && !c.baseMTUNeedsValidation && c.baseMTUChallenge == nil && ackRidesHead(s) && c.canSendBundled(minimumQUICMTU, true, now))) {
+		ackRides = s.ackPending && !early && haveQueued && space == applicationSpace && !c.ackFirst && !c.probing(space) &&
+			!c.baseMTUNeedsValidation && c.baseMTUChallenge == nil && ackRidesHead(s) && c.canSendBundled(minimumQUICMTU, true, now)
+		if s.ackPending && !early && !ackRides && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
 			if err != nil {
 				return nil, c.fail(err)
@@ -1822,6 +1827,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			return nil, c.fail(err)
 		}
 		if early && wire.ValidateFrame(f, wire.FrameContext{PacketType: wire.ZeroRTT, ResetStreamAtEnabled: c.peerAllowsPartialReset(), MaxDatagramFrameSize: c.streams.peerLimits.MaxDatagramFrameSize}, len(payload)) != nil {
+			continue
+		}
+		if ackRides && !bundled {
 			continue
 		}
 		riders := 0
@@ -2059,6 +2067,13 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		c.publishStatistics()
 		return out, nil
+	}
+	if ackRides {
+		// The frames the ACK was to leave with can't go, or leave it no room.
+		c.ackFirst = true
+		out, err := c.nextSpacePacket(applicationSpace, follow, now)
+		c.ackFirst = false
+		return out, err
 	}
 	return nil, nil
 }

@@ -129,8 +129,9 @@ func (s *sentItems) items() iter.Seq2[uint64, *sendItem] {
 }
 
 // ackRidesHead reports whether an ACK that is due can leave with the queue's
-// head, a frame that leaves it room, rather than ahead of it by itself. The
-// caller checks that a packet of the minimum QUIC MTU can leave now.
+// head, a frame likely to leave it room, rather than ahead of it by itself. The
+// caller checks that a packet of the minimum QUIC MTU can leave now, and sends
+// the ACK alone after all when it gets into no packet.
 func ackRidesHead(s *numberSpace) bool {
 	head := s.queue[0]
 	if !packs(head.frame) || !ackBundleable(s, head, head.frame) || !reclaimSent(s, false) {
