@@ -270,3 +270,33 @@ func FuzzTransportParameters(f *testing.F) {
 		}
 	})
 }
+
+// A parameter sent twice is rejected, known or not, and however its ID is
+// encoded. Different unknown ones are ignored.
+func TestTransportParametersRejectRepeats(t *testing.T) {
+	encode := func(ids ...uint64) (b []byte) {
+		b = []byte{15, 0} // required
+		for _, id := range ids {
+			var err error
+			if b, err = AppendVarint(b, id); err != nil {
+				t.Fatal(err)
+			}
+			b = append(b, 0)
+		}
+		return b
+	}
+	for _, id := range []uint64{12, 27, 63, 64, 1000, MaxVarint} {
+		if _, err := ParseTransportParameters(encode(id), false); err != nil {
+			t.Fatal(id, "sent once:", err)
+		}
+		if _, err := ParseTransportParameters(encode(id, id), false); !errors.Is(err, ErrTransportParameter) {
+			t.Fatal(id, "sent twice:", err)
+		}
+	}
+	if _, err := ParseTransportParameters(append(encode(27), 0x40, 27, 0), false); !errors.Is(err, ErrTransportParameter) {
+		t.Fatal("sent twice, in two encodings:", err)
+	}
+	if _, err := ParseTransportParameters(encode(27, 63, 64, 128, 1000, 1064, MaxVarint), false); err != nil {
+		t.Fatal("different unknown parameters:", err)
+	}
+}
