@@ -50,8 +50,8 @@ func (c *Conn) IssueAddressToken(address netip.AddrPort, now time.Time) error {
 }
 
 // addressTokenReady reports whether the client has shown that it receives at
-// its address: by completing the handshake, or by the token it came with. In the
-// second case its next token can leave with the server's first flight. A client
+// its address: by a Handshake packet, or by the Retry or address token it came
+// with. With a token, its next one can leave in the server's first flight. A client
 // whose whole exchange takes one round trip, with 0-RTT, is gone before the
 // handshake completes at the server, and would have no token for next time.
 func (c *Conn) addressTokenReady() bool {
@@ -60,7 +60,8 @@ func (c *Conn) addressTokenReady() bool {
 
 // sendHandshakeFollowUpsFirst moves what a server queues as its handshake
 // completes (HANDSHAKE_DONE, the address token, connection IDs and session
-// tickets) ahead of everything else in the queue. Response data is often queued
+// tickets) ahead of everything else in the queue but the path validation frames at
+// its head, which stay there (queuedPathResponse). Response data is often queued
 // by then, more than the window holds: after 0-RTT, or written before the
 // client's Finished. Behind it, they reached the client with the last of the
 // response, and one that closed on reading that lost its token. Its next
@@ -83,7 +84,16 @@ func (c *Conn) sendHandshakeFollowUpsFirst() {
 		return false
 	}
 	ahead := 0
-	for i, item := range s.queue {
+	for ahead < len(s.queue) {
+		_, response := s.queue[ahead].frame.(wire.PathResponseFrame)
+		_, challenge := s.queue[ahead].frame.(wire.PathChallengeFrame)
+		if !response && !challenge && !s.queue[ahead].acked {
+			break
+		}
+		ahead++
+	}
+	for i := ahead; i < len(s.queue); i++ {
+		item := s.queue[i]
 		if !followUp(item) {
 			continue
 		}
