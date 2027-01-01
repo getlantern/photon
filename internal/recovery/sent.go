@@ -604,7 +604,7 @@ func (r *Sent) ReleaseSpare() {
 		r.spaces[i].ledger.fit()
 		r.history.index[i].fit()
 	}
-	r.history.free = nil
+	r.history.releaseFree()
 }
 
 // ResetForRetry forgets recovery evidence and timers but preserves packet-number

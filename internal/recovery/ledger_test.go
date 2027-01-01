@@ -226,3 +226,29 @@ func TestReleaseSpare(t *testing.T) {
 		t.Fatal("slots", len(s.ledger.slots), len(r.history.index[Application].slots), "in flight", r.BytesInFlight)
 	}
 }
+
+// A late ACK leaves a run's interior record pointing at the run's old first
+// record. Once that is recycled, it mustn't keep the others recycled alive.
+func TestReleaseSpareUnlinksRecycled(t *testing.T) {
+	r, err := NewSent(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &r.history
+	var packets []Packet
+	for pn := range uint64(20) {
+		packets = append(packets, Packet{Number: pn, SentAt: time.Unix(100, int64(pn)), Bytes: 1200, AckEliciting: true})
+		h.sent(Application, &packets[pn], true)
+	}
+	h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Largest: 9}}}, packets[:10])
+	h.lost(Application, packets[10:14])
+	h.ack(Application, wire.AckFrame{Ranges: []wire.AckRange{{Smallest: 10, Largest: 10}}}, nil)
+	stale := h.lookup(transmissionID{Application, 12}).run
+	if stale == nil || stale != h.free || stale.next == nil {
+		t.Fatal("no stale pointer into the recycled records")
+	}
+	r.ReleaseSpare()
+	if h.free != nil || stale.next != nil {
+		t.Fatal("recycled records still reachable")
+	}
+}

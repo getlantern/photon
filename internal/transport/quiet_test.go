@@ -129,7 +129,7 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 	}
 	now := time.Unix(200, 0)
 	var got []byte
-	left, sent := want, 0
+	left, sent, queued := want, 0, 0
 	buf := make([]byte, 4096)
 	for step := 0; len(got) < len(want); step++ {
 		if step > 2000 {
@@ -141,6 +141,14 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			left = left[n:]
+			if client.queuedBytes != 0 {
+				queued++
+				client.putSendBuffer(make([]byte, 0, maxCachedSendBufferSize))
+				client.releaseSpareStorage()
+				if held := spareStorage(client); len(held) != 0 {
+					t.Fatal("still holds", held, "with", client.queuedBytes, "bytes queued")
+				}
+			}
 		}
 		for _, pair := range [][2]*Conn{{client, server}, {server, client}} {
 			for _, b := range drain(t, pair[0], now) {
@@ -175,6 +183,9 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatal("the data changed")
+	}
+	if queued == 0 {
+		t.Fatal("never released with data queued")
 	}
 }
 

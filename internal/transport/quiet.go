@@ -105,12 +105,10 @@ func (c *Conn) releaseSpareStorage() {
 	clear(c.decodeFrames[:cap(c.decodeFrames)])
 	c.decodeFrames = nil
 	c.ackScratch = nil
-	if c.queuedBytes == 0 {
-		for _, buffer := range c.sendBuffers {
-			shareSendBuffer(buffer)
-		}
-		c.sendBuffers, c.cachedSendBufferBytes = nil, 0
+	for _, buffer := range c.sendBuffers { // free ones; queued data has its own
+		shareSendBuffer(buffer)
 	}
+	c.sendBuffers, c.cachedSendBufferBytes = nil, 0
 	for i := range c.spaces {
 		c.spaces[i].releaseSpare()
 	}

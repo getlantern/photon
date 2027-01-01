@@ -229,6 +229,14 @@ func (h *congestionHistory) removeFront() {
 	*e = congestionRecord{next: h.free}
 	h.free = e
 }
+
+// releaseFree lets go of the recycled records, one by one: a run's interior
+// record can still point at one (run), which would keep those after it.
+func (h *congestionHistory) releaseFree() {
+	for h.free != nil {
+		h.free, h.free.next = h.free.next, nil
+	}
+}
 func (h *congestionHistory) trimAcknowledged() {
 	for h.order.Front() != nil && h.order.Front().state == 2 {
 		h.removeFront()
