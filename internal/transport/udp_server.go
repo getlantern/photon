@@ -94,6 +94,7 @@ type UDPServer struct {
 	nudge              chan struct{}    // one slot: wakes the owner for nudged and abandoned
 	abandoned          []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
 	parkStopped        bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
+	quiet              quietWatch       // owner only: connections to release spare storage of (quiet.go)
 	parked             parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu           sync.Mutex
 	packets            *receiveQueue
@@ -711,6 +712,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	unkeyedDone := false
 	touchKeyed := func(c *Conn) {
 		if c != nil {
+			s.quiet.active(c)
 			if parked.has(c) {
 				dirty[c] = struct{}{}
 			}
@@ -793,7 +795,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	broadcast := func() { wakeAll = true; signal() }
 	// A removed connection's parked commands must see its end, whatever
 	// removed it. During teardown they don't run: their goroutines see done.
+	s.endpoint.onReject = s.quiet.watch
 	s.endpoint.onRemove = func(c *Conn) {
+		s.quiet.remove(c)
 		s.forgetFlow(c)
 		s.endpoint.socketsLeft = true
 		if parked.has(c) {
@@ -916,6 +920,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		}
 		deadline := s.endpoint.Deadline()
 		if at := s.reviewOpened; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+			deadline = at
+		}
+		if at := s.quiet.deadline(); !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
 			deadline = at
 		}
 		if more {
@@ -1067,6 +1074,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
+			s.quiet.look(now)
 			signal()
 		}
 	}

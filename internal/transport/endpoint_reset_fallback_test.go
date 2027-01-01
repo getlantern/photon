@@ -97,10 +97,16 @@ func TestEndpointResetCIDCollision(t *testing.T) {
 						e.locals[local] = true
 					}
 					before := a.authenticatedPackets
+					rejected := map[*Conn]bool{}
+					e.onReject = func(c *Conn) { rejected[c] = true }
 					selected, reply, err := e.handleNetworkDatagram(context.Background(), raw, local, remote, now)
 					if mode == "collision" || mode == "other-peer" || mode == "long-collision" {
 						if selected != b || reply != nil || !errors.Is(err, ErrStatelessReset) || !b.Draining() || a.Draining() {
 							t.Fatal("reset collision hidden", selected == b, err, a.Draining(), b.Draining())
+						}
+						// A never gets a datagram from B's own address.
+						if rejected[a] != (mode != "other-peer") {
+							t.Fatal("A's rejection reported:", rejected[a])
 						}
 					} else {
 						if a.Draining() || b.Draining() || (other != nil && other.Draining()) || errors.Is(err, ErrStatelessReset) {
@@ -108,6 +114,9 @@ func TestEndpointResetCIDCollision(t *testing.T) {
 						}
 						if mode == "authenticated" && (selected != a || a.authenticatedPackets != before+1) {
 							t.Fatal("valid packet lost to reset suffix", err)
+						}
+						if mode == "authenticated" && len(rejected) != 0 {
+							t.Fatal("an authenticated packet reported as rejected")
 						}
 					}
 				})

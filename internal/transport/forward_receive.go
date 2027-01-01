@@ -60,6 +60,9 @@ func (e *ServerEndpoint) handleForwardedDatagramConn(p receivedUDP, now time.Tim
 	}
 	before := c.authenticatedPackets
 	receiveErr := owner.receiveECN(p.data, tuple.local, tuple.remote, now, p.marking)
+	if c.authenticatedPackets == before {
+		e.rejected(c)
+	}
 	_ = e.syncAt(c, now)
 	return c, c.authenticatedPackets != before || errors.Is(receiveErr, ErrStatelessReset)
 }

@@ -100,7 +100,7 @@ func (s *sentItems) set(number uint64, item *sendItem) {
 	}
 	need := int(number-s.base) + 1
 	if need > len(s.slots) {
-		s.grow(need)
+		s.resize(need)
 	}
 	for s.span < need {
 		*s.slot(s.base + uint64(s.span)) = nil
@@ -113,8 +113,19 @@ func (s *sentItems) set(number uint64, item *sendItem) {
 	*p = item
 }
 
-func (s *sentItems) grow(need int) {
-	size := max(len(s.slots), minSentSlots)
+// fit shrinks the ring to what it spans, and drops an empty one.
+func (s *sentItems) fit() {
+	if s.ringCount() == 0 {
+		s.slots = nil
+	} else if len(s.slots) > minSentSlots && 2*s.span <= len(s.slots) {
+		s.resize(s.span)
+	}
+}
+
+// resize gives the ring the least room for need slots from base, at least
+// its span, keeping their order.
+func (s *sentItems) resize(need int) {
+	size := minSentSlots
 	for size < need {
 		size *= 2
 	}

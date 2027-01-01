@@ -6,7 +6,7 @@ Run one process per implementation, with nothing else running:
 
 ```
 cd interop
-go test -run xxx -bench 'Score(Bulk|IdleConns|ManyConns)/photon$'  -benchtime=1x -count=3 .
+go test -run xxx -bench 'Score(Bulk|IdleConns|IdleAfterTransfer|ManyConns)/photon$'  -benchtime=1x -count=3 .
 go test -run xxx -bench 'Score(Handshake|RPC)/photon$' -count=3 .
 # the same two with quic-go$
 ```
@@ -17,6 +17,7 @@ go test -run xxx -bench 'Score(Handshake|RPC)/photon$' -count=3 .
 | Handshake | Dial, a 1-byte exchange on a stream, close, in sequence: median handshake time, CPU and allocation per handshake, failed dials |
 | RPC | A 1 KiB request and response on a new stream of one connection, in sequence: latency, CPU and allocation per call |
 | IdleConns | 1000 open connections, each after one exchange, held by a server with no goroutines of its own, all checked alive before sampling: live heap and goroutines per connection (both ends) |
+| IdleAfterTransfer | The same for 300 connections that each downloaded 1 MiB first. Both wait 3 s before sampling: photon releases what a connection keeps for reuse one to two seconds after its last activity (earlier results sampled IdleConns after 0.5 s) |
 | ManyConns | 100 connections each download 1 MiB at once: aggregate MB/s, CPU ns per byte, bytes allocated per byte |
 
 ### Profiling one goroutine

@@ -69,6 +69,12 @@ func FuzzSentItems(f *testing.F) {
 					t.Fatalf("op %d: iterating while removing visited %v, want %v", i/2, visited, want)
 				}
 			}
+			if arg%5 == 0 {
+				ring.fit()
+				if n := len(ring.slots); n > max(minSentSlots, 2*ring.span) || (ring.ringCount() == 0) != (n == 0) {
+					t.Fatalf("op %d: fitted %d slots to a span of %d", i/2, n, ring.span)
+				}
+			}
 			if i%128 == 126 { // rarely, so long runs reach compaction; checked below like any other step
 				ring.clear()
 				clear(model)
@@ -191,5 +197,28 @@ func TestSentItemsCompactionKeepsMappings(t *testing.T) {
 	}
 	if compactions < 2 {
 		t.Fatal("compacted", compactions, "times; the test should reach it repeatedly")
+	}
+}
+
+// A fitted ring has room for everything it spans, one past a power of two.
+func TestSentItemsFit(t *testing.T) {
+	var s sentItems
+	items := make([]*sendItem, 200)
+	for i := range items {
+		items[i] = &sendItem{}
+		s.set(uint64(i), items[i])
+	}
+	first := len(items) - minSentSlots - 1
+	for i := range first {
+		s.remove(uint64(i))
+	}
+	s.fit()
+	if len(s.slots) != 2*minSentSlots {
+		t.Fatal("slots", len(s.slots), "for", s.len())
+	}
+	for i := first; i < len(items); i++ {
+		if s.get(uint64(i)) != items[i] {
+			t.Fatal("lost", i)
+		}
 	}
 }

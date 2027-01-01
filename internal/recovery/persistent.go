@@ -229,6 +229,14 @@ func (h *congestionHistory) removeFront() {
 	*e = congestionRecord{next: h.free}
 	h.free = e
 }
+
+// releaseFree lets go of the recycled records, one by one: a run's interior
+// record can still point at one (run), which would keep those after it.
+func (h *congestionHistory) releaseFree() {
+	for h.free != nil {
+		h.free, h.free.next = h.free.next, nil
+	}
+}
 func (h *congestionHistory) trimAcknowledged() {
 	for h.order.Front() != nil && h.order.Front().state == 2 {
 		h.removeFront()
@@ -414,15 +422,7 @@ func (r *recordRing) add(number uint64, e *congestionRecord) {
 	}
 	need := int(number-r.base) + 1
 	if need > len(r.slots) {
-		size := max(len(r.slots), minLedgerSlots)
-		for size < need {
-			size *= 2
-		}
-		slots := make([]*congestionRecord, size)
-		for i := range r.span {
-			slots[i] = r.slots[(r.head+i)&(len(r.slots)-1)]
-		}
-		r.slots, r.head = slots, 0
+		r.resize(need)
 	}
 	for r.span < need-1 {
 		*r.at(r.base + uint64(r.span)) = nil
@@ -431,6 +431,27 @@ func (r *recordRing) add(number uint64, e *congestionRecord) {
 	r.span = need
 	*r.at(number) = e
 	r.count++
+}
+
+// fit and resize are packetLedger's.
+func (r *recordRing) fit() {
+	if r.count == 0 {
+		r.slots = nil
+	} else if len(r.slots) > minLedgerSlots && 2*r.span <= len(r.slots) {
+		r.resize(r.span)
+	}
+}
+
+func (r *recordRing) resize(need int) {
+	size := minLedgerSlots
+	for size < need {
+		size *= 2
+	}
+	slots := make([]*congestionRecord, size)
+	for i := range r.span {
+		slots[i] = r.slots[(r.head+i)&(len(r.slots)-1)]
+	}
+	r.slots, r.head = slots, 0
 }
 
 // remove unindexes number, if indexed.

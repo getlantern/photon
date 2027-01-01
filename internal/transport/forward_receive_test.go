@@ -118,6 +118,23 @@ func TestForwardReceiveConnectionAuthorization(t *testing.T) {
 				if candidate.committed || c.multipath.paths[0].application.network.local != old || e.locals[next] {
 					t.Fatal("receive authority switched or globally registered socket")
 				}
+				// Once the connection has moved there, a forwarded packet it
+				// rejects isn't activity, but has the quiet watch release the
+				// decoding storage it made.
+				c.multipath.path(0).application.network = &pathTuple{next, remote}
+				c.releaseSpareStorage()
+				s := &UDPServer{endpoint: e}
+				e.onReject = s.quiet.watch
+				bad := packet
+				bad.data = append([]byte(nil), proof...)
+				bad.data[len(bad.data)-1] ^= 1
+				s.handleReceived(context.Background(), bad)
+				if c.received.plain == nil {
+					t.Fatal("the rejected packet never reached the decoder")
+				}
+				if len(s.quiet.conns) != 1 || s.quiet.conns[0] != c || c.quietActive {
+					t.Fatal("after a rejected packet, watching", len(s.quiet.conns), "active", c.quietActive)
+				}
 			})
 		}
 	}

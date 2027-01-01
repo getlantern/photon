@@ -68,6 +68,11 @@ type ServerEndpoint struct {
 	syncsSkipped uint64
 	// onRemove, set by the owning UDPServer, wakes a removed connection's waiters.
 	onRemove func(*Conn)
+	// onReject, set by the owning UDPServer, hears of each connection that was
+	// given a datagram and didn't authenticate it. It may have made decoding
+	// storage, and isn't always the connection the receive reports: that can
+	// be another, whose stateless reset the datagram was.
+	onReject func(*Conn)
 	// onForeignWrite, set by it too, runs once a write on another owner's
 	// socket is settled: Path.Switch, for one, waits for that.
 	onForeignWrite     func(*Conn)
@@ -789,4 +794,11 @@ func (e *ServerEndpoint) receiveKnownDatagram(c *Conn, data []byte, local, peer 
 	}
 	e.routedAuthenticated = c.authenticatedPackets != before
 	return c, err
+}
+
+// rejected reports that c was given a datagram and didn't authenticate it.
+func (e *ServerEndpoint) rejected(c *Conn) {
+	if e.onReject != nil {
+		e.onReject(c)
+	}
 }

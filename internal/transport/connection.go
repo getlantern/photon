@@ -467,7 +467,10 @@ type Conn struct {
 	// decodeFrames holds the frames of the last packet decoded into
 	// decodeScratch, which they borrow: reused across packets, as the path
 	// engine reuses received.frames.
-	decodeFrames          []wire.Frame
+	decodeFrames []wire.Frame
+	// quietActive and quietPlace are quietWatch's (quiet.go).
+	quietActive           bool
+	quietPlace            int
 	sendBuffers           [][]byte
 	cachedSendBufferBytes int
 	sealStorage           []byte // borrowed only during synchronous socket output

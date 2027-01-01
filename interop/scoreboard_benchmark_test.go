@@ -289,7 +289,7 @@ func holdServer(tb testing.TB, impl scoreImpl, tlsConf *tls.Config) (addr string
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		payload := make([]byte, 16)
+		payload := make([]byte, 64<<10)
 		for {
 			c, err := accept(ctx)
 			if err != nil {
@@ -423,12 +423,16 @@ func BenchmarkScoreRPC(b *testing.B) {
 }
 
 // BenchmarkScoreIdleConns holds 1000 open connections, each with one
-// completed exchange, and reports the heap and goroutines they cost (client
+// completed one-byte exchange; BenchmarkScoreIdleAfterTransfer holds 300 that
+// each carried 1 MiB.
+func BenchmarkScoreIdleConns(b *testing.B)         { scoreIdle(b, 1000, 1) }
+func BenchmarkScoreIdleAfterTransfer(b *testing.B) { scoreIdle(b, 300, 1<<20) }
+
+// scoreIdle holds n open connections that each downloaded size bytes, and reports the heap and goroutines they cost (client
 // and server ends together). The server holds connections without goroutines
 // of its own (holdServer), every connection is checked to be alive before
 // sampling, and each iteration tears down before the next.
-func BenchmarkScoreIdleConns(b *testing.B) {
-	const n = 1000
+func scoreIdle(b *testing.B, n int, size uint64) {
 	for _, impl := range scoreImpls {
 		b.Run(impl.name, func(b *testing.B) {
 			for range b.N {
@@ -441,7 +445,7 @@ func BenchmarkScoreIdleConns(b *testing.B) {
 				goroutines := runtime.NumGoroutine()
 				addr, stop := holdServer(b, impl, serverTLS)
 				conns := make([]scoreConn, 0, n)
-				buf := make([]byte, 16)
+				buf := make([]byte, 64<<10)
 				retries := 0
 				for range n {
 					c, err := impl.dial(ctx, addr, clientTLS, false)
@@ -452,13 +456,13 @@ func BenchmarkScoreIdleConns(b *testing.B) {
 							b.Fatal(err)
 						}
 					}
-					if err := download(ctx, c, 1, buf); err != nil {
+					if err := download(ctx, c, size, buf); err != nil {
 						stop()
 						b.Fatal(err)
 					}
 					conns = append(conns, c)
 				}
-				time.Sleep(500 * time.Millisecond) // let both ends settle
+				time.Sleep(3 * time.Second) // let both ends settle, and release what they keep for an active connection
 				for i, c := range conns {
 					if c.Context().Err() != nil {
 						stop()
@@ -470,8 +474,8 @@ func BenchmarkScoreIdleConns(b *testing.B) {
 				var after runtime.MemStats
 				runtime.ReadMemStats(&after)
 				live := runtime.NumGoroutine()
-				b.ReportMetric((float64(after.HeapAlloc)-float64(before.HeapAlloc))/n/1024, "heap-KiB/conn")
-				b.ReportMetric(float64(live-goroutines)/n, "goroutines/conn")
+				b.ReportMetric((float64(after.HeapAlloc)-float64(before.HeapAlloc))/float64(n)/1024, "heap-KiB/conn")
+				b.ReportMetric(float64(live-goroutines)/float64(n), "goroutines/conn")
 				b.ReportMetric(float64(retries), "dial-retries")
 				for _, c := range conns {
 					c.Close()
