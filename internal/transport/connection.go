@@ -1738,7 +1738,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
 		ackRides = s.ackPending && !early && haveQueued && space == applicationSpace && !c.ackFirst && !c.probing(space) &&
-			!c.baseMTUNeedsValidation && c.baseMTUChallenge == nil && ackRidesHead(s) && c.canSendBundled(minimumQUICMTU, true, now)
+			!c.baseMTUNeedsValidation && c.baseMTUChallenge == nil && ackRidesHead(s, true) && c.canSendBundled(minimumQUICMTU, true, now)
 		if s.ackPending && !early && !ackRides && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
 			if err != nil {
@@ -1838,7 +1838,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			if payload, riders, err = c.appendRiders(s, payload, overhead, room, !c.baseMTUNeedsValidation); err != nil {
 				return nil, c.fail(err)
 			}
-			if riders > 0 && (follow == nil || !follow.admitted) && !c.canSendBundled(overhead+len(payload), true, now) {
+			if size := overhead + len(payload); riders > 0 && (follow == nil || !follow.admitted) && !c.canSendBundled(size, true, now) && !(c.probing(space) && c.budget.CanSend(size)) {
 				payload, riders = payload[:alone], 0
 			}
 		}

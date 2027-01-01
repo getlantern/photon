@@ -165,12 +165,12 @@ func TestProbeTurnKeepsRefusedData(t *testing.T) {
 	s.sent.set(1, refused)
 	s.sent.set(2, other)
 	for pn := range uint64(5) {
-		if s.nextToProbe(func(item *sendItem) bool { return item != refused }) != other {
+		if probed(&s, func(item *sendItem) bool { return item != refused }) != other {
 			t.Fatal("not the data that can go")
 		}
 		s.sent.set(3+pn, other)
 	}
-	if s.nextToProbe(func(*sendItem) bool { return true }) != refused {
+	if probed(&s, func(*sendItem) bool { return true }) != refused {
 		t.Fatal("the data that waited isn't next")
 	}
 }
@@ -183,7 +183,7 @@ func TestProbeChecksFewItems(t *testing.T) {
 		s.sent.set(pn, &sendItem{frame: wire.MaxDataFrame{Maximum: pn}})
 	}
 	checked := 0
-	got := s.nextToProbe(func(*sendItem) bool { checked++; return true })
+	got := probed(&s, func(*sendItem) bool { checked++; return true })
 	if checked != 1 || got.frame.(wire.MaxDataFrame).Maximum != 0 {
 		t.Fatal("checked", checked, "items for", got.frame)
 	}
@@ -195,14 +195,14 @@ func TestProbePrefersDataToPING(t *testing.T) {
 	ping, data := &sendItem{frame: wire.PingFrame{}}, &sendItem{frame: wire.MaxDataFrame{}}
 	s.sent.set(1, ping)
 	s.sent.set(2, data)
-	if s.nextToProbe(func(*sendItem) bool { return true }) != data {
+	if probed(&s, func(*sendItem) bool { return true }) != data {
 		t.Fatal("probed with the PING")
 	}
-	if s.nextToProbe(func(item *sendItem) bool { return item == ping }) != ping {
+	if probed(&s, func(item *sendItem) bool { return item == ping }) != ping {
 		t.Fatal("not the PING, with no data that can go")
 	}
 	data.queued = true // on another path, say
-	if s.nextToProbe(func(*sendItem) bool { return true }) != ping {
+	if probed(&s, func(*sendItem) bool { return true }) != ping {
 		t.Fatal("probed with data already waiting to go")
 	}
 }
@@ -262,7 +262,7 @@ func TestProbeTurnSkipsLostPackets(t *testing.T) {
 	s.sent.set(1, again) // lost
 	s.sent.set(2, other)
 	s.sent.set(3, again)
-	if s.nextToProbe(func(*sendItem) bool { return true }) != other {
+	if probed(&s, func(*sendItem) bool { return true }) != other {
 		t.Fatal("the resent item goes first")
 	}
 }
@@ -339,4 +339,10 @@ func TestAnswerElsewhereCancelsExtraProbe(t *testing.T) {
 	if got := e.send(t); len(got) != 0 {
 		t.Fatalf("sent %x", got)
 	}
+}
+
+// probed is the item a probe starts with.
+func probed(s *numberSpace, eligible func(*sendItem) bool) *sendItem {
+	chosen, _ := s.nextToProbe(eligible)
+	return chosen
 }

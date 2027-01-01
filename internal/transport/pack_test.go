@@ -10,8 +10,18 @@ import (
 )
 
 // packingPair is a confirmed pair whose client has nothing queued or in
-// flight, on the base engine or the path engine.
+// flight, on the base engine or the path engine with one path.
 func packingPair(t *testing.T, paths bool) (client, server *Conn, s *numberSpace, now time.Time) {
+	t.Helper()
+	client, server, s, now = quietPair(t, paths)
+	if paths {
+		client.multipath.deletePath(1)
+	}
+	return client, server, s, now
+}
+
+// quietPair is packingPair with two paths on the path engine.
+func quietPair(t *testing.T, paths bool) (client, server *Conn, s *numberSpace, now time.Time) {
 	t.Helper()
 	now = time.Unix(200, 0)
 	p := streamParameters()
@@ -278,16 +288,15 @@ func TestPackDoesNotHoldBackHead(t *testing.T) {
 
 // STREAM data doesn't join a packet on a path it may not use yet.
 func TestPackOnUnvalidatedPath(t *testing.T) {
-	c, _, _, now := packingPair(t, true)
-	app := c.multipath.path(1).application
-	app.budget.Validate()
-	app.space.releaseQueue()
-	app.validation.state = PathValidating
-	app.space.appendQueue(&sendItem{frame: threeControls[0], queued: true}, &sendItem{frame: wire.StreamFrame{Data: []byte{1}}, queued: true})
-	if b, err := c.nextPacketOnPath(1, now); err != nil || b == nil {
-		t.Fatal("no packet", err)
+	c, _, s, now := packingPair(t, true)
+	queueControls(t, c, threeControls[0])
+	openWith(t, c, 10)
+	app := c.multipath.path(0).application
+	app.mtuNeedsValidation, app.validation.state = true, PathValidating
+	if sendPack(t, c, now) == nil {
+		t.Fatal("no packet")
 	}
-	if len(app.space.queue) != 1 || len(lastParts(app.space)) != 1 {
+	if len(s.queue) != 1 || len(lastParts(s)) != 1 {
 		t.Fatal("STREAM data sent on a path being validated")
 	}
 }
@@ -513,5 +522,79 @@ func TestControlPacketNotPaddedPastMinimumMTU(t *testing.T) {
 	b := sendPack(t, c, now)
 	if b == nil || len(b) > minimumQUICMTU || s.ackPending || len(lastParts(s)) != 1 {
 		t.Fatal("packet of", len(b), "bytes, ACK still owed:", s.ackPending)
+	}
+}
+
+// A probe resends all that a lost pack carried, though the window is full.
+func TestProbeResendsWholePack(t *testing.T) {
+	bothEngines(t, func(t *testing.T, paths bool) {
+		c, _, s, now := quietPair(t, paths)
+		var second *pathCIDState
+		if paths {
+			second = c.multipath.path(1)
+			c.multipath.deletePath(1)
+		}
+		queueControls(t, c, threeControls...)
+		openWith(t, c, 100)
+		sendPack(t, c, now)
+		sent := lastParts(s)
+		if len(sent) != 4 {
+			t.Fatal("set up: packed", len(sent))
+		}
+		if paths {
+			c.multipath.setPath(1, second) // opened since
+			app := c.multipath.path(0).application
+			app.sent.BytesInFlight = app.congestion.Window()
+			app.probePending = true
+			if err := c.queuePathProbe(0); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			c.recovery.BytesInFlight = c.congestion.Window()
+			c.probeAllowance = true
+			if err := c.queueProbe(applicationSpace); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if sendPack(t, c, now) == nil {
+			t.Fatal("no probe")
+		}
+		again := lastParts(s)
+		if len(again) != len(sent) || len(s.queue) != 0 {
+			t.Fatal("the probe carried", len(again), "of", len(sent), "and left", len(s.queue))
+		}
+		for i := range sent {
+			if again[i] != sent[i] {
+				t.Fatal("not in the order first sent")
+			}
+		}
+	})
+}
+
+// With several paths the scheduler decides where data goes: an ACK or a control
+// frame leaving on a path takes none along.
+func TestDataDoesNotRideOnSeveralPaths(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		c, _, s, now := quietPair(t, true)
+		if len(c.multipath.paths) < 2 {
+			t.Fatal("set up: one path")
+		}
+		if stream {
+			fragmentReceived(t, s, 1, now) // an ACK due, STREAM data first
+		} else {
+			queueControls(t, c, threeControls[0])
+		}
+		openWith(t, c, 10)
+		if sendPack(t, c, now) == nil || s.ackPending {
+			t.Fatal("nothing sent")
+		}
+		for _, item := range lastParts(s) {
+			if _, ok := item.frame.(wire.StreamFrame); ok {
+				t.Fatal("STREAM data went along")
+			}
+		}
+		if len(s.queue) != 1 {
+			t.Fatal("queue", len(s.queue))
+		}
 	}
 }

@@ -128,7 +128,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		item = s.queue[0]
 		f = item.frame
 	} else if ackRides = ackApp.space.ackPending && allowResponses && ackPath == id && haveQueued && !app.probing() &&
-		app.mtuChallenge == nil && app.carriesStreams(id) && ackRidesHead(s) && app.admits(minimumQUICMTU, now); ackApp.space.ackPending && !ackRides && (!allowResponses || !(ackPath == id && haveQueued && app.probing())) {
+		app.mtuChallenge == nil && ackRidesHead(s, c.dataRides(app, id)) && app.admits(minimumQUICMTU, now); ackApp.space.ackPending && !ackRides && (!allowResponses || !(ackPath == id && haveQueued && app.probing())) {
 		ack, err := ackApp.ack(ackPath, now, uint8(c.config.Parameters.AckDelayExponent))
 		if err != nil {
 			return nil, c.fail(err)
@@ -276,10 +276,10 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	riders := 0
 	if alone := len(payload); item != nil && len(s.queue) > 1 && len(header)+alone+16 < minimumQUICMTU && ackPath == id {
-		if payload, riders, err = c.appendRiders(s, payload, len(header)+16, min(minimumQUICMTU, app.packetPayloadLimit()), app.carriesStreams(id)); err != nil {
+		if payload, riders, err = c.appendRiders(s, payload, len(header)+16, min(minimumQUICMTU, app.packetPayloadLimit()), c.dataRides(app, id) || probe && app.carriesStreams(id)); err != nil {
 			return nil, c.fail(err)
 		}
-		if riders > 0 && !app.admits(len(header)+len(payload)+16, now) {
+		if size := len(header) + len(payload) + 16; riders > 0 && !app.admits(size, now) && !(probe && app.budget.CanSend(size)) {
 			payload, riders = payload[:alone], 0
 		}
 	}

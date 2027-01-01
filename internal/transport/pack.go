@@ -129,16 +129,17 @@ func (s *sentItems) items() iter.Seq2[uint64, *sendItem] {
 }
 
 // ackRidesHead reports whether an ACK that is due can leave with the queue's
-// head, a frame likely to leave it room, rather than ahead of it by itself. The
-// caller checks that a packet of the minimum QUIC MTU can leave now, and sends
-// the ACK alone after all when it gets into no packet.
-func ackRidesHead(s *numberSpace) bool {
+// head, a frame likely to leave it room, rather than ahead of it by itself. STREAM
+// data counts only if streams allows it. The caller checks that a packet of the
+// minimum QUIC MTU can leave now, and sends the ACK alone after all when it gets
+// into no packet.
+func ackRidesHead(s *numberSpace, streams bool) bool {
 	head := s.queue[0]
 	if !packs(head.frame) || !ackBundleable(s, head, head.frame) || !reclaimSent(s, false) {
 		return false
 	}
 	f, ok := head.frame.(wire.StreamFrame)
-	return !ok || len(f.Data) <= minimumQUICMTU/2
+	return !ok || streams && len(f.Data) <= minimumQUICMTU/2
 }
 
 // admits reports whether a packet of size that isn't a probe can leave on a's
@@ -163,4 +164,12 @@ func (p *pathCIDs) noteSent(f wire.Frame) {
 // validated, or is the handshake's path and isn't being validated again.
 func (a *pathApplication) carriesStreams(id uint64) bool {
 	return id == 0 && !a.mtuNeedsValidation || a.validation.state == PathValidated
+}
+
+// dataRides reports whether STREAM data may join a packet that path id, a's,
+// sends for other reasons: an ACK or control frames. With several paths, the
+// scheduler chooses which carries data, by speed and the peer's preference, and
+// those packets go before it does.
+func (c *Conn) dataRides(a *pathApplication, id uint64) bool {
+	return len(c.multipath.paths) == 1 && a.carriesStreams(id)
 }
