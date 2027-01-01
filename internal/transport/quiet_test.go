@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -291,22 +292,20 @@ func TestUDPServerReleasesQuietConnections(t *testing.T) {
 	}); err != nil || cid == nil {
 		t.Fatal("no CID", err)
 	}
-	if _, err := cs.WriteToUDPAddrPort(shortFor(cid), ss.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
-		t.Fatal(err)
+	address := func(c *net.UDPConn) netip.AddrPort { return c.LocalAddr().(*net.UDPAddr).AddrPort() }
+	var made []string
+	active := false
+	if err := sr.Do(ctx, func(*ServerEndpoint) error {
+		sr.handleReceived(ctx, receivedUDP{local: address(ss), peer: address(cs), data: shortFor(cid)})
+		made, active = spareStorage(server), server.quietActive
+		return nil
+	}); err != nil || len(made) == 0 || active {
+		t.Fatal("after a rejected packet, storage", made, "active", active, err)
 	}
-	for made := false; ; time.Sleep(5 * time.Millisecond) {
-		var held []string
-		active := false
-		if err := sr.Do(ctx, func(*ServerEndpoint) error { held, active = spareStorage(server), server.quietActive; return nil }); err != nil {
-			t.Fatal("storage made:", made, "held:", held, err)
+	for held := made; len(held) != 0; time.Sleep(20 * time.Millisecond) {
+		if err := sr.Do(ctx, func(*ServerEndpoint) error { held = spareStorage(server); return nil }); err != nil {
+			t.Fatal("still holds", held, err)
 		}
-		if active {
-			t.Fatal("a rejected packet counted as activity")
-		}
-		if made && len(held) == 0 {
-			break
-		}
-		made = made || len(held) != 0
 	}
 	transfer()
 	// The transfer has both watched again: closing mustn't leave them there.

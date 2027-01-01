@@ -426,7 +426,13 @@ func TestFastFlowResetForAnotherConnection(t *testing.T) {
 	b.peerIDs.setActive(b.peerIDs.current, current)
 	reset := shortFor(s.flow.dcid[:s.flow.n])
 	copy(reset[len(reset)-16:], resetToken[:])
+	e.onReject = s.quiet.watch
+	a.releaseSpareStorage()
 	s.handleReceivedTouching(context.Background(), receivedUDP{local: local, peer: peer, data: reset}, touch, &wakeAll)
+	// A tried to decode it, so A's storage is what needs releasing.
+	if len(spareStorage(a)) == 0 || a.quietPlace <= 0 || a.quietActive {
+		t.Fatal("A's storage", spareStorage(a), "place", a.quietPlace, "active", a.quietActive)
+	}
 	if s.fastDatagrams != 1 {
 		t.Fatal("the reset didn't take the fast path")
 	}

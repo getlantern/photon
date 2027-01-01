@@ -18,6 +18,8 @@ func (e *ServerEndpoint) receiveRoutedDatagram(c *Conn, data []byte, local, peer
 	}
 	if c.authenticatedPackets != before {
 		e.authenticatedDatagrams++
+	} else {
+		e.rejected(c)
 	}
 	if syncErr := e.syncAt(c, now); syncErr != nil {
 		return syncErr

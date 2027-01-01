@@ -108,6 +108,8 @@ func (e *ServerEndpoint) receiveFlow(f *flowEntry, data []byte, local, peer neti
 	authenticated := c.authenticatedPackets != before
 	if authenticated {
 		e.authenticatedDatagrams++
+	} else {
+		e.rejected(c)
 	}
 	if e.syncNeeded(c) {
 		if syncErr := e.syncAt(c, now); syncErr != nil {

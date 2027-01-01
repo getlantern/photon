@@ -795,6 +795,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	broadcast := func() { wakeAll = true; signal() }
 	// A removed connection's parked commands must see its end, whatever
 	// removed it. During teardown they don't run: their goroutines see done.
+	s.endpoint.onReject = s.quiet.watch
 	s.endpoint.onRemove = func(c *Conn) {
 		s.quiet.remove(c)
 		s.forgetFlow(c)
@@ -1184,8 +1185,6 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		conn, stopFallback := s.endpoint.handleForwardedDatagramConn(p, time.Now())
 		if stopFallback {
 			touch(conn)
-		} else if conn != nil {
-			s.quiet.watch(conn)
 		}
 		if ticket := p.resetReturn; ticket != nil {
 			p.resetReturn = nil
@@ -1230,9 +1229,7 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
 	if conn != nil && progressed {
 		touch(conn)
-	} else if conn != nil {
-		s.quiet.watch(conn)
-	} else if s.endpoint.authenticatedDatagrams != before {
+	} else if conn == nil && s.endpoint.authenticatedDatagrams != before {
 		// Authenticated progress this loop can't attribute. Unauthenticated
 		// datagrams change no connection, so junk never wakes anyone.
 		*wakeAll = true

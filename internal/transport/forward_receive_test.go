@@ -124,6 +124,7 @@ func TestForwardReceiveConnectionAuthorization(t *testing.T) {
 				c.multipath.path(0).application.network = &pathTuple{next, remote}
 				c.releaseSpareStorage()
 				s := &UDPServer{endpoint: e}
+				e.onReject = s.quiet.watch
 				bad := packet
 				bad.data = append([]byte(nil), proof...)
 				bad.data[len(bad.data)-1] ^= 1
