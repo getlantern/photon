@@ -344,4 +344,7 @@ func TestLateResponseKeepsFailureDue(t *testing.T) {
 	if c.multipath.abandonment(1) == nil {
 		t.Fatal("not given up")
 	}
+	if at := c.multipathPathsDeadline(); !at.IsZero() && !at.After(now) {
+		t.Fatal("still due, which would keep the owner busy")
+	}
 }
