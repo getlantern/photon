@@ -364,6 +364,98 @@ func TestWriteFailureOnUnprovenAddress(t *testing.T) {
 			closeTo(f.newer)
 		}
 	})
+	t.Run("close/heard-early", func(t *testing.T) {
+		// A packet too soon after the close, to either address, may mean that
+		// it was lost: it is repeated there after the interval, though
+		// nothing more comes, and once.
+		for _, to := range []string{"old", "newer"} {
+			f := setup(t)
+			f.send(f.newer, wire.PingFrame{})
+			if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw == nil {
+					t.Fatal("no close", err)
+				}
+			}
+			until := f.server.closing.until
+			if at := f.server.RecoveryDeadline(); at != until {
+				t.Fatal("something due before a packet came", at)
+			}
+			from := map[string]netip.AddrPort{"old": f.old, "newer": f.newer}[to]
+			f.send2(from)
+			if _, _, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw != nil {
+				t.Fatal("repeated at once", err)
+			}
+			at := f.server.RecoveryDeadline()
+			if at != f.now.Add(f.server.closing.interval) {
+				t.Fatal(to, "not due after the interval:", at.Sub(f.now))
+			}
+			f.now = at
+			if err := f.server.HandleTimeout(f.now); err != nil {
+				t.Fatal(err)
+			}
+			// Even if it can't be sent yet, its deadline mustn't stay due.
+			if at := f.server.RecoveryDeadline(); at != until {
+				t.Fatal(to, "still due:", at.Sub(f.now))
+			}
+			_, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now)
+			if err != nil || raw == nil || tuple.remote != from {
+				t.Fatal("not repeated to", to, tuple.remote, err)
+			}
+			if _, _, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw != nil {
+				t.Fatal("repeated twice", err)
+			}
+			if at := f.server.RecoveryDeadline(); at != until {
+				t.Fatal("due again", at)
+			}
+		}
+	})
+	t.Run("close/heard-early-then-refused", func(t *testing.T) {
+		// The same when the new address then fails, and its own early packet
+		// doesn't count: it says nothing about the validated one.
+		for _, heard := range []bool{false, true} {
+			f := setup(t)
+			f.send(f.newer, wire.PingFrame{})
+			if err := f.server.CloseWithError(1, "bye", f.now); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw == nil {
+					t.Fatal("no close", err)
+				}
+			}
+			f.send2(f.newer)
+			if heard {
+				f.send2(f.old)
+			}
+			want := f.server.closing.until
+			if heard {
+				want = f.server.closing.validatedNext
+			}
+			fail(f, f.newer, syscall.EPERM)
+			if f.server.closed || f.server.closing.network.remote != f.old {
+				t.Fatal("close not turned to the validated address")
+			}
+			if at := f.server.RecoveryDeadline(); at != want {
+				t.Fatal("heard", heard, "due in", at.Sub(f.now), "want", want.Sub(f.now))
+			}
+			if !heard {
+				continue
+			}
+			f.now = want
+			if err := f.server.HandleTimeout(f.now); err != nil {
+				t.Fatal(err)
+			}
+			if _, tuple, raw, err := f.server.nextBoundMultipathPacket(f.now); err != nil || raw == nil || tuple.remote != f.old {
+				t.Fatal("not repeated", tuple.remote, err)
+			}
+			if at := f.server.RecoveryDeadline(); at != f.server.closing.until {
+				t.Fatal("due again", at.Sub(f.now))
+			}
+		}
+	})
 	t.Run("close/refused-again", func(t *testing.T) {
 		// The validated address refuses every write while the peer there keeps
 		// sending: one prompt retry, then one attempt an interval.

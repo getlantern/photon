@@ -74,7 +74,7 @@ func (c *Conn) probeSize(space int, frame wire.Frame) int {
 // armed.
 func (c *Conn) RecoveryDeadline() time.Time {
 	if c.Closing() {
-		return c.closing.until
+		return c.closing.deadline()
 	}
 	if c.Draining() {
 		return c.drainUntil
@@ -130,6 +130,8 @@ func (c *Conn) HandleTimeout(now time.Time) error {
 	if c.Closing() {
 		if !now.Before(c.closing.until) {
 			c.Close()
+		} else {
+			c.closing.expire(now)
 		}
 		return nil
 	}
