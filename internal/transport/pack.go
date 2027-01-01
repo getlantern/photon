@@ -54,7 +54,7 @@ func (c *Conn) appendRiders(s *numberSpace, payload []byte, overhead, limit int,
 				s.uniformTail = nil
 				item = s.queue[i]
 			}
-			if !streams && !item.transmitted {
+			if !streams && !item.transmitted || !packs(item.frame) {
 				break
 			}
 			streams, resent = false, false

@@ -637,3 +637,49 @@ func TestProbeTakesNoNewData(t *testing.T) {
 		t.Fatal("the probe carried", len(lastParts(s)), "frames")
 	}
 }
+
+// A STREAM frame without a length runs to the end of its packet, so nothing
+// shares one with it, wherever it is queued or if its priority puts it first.
+func TestPackLengthlessStream(t *testing.T) {
+	bothEngines(t, func(t *testing.T, paths bool) {
+		for _, where := range []string{"head", "behind", "priority"} {
+			c, _, s, now := packingPair(t, paths)
+			if where != "head" {
+				queueControls(t, c, threeControls[0])
+			}
+			if where == "priority" {
+				openWith(t, c, 10)
+				queueControls(t, c, threeControls[1])
+			}
+			id := openWith(t, c, 10)
+			item := s.queue[len(s.queue)-1]
+			frame := item.frame.(wire.StreamFrame)
+			frame.OmitLength = true
+			item.frame = frame
+			if where == "priority" {
+				c.SetStreamPriority(id, 0, false)
+			} else {
+				queueControls(t, c, threeControls[2])
+			}
+			found := false
+			for len(s.queue) > 0 {
+				if sendPack(t, c, now) == nil {
+					t.Fatal(where, "blocked")
+				}
+				parts := lastParts(s)
+				for _, part := range parts {
+					if part != item {
+						continue
+					}
+					found = true
+					if len(parts) != 1 {
+						t.Fatal(where, "shared its packet with", len(parts)-1, "frames")
+					}
+				}
+			}
+			if !found {
+				t.Fatal(where, "not sent")
+			}
+		}
+	})
+}
