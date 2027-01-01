@@ -121,3 +121,27 @@ func TestAdmissionHandsOverInitialKeys(t *testing.T) {
 		}
 	}
 }
+
+// NewConn uses the Initial keys it is given rather than derive them again, and
+// its config keeps no copy.
+func TestNewConnReusesInitialKeys(t *testing.T) {
+	_, server := testPair(t, wire.Version1)
+	config := server.config
+	config.LocalCID = []byte("server01")
+	read, write, err := packet.InitialKeys(config.Version, config.OriginalDCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.initialKeys = initialKeys{client: read, server: write}
+	c, err := NewConn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.initialRead != read || c.initialWrite != write {
+		t.Fatal("derived the Initial keys again")
+	}
+	if c.config.initialKeys != (initialKeys{}) {
+		t.Fatal("the config kept the Initial keys")
+	}
+}
