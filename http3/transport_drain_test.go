@@ -55,6 +55,7 @@ func TestTransportGracefulShutdownDeliversBufferedResponse(t *testing.T) {
 				name += "/server-closes"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				testGracefulShutdownBufferedResponse(t, trailers, serverCloses)
 			})
 		}
@@ -82,7 +83,9 @@ func testGracefulShutdownBufferedResponse(t *testing.T, trailers, serverCloses b
 		}
 	})}
 	if serverCloses {
-		server.IdleTimeout = 50 * time.Millisecond // also the drain grace
+		// Also the drain grace, which the test waits out. It starts before
+		// the request arrives, so a stall that long fails the request.
+		server.IdleTimeout = time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
