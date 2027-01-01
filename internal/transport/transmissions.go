@@ -36,12 +36,12 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 		case !ok:
 			delete(source.untracked, pn)
 			continue
-		case !item.acked && ack.Acknowledges(pn):
+		case !item.done() && ack.Acknowledges(pn):
 			if err := acknowledgeSendItem(item, complete); err != nil {
 				return err
 			}
 		}
-		if item.acked {
+		if item.done() {
 			source.sent.remove(pn)
 			delete(source.untracked, pn)
 		}
@@ -51,7 +51,7 @@ func acknowledgeItems(source *numberSpace, ack wire.AckFrame, acked []recovery.P
 
 func pruneAcknowledged(s *numberSpace) {
 	for pn, item := range s.sent.all() {
-		if item.acked {
+		if item.done() {
 			s.sent.remove(pn)
 			delete(s.untracked, pn)
 		}

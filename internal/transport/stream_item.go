@@ -84,6 +84,18 @@ func (c *Conn) splitQueuedStream(s *numberSpace, index, maxPayload int) error {
 }
 
 func acknowledgeSendItem(item *sendItem, complete func(*sendItem) error) error {
+	if item.pack {
+		for _, part := range item.parts() {
+			if part.acked {
+				continue
+			}
+			if err := acknowledgeSendItem(part, complete); err != nil {
+				return err
+			}
+		}
+		item.acked = true
+		return nil
+	}
 	if item.delivery == nil || item.delivery.ledger == nil {
 		if err := complete(item); err != nil {
 			return err
@@ -125,6 +137,14 @@ func retireSendItem(item *sendItem) int {
 // fragments for retransmission. A true visitor result terminates traversal.
 func visitSendLeaves(item *sendItem, visit func(*sendItem) bool) bool {
 	if item == nil || item.acked {
+		return false
+	}
+	if item.pack {
+		for _, part := range item.parts() {
+			if visitSendLeaves(part, visit) {
+				return true
+			}
+		}
 		return false
 	}
 	if item.delivery != nil {

@@ -110,7 +110,7 @@ func (c *Conn) visitRetirements(path uint64, retire func(*sendItem)) {
 				visit(item)
 			}
 		}
-		for _, item := range s.sent.all() {
+		for _, item := range s.sent.items() {
 			if item != nil && !seen[item] {
 				seen[item] = true
 				visit(item)

@@ -48,7 +48,7 @@ func TestByteBlockedMultipathRetirement(t *testing.T) {
 				}
 				for _, item := range items {
 					sent := false
-					for _, mapped := range primary.sent.all() {
+					for _, mapped := range primary.sent.items() {
 						sent = sent || mapped == item
 					}
 					if !sent {
@@ -99,7 +99,7 @@ func TestByteBlockedMultipathRetirement(t *testing.T) {
 								t.Fatal("stale queue mapping")
 							}
 						}
-						for _, mapped := range state.application.space.sent.all() {
+						for _, mapped := range state.application.space.sent.items() {
 							if mapped == item {
 								t.Fatal("stale sent mapping")
 							}
