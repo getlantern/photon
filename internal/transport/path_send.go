@@ -276,7 +276,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	}
 	riders := 0
 	if alone := len(payload); item != nil && len(s.queue) > 1 && len(header)+alone+16 < minimumQUICMTU && ackPath == id {
-		if payload, riders, err = c.appendRiders(s, payload, len(header)+16, min(minimumQUICMTU, app.packetPayloadLimit()), c.dataRides(app, id) || probe && app.carriesStreams(id)); err != nil {
+		if payload, riders, err = c.appendRiders(s, payload, len(header)+16, min(minimumQUICMTU, app.packetPayloadLimit()), c.dataRides(app, id), probe && app.carriesStreams(id)); err != nil {
 			return nil, c.fail(err)
 		}
 		if size := len(header) + len(payload) + 16; riders > 0 && !app.admits(size, now) && !(probe && app.budget.CanSend(size)) {

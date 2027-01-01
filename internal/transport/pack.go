@@ -28,15 +28,15 @@ func packs(f wire.Frame) bool {
 // appendRiders appends to payload the frames of the items queued behind the
 // queue's head, in order, while the packet stays within limit bytes, and
 // returns how many. overhead is what the packet takes besides its payload. A
-// STREAM frame joins only if streams allows it and the head isn't one. The
-// caller drops the riders if the larger packet can't leave now: they must not
+// STREAM frame joins only if streams allows it and the head isn't one; resent
+// allows one that has been sent before. The caller drops the riders if the larger packet can't leave now: they must not
 // hold back one that could have left without them.
-func (c *Conn) appendRiders(s *numberSpace, payload []byte, overhead, limit int, streams bool) ([]byte, int, error) {
+func (c *Conn) appendRiders(s *numberSpace, payload []byte, overhead, limit int, streams, resent bool) ([]byte, int, error) {
 	if c.batch.open || !packs(s.queue[0].frame) {
 		return payload, 0, nil
 	}
 	if _, ok := s.queue[0].frame.(wire.StreamFrame); ok {
-		streams = false
+		streams, resent = false, false
 	}
 	riders := 0
 	for i := 1; i < len(s.queue); i++ {
@@ -45,16 +45,19 @@ func (c *Conn) appendRiders(s *numberSpace, payload []byte, overhead, limit int,
 			break
 		}
 		if _, ok := item.frame.(wire.StreamFrame); ok {
-			if !streams {
+			if !streams && !resent {
 				break
 			}
-			streams = false
 			// The head wasn't a STREAM frame, so none has been chosen yet.
 			if index, _ := c.prioritizedStreamIndex(s); index > i {
 				moveQueueHead(s, index)
 				s.uniformTail = nil
 				item = s.queue[i]
 			}
+			if !streams && !item.transmitted {
+				break
+			}
+			streams, resent = false, false
 			if len(item.frame.(wire.StreamFrame).Data)+overhead+len(payload) > limit {
 				break
 			}
@@ -169,7 +172,19 @@ func (a *pathApplication) carriesStreams(id uint64) bool {
 // dataRides reports whether STREAM data may join a packet that path id, a's,
 // sends for other reasons: an ACK or control frames. With several paths, the
 // scheduler chooses which carries data, by speed and the peer's preference, and
-// those packets go before it does.
+// those packets go before it does. Paths that aren't open yet, known only by
+// the connection IDs exchanged for them, don't count.
 func (c *Conn) dataRides(a *pathApplication, id uint64) bool {
-	return len(c.multipath.paths) == 1 && a.carriesStreams(id)
+	if !a.carriesStreams(id) {
+		return false
+	}
+	if len(c.multipath.paths) == 1 {
+		return true
+	}
+	for other, state := range c.multipath.paths {
+		if other != id && state.application != nil && c.multipath.abandonment(other) == nil {
+			return false
+		}
+	}
+	return true
 }

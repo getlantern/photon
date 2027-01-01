@@ -598,3 +598,42 @@ func TestDataDoesNotRideOnSeveralPaths(t *testing.T) {
 		}
 	}
 }
+
+// Connection IDs exchanged for paths that aren't open, or a path already given
+// up, leave the connection with one, whose ACKs and control frames take data along.
+func TestDataRidesBesideUnusedPaths(t *testing.T) {
+	for _, unopened := range []bool{true, false} {
+		c, _, s, now := quietPair(t, true)
+		if unopened {
+			c.multipath.path(1).application = nil
+		} else if _, err := c.multipath.beginAbandon(1); err != nil {
+			t.Fatal(err)
+		}
+		fragmentReceived(t, s, 1, now)
+		openWith(t, c, 10)
+		if sendPack(t, c, now) == nil || s.ackPending || len(lastParts(s)) != 1 {
+			t.Fatal("the ACK didn't take the data along")
+		}
+		queueControls(t, c, threeControls[0])
+		openWith(t, c, 10)
+		if sendPack(t, c, now) == nil || len(lastParts(s)) != 2 {
+			t.Fatal("the control frame didn't take the data along")
+		}
+	}
+}
+
+// A probe on one of several paths, which may be dead, takes no new data along.
+func TestProbeTakesNoNewData(t *testing.T) {
+	c, _, s, now := quietPair(t, true)
+	queueControls(t, c, threeControls[0])
+	openWith(t, c, 10)
+	app := c.multipath.path(0).application
+	app.sent.BytesInFlight = app.congestion.Window()
+	app.probePending = true
+	if sendPack(t, c, now) == nil {
+		t.Fatal("no probe")
+	}
+	if len(lastParts(s)) != 1 || len(s.queue) != 1 {
+		t.Fatal("the probe carried", len(lastParts(s)), "frames")
+	}
+}

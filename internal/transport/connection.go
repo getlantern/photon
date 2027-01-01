@@ -1835,7 +1835,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		riders := 0
 		if space == applicationSpace && !early && item != nil && len(s.queue) > 1 {
 			overhead, alone := 1+len(c.peerCID)+4+16, len(payload)
-			if payload, riders, err = c.appendRiders(s, payload, overhead, room, !c.baseMTUNeedsValidation); err != nil {
+			if payload, riders, err = c.appendRiders(s, payload, overhead, room, !c.baseMTUNeedsValidation, false); err != nil {
 				return nil, c.fail(err)
 			}
 			if size := overhead + len(payload); riders > 0 && (follow == nil || !follow.admitted) && !c.canSendBundled(size, true, now) && !(c.probing(space) && c.budget.CanSend(size)) {
