@@ -199,3 +199,26 @@ func TestSentItemsCompactionKeepsMappings(t *testing.T) {
 		t.Fatal("compacted", compactions, "times; the test should reach it repeatedly")
 	}
 }
+
+// A fitted ring has room for everything it spans, one past a power of two.
+func TestSentItemsFit(t *testing.T) {
+	var s sentItems
+	items := make([]*sendItem, 200)
+	for i := range items {
+		items[i] = &sendItem{}
+		s.set(uint64(i), items[i])
+	}
+	first := len(items) - minSentSlots - 1
+	for i := range first {
+		s.remove(uint64(i))
+	}
+	s.fit()
+	if len(s.slots) != 2*minSentSlots {
+		t.Fatal("slots", len(s.slots), "for", s.len())
+	}
+	for i := first; i < len(items); i++ {
+		if s.get(uint64(i)) != items[i] {
+			t.Fatal("lost", i)
+		}
+	}
+}

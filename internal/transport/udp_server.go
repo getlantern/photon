@@ -796,6 +796,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// A removed connection's parked commands must see its end, whatever
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
+		quiet.remove(c)
 		s.forgetFlow(c)
 		s.endpoint.socketsLeft = true
 		if parked.has(c) {

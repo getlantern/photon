@@ -85,6 +85,34 @@ func TestQuietWatch(t *testing.T) {
 	}
 }
 
+// A removed connection leaves the watch at once, wherever it is in it, and
+// nothing that touches it later puts it back.
+func TestQuietWatchRemove(t *testing.T) {
+	var w quietWatch
+	conns := make([]*Conn, 5)
+	for i := range conns {
+		conns[i] = &Conn{}
+		w.active(conns[i])
+	}
+	all := w.conns[:5]
+	for left, i := range []int{1, 4, 0, 2, 3} {
+		w.remove(conns[i])
+		w.active(conns[i])
+		if len(w.conns) != 4-left || all[4-left] != nil {
+			t.Fatal("after removing", i, "watching", len(w.conns))
+		}
+		for place, c := range w.conns {
+			if c == conns[i] || c.quietPlace != place+1 {
+				t.Fatal("after removing", i, "place", place, "is wrong")
+			}
+		}
+	}
+	if w.conns != nil || !w.deadline().IsZero() {
+		t.Fatal("still watching")
+	}
+	w.remove(&Conn{}) // never watched
+}
+
 // Releasing storage at any point of a lossy transfer, with packets in flight
 // and data queued, loses nothing.
 func TestReleaseSpareStorageMidTransfer(t *testing.T) {
@@ -212,6 +240,15 @@ func TestUDPServerReleasesQuietConnections(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := sr.WaitConn(ctx, server, func(*ServerEndpoint) (bool, error) {
+			_, err := server.AcceptStream(false)
+			if errors.Is(err, stream.ErrWouldBlock) {
+				return false, nil
+			}
+			return true, err
+		}); err != nil {
+			t.Fatal(err)
+		}
 		buf := make([]byte, 4096)
 		for read := 0; read < total; {
 			if err := sr.WaitConn(ctx, server, func(*ServerEndpoint) (bool, error) {
@@ -244,4 +281,11 @@ func TestUDPServerReleasesQuietConnections(t *testing.T) {
 		}
 	}
 	transfer()
+	// The transfer has both watched again: closing mustn't leave them there.
+	for _, owner := range []*UDPServer{cr, sr} {
+		owner.Close()
+	}
+	if client.quietPlace != quietRemoved || server.quietPlace != quietRemoved {
+		t.Fatal("a closed connection is still watched", client.quietPlace, server.quietPlace)
+	}
 }

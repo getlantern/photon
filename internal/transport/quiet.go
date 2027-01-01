@@ -1,9 +1,6 @@
 package transport
 
-import (
-	"slices"
-	"time"
-)
+import "time"
 
 // quietInterval is how often a socket owner looks for connections that have
 // gone quiet: one with no activity from one look to the next gives up its
@@ -20,12 +17,39 @@ type quietWatch struct {
 	due   time.Time // the next look; zero until the owner next arms its timer
 }
 
+// A connection's quietPlace is one more than its index in conns, zero while
+// it isn't watched, or quietRemoved once its endpoint has removed it.
+const quietRemoved = -1
+
 // active records activity on c.
 func (w *quietWatch) active(c *Conn) {
 	c.quietActive = true
-	if !c.quietWatched {
-		c.quietWatched = true
+	if c.quietPlace == 0 {
 		w.conns = append(w.conns, c)
+		c.quietPlace = len(w.conns)
+	}
+}
+
+// remove stops watching c, for good: a closed connection has nothing to
+// release, and the watch would keep it from being collected.
+func (w *quietWatch) remove(c *Conn) {
+	if c.quietPlace > 0 {
+		w.unwatch(c)
+	}
+	c.quietPlace = quietRemoved
+}
+
+// unwatch takes c, which is watched, out of conns, moving the last into its
+// place.
+func (w *quietWatch) unwatch(c *Conn) {
+	i, last := c.quietPlace-1, len(w.conns)-1
+	w.conns[i] = w.conns[last]
+	w.conns[i].quietPlace = i + 1
+	w.conns[last] = nil
+	w.conns = w.conns[:last]
+	c.quietPlace = 0
+	if last == 0 {
+		w.conns = nil
 	}
 }
 
@@ -47,17 +71,15 @@ func (w *quietWatch) look(now time.Time) {
 		return
 	}
 	w.due = time.Time{}
-	w.conns = slices.DeleteFunc(w.conns, func(c *Conn) bool {
+	// From the end, as unwatch fills a place from there.
+	for i := len(w.conns) - 1; i >= 0; i-- {
+		c := w.conns[i]
 		if c.quietActive {
 			c.quietActive = false
-			return false
+			continue
 		}
-		c.quietWatched = false
+		w.unwatch(c)
 		c.releaseSpareStorage()
-		return true
-	})
-	if len(w.conns) == 0 {
-		w.conns = nil
 	}
 }
 

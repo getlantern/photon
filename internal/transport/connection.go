@@ -468,33 +468,34 @@ type Conn struct {
 	// decodeScratch, which they borrow: reused across packets, as the path
 	// engine reuses received.frames.
 	decodeFrames []wire.Frame
-	// quietActive and quietWatched are quietWatch's (quiet.go).
-	quietActive, quietWatched bool
-	sendBuffers               [][]byte
-	cachedSendBufferBytes     int
-	sealStorage               []byte // borrowed only during synchronous socket output
-	originalVersion           wire.Version
-	versionChosen             bool
-	spaces                    [3]numberSpace
-	budget                    Amplification
-	recovery                  *recovery.Sent
-	timer                     recovery.Timer
-	congestion                recovery.Controller
-	probeAllowance            bool    // the next application packet is a PTO probe
-	handshakeProbes           int     // datagrams a handshake PTO may still send
-	handshakeProbed           bool    // the datagram being built is one of them
-	probeOwed                 [2]bool // the handshake spaces that PTO has yet to send a packet in
-	handshakeACK              bool
-	peerCID                   []byte
-	peerCIDKnown              bool
-	initialPeerCID            []byte
-	peerIDs                   *peerIDs
-	localIDs                  *localIDs
-	peerParams                *wire.TransportParameters
-	deferred                  []deferredPacket
-	deferredBytes             int
-	queuedBytes               int
-	reservedResetBytes        int
+	// quietActive and quietPlace are quietWatch's (quiet.go).
+	quietActive           bool
+	quietPlace            int
+	sendBuffers           [][]byte
+	cachedSendBufferBytes int
+	sealStorage           []byte // borrowed only during synchronous socket output
+	originalVersion       wire.Version
+	versionChosen         bool
+	spaces                [3]numberSpace
+	budget                Amplification
+	recovery              *recovery.Sent
+	timer                 recovery.Timer
+	congestion            recovery.Controller
+	probeAllowance        bool    // the next application packet is a PTO probe
+	handshakeProbes       int     // datagrams a handshake PTO may still send
+	handshakeProbed       bool    // the datagram being built is one of them
+	probeOwed             [2]bool // the handshake spaces that PTO has yet to send a packet in
+	handshakeACK          bool
+	peerCID               []byte
+	peerCIDKnown          bool
+	initialPeerCID        []byte
+	peerIDs               *peerIDs
+	localIDs              *localIDs
+	peerParams            *wire.TransportParameters
+	deferred              []deferredPacket
+	deferredBytes         int
+	queuedBytes           int
+	reservedResetBytes    int
 	// admittedWhole is set while TryWriteStreamAll writes a slice it
 	// admitted whole, so its chunks don't wait on maxQueuedFrames.
 	admittedWhole bool
