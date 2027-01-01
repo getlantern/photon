@@ -491,7 +491,9 @@ func TestDueACKGoesAloneWhenItCannotRide(t *testing.T) {
 		app.sent.BytesInFlight = app.congestion.Window() - minimumQUICMTU
 		fragmentReceived(t, s, 1, now)
 		queueControls(t, c, threeControls[0])
+		c.queuedWrites = 1 // holds the probe, and what waits behind it
 		sentAlone(t, c, s, now)
+		c.queuedWrites = 0
 	})
 }
 
