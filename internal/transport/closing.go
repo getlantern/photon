@@ -27,6 +27,9 @@ type closingState struct {
 	until, nextResponse time.Time
 	interval            time.Duration
 	pending             bool
+	// early: a packet came before nextResponse. The peer may not have got the
+	// close, and may send nothing more before until, so it's repeated then.
+	early bool
 	// validated is the path's validated address, with its budget, while
 	// network is one the peer moved to that isn't (closeToValidated).
 	validated       *pathTuple
@@ -52,6 +55,40 @@ type closingState struct {
 
 // validatedSent reports whether a close to validated has left, or may yet.
 func (s *closingState) validatedSent() bool { return s.validatedBuilt > s.validatedRefused }
+
+// deadline is when the closing period ends, or before that, when a packet that
+// came too soon to be answered is.
+func (s *closingState) deadline() time.Time {
+	at := s.until
+	if s.early && !s.nextResponse.IsZero() && s.nextResponse.Before(at) {
+		at = s.nextResponse
+	}
+	if s.validated != nil && s.validatedHeard && !s.answerValidated && !s.validatedNext.IsZero() && s.validatedNext.Before(at) {
+		at = s.validatedNext
+	}
+	return at
+}
+
+// expire makes the answers due that waited for deadline. They then wait for
+// room to send, not for a time, so that a blocked one can't keep waking the
+// owner.
+func (s *closingState) expire(now time.Time) {
+	if s.early && !now.Before(s.nextResponse) {
+		s.early, s.pending = false, true
+	}
+	if s.validatedHeard && !now.Before(s.validatedNext) {
+		s.answerValidated = true
+	}
+}
+
+// heard notes a packet that the close answers.
+func (s *closingState) heard(now time.Time) {
+	if now.Before(s.nextResponse) {
+		s.early = true
+	} else {
+		s.pending = true
+	}
+}
 
 func (c *Conn) Closing() bool { return c.closing != nil && !c.closed }
 
@@ -397,7 +434,7 @@ func (c *Conn) nextClosingDatagram(now time.Time) ([]byte, error) {
 	if s.nextPacket == len(s.packets) {
 		s.nextPacket = 0
 		s.sent = true
-		s.pending = false
+		s.pending, s.early = false, false
 		s.nextResponse = now.Add(s.interval)
 		if s.unsettled { // one more that may reach validated
 			s.validatedBuilt++
@@ -488,8 +525,6 @@ func (c *Conn) receiveClosing(data []byte, now time.Time) (result error) {
 			}
 		}
 	}
-	if !now.Before(c.closing.nextResponse) {
-		c.closing.pending = true
-	}
+	c.closing.heard(now)
 	return c.err
 }

@@ -146,8 +146,6 @@ func (c *Conn) receiveClosingMultipath(raw []byte, local, remote netip.AddrPort,
 		s.answerValidated = s.answerValidated || !now.Before(s.validatedNext)
 		return c.err
 	}
-	if !now.Before(c.closing.nextResponse) {
-		c.closing.pending = true
-	}
+	s.heard(now)
 	return c.err
 }

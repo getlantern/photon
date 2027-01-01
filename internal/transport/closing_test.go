@@ -98,6 +98,39 @@ func TestCloseResponseRateAndCachedPacket(t *testing.T) {
 		t.Fatal("close responses extended deadline")
 	}
 }
+
+// A packet too soon after the close may mean that it was lost. The peer may
+// send nothing more in time, so the close is repeated after the interval.
+func TestCloseRepeatedForEarlyPacket(t *testing.T) {
+	client, server := testPair(t, wire.Version1)
+	drivePair(t, client, server, false, false)
+	now := time.Unix(200, 0)
+	client.CloseWithError(42, "bye", now)
+	first, err := client.NextDatagram(now)
+	if err != nil || len(first) == 0 {
+		t.Fatal("no close", err)
+	}
+	until := client.RecoveryDeadline()
+	client.HandleDatagram(makePeerPacket(t, server, applicationSpace, 1000, wire.PingFrame{}), now.Add(time.Microsecond))
+	at := client.RecoveryDeadline()
+	if at != now.Add(client.closing.interval) || !at.Before(until) {
+		t.Fatal("not due after the interval:", at.Sub(now))
+	}
+	if b, _ := client.NextDatagram(at.Add(-1)); len(b) != 0 {
+		t.Fatal("repeated too soon")
+	}
+	client.HandleTimeout(at)
+	if client.RecoveryDeadline() != until {
+		t.Fatal("still due, which would keep the owner busy")
+	}
+	if b, err := client.NextDatagram(at); err != nil || !bytes.Equal(b, first) {
+		t.Fatal("not repeated", err)
+	}
+	if b, _ := client.NextDatagram(until.Add(-1)); len(b) != 0 || client.RecoveryDeadline() != until {
+		t.Fatal("repeated again")
+	}
+}
+
 func TestClosingToDrainingPreservesDeadline(t *testing.T) {
 	client, server := testPair(t, wire.Version1)
 	drivePair(t, client, server, false, false)
