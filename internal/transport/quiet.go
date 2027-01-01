@@ -10,8 +10,8 @@ import "time"
 // after a 1 MiB transfer that storage was over half of what one held.
 const quietInterval = time.Second
 
-// quietWatch holds the connections with activity since they last gave up
-// their spare storage. The owner needs its timer only while there are any.
+// quietWatch holds the connections that may have made spare storage
+// since they last gave it up. The owner needs its timer only while there are any.
 type quietWatch struct {
 	conns []*Conn
 	due   time.Time // the next look; zero until the owner next arms its timer
@@ -24,6 +24,13 @@ const quietRemoved = -1
 // active records activity on c.
 func (w *quietWatch) active(c *Conn) {
 	c.quietActive = true
+	w.watch(c)
+}
+
+// watch has the next look visit c. By itself it is for a packet c rejected:
+// that isn't activity, so junk can't keep c's storage, but c may have made
+// decoding storage for it.
+func (w *quietWatch) watch(c *Conn) {
 	if c.quietPlace == 0 {
 		w.conns = append(w.conns, c)
 		c.quietPlace = len(w.conns)

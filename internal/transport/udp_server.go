@@ -94,6 +94,7 @@ type UDPServer struct {
 	nudge              chan struct{}    // one slot: wakes the owner for nudged and abandoned
 	abandoned          []*parkedCommand // parked commands their goroutines gave up (abandon), guarded by nudgeMu
 	parkStopped        bool             // the owner has stopped: abandon lists nothing, guarded by nudgeMu
+	quiet              quietWatch       // owner only: connections to release spare storage of (quiet.go)
 	parked             parkedSet        // owner only: WaitConn commands waiting to run again
 	socketMu           sync.Mutex
 	packets            *receiveQueue
@@ -709,10 +710,9 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	replied := false
 	// unkeyedDone records the same of an unkeyed command (see the send pass).
 	unkeyedDone := false
-	var quiet quietWatch
 	touchKeyed := func(c *Conn) {
 		if c != nil {
-			quiet.active(c)
+			s.quiet.active(c)
 			if parked.has(c) {
 				dirty[c] = struct{}{}
 			}
@@ -796,7 +796,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 	// A removed connection's parked commands must see its end, whatever
 	// removed it. During teardown they don't run: their goroutines see done.
 	s.endpoint.onRemove = func(c *Conn) {
-		quiet.remove(c)
+		s.quiet.remove(c)
 		s.forgetFlow(c)
 		s.endpoint.socketsLeft = true
 		if parked.has(c) {
@@ -921,7 +921,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 		if at := s.reviewOpened; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
 			deadline = at
 		}
-		if at := quiet.deadline(); !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+		if at := s.quiet.deadline(); !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
 			deadline = at
 		}
 		if more {
@@ -1073,7 +1073,7 @@ func (s *UDPServer) run(packets *receiveQueue) {
 			activity = true
 			s.settleWrites(touch) // before timers act on the packets written
 			_ = s.endpoint.handleTimeoutTouching(now, touch)
-			quiet.look(now)
+			s.quiet.look(now)
 			signal()
 		}
 	}
@@ -1184,6 +1184,8 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 		conn, stopFallback := s.endpoint.handleForwardedDatagramConn(p, time.Now())
 		if stopFallback {
 			touch(conn)
+		} else if conn != nil {
+			s.quiet.watch(conn)
 		}
 		if ticket := p.resetReturn; ticket != nil {
 			p.resetReturn = nil
@@ -1228,7 +1230,9 @@ func (s *UDPServer) handleReceivedTouching(ctx context.Context, p receivedUDP, t
 	progressed := s.endpoint.authenticatedDatagrams != before || errors.Is(receiveErr, ErrStatelessReset) || len(s.endpoint.conns) != admitted
 	if conn != nil && progressed {
 		touch(conn)
-	} else if conn == nil && s.endpoint.authenticatedDatagrams != before {
+	} else if conn != nil {
+		s.quiet.watch(conn)
+	} else if s.endpoint.authenticatedDatagrams != before {
 		// Authenticated progress this loop can't attribute. Unauthenticated
 		// datagrams change no connection, so junk never wakes anyone.
 		*wakeAll = true

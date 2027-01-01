@@ -280,6 +280,34 @@ func TestUDPServerReleasesQuietConnections(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	// A packet the server rejects makes decoding storage too. It isn't
+	// activity, but the storage goes.
+	var cid []byte
+	if err := sr.Do(ctx, func(*ServerEndpoint) error {
+		for _, id := range server.localIDs.active {
+			cid = clone(id.cid)
+		}
+		return nil
+	}); err != nil || cid == nil {
+		t.Fatal("no CID", err)
+	}
+	if _, err := cs.WriteToUDPAddrPort(shortFor(cid), ss.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
+		t.Fatal(err)
+	}
+	for made := false; ; time.Sleep(5 * time.Millisecond) {
+		var held []string
+		active := false
+		if err := sr.Do(ctx, func(*ServerEndpoint) error { held, active = spareStorage(server), server.quietActive; return nil }); err != nil {
+			t.Fatal("storage made:", made, "held:", held, err)
+		}
+		if active {
+			t.Fatal("a rejected packet counted as activity")
+		}
+		if made && len(held) == 0 {
+			break
+		}
+		made = made || len(held) != 0
+	}
 	transfer()
 	// The transfer has both watched again: closing mustn't leave them there.
 	for _, owner := range []*UDPServer{cr, sr} {
