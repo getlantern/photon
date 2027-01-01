@@ -154,6 +154,9 @@ func (c *Conn) expireMultipathPaths(now time.Time) error {
 		if err := c.expireValidationOnPath(id, now); err != nil {
 			return c.fail(err)
 		}
+		if v := state.application.validation; c.sizeCheckOvertaken(v) {
+			v.state = PathValidationFailed
+		}
 		if state.application.validation.state == PathValidationFailed {
 			if err := c.abandonFailedPath(id); err != nil {
 				return err
@@ -237,6 +240,9 @@ func (c *Conn) multipathPathsDeadline() time.Time {
 		}
 		v := state.application.validation
 		if v.state == PathValidating {
+			if c.sizeCheckOvertaken(v) {
+				add(v.renewedAt) // due now
+			}
 			add(v.expires)
 			if !v.pending && !state.application.routeBlocked {
 				add(v.next)

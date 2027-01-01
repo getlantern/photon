@@ -26,12 +26,27 @@ type pathProbe struct {
 	tuple  pathTuple
 	sentAt time.Time
 }
+
+// outdated reports whether p, of a former round, is too old for an answer to
+// say what the path carries now.
+func (p *pathProbe) outdated(now time.Time) bool { return now.Sub(p.sentAt) >= sizeCheckLimit }
+
 type pathValidation struct {
 	state         PathValidationState
 	probes        []pathProbe
+	earlier       []pathProbe // of former rounds, which can still be answered
 	pending       bool
 	next, expires time.Time
 	interval      time.Duration
+	// since is when the first challenge went out, moved on by the length of
+	// each round in which nothing came in (renewSizeCheck).
+	since time.Time
+	// renewedAt is when a renewed round began. One ends an interval after its
+	// last challenge.
+	renewedAt time.Time
+	// again: the path had been validated before, and is only being checked
+	// again, as after an MTU fallback.
+	again bool
 }
 
 func (c *Conn) PathValidationState() PathValidationState { return c.validation.state }
@@ -89,7 +104,12 @@ func (v *pathValidation) recordSentTo(f wire.PathChallengeFrame, size int, now t
 	}
 	v.probes = append(v.probes, pathProbe{token: f.Data, expanded: size >= 1200, tuple: tuple, sentAt: now})
 	v.pending = false
-	if v.expires.IsZero() {
+	if v.since.IsZero() {
+		v.since = now
+	}
+	if !v.renewedAt.IsZero() {
+		v.expires = now.Add(time.Duration(4-len(v.probes)) * v.interval)
+	} else if v.expires.IsZero() {
 		v.expires = now.Add(triple(v.interval))
 	}
 	if len(v.probes) < 3 {
@@ -162,6 +182,11 @@ func (v *pathValidation) matchProbe(f wire.PathResponseFrame, now time.Time) (pa
 	}
 	for _, p := range v.probes {
 		if p.token == f.Data {
+			return p, true
+		}
+	}
+	for _, p := range v.earlier {
+		if p.token == f.Data && !p.outdated(now) {
 			return p, true
 		}
 	}
