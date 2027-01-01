@@ -127,10 +127,17 @@ func (c *Conn) releaseSpareStorage() {
 	}
 }
 
-// releaseSpare drops an empty queue's array and fits the sent items' ring.
+// releaseSpare drops an empty queue's array, the item the last priority scan
+// remembered (it may have been delivered since; the next scan is a full one)
+// and an emptied map, which keeps its largest size. It fits the sent items'
+// ring.
 func (s *numberSpace) releaseSpare() {
 	if len(s.queue) == 0 {
 		s.queue, s.queueBase = nil, nil
+	}
+	s.uniformTail = nil
+	if len(s.untracked) == 0 {
+		s.untracked = nil
 	}
 	s.sent.fit()
 }

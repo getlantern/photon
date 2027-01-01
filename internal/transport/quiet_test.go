@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,6 +31,8 @@ func spareStorage(c *Conn) []string {
 	for i := range c.spaces {
 		add("queue", len(c.spaces[i].queue) == 0 && c.spaces[i].queueBase != nil)
 		add("sent items", c.spaces[i].sent.len() == 0 && c.spaces[i].sent.slots != nil)
+		add("last item scanned", c.spaces[i].uniformTail != nil)
+		add("untracked", len(c.spaces[i].untracked) == 0 && c.spaces[i].untracked != nil)
 	}
 	if c.multipath != nil {
 		for _, entry := range c.multipath.order {
@@ -130,6 +133,15 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 	now := time.Unix(200, 0)
 	var got []byte
 	left, sent, queued := want, 0, 0
+	untracked := false
+	release := func(c *Conn) {
+		t.Helper()
+		untracked = untracked || slices.Contains(spareStorage(c), "untracked")
+		c.releaseSpareStorage()
+		if held := spareStorage(c); len(held) != 0 {
+			t.Fatal("still holds", held, "with", c.queuedBytes, "bytes queued")
+		}
+	}
 	buf := make([]byte, 4096)
 	for step := 0; len(got) < len(want); step++ {
 		if step > 2000 {
@@ -144,22 +156,19 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 			if client.queuedBytes != 0 {
 				queued++
 				client.putSendBuffer(make([]byte, 0, maxCachedSendBufferSize))
-				client.releaseSpareStorage()
-				if held := spareStorage(client); len(held) != 0 {
-					t.Fatal("still holds", held, "with", client.queuedBytes, "bytes queued")
-				}
+				release(client)
 			}
 		}
 		for _, pair := range [][2]*Conn{{client, server}, {server, client}} {
 			for _, b := range drain(t, pair[0], now) {
-				pair[0].releaseSpareStorage()
+				release(pair[0])
 				if sent++; sent%7 == 0 {
 					continue
 				}
 				if err := pair[1].HandleDatagram(b, now); err != nil {
 					t.Fatal(err)
 				}
-				pair[1].releaseSpareStorage()
+				release(pair[1])
 			}
 		}
 		for {
@@ -184,8 +193,32 @@ func TestReleaseSpareStorageMidTransfer(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatal("the data changed")
 	}
+	if !untracked {
+		t.Fatal("never released an emptied map of untracked packets")
+	}
 	if queued == 0 {
 		t.Fatal("never released with data queued")
+	}
+}
+
+// A queue's priority scan remembers its last item, which mustn't outlive its
+// delivery on a quiet connection.
+func TestReleaseSpareForgetsScannedItem(t *testing.T) {
+	c, _, _ := batchTestPair(t, wire.Version1, true)
+	s := c.batchPath().space
+	id, err := c.OpenStream(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeQueued(t, c, id, make([]byte, 2*1392), false)
+	c.prioritizeStreams(s)
+	if s.uniformTail == nil {
+		t.Fatal("a one-stream queue wasn't remembered")
+	}
+	queued := len(s.queue)
+	c.releaseSpareStorage()
+	if s.uniformTail != nil || len(s.queue) != queued {
+		t.Fatal("remembered", s.uniformTail != nil, "queued", len(s.queue), "of", queued)
 	}
 }
 
