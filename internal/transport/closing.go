@@ -374,7 +374,7 @@ func (c *Conn) closeToValidated(tuple pathTuple, isClose bool) bool {
 		// nextResponse: a peer that sends nothing would never be told.
 		s.nextResponse = time.Time{}
 	}
-	s.nextPacket, s.pending = 0, !s.sent || s.answerValidated
+	s.nextPacket, s.pending, s.early = 0, !s.sent || s.answerValidated, s.validatedHeard
 	s.unsettled = s.sent && c.queuedWrites > 0
 	s.validated, s.validatedPackets, s.answerValidated = nil, nil, false
 	return true
