@@ -34,7 +34,7 @@ func (c *Conn) handleRetry(raw []byte, h wire.Header, now time.Time) error {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent.all() {
+	for _, item := range s.sent.items() {
 		seen[item] = true
 	}
 	var frames []wire.CryptoFrame

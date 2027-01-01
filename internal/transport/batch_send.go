@@ -38,7 +38,17 @@ const fullPacketSlack = minimumQUICMTU - portableStreamPayload
 // last, the packet's last frame, is one that carries its length; otherwise it
 // goes ahead of them, since a last DATAGRAM or STREAM frame without a length
 // field runs to the end of the packet. Ahead costs moving the frames.
+//
+// A control packet within the minimum QUIC MTU stays so: a path that refused a
+// larger one would end the connection (bundledSizeLimit).
 func padFullPacket(payload []byte, size, limit int, last wire.Frame) ([]byte, int) {
+	if size <= minimumQUICMTU && limit > minimumQUICMTU {
+		switch last.(type) {
+		case wire.StreamFrame, wire.DatagramFrame:
+		default:
+			return payload, size
+		}
+	}
 	pad, frames := limit-size, len(payload)
 	payload = slices.Grow(payload, pad)[:frames+pad]
 	if f, ok := last.(wire.StreamFrame); ok && !f.OmitLength {

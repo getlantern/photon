@@ -146,6 +146,11 @@ func TestMTULocalMigrationExchange(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					if b != nil && tuple.remote == old && server.multipath.paths[0].application.space.unackedEliciting > 0 {
+						// The server's check of the address just left (RFC 9000
+						// section 9.3.3), with the ACK still owed.
+						b = nil
+					}
 					if b != nil {
 						if tuple.remote != next {
 							t.Fatal("fresh ACK sent to old local address")

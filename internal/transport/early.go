@@ -92,7 +92,7 @@ func (c *Conn) rejectEarlyStreams() {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent.all() {
+	for _, item := range s.sent.items() {
 		seen[item] = true
 	}
 	for item := range seen {

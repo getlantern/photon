@@ -248,6 +248,7 @@ type sendItem struct {
 	// in flight on a slower one (nextReinjectedData): the first loss of
 	// either copy queues nothing, the other being still in flight.
 	reinjected bool
+	pack       bool // a packet's several items, in ownDelivery.items (pack.go)
 	bytes      int
 }
 type numberSpace struct {
@@ -336,6 +337,9 @@ type Conn struct {
 	// batch constrains the base-path packet builder while the owner holds a
 	// GSO batch open for this connection (batch_send.go).
 	batch batchConstraint
+	// ackFirst has the base engine send a due ACK ahead of queued frames that
+	// it could not leave with.
+	ackFirst bool
 	// padFullPackets pads full-size 1-RTT packets to the packet limit, so
 	// they can share a GSO batch's segment size (batch_send.go).
 	padFullPackets bool
@@ -1126,7 +1130,7 @@ func (c *Conn) discard(space int) {
 	for _, item := range s.queue {
 		seen[item] = true
 	}
-	for _, item := range s.sent.all() {
+	for _, item := range s.sent.items() {
 		seen[item] = true
 	}
 	for item := range seen {
@@ -1682,6 +1686,7 @@ func (c *Conn) nextBaseDatagram(now time.Time) ([]byte, error) {
 // on, with any that can share its datagram after it. follow is nil unless the
 // packet itself is to share the datagram of an earlier one.
 func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]byte, error) {
+	ackRides := false
 	for space := first; space < len(c.spaces); space++ {
 		if c.batch.open && space != applicationSpace {
 			continue // a batch holds only application packets
@@ -1732,7 +1737,9 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			continue
 		}
 		s.expireACKDelay(now) // a send at or after the deadline carries the ACK
-		if s.ackPending && !early && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
+		ackRides = s.ackPending && !early && haveQueued && space == applicationSpace && !c.ackFirst && !c.probing(space) &&
+			!c.baseMTUNeedsValidation && c.baseMTUChallenge == nil && ackRidesHead(s, true) && c.canSendBundled(minimumQUICMTU, true, now)
+		if s.ackPending && !early && !ackRides && !(haveQueued && (c.probing(space) || space != applicationSpace && c.handshakeDataSendable(s, now))) {
 			ack, err := s.received.ackView(now, uint8(c.config.Parameters.AckDelayExponent))
 			if err != nil {
 				return nil, c.fail(err)
@@ -1822,6 +1829,19 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		if early && wire.ValidateFrame(f, wire.FrameContext{PacketType: wire.ZeroRTT, ResetStreamAtEnabled: c.peerAllowsPartialReset(), MaxDatagramFrameSize: c.streams.peerLimits.MaxDatagramFrameSize}, len(payload)) != nil {
 			continue
 		}
+		if ackRides && !bundled {
+			continue
+		}
+		riders := 0
+		if space == applicationSpace && !early && item != nil && len(s.queue) > 1 {
+			overhead, alone := 1+len(c.peerCID)+4+16, len(payload)
+			if payload, riders, err = c.appendRiders(s, payload, overhead, room, !c.baseMTUNeedsValidation, false); err != nil {
+				return nil, c.fail(err)
+			}
+			if size := overhead + len(payload); riders > 0 && (follow == nil || !follow.admitted) && !c.canSendBundled(size, true, now) && !(c.probing(space) && c.budget.CanSend(size)) {
+				payload, riders = payload[:alone], 0
+			}
+		}
 		header, err := c.makeHeader(space, pn, len(payload)+16)
 		if err != nil {
 			return nil, c.fail(err)
@@ -1849,7 +1869,7 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		if size > packetLimit {
 			return nil, c.fail(errors.New("quic: frame exceeds initial packetization limit"))
 		}
-		if c.padFullPackets && space == applicationSpace && !early && wire.InFlightFrame(f) && size < packetLimit && size >= packetLimit-fullPacketSlack {
+		if c.padFullPackets && riders == 0 && space == applicationSpace && !early && wire.InFlightFrame(f) && size < packetLimit && size >= packetLimit-fullPacketSlack {
 			payload, size = padFullPacket(payload, size, packetLimit, f)
 		}
 		if c.batch.open && size > c.batch.segment {
@@ -1988,7 +2008,15 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 			case wire.PathResponseFrame:
 				c.unqueue(item.bytes)
 			default:
-				s.sent.set(s.nextPN, item)
+				if riders == 0 {
+					s.sent.set(s.nextPN, item)
+				} else {
+					s.sent.set(s.nextPN, c.commitRiders(s, riders, func(f wire.Frame) {
+						if cid, ok := f.(wire.NewConnectionIDFrame); ok {
+							c.localIDs.markSent(cid.Sequence)
+						}
+					}))
+				}
 			}
 			if cid, ok := item.frame.(wire.NewConnectionIDFrame); ok {
 				c.localIDs.markSent(cid.Sequence)
@@ -2039,6 +2067,13 @@ func (c *Conn) nextSpacePacket(first int, follow *follower, now time.Time) ([]by
 		}
 		c.publishStatistics()
 		return out, nil
+	}
+	if ackRides {
+		// The frames the ACK was to leave with can't go, or leave it no room.
+		c.ackFirst = true
+		out, err := c.nextSpacePacket(applicationSpace, follow, now)
+		c.ackFirst = false
+		return out, err
 	}
 	return nil, nil
 }

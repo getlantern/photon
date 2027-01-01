@@ -114,7 +114,7 @@ func losePathData(t *testing.T, c *Conn, id uint64) {
 	t.Helper()
 	app := c.multipath.path(id).application
 	var lost []recovery.Packet
-	for pn, item := range app.space.sent.all() {
+	for pn, item := range app.space.sent.items() {
 		if _, ok := item.frame.(wire.StreamFrame); ok {
 			lost = []recovery.Packet{{Number: pn}}
 		}
@@ -301,7 +301,7 @@ func TestRescueLeavesReinjectedCopy(t *testing.T) {
 	other := c.multipath.path(1).application
 	first := c.multipath.path(0).application
 	var item *sendItem
-	for _, sent := range first.space.sent.all() {
+	for _, sent := range first.space.sent.items() {
 		if _, ok := sent.frame.(wire.StreamFrame); ok {
 			item = sent
 		}
@@ -311,7 +311,7 @@ func TestRescueLeavesReinjectedCopy(t *testing.T) {
 		t.Fatal("no second probe", err)
 	}
 	packets := 0
-	for _, sent := range first.space.sent.all() {
+	for _, sent := range first.space.sent.items() {
 		visitSendLeaves(sent, func(part *sendItem) bool {
 			if part == item {
 				packets++
@@ -395,7 +395,7 @@ func TestNewPathRescuesSilentOne(t *testing.T) {
 		}
 	}
 	found := false
-	for _, item := range second.space.sent.all() {
+	for _, item := range second.space.sent.items() {
 		_, data := item.frame.(wire.StreamFrame)
 		found = found || data
 	}

@@ -245,6 +245,7 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		return err == nil && size <= 1200 && app.budget.CanSend(size)
 	}
 	var chosen *sendItem
+	var companions []*sendItem
 	// An avoided path gets a PING: another resends its data. The same one each
 	// time, and charged nothing, so that a full send buffer can't refuse it.
 	probeOnly := c.avoided(app)
@@ -258,7 +259,7 @@ func (c *Conn) queuePathProbe(id uint64) error {
 		}
 	}
 	if chosen == nil {
-		chosen = app.space.nextToProbe(func(item *sendItem) bool {
+		chosen, companions = app.space.nextToProbe(func(item *sendItem) bool {
 			_, ping := item.frame.(wire.PingFrame)
 			return (ping || !probeOnly) && eligible(item)
 		})
@@ -289,5 +290,6 @@ func (c *Conn) queuePathProbe(id uint64) error {
 	chosen.queued, chosen.reinjected = true, false
 	app.space.queue = queue
 	app.space.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
+	app.space.queueCompanions(companions)
 	return nil
 }

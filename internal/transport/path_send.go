@@ -117,7 +117,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if ackPath != id && !ackApp.space.ackPending {
 		return nil, nil
 	}
-	reservedResponse := false
+	reservedResponse, ackRides := false, false
 	response := allowResponses && ackPath == id && app.migrationResponse != nil
 	if response {
 		f = *app.migrationResponse
@@ -127,7 +127,8 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if allowResponses && ackPath == id && app.queuedPathResponse() {
 		item = s.queue[0]
 		f = item.frame
-	} else if ackApp.space.ackPending && (!allowResponses || !(ackPath == id && app.probing() && haveQueued)) {
+	} else if ackRides = ackApp.space.ackPending && allowResponses && ackPath == id && haveQueued && !app.probing() &&
+		app.mtuChallenge == nil && ackRidesHead(s, c.dataRides(app, id)) && app.admits(minimumQUICMTU, now); ackApp.space.ackPending && !ackRides && (!allowResponses || !(ackPath == id && haveQueued && app.probing())) {
 		ack, err := ackApp.ack(ackPath, now, uint8(c.config.Parameters.AckDelayExponent))
 		if err != nil {
 			return nil, c.fail(err)
@@ -136,6 +137,10 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	} else if app.mtuChallenge != nil {
 		f = *app.mtuChallenge
 	} else if size, confirm, ok := mtuProbeDue(app, searchMTU && (allowMTU || allowResponses && ackPath == id && haveQueued), id, haveQueued && !expendable(s.queue[0].frame), now); ok {
+		if ackRides {
+			// The probe can't carry the ACK, which goes first.
+			return c.nextPacketOnPathSelection(id, ackPath, now, false, false)
+		}
 		if c.probesHeld() {
 			// The probe waits for the connection's queued writes, and so
 			// does everything else, or new batches would keep the queue
@@ -224,9 +229,10 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 	if c.batch.open && pn != s.nextPN {
 		return c.declineForBatch() // a skip would put an unsent number in the batch
 	}
-	// A blocked response, by the ledger or congestion, must not suppress non-congestion-controlled ACKs.
+	// A blocked response, by the ledger or congestion, must not suppress
+	// non-congestion-controlled ACKs. Nor may queued frames an ACK was to ride with.
 	fallbackACK := func() ([]byte, error) {
-		if allowResponses && pathResponse && ackApp.space.ackPending {
+		if allowResponses && (pathResponse || ackRides) && ackApp.space.ackPending {
 			return c.nextPacketOnPathSelection(id, ackPath, now, false, false)
 		}
 		return nil, nil
@@ -265,6 +271,18 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 			return nil, c.fail(err)
 		}
 	}
+	if ackRides && !bundled {
+		return fallbackACK()
+	}
+	riders := 0
+	if alone := len(payload); item != nil && len(s.queue) > 1 && len(header)+alone+16 < minimumQUICMTU && ackPath == id {
+		if payload, riders, err = c.appendRiders(s, payload, len(header)+16, min(minimumQUICMTU, app.packetPayloadLimit()), c.dataRides(app, id), probe && app.carriesStreams(id)); err != nil {
+			return nil, c.fail(err)
+		}
+		if size := len(header) + len(payload) + 16; riders > 0 && !app.admits(size, now) && !(probe && app.budget.CanSend(size)) {
+			payload, riders = payload[:alone], 0
+		}
+	}
 	size := len(header) + len(payload) + 16
 	if mtuSize != 0 {
 		if size > mtuSize {
@@ -280,7 +298,7 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		payload = append(payload, make([]byte, 1200-size)...)
 		size = 1200
 	}
-	if limit := app.packetPayloadLimit(); c.padFullPackets && inFlight && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
+	if limit := app.packetPayloadLimit(); c.padFullPackets && riders == 0 && inFlight && mtuSize == 0 && size < limit && size >= limit-fullPacketSlack {
 		payload, size = padFullPacket(payload, size, limit, f)
 	}
 	if c.batch.open && size > c.batch.segment {
@@ -384,7 +402,11 @@ func (c *Conn) nextPacketOnPathSelection(id, ackPath uint64, now time.Time, allo
 		case wire.PathResponseFrame:
 			c.unqueue(item.bytes)
 		default:
-			s.sent.set(pn, item)
+			if riders == 0 {
+				s.sent.set(pn, item)
+			} else {
+				s.sent.set(pn, c.commitRiders(s, riders, c.multipath.noteSent))
+			}
 		}
 		switch f := f.(type) {
 		case wire.NewConnectionIDFrame:

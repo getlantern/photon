@@ -729,12 +729,10 @@ func (c *Conn) retirePathFrames(space *numberSpace, same func(wire.Frame) bool) 
 	for _, item := range space.queue {
 		retire(item)
 	}
-	for pn, item := range space.sent.all() {
+	for _, item := range space.sent.items() {
 		retire(item)
-		if item.acked {
-			space.sent.remove(pn)
-		}
 	}
+	pruneAcknowledged(space)
 	queue := space.queue[:0]
 	for _, item := range space.queue {
 		if !item.acked {
@@ -756,7 +754,7 @@ func (c *Conn) extendQueuedStreamIf(extend bool, id uint64, s *streamState, data
 // extendQueuedStream appends a whole write to the stream's STREAM frame at the
 // tail of the send queue, when that frame is unsent, ends where the stream's
 // output does and has room for all of it, instead of queueing another frame.
-// The engine sends one queued frame per packet, so without this a small header
+// A packet takes one STREAM frame (pack.go), so without this a small header
 // write, the body after it and a Close's FIN each took a packet of their own
 // once anything held them back from going out one by one (docs/ASYNC_WRITES.md).
 // It takes the write whole or not at all, so callers see the same result as a

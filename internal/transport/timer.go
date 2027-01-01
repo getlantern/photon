@@ -227,6 +227,7 @@ func (c *Conn) queueProbe(space int) error {
 		return !c.blocksCIDAdvertisement(item.frame) && c.budget.CanSend(c.probeSize(space, item.frame))
 	}
 	var chosen *sendItem
+	var companions []*sendItem
 	for _, item := range s.queue {
 		if !item.acked && eligible(item) {
 			chosen = item
@@ -235,7 +236,7 @@ func (c *Conn) queueProbe(space int) error {
 	}
 	if chosen == nil {
 		if space == applicationSpace {
-			chosen = s.nextToProbe(eligible)
+			chosen, companions = s.nextToProbe(eligible)
 		} else {
 			chosen = s.oldestSent(eligible)
 		}
@@ -259,6 +260,7 @@ func (c *Conn) queueProbe(space int) error {
 	s.queue[0] = chosen
 	s.uniformTail = nil // reordered: choose afresh (prioritizeStreams)
 	chosen.queued = true
+	s.queueCompanions(companions)
 	return nil
 }
 
@@ -284,12 +286,21 @@ func (s *numberSpace) oldestSent(eligible func(*sendItem) bool) (oldest *sendIte
 // nil: the one last sent longest ago, so that probes take up what is in flight
 // in turn. Always the one in the oldest packet would resend a single item PTO
 // after PTO while the rest waited for an ACK. A PING goes only if no data can.
-func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
-	last := make(map[*sendItem]uint64, s.sent.len())
+// companions are the other eligible items last sent in the same packet (a pack),
+// which were lost with it if it was: the probe has room for them too.
+func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) (chosen *sendItem, companions []*sendItem) {
+	type sending struct {
+		pn    uint64
+		place int // among the items visited, to keep a pack's in order
+	}
+	last, visited := make(map[*sendItem]sending, s.sent.len()), 0
 	for pn, item := range s.sent.all() {
 		visitSendLeaves(item, func(part *sendItem) bool {
 			if !part.queued {
-				last[part] = max(last[part], pn)
+				if was, ok := last[part]; !ok || pn >= was.pn {
+					last[part] = sending{pn, visited}
+				}
+				visited++
 			}
 			return false
 		})
@@ -297,24 +308,48 @@ func (s *numberSpace) nextToProbe(eligible func(*sendItem) bool) *sendItem {
 	type candidate struct {
 		item *sendItem
 		ping int
-		pn   uint64
+		sending
 	}
 	turns := make([]candidate, 0, len(last))
-	for item, pn := range last {
-		c := candidate{item: item, pn: pn}
+	for item, at := range last {
+		c := candidate{item: item, sending: at}
 		if _, ok := item.frame.(wire.PingFrame); ok {
 			c.ping = 1
 		}
 		turns = append(turns, c)
 	}
 	slices.SortFunc(turns, func(a, b candidate) int {
-		return cmp.Or(cmp.Compare(a.ping, b.ping), cmp.Compare(a.pn, b.pn))
+		return cmp.Or(cmp.Compare(a.ping, b.ping), cmp.Compare(a.pn, b.pn), cmp.Compare(a.place, b.place))
 	})
 	// eligible encodes the frame, too much to do for all that is in flight.
+	var from candidate
 	for _, c := range turns {
-		if eligible(c.item) {
-			return c.item
+		if chosen != nil && (c.pn != from.pn || c.ping != from.ping) {
+			break
+		}
+		if !eligible(c.item) {
+			continue
+		}
+		if chosen == nil {
+			chosen, from = c.item, c
+		} else {
+			companions = append(companions, c.item)
 		}
 	}
-	return nil
+	return chosen, companions
+}
+
+// queueCompanions queues a probe's companions right behind it, at the queue's
+// head.
+func (s *numberSpace) queueCompanions(items []*sendItem) {
+	if len(items) == 0 {
+		return
+	}
+	for _, item := range items {
+		item.queued, item.reinjected = true, false // as the probe itself
+	}
+	behind := append([]*sendItem(nil), s.queue[1:]...)
+	s.queue = s.queue[:1]
+	s.appendQueue(items...)
+	s.appendQueue(behind...)
 }

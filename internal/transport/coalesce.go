@@ -207,7 +207,7 @@ func (c *Conn) addHandshakeProbe(space int) error {
 			continue
 		}
 		outstanding := map[uint64]*sendItem{}
-		for pn, item := range s.sent.all() {
+		for pn, item := range s.sent.items() {
 			if _, ok := item.frame.(wire.CryptoFrame); ok && !item.acked && !item.queued {
 				outstanding[pn] = item
 			}

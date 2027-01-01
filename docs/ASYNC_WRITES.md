@@ -26,7 +26,7 @@ quic-go, per RPC: > 29 ACK   > 1066 header + body + FIN
 Two design choices produce this, and they compound.
 
 1. **Writes are synchronous round trips to the owner.** `SendStream.Write` and `Close` each run a `WaitConn` command on the connection's owner goroutine. The owner commits the bytes to the engine, replies, and sends at the top of its next loop iteration. That send happens before the caller's next `Write` or `Close` can arrive, so a header, a body and a FIN written in quick succession leave as three packets. Each call also costs two goroutine switches: a park for the reply and a wake for it. `Read` works the same way.
-2. **The engine puts one frame in each packet.** `Conn.NextDatagram` takes one queued item, or an ACK, per packet and bundles at most an ACK with it (`bundleACK`). The sent-packet ledger maps each packet number to one item (`numberSpace.sent`). Separate items never share a packet, even when they would fit, so control frames and ACKs that miss a data packet go out alone.
+2. **The engine puts one frame in each packet.** `Conn.NextDatagram` takes one queued item, or an ACK, per packet and bundles at most an ACK with it (`bundleACK`). The sent-packet ledger maps each packet number to one item (`numberSpace.sent`). Separate items never share a packet, even when they would fit, so control frames and ACKs that miss a data packet go out alone. (Control frames now do: see [phase 2](#phase-2-several-frames-per-packet).)
 
 An experiment confirmed both causes. Holding the owner's send pass for 20–200 µs after a write, so the following write and the FIN arrive first, still sent three packets, because the engine packs one item per packet. Adding a tail extension (below) brought the client down to 2 packets per call, like quic-go. But latency rose from 160 to 190–255 µs per call, because every write now waits out the window. A timer can't be the answer: a write has to be able to return before the owner sends.
 
@@ -134,6 +134,8 @@ Phase 1 merges one stream's writes. Phase 2 removes the one-frame limit itself. 
 - **Multipath.** The multipath packer (`path_send.go`) gets the same change.
 
 That breadth is why it's a separate phase. It touches recovery invariants that the existing loss, migration and multipath suites guard, so it lands after phase 1 with its own measurements.
+
+**Built so far (2027-01-01):** packing for control frames, in both packers (`internal/transport/pack.go`). Behind the queue's head, a 1-RTT packet now takes the control frames queued next, and at most one STREAM frame, whole, while it stays within 1200 bytes. A due ACK goes with them rather than ahead by itself. With several paths open, STREAM data joins neither, as the scheduler decides which path carries it. A PTO probe resends the whole of a lost pack. The ledger entry of such a packet is a *pack*, an item holding the others, so a packet of one item costs what it did. A connection that opens, exchanges a byte and closes takes 10.7 datagrams on Linux rather than 17.8 (quic-go: 10.1), counted by the kernel for both ends over loopback. Still one to a packet: DATAGRAM frames, PINGs, path validation, a second stream's data, and anything in an open GSO batch.
 
 ### Later: asynchronous reads
 
