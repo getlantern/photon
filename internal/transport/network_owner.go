@@ -13,6 +13,9 @@ import (
 // Socket allocation, CID demultiplexing and concurrent application calls remain
 // the runtime's responsibility.
 type networkOwner struct {
+	// lostWriter: a Transport the connection could send through has closed,
+	// maybe under one of its paths (retireLostPaths).
+	lostWriter        bool
 	conn              *Conn
 	primary           pathTuple
 	activationChecked bool

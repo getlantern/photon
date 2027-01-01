@@ -86,6 +86,10 @@ func (p *Path) Probe(ctx context.Context) error {
 // and returns an error while a Conn.Migrate on the path is still pending. A
 // socket that Conn.Migrate opened and the path leaves here is closed, unless
 // something else uses it or only additional paths' sockets would remain.
+//
+// Keep the Transport in use open until Switch, or a Conn.Migrate away from it,
+// returns. If an additional path works, the primary path ends with its
+// Transport, and nothing can move it any more.
 func (p *Path) Switch() error {
 	if p.migration == nil {
 		return errors.New("quic: Switch requires an AddPath migration handle")
