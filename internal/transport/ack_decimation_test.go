@@ -28,7 +28,7 @@ func TestACKDecimation(t *testing.T) {
 	}
 	var s numberSpace
 	pn := uint64(1)
-	// Packets 1 to 98 in pairs, each pair acknowledged.
+	// All but the last pair before the threshold, each pair acknowledged.
 	for s.elicitingReceived < ackDecimationAfter-2 {
 		if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
 			t.Fatalf("before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
@@ -36,10 +36,9 @@ func TestACKDecimation(t *testing.T) {
 		pn += ackElicitingThreshold
 		s.clearACK()
 	}
-	// Packets 99 and 100 are still a pair: the 100th is the last that the
-	// default covers.
+	// The last pair: its second packet is the last that the default covers.
 	if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
-		t.Fatalf("packets 99 and 100: ACK after %d packets, want %d", got, ackElicitingThreshold)
+		t.Fatalf("last pair before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
 	}
 	pn += ackElicitingThreshold
 	s.clearACK()

@@ -42,8 +42,15 @@ const ackElicitingThreshold = 2
 // where that matters, since fast links reach the count first. A lone packet
 // still waits the quarter, for a second one or a response to carry its ACK:
 // otherwise a link slower than a packet per wait would get an ACK for each.
+//
+// The early ACKs cost a slow return path, which they fill: on simulated links
+// (2027-01-01) with 250 kbit/s back for 30 Mbit/s, transfers of 300 KB to 2 MB
+// took 6 to 12% less time starting after 50 packets than after 100, and 18 to
+// 29% more after 200. Starting after 25 or 10 gained nothing further. Links
+// with a fast return path, and ones with loss, were the same within noise at
+// 50; starting later than 100 gained them 1 to 2%.
 const (
-	ackDecimationAfter     = 100
+	ackDecimationAfter     = 50
 	ackDecimationThreshold = 20
 	ackDecimationMinDelay  = time.Millisecond
 )
