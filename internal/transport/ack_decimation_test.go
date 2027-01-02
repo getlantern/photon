@@ -115,7 +115,10 @@ func TestACKDecimationStartsAfter50Packets(t *testing.T) {
 	now := time.Unix(100, 0)
 	var s numberSpace
 	for pn := uint64(1); pn <= 52; pn++ {
-		s.scheduleACK(applicationSpace, pn, pn-1, true, ECNUnknown, now, 24*time.Millisecond, 0)
+		urgency := s.scheduleACK(applicationSpace, pn, pn-1, true, ECNUnknown, now, 24*time.Millisecond, 0)
+		if early := urgency == ackEarly; early != (pn <= 50) {
+			t.Fatalf("packet %d: urgency %v", pn, urgency)
+		}
 		if want := pn <= 50 && pn%2 == 0; s.ackPending != want {
 			t.Fatalf("packet %d: ACK pending %v, want %v", pn, s.ackPending, want)
 		}
