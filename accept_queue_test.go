@@ -186,7 +186,7 @@ func TestAcceptQueueStoppedStreamAttachedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.CancelRead(5)
-	waitPrepared(t, ctx, &s.accepts[0], "STOP_SENDING at the server", func(h *streamHandle) bool { return h.sendContext.Err() != nil })
+	waitPrepared(t, ctx, &s.accepts[0], "STOP_SENDING at the server", func(h *streamHandle) bool { return h.sendEnd.context().Err() != nil })
 	rx, err := s.AcceptStream(ctx)
 	if err != nil {
 		t.Fatal(err)

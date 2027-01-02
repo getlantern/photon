@@ -163,12 +163,8 @@ func (h *streamHandle) failClaimed(err error) {
 	if err == Err0RTTRejected {
 		h.rejected.Store(true)
 	}
-	if h.cancelSend != nil {
-		h.cancelSend(err)
-	}
-	if h.cancelReceive != nil {
-		h.cancelReceive(err)
-	}
+	h.sendEnd.end(err)
+	h.receiveEnd.end(err)
 	if h.recv != nil {
 		h.recv.Cancel(err) // wakes and fails its reads
 	}

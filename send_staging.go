@@ -474,7 +474,7 @@ func (c *Conn) drainStream(s *SendStream, limit int) (committed int, runnable, b
 // writeStaged is Write for writes under largeWrite: it stages what fits,
 // nudges the owner, and waits only for room.
 func (s *SendStream) writeStaged(p []byte) (int, error) {
-	if err := s.deadline.run(s.gate.acquire); err != nil {
+	if err := s.acquireGate(); err != nil {
 		return 0, s.preferEnded(err)
 	}
 	defer s.gate.release()
@@ -485,7 +485,17 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 		return 0, ErrStreamClosed
 	}
 	total := 0
-	st := &s.conn.staging
+	if !s.deadline.everSet.Load() {
+		// Without a deadline, only a write that must wait for room needs an
+		// operation context.
+		if ended := s.sendEnded(); ended != nil {
+			return 0, s.conn.connectionError(ended)
+		}
+		n, _, err := s.stageSome(p)
+		if total = n; err != nil || total == len(p) {
+			return total, s.conn.connectionError(err)
+		}
+	}
 	err := s.deadline.run(func(ctx context.Context) error {
 		for {
 			// An expired deadline fails the write before anything is staged,
@@ -496,42 +506,15 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			st.mu.Lock()
-			if st.ended {
-				st.mu.Unlock()
-				return s.connectionEnded()
-			}
-			if err := s.cancelledLocked(); err != nil {
-				st.mu.Unlock()
+			n, room, err := s.stageSome(p[total:])
+			if total += n; err != nil || total == len(p) {
 				return err
 			}
-			room := streamStagingCap - len(s.st.buf)
-			added := 0
-			if room > 0 {
-				added = min(room, len(p)-total)
-				s.reserveStagingLocked(added)
-				s.st.buf = append(s.st.buf, p[total:total+added]...)
-				total += added
-				st.markLocked(s)
-			}
-			var roomSignal chan struct{}
-			if total < len(p) {
-				roomSignal = s.st.roomLocked()
-			}
-			st.mu.Unlock()
-			// Nudge before waiting: a first write larger than the cap must
-			// tell the owner there is something to drain.
-			if added > 0 {
-				s.conn.server.Nudge(s.conn.raw)
-			}
-			if total == len(p) {
-				return nil
-			}
 			select {
-			case <-roomSignal:
+			case <-room:
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-s.sendContext.Done():
+			case <-s.sendEnd.context().Done():
 			case <-s.conn.ctx.Done():
 			}
 		}
@@ -539,11 +522,51 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 	return total, s.preferEnded(s.conn.connectionError(err))
 }
 
+// stageSome stages as much of p as there is room for. If that isn't all of it,
+// room is closed when there is more. The caller holds the gate.
+func (s *SendStream) stageSome(p []byte) (n int, room <-chan struct{}, err error) {
+	st := &s.conn.staging
+	st.mu.Lock()
+	if st.ended {
+		st.mu.Unlock()
+		return 0, nil, s.connectionEnded()
+	}
+	if err := s.cancelledLocked(); err != nil {
+		st.mu.Unlock()
+		return 0, nil, err
+	}
+	if free := streamStagingCap - len(s.st.buf); free > 0 {
+		n = min(free, len(p))
+		s.reserveStagingLocked(n)
+		s.st.buf = append(s.st.buf, p[:n]...)
+		st.markLocked(s)
+	}
+	if n < len(p) {
+		room = s.st.roomLocked()
+	}
+	st.mu.Unlock()
+	// Nudge before waiting: a first write larger than the cap must tell the
+	// owner there is something to drain.
+	if n > 0 {
+		s.conn.server.Nudge(s.conn.raw)
+	}
+	return n, room, nil
+}
+
+// acquireGate takes the gate, waiting until the write deadline if it is held.
+// A free gate is taken even past the deadline (streamGate.acquire).
+func (s *SendStream) acquireGate() error {
+	if s.gate.tryAcquire() {
+		return nil
+	}
+	return s.deadline.run(s.gate.acquire)
+}
+
 // closeStaged is Close: it requests FIN after staged
 // bytes, marks the stream dirty even if nothing else is staged (the owner
 // drains only dirty streams), and ends the send context at once.
 func (s *SendStream) closeStaged() error {
-	if err := s.deadline.run(s.gate.acquire); err != nil {
+	if err := s.acquireGate(); err != nil {
 		if err = s.preferEnded(err); errors.Is(err, ErrStreamClosed) {
 			return nil
 		}
@@ -556,14 +579,15 @@ func (s *SendStream) closeStaged() error {
 	if s.closed {
 		return nil
 	}
-	err := s.deadline.run(func(ctx context.Context) error {
-		if ended := s.sendEnded(); ended != nil {
-			return ended
+	// Before cancelledLocked, which reports a pending reset even when the
+	// connection's context ended first.
+	if ended := s.sendEnded(); ended != nil {
+		return s.conn.connectionError(ended)
+	}
+	if s.deadline.everSet.Load() {
+		if err := s.deadline.run(func(ctx context.Context) error { return ctx.Err() }); err != nil {
+			return s.preferEnded(s.conn.connectionError(err))
 		}
-		return ctx.Err()
-	})
-	if err != nil {
-		return s.preferEnded(s.conn.connectionError(err))
 	}
 	st := &s.conn.staging
 	st.mu.Lock()
@@ -580,9 +604,7 @@ func (s *SendStream) closeStaged() error {
 	st.mu.Unlock()
 	s.conn.server.Nudge(s.conn.raw)
 	s.closed = true
-	if s.cancelSend != nil {
-		s.cancelSend(ErrStreamClosed)
-	}
+	s.sendEnd.end(ErrStreamClosed)
 	return nil
 }
 
