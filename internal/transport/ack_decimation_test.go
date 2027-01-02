@@ -108,3 +108,19 @@ func TestACKDecimation(t *testing.T) {
 		t.Fatalf("handshake space: ACK after %d packets, want 1", got)
 	}
 }
+
+// The 50th packet is the last acknowledged in pairs. The count is fixed here:
+// starting later fills slow return paths with ACKs (ackDecimationAfter).
+func TestACKDecimationStartsAfter50Packets(t *testing.T) {
+	now := time.Unix(100, 0)
+	var s numberSpace
+	for pn := uint64(1); pn <= 52; pn++ {
+		s.scheduleACK(applicationSpace, pn, pn-1, true, ECNUnknown, now, 24*time.Millisecond, 0)
+		if want := pn <= 50 && pn%2 == 0; s.ackPending != want {
+			t.Fatalf("packet %d: ACK pending %v, want %v", pn, s.ackPending, want)
+		}
+		if s.ackPending {
+			s.clearACK()
+		}
+	}
+}
