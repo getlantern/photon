@@ -467,7 +467,17 @@ func (s *SendStream) TryWriteAll(p []byte) error {
 	if errors.Is(err, engineStream.ErrWouldBlock) {
 		return ErrWouldBlock
 	}
-	return s.conn.connectionError(err)
+	return s.stoppedError(err)
+}
+
+// stoppedError is err, unless the connection's owner had stopped and never
+// ran the operation: then it is why sending ended, which can be a reset from
+// before the connection did.
+func (s *SendStream) stoppedError(err error) error {
+	if errors.Is(err, transport.ErrEndpointClosed) {
+		return s.connectionEnded()
+	}
+	return err
 }
 
 // maxWriteTurn bounds the bytes one owner turn commits for a direct write.
@@ -557,13 +567,15 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(int) int) (int, error
 		}
 		return nil
 	})
-	return total, s.preferEnded(s.conn.connectionError(err))
+	return total, s.preferEnded(s.stoppedError(err))
 }
 
 // sendEnded reports why the send direction has ended, or nil while it has
 // not. It reads the send context, which ends with the cause as sending does
 // and with the connection, so it never waits for the connection owner.
 func (s *SendStream) sendEnded() error {
+	// Read before the stream's own end, so that one which came first is seen.
+	failure := s.conn.raw.Failure()
 	// Rejection overrides a send context that had already ended with FIN.
 	if s.rejected.Load() {
 		return Err0RTTRejected
@@ -575,8 +587,8 @@ func (s *SendStream) sendEnded() error {
 	// Otherwise the connection's failure ends sending at once, before the
 	// contexts derived from it do: a reader it has already failed may write
 	// next.
-	if err := s.conn.raw.Failure(); err != nil {
-		return s.conn.connectionError(err)
+	if failure != nil {
+		return s.conn.connectionError(failure)
 	}
 	return nil
 }

@@ -40,7 +40,13 @@ func TestStreamEndMatchesEagerContext(t *testing.T) {
 				if asked == "before" {
 					e.context()
 				}
-				step(func(err error) { cancelEager(err); e.end(err) }, cancel)
+				step(func(err error) {
+					first := eager.Err() == nil
+					cancelEager(err)
+					if e.end(err) != first {
+						t.Errorf("end(%v) reported %v", err, !first)
+					}
+				}, cancel)
 				if got, want := e.ended(), context.Cause(eager); got != want {
 					t.Fatalf("ended with %v, want %v", got, want)
 				}

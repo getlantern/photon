@@ -488,9 +488,6 @@ func (s *SendStream) writeStaged(p []byte) (int, error) {
 	if !s.deadline.everSet.Load() {
 		// Without a deadline, only a write that must wait for room needs an
 		// operation context.
-		if ended := s.sendEnded(); ended != nil {
-			return 0, s.conn.connectionError(ended)
-		}
 		n, _, err := s.stageSome(p)
 		if total = n; err != nil || total == len(p) {
 			return total, s.conn.connectionError(err)
@@ -531,7 +528,7 @@ func (s *SendStream) stageSome(p []byte) (n int, room <-chan struct{}, err error
 		st.mu.Unlock()
 		return 0, nil, s.connectionEnded()
 	}
-	if err := s.cancelledLocked(); err != nil {
+	if err := s.endedLocked(); err != nil {
 		st.mu.Unlock()
 		return 0, nil, err
 	}
@@ -579,11 +576,6 @@ func (s *SendStream) closeStaged() error {
 	if s.closed {
 		return nil
 	}
-	// Before cancelledLocked, which reports a pending reset even when the
-	// connection's context ended first.
-	if ended := s.sendEnded(); ended != nil {
-		return s.conn.connectionError(ended)
-	}
 	if s.deadline.everSet.Load() {
 		if err := s.deadline.run(func(ctx context.Context) error { return ctx.Err() }); err != nil {
 			return s.preferEnded(s.conn.connectionError(err))
@@ -595,16 +587,21 @@ func (s *SendStream) closeStaged() error {
 		st.mu.Unlock()
 		return s.connectionEnded()
 	}
-	if err := s.cancelledLocked(); err != nil {
+	if err := s.endedLocked(); err != nil {
 		st.mu.Unlock()
 		return err
+	}
+	// End sending before the lock goes, or a CancelWrite could discard the FIN
+	// and end it first, after this Close had succeeded.
+	if !s.sendEnd.endUnless(s.conn.raw.Failure, ErrStreamClosed) {
+		st.mu.Unlock()
+		return s.connectionEnded()
 	}
 	s.st.finRequested = true
 	st.markLocked(s)
 	st.mu.Unlock()
 	s.conn.server.Nudge(s.conn.raw)
 	s.closed = true
-	s.sendEnd.end(ErrStreamClosed)
 	return nil
 }
 
@@ -618,14 +615,31 @@ func (s *SendStream) connectionEnded() error {
 	return s.conn.connectionError(transport.ErrEndpointClosed)
 }
 
-// cancelledLocked returns why sending ended, if it has, as seen under the
-// staging lock: a caller that checked sendEnded earlier may since have lost a
-// race with CancelWrite. CancelWrite records a pending reset before it ends
-// the send context, and the drain clears that record once the reset is out,
-// by which time the context has ended; checking both leaves no window.
+// endedLocked returns why sending ended, if it has, as seen under the staging
+// lock: a caller that checked sendEnded earlier may since have lost a race
+// with CancelWrite. What ended sending first comes before a pending reset,
+// since CancelWrite can follow the end of the connection's context.
+func (s *SendStream) endedLocked() error {
+	if ended := s.sendEnded(); ended != nil {
+		return ended
+	}
+	return s.pendingResetLocked()
+}
+
+// cancelledLocked is endedLocked with a pending reset before all else: a
+// reset freezes the reliable boundary even after Close.
 func (s *SendStream) cancelledLocked() error {
+	if err := s.pendingResetLocked(); err != nil {
+		return err
+	}
+	return s.sendEnded()
+}
+
+// pendingResetLocked is the error of a CancelWrite whose reset waits for the
+// bytes before the reliable boundary.
+func (s *SendStream) pendingResetLocked() error {
 	if r := s.st.reset; r != nil {
 		return &StreamError{StreamID: StreamID(s.id), ErrorCode: StreamErrorCode(r.code)}
 	}
-	return s.sendEnded()
+	return nil
 }
