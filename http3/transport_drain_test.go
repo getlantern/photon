@@ -301,3 +301,75 @@ func TestShutdownExpiryClosesLaterDrainedConnection(t *testing.T) {
 		t.Fatal("connection drained after the deadline waited for the grace")
 	}
 }
+
+// A connection whose server sent GOAWAY isn't reused, even while its worker
+// has yet to confirm it: the one retry of a request the GOAWAY rejected would
+// be refused by the same connection.
+func TestTransportReplacesDrainingUnconfirmedConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := &Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
+	address := listenTestServer(ctx, t, server)
+	transport := &Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	defer transport.Close()
+	first, err := transport.acquire(ctx, address) // holds the connection open
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.release(first)
+	select {
+	case <-first.ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case <-first.confirmed:
+	default:
+		t.Error("connection without early data ready but not confirmed")
+	}
+	// As a worker still recovering early data leaves it. It also retires a
+	// draining connection, which this undoes.
+	transport.mu.Lock()
+	client := first.client
+	if client == nil {
+		transport.mu.Unlock()
+		t.Fatal(first.err)
+	}
+	first.confirmed = make(chan struct{})
+	transport.mu.Unlock()
+	same, err := transport.acquire(ctx, address)
+	if err != nil || same != first {
+		t.Fatal("a live unconfirmed connection wasn't reused", err)
+	}
+	transport.release(same)
+	// The server sends GOAWAY only on connections it has admitted.
+	select {
+	case <-client.ReceivedSettings():
+	case <-ctx.Done():
+		t.Fatal("no SETTINGS", ctx.Err())
+	}
+	go server.Shutdown(ctx)
+	select {
+	case <-client.session.GoawayReceived():
+	case <-ctx.Done():
+		t.Fatal("no GOAWAY", ctx.Err())
+	}
+	for retired := false; !retired; time.Sleep(time.Millisecond) {
+		transport.mu.Lock()
+		if retired = first.retired; retired {
+			transport.pool[address], first.retired = first, false
+		}
+		transport.mu.Unlock()
+		if ctx.Err() != nil {
+			t.Fatal("draining connection never retired")
+		}
+	}
+	second, err := transport.acquire(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.release(second)
+	if second == first {
+		t.Fatal("a draining connection was reused")
+	}
+}

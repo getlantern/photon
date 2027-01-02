@@ -75,10 +75,12 @@ func (s *Session) BeginRequest(id uint64) (*RequestLease, error) {
 func (s *Session) receiveGoaway(state PeerGoaway) {
 	s.requestsMu.Lock()
 	defer s.requestsMu.Unlock()
-	if s.goaway.Load() == nil && s.goawayReady != nil {
+	first := s.goaway.Load() == nil
+	s.goaway.Store(&state)
+	// After the state, which whoever this wakes reads to decide on a retry.
+	if first && s.goawayReady != nil {
 		close(s.goawayReady)
 	}
-	s.goaway.Store(&state)
 	if state.RequestIDs {
 		for id, request := range s.requests {
 			if state.Rejects(id) {

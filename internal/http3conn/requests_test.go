@@ -3,6 +3,7 @@ package http3conn
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -144,6 +145,35 @@ func TestGoawayNotificationBeforeAndAfterReceipt(t *testing.T) {
 		session.receiveGoaway(PeerGoaway{ID: 4, RequestIDs: true})
 		if session.GoawayReceived() != signal {
 			t.Fatal("notification channel replaced")
+		}
+	}
+}
+
+// Whoever learns of the first GOAWAY from its channel can read it at once: a
+// waiting request decides from it whether it may be retried.
+func TestGoawayReadableOnceSignaled(t *testing.T) {
+	for range 5000 {
+		s := &Session{}
+		signal := s.GoawayReceived()
+		unread := make(chan bool, 1)
+		polling := make(chan struct{})
+		go func() {
+			close(polling)
+			for {
+				select {
+				case <-signal:
+					_, ok := s.Goaway()
+					unread <- !ok
+					return
+				default:
+					runtime.Gosched()
+				}
+			}
+		}()
+		<-polling
+		s.receiveGoaway(PeerGoaway{ID: 0, RequestIDs: true})
+		if <-unread {
+			t.Fatal("GOAWAY signaled before it could be read")
 		}
 	}
 }
