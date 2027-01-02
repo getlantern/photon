@@ -233,12 +233,15 @@ func (t *Transport) acquireWithOptions(ctx context.Context, key string, opt Roun
 			unusable := false
 			select {
 			case <-entry.ready:
+				if entry.client == nil {
+					break
+				}
+				// GOAWAY counts even before confirmation: a session whose early
+				// data was rejected never receives one.
+				_, unusable = entry.client.session.Goaway()
 				select {
 				case <-entry.confirmed:
-					if entry.client != nil {
-						_, draining := entry.client.session.Goaway()
-						unusable = draining || entry.client.ctx.Err() != nil
-					}
+					unusable = unusable || entry.client.ctx.Err() != nil
 				default: // Keep the slot while its worker recovers early rejection.
 				}
 			default:
@@ -362,10 +365,14 @@ func (t *Transport) run(entry *pooledClient) {
 	if err != nil {
 		t.retireLocked(entry)
 	}
+	// Without early data there is nothing to recover, so the client is confirmed
+	// as soon as it can be used.
+	if err != nil || !t.Enable0RTT {
+		close(entry.confirmed)
+	}
 	close(entry.ready)
 	t.mu.Unlock()
 	if err != nil {
-		close(entry.confirmed)
 		return
 	}
 	if t.Enable0RTT {
@@ -384,8 +391,6 @@ func (t *Transport) run(entry *pooledClient) {
 		if recoveryErr != nil {
 			return
 		}
-	} else {
-		close(entry.confirmed)
 	}
 	idleTimeout := t.IdleConnTimeout
 	if idleTimeout == 0 {
