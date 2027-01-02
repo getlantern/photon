@@ -154,20 +154,18 @@ func (c *opContext) endLocked(err error) {
 }
 
 type streamHandle struct {
-	rejected       atomic.Bool
-	conn           *Conn
-	id             uint64
-	released       bool            // owner goroutine only
-	readTerminal   error           // owner goroutine only
-	receiveContext context.Context // immutable after construction
-	sendContext    context.Context // immutable after construction
-	cancelSend     context.CancelCauseFunc
-	cancelReceive  context.CancelCauseFunc
-	sendTerminal   error  // owner goroutine only
-	sendAbandoned  error  // owner goroutine only
-	finalSize      uint64 // owner / stoppedReadsMu only
-	finalKnown     bool
-	finalCallback  func(int64)
+	rejected      atomic.Bool
+	conn          *Conn
+	id            uint64
+	released      bool  // owner goroutine only
+	readTerminal  error // owner goroutine only
+	receiveEnd    streamEnd
+	sendEnd       streamEnd
+	sendTerminal  error  // owner goroutine only
+	sendAbandoned error  // owner goroutine only
+	finalSize     uint64 // owner / stoppedReadsMu only
+	finalKnown    bool
+	finalCallback func(int64)
 	// recv is the stream's receive state, which the application reads
 	// directly (docs/WAKEUPS.md, phase B); nil for a send-only stream.
 	// Immutable after construction; a stream opened without the owner gets
@@ -197,7 +195,7 @@ func (h *streamHandle) markReleasedWithSendError(readErr, sendErr error) {
 	// The engine releases a live stream only once its send side completes. After
 	// connection failure it releases retained receive storage alone, which says
 	// nothing about delivery: the send side ended with the connection.
-	if h.sendContext != nil {
+	if h.sendEnd.parent != nil {
 		h.sendAbandoned = context.Cause(h.conn.ctx)
 		if sendErr == nil {
 			sendErr = h.sendAbandoned
@@ -289,7 +287,7 @@ func (s *ReceiveStream) read(p []byte, peek bool) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		terminal := s.receiveContext.Done()
+		terminal := s.receiveEnd.context().Done()
 		for {
 			// Every attempt, retries included, honours an expired deadline
 			// first: a read past it leaves buffered data alone.
@@ -570,10 +568,9 @@ func (s *SendStream) sendEnded() error {
 	if s.rejected.Load() {
 		return Err0RTTRejected
 	}
-	ctx := s.sendContext
-	if ctx != nil && ctx.Err() != nil {
+	if cause := s.sendEnd.ended(); cause != nil {
 		// Sending that already ended (FIN, a reset) keeps its cause.
-		return s.conn.connectionError(context.Cause(ctx))
+		return s.conn.connectionError(cause)
 	}
 	// Otherwise the connection's failure ends sending at once, before the
 	// contexts derived from it do: a reader it has already failed may write
@@ -824,12 +821,8 @@ func (c *Conn) stream(ctx context.Context, uni, accept, wait bool) (*streamHandl
 			receive, send := !uni || accept, !uni || !accept
 			handle = c.newStreamHandle(id, receive, send)
 			if err = c.attachStream(handle, receive, send); err != nil {
-				if handle.cancelSend != nil {
-					handle.cancelSend(err)
-				}
-				if handle.cancelReceive != nil {
-					handle.cancelReceive(err)
-				}
+				handle.sendEnd.end(err)
+				handle.receiveEnd.end(err)
 			}
 		}
 		return true, err
@@ -902,7 +895,7 @@ func (c *Conn) OpenUniStreamSync(ctx context.Context) (*SendStream, error) {
 // Context is canceled when Close queues FIN, CancelWrite resets the stream,
 // the peer stops receiving, or the connection terminates. Normal Close uses
 // ErrStreamClosed as its cause. This does not wait for delivery or peer EOF.
-func (s *SendStream) Context() context.Context { return s.sendContext }
+func (s *SendStream) Context() context.Context { return s.sendEnd.context() }
 
 // Completed receive storage outlives the socket owner. Ownership transfers only
 // after Done closes, which joins all endpoint cleanup. Serialize all such reads,
@@ -933,15 +926,13 @@ func (c *Conn) waitReceive(ctx context.Context, run func() (bool, error)) error 
 // the stream, CancelRead is called, or the connection terminates. Normal FIN uses
 // io.EOF as its cause. Buffered stream data remains readable after FIN completion;
 // this context does not indicate that the application has consumed it.
-func (s *ReceiveStream) ReceiveContext() context.Context { return s.receiveContext }
+func (s *ReceiveStream) ReceiveContext() context.Context { return s.receiveEnd.context() }
 
 // endSendLocked ends the send context with CancelWrite's error, under the
 // staging lock, so writers that take the lock next see it. A context that
 // has already ended keeps its cause.
 func (s *SendStream) endSendLocked(code StreamErrorCode) {
-	if s.cancelSend != nil {
-		s.cancelSend(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
-	}
+	s.sendEnd.end(&StreamError{StreamID: StreamID(s.id), ErrorCode: code})
 }
 
 // readUntimed is read on a stream that has never had a deadline: no
@@ -1064,10 +1055,10 @@ func (s *ReceiveStream) readOnce(p []byte, peek bool) (int, <-chan struct{}, err
 func (c *Conn) newStreamHandle(id uint64, receive, send bool) *streamHandle {
 	h := &streamHandle{conn: c, id: id}
 	if receive {
-		h.receiveContext, h.cancelReceive = context.WithCancelCause(c.ctx)
+		h.receiveEnd.parent = c.ctx
 	}
 	if send {
-		h.sendContext, h.cancelSend = context.WithCancelCause(c.ctx)
+		h.sendEnd.parent = c.ctx
 	}
 	return h
 }
@@ -1087,7 +1078,7 @@ func (c *Conn) attachStream(h *streamHandle, receive, send bool) error {
 // its methods run on the connection owner.
 type streamWatcher streamHandle
 
-func (w *streamWatcher) ReceiveClosed(err error) { w.cancelReceive(err) }
+func (w *streamWatcher) ReceiveClosed(err error) { w.receiveEnd.end(err) }
 
 func (w *streamWatcher) ReceiveFinalSize(size uint64) {
 	w.finalSize, w.finalKnown = size, true
@@ -1105,7 +1096,7 @@ func (w *streamWatcher) SendClosed(cause error) {
 	if cause == context.Canceled {
 		cause = ErrStreamClosed
 	}
-	w.cancelSend(cause)
+	w.sendEnd.end(cause)
 }
 
 func (w *streamWatcher) Released(readErr, sendErr error) {
