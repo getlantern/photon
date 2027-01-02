@@ -28,7 +28,7 @@ func TestACKDecimation(t *testing.T) {
 	}
 	var s numberSpace
 	pn := uint64(1)
-	// Packets 1 to 98 in pairs, each pair acknowledged.
+	// All but the last pair before the threshold, each pair acknowledged.
 	for s.elicitingReceived < ackDecimationAfter-2 {
 		if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
 			t.Fatalf("before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
@@ -36,10 +36,9 @@ func TestACKDecimation(t *testing.T) {
 		pn += ackElicitingThreshold
 		s.clearACK()
 	}
-	// Packets 99 and 100 are still a pair: the 100th is the last that the
-	// default covers.
+	// The last pair: its second packet is the last that the default covers.
 	if got := deliver(&s, applicationSpace, pn, ackElicitingThreshold, 0); got != ackElicitingThreshold {
-		t.Fatalf("packets 99 and 100: ACK after %d packets, want %d", got, ackElicitingThreshold)
+		t.Fatalf("last pair before decimation: ACK after %d packets, want %d", got, ackElicitingThreshold)
 	}
 	pn += ackElicitingThreshold
 	s.clearACK()
@@ -107,5 +106,24 @@ func TestACKDecimation(t *testing.T) {
 	h.elicitingReceived = ackDecimationAfter
 	if got := deliver(&h, handshakeSpace, 1, 3, 0); got != 1 {
 		t.Fatalf("handshake space: ACK after %d packets, want 1", got)
+	}
+}
+
+// The 50th packet is the last acknowledged in pairs. The count is fixed here:
+// starting later fills slow return paths with ACKs (ackDecimationAfter).
+func TestACKDecimationStartsAfter50Packets(t *testing.T) {
+	now := time.Unix(100, 0)
+	var s numberSpace
+	for pn := uint64(1); pn <= 52; pn++ {
+		urgency := s.scheduleACK(applicationSpace, pn, pn-1, true, ECNUnknown, now, 24*time.Millisecond, 0)
+		if early := urgency == ackEarly; early != (pn <= 50) {
+			t.Fatalf("packet %d: urgency %v", pn, urgency)
+		}
+		if want := pn <= 50 && pn%2 == 0; s.ackPending != want {
+			t.Fatalf("packet %d: ACK pending %v, want %v", pn, s.ackPending, want)
+		}
+		if s.ackPending {
+			s.clearACK()
+		}
 	}
 }
