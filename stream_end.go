@@ -27,24 +27,38 @@ type detached struct {
 func (d detached) Deadline() (time.Time, bool) { return d.parent.Deadline() }
 
 // end ends the direction with cause. As with a context, the first end wins,
-// the connection's included.
-func (e *streamEnd) end(cause error) {
+// the connection's included; end reports whether this one did.
+func (e *streamEnd) end(cause error) bool {
+	return e.endUnless(nil, cause)
+}
+
+// endUnless is end, unless failure, checked under the same lock, has already
+// ended the direction: the connection's failure shows before its context ends.
+func (e *streamEnd) endUnless(failure func() error, cause error) bool {
 	if e.parent == nil {
-		return
+		return false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if failure != nil && failure() != nil {
+		return false
+	}
 	if e.ctx != nil {
+		if e.ctx.Err() != nil {
+			return false
+		}
 		e.cancel(cause)
-		return
+		// The connection can have ended it since the check.
+		return cause == nil || context.Cause(e.ctx) == cause
 	}
 	if e.cause != nil || e.parent.Err() != nil {
-		return
+		return false
 	}
 	if cause == nil {
 		cause = context.Canceled
 	}
 	e.cause = cause
+	return true
 }
 
 // ended returns why the direction ended, or nil while it has not.
