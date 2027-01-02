@@ -69,12 +69,14 @@ func (c *Conn) addressTokenReady() bool {
 // a round trip more.
 func (c *Conn) sendHandshakeFollowUpsFirst() {
 	s := &c.spaces[applicationSpace]
-	if c.multipath != nil {
-		state := c.multipath.path(0)
-		if state == nil || state.application == nil {
+	if c.multipath != nil && c.confirmed {
+		// The path enqueue picks for control frames, not always path 0: a
+		// token that waited for queue space may find that one silent.
+		id, ok := c.survivingPath(^uint64(0))
+		if !ok {
 			return
 		}
-		s = state.application.space
+		s = c.multipath.path(id).application.space
 	}
 	followUp := func(item *sendItem) bool {
 		switch item.frame.(type) {

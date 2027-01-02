@@ -155,3 +155,28 @@ func TestHandshakeCompletionLeavesBeforeQueuedData(t *testing.T) {
 		t.Fatalf("HANDSHAKE_DONE queued at %d, the response at %d", done, data)
 	}
 }
+
+// With path 0 silent, a token issued late goes to another path, and leaves before
+// the data queued there.
+func TestAddressTokenLeavesFirstOnSurvivingPath(t *testing.T) {
+	c, _, now := silencedPair(t, silentPTOs)
+	if id, ok := c.survivingPath(^uint64(0)); !ok || id != 1 {
+		t.Fatal("control frames go to path", id, ok)
+	}
+	space := c.multipath.path(1).application.space
+	if len(space.queue) == 0 {
+		t.Fatal("no data queued on the surviving path")
+	}
+	c.config.Server = true
+	c.config.AddressTokens, _ = token.NewAddressTokens([32]byte{4}, nil, time.Hour)
+	queued := slices.Clone(space.queue)
+	if err := c.IssueAddressToken(netip.MustParseAddrPort("192.0.2.1:1234"), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := space.queue[0].frame.(wire.NewTokenFrame); !ok {
+		t.Fatalf("first frame queued on the surviving path is %T, want NEW_TOKEN", space.queue[0].frame)
+	}
+	if !slices.Equal(space.queue[1:], queued) {
+		t.Fatal("the frames behind the token changed")
+	}
+}
